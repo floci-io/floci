@@ -1,16 +1,25 @@
 package io.floci.aws.services.paymentcryptography;
 
+import io.floci.aws.services.paymentcryptography.crypto.Bytes;
+import io.floci.aws.services.paymentcryptography.crypto.Ciphers;
+import io.floci.aws.services.paymentcryptography.crypto.ConcatKdf;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.util.Arrays;
 import java.util.HexFormat;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The AS2805 key cryptogram.
@@ -215,6 +224,72 @@ class PaymentCryptographyAs2805CryptogramTest {
             hex.append(String.format("%02X", (seed + i) & 0xFF));
         }
         return hex.toString();
+    }
+
+    /**
+     * The layout the service publishes is the layout the cryptogram has.
+     *
+     * <p>The service publishes the bytes of the cryptogram, so that another producer can
+     * match them: the marker, the vector, the body and the tag, and the two labels the
+     * derived keys are made under. The test reads the cryptogram the way another producer
+     * would, so that the published layout and the bytes cannot drift apart.
+     */
+    @Test
+    void theCryptogramHasThePublishedLayout() throws GeneralSecurityException {
+        String key = keyOf(PaymentCryptographyKeyAlgorithm.TDES_2KEY.bytes(), KEY_SEED);
+        String wrappingKey = keyOf(PaymentCryptographyKeyAlgorithm.TDES_3KEY.bytes(),
+                WRAPPING_KEY_SEED);
+
+        String cryptogram = PaymentCryptographyAs2805Cryptogram.wrap(
+                PaymentCryptographyCrypto.fromHex(key), DATA_VARIANT,
+                PaymentCryptographyKeyAlgorithm.TDES_2KEY,
+                PaymentCryptographyCrypto.fromHex(wrappingKey));
+
+        // "HDC2" || IV (8 bytes) || body || tag (32 bytes), in upper-case hexadecimal: the
+        // marker is the four bytes of the text, so the cryptogram opens with their hex.
+        assertTrue(cryptogram.startsWith("48444332"), cryptogram);
+        assertEquals(cryptogram.toUpperCase(), cryptogram);
+        byte[] bytes = HEX.parseHex(cryptogram);
+        byte[] iv = Arrays.copyOfRange(bytes, MARKER_BYTES, MARKER_BYTES + IV_BYTES);
+        byte[] body = Arrays.copyOfRange(bytes, MARKER_BYTES + IV_BYTES, bytes.length - TAG_BYTES);
+        byte[] tag = Arrays.copyOfRange(bytes, bytes.length - TAG_BYTES, bytes.length);
+        // The body is the padded key and its check value, so it is a whole number of
+        // Triple DES blocks.
+        assertEquals(0, body.length % 8);
+
+        // The tag is an HMAC over the marker, the algorithm, the variant, the vector and
+        // the body, under the key derived with the published label.
+        byte[] authenticationKey = ConcatKdf.derive("SHA_256",
+                PaymentCryptographyCrypto.fromHex(wrappingKey),
+                "floci AS2805 authentication".getBytes(StandardCharsets.US_ASCII), TAG_BYTES);
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(authenticationKey, "HmacSHA256"));
+        byte[] authenticated = Bytes.concat("HDC2".getBytes(StandardCharsets.US_ASCII),
+                "TDES_2KEY".getBytes(StandardCharsets.US_ASCII), new byte[] {(byte) DATA_VARIANT},
+                iv, body);
+        assertArrayEquals(mac.doFinal(authenticated), tag);
+
+        // The body is the padded key and its check value, under the key derived with the
+        // other published label.
+        byte[] encryptionKey = ConcatKdf.derive("SHA_256",
+                PaymentCryptographyCrypto.fromHex(wrappingKey),
+                "floci AS2805 encryption".getBytes(StandardCharsets.US_ASCII),
+                PaymentCryptographyKeyAlgorithm.TDES_3KEY.bytes());
+        byte[] plain = Ciphers.tdesCbcDecrypt(body,
+                Ciphers.widenTdesKey(encryptionKey), iv);
+        byte[] carried = Bytes.pkcs7Unpad(plain, 8);
+        assertEquals(key.length() / 2 + 3, carried.length);
+        // The key the cryptogram carries is the key with the variant exclusive-ored into
+        // its first byte, and the rest of it is untouched.
+        byte[] clear = PaymentCryptographyCrypto.fromHex(key);
+        byte[] bound = clear.clone();
+        bound[0] ^= (byte) DATA_VARIANT;
+        assertArrayEquals(bound, Arrays.copyOfRange(carried, 0, bound.length));
+        // The check value inside the cryptogram is the key's own, the one before the
+        // variant was exclusive-ored into it.
+        assertEquals(PaymentCryptographyCrypto.checkValue(key,
+                PaymentCryptographyKeyAlgorithm.TDES_2KEY),
+                HEX.formatHex(Arrays.copyOfRange(carried, carried.length - 3, carried.length)));
     }
 
     /**

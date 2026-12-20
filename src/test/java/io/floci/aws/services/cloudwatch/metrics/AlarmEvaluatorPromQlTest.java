@@ -2,8 +2,8 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -128,10 +128,12 @@ class AlarmEvaluatorPromQlTest {
                 new AccountAwareStorageBackend.AccountEntry<>("222222222222", REGION + "::quick", quick)))
                 .when(metricsService).metricAlarmsInEveryAccount();
         CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch slowStarted = new CountDownLatch(1);
         CountDownLatch quickRan = new CountDownLatch(1);
         AtomicInteger slowRuns = new AtomicInteger();
         answers.put("{\"slow\"} > 5", millis -> {
             slowRuns.incrementAndGet();
+            slowStarted.countDown();
             try {
                 assertTrue(release.await(10, TimeUnit.SECONDS), "the slow query was not released");
             } catch (InterruptedException e) {
@@ -148,6 +150,9 @@ class AlarmEvaluatorPromQlTest {
             assertTimeoutPreemptively(Duration.ofSeconds(10), evaluator::evaluateAll,
                     "the tick waited for a PromQL query");
             assertTrue(quickRan.await(10, TimeUnit.SECONDS), "another account's alarm waited for the slow one");
+            // The account is taken when its turn is handed to the pool, but its query starts when a thread picks the
+            // turn up, so the next tick is run once the slow query is under way.
+            assertTrue(slowStarted.await(10, TimeUnit.SECONDS), "the slow account's turn never started");
             evaluator.evaluateAll();
 
             assertEquals(1, slowRuns.get(), "an account's alarms ran again while they were still running");

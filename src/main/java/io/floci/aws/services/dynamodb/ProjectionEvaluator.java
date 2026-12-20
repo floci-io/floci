@@ -148,17 +148,22 @@ final class ProjectionEvaluator {
     private static void requireNoOverlap(String expressionType, List<List<PathSegment>> earlierPaths,
                                          List<PathSegment> segments) {
         for (List<PathSegment> earlier : earlierPaths) {
-            if (covers(earlier, segments) || covers(segments, earlier)) {
+            if (overlap(earlier, segments)) {
                 throw new AwsException("ValidationException",
-                        "Invalid " + expressionType + ": Two document paths overlap with each other; "
-                        + "must remove or rewrite one of these paths; path one: " + render(earlier)
-                        + ", path two: " + render(segments), 400);
+                        "Invalid " + expressionType + ": "
+                        + twoPathsMessage("overlap", render(earlier), render(segments)), 400);
             }
         }
     }
 
-    private static boolean covers(List<PathSegment> outer, List<PathSegment> inner) {
-        return outer.size() <= inner.size() && inner.subList(0, outer.size()).equals(outer);
+    static String twoPathsMessage(String clash, String pathOne, String pathTwo) {
+        return "Two document paths " + clash + " with each other; must remove or rewrite one of these paths; "
+                + "path one: " + pathOne + ", path two: " + pathTwo;
+    }
+
+    static boolean overlap(List<?> one, List<?> two) {
+        int shared = Math.min(one.size(), two.size());
+        return one.subList(0, shared).equals(two.subList(0, shared));
     }
 
     // DynamoDB prints a document path as its elements inside brackets, with a list

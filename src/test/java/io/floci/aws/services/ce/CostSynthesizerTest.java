@@ -27,9 +27,9 @@ class CostSynthesizerTest {
     void setUp() {
         // Hand-rolled stub so the test stays a pure unit test (no Pricing snapshot
         // load on the classpath, no Quarkus boot).
-        PricingRateLookup stubLookup = new PricingRateLookup(null, null) {
+        PricingRateLookup stubLookup = new PricingRateLookup(null) {
             @Override
-            public Map<String, Double> ratesFor(String serviceCode, String regionCode) {
+            public Map<String, Double> ratesFor(String serviceCode, String regionCode, String operation) {
                 if ("AmazonEC2".equals(serviceCode)) {
                     return Map.of("BoxUsage:t3.micro", 0.0104);
                 }
@@ -52,6 +52,30 @@ class CostSynthesizerTest {
         assertThat(metrics.get("UnblendedCost").unit(), equalTo("USD"));
         assertThat(metrics.get("UsageQuantity").amount(), equalTo(24.0));
         assertThat(metrics.get("UsageQuantity").unit(), equalTo("Hrs"));
+    }
+
+    /** A line with no usage costs nothing, so no price list file is read for its service. */
+    @Test
+    void usageRecordTypeWithNoUsage_looksUpNoRate() {
+        int[] lookups = {0};
+        CostSynthesizer counting = new CostSynthesizer(new PricingRateLookup(null) {
+            @Override
+            public Map<String, Double> ratesFor(String serviceCode, String regionCode, String operation) {
+                lookups[0]++;
+                return Map.of();
+            }
+        });
+        UsageLine idle = new UsageLine(START, END,
+                "AmazonKinesis", "us-east-1", "Catalog", "Catalog",
+                UsageLine.RECORD_TYPE_USAGE,
+                "000000000000", null, Map.of(),
+                0.0, "Hrs");
+
+        Map<String, CostSynthesizer.MetricValue> metrics = counting.compute(idle);
+
+        assertThat(metrics.get("UnblendedCost").amount(), equalTo(0.0));
+        assertThat(metrics.get("UsageQuantity").amount(), equalTo(0.0));
+        assertThat(lookups[0], equalTo(0));
     }
 
     @Test

@@ -5,6 +5,7 @@ import com.google.protobuf.Descriptors.DescriptorValidationException;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.OneofDescriptor;
+import com.google.protobuf.DynamicMessage;
 import io.apicurio.registry.utils.protobuf.schema.FileDescriptorUtils;
 
 import java.io.IOException;
@@ -47,7 +48,10 @@ final class OtlpDescriptors {
     static final FieldDescriptor HISTOGRAM_DATA_POINTS;
     static final FieldDescriptor EXPONENTIAL_HISTOGRAM_DATA_POINTS;
     static final FieldDescriptor SUMMARY_DATA_POINTS;
+    static final FieldDescriptor SUM_TEMPORALITY;
+    static final FieldDescriptor SUM_IS_MONOTONIC;
 
+    static final FieldDescriptor NUMBER_POINT_START_TIME_UNIX_NANO;
     static final FieldDescriptor NUMBER_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor NUMBER_POINT_ATTRIBUTES;
     static final FieldDescriptor NUMBER_POINT_AS_DOUBLE;
@@ -63,6 +67,7 @@ final class OtlpDescriptors {
     static final FieldDescriptor HISTOGRAM_POINT_MIN;
     static final FieldDescriptor HISTOGRAM_POINT_MAX;
     static final FieldDescriptor HISTOGRAM_TEMPORALITY;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_START_TIME_UNIX_NANO;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_ATTRIBUTES;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_COUNT;
@@ -72,6 +77,8 @@ final class OtlpDescriptors {
     static final FieldDescriptor EXP_HISTOGRAM_POINT_POSITIVE;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_NEGATIVE;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_FLAGS;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_MIN;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_MAX;
     static final FieldDescriptor EXP_HISTOGRAM_BUCKETS_OFFSET;
     static final FieldDescriptor EXP_HISTOGRAM_BUCKETS_COUNTS;
     static final FieldDescriptor EXP_HISTOGRAM_TEMPORALITY;
@@ -167,7 +174,10 @@ final class OtlpDescriptors {
             EXPONENTIAL_HISTOGRAM_DATA_POINTS =
                     metricsFile.findMessageTypeByName("ExponentialHistogram").findFieldByName("data_points");
             SUMMARY_DATA_POINTS = metricsFile.findMessageTypeByName("Summary").findFieldByName("data_points");
+            SUM_TEMPORALITY = metricsFile.findMessageTypeByName("Sum").findFieldByName("aggregation_temporality");
+            SUM_IS_MONOTONIC = metricsFile.findMessageTypeByName("Sum").findFieldByName("is_monotonic");
 
+            NUMBER_POINT_START_TIME_UNIX_NANO = numberPointDesc.findFieldByName("start_time_unix_nano");
             NUMBER_POINT_TIME_UNIX_NANO = numberPointDesc.findFieldByName("time_unix_nano");
             NUMBER_POINT_ATTRIBUTES = numberPointDesc.findFieldByName("attributes");
             NUMBER_POINT_AS_DOUBLE = numberPointDesc.findFieldByName("as_double");
@@ -184,6 +194,7 @@ final class OtlpDescriptors {
             HISTOGRAM_POINT_MAX = histPointDesc.findFieldByName("max");
             HISTOGRAM_TEMPORALITY = metricsFile.findMessageTypeByName("Histogram")
                     .findFieldByName("aggregation_temporality");
+            EXP_HISTOGRAM_POINT_START_TIME_UNIX_NANO = expHistPointDesc.findFieldByName("start_time_unix_nano");
             EXP_HISTOGRAM_POINT_TIME_UNIX_NANO = expHistPointDesc.findFieldByName("time_unix_nano");
             EXP_HISTOGRAM_POINT_ATTRIBUTES = expHistPointDesc.findFieldByName("attributes");
             EXP_HISTOGRAM_POINT_COUNT = expHistPointDesc.findFieldByName("count");
@@ -193,6 +204,8 @@ final class OtlpDescriptors {
             EXP_HISTOGRAM_POINT_POSITIVE = expHistPointDesc.findFieldByName("positive");
             EXP_HISTOGRAM_POINT_NEGATIVE = expHistPointDesc.findFieldByName("negative");
             EXP_HISTOGRAM_POINT_FLAGS = expHistPointDesc.findFieldByName("flags");
+            EXP_HISTOGRAM_POINT_MIN = expHistPointDesc.findFieldByName("min");
+            EXP_HISTOGRAM_POINT_MAX = expHistPointDesc.findFieldByName("max");
             Descriptor expHistBucketsDesc = expHistPointDesc.findNestedTypeByName("Buckets");
             EXP_HISTOGRAM_BUCKETS_OFFSET = expHistBucketsDesc.findFieldByName("offset");
             EXP_HISTOGRAM_BUCKETS_COUNTS = expHistBucketsDesc.findFieldByName("bucket_counts");
@@ -240,6 +253,16 @@ final class OtlpDescriptors {
             }
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
+    }
+
+    /** An attribute whose value is a string. */
+    static DynamicMessage keyValue(String key, String value) {
+        return DynamicMessage.newBuilder(KV_KEY.getContainingType())
+                .setField(KV_KEY, key)
+                .setField(KV_VALUE, DynamicMessage.newBuilder(STRING_VALUE.getContainingType())
+                        .setField(STRING_VALUE, value)
+                        .build())
+                .build();
     }
 
     private OtlpDescriptors() {}

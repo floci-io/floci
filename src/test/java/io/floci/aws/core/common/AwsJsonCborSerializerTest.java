@@ -133,6 +133,18 @@ class AwsJsonCborSerializerTest {
     }
 
     @Test
+    void absentMemberIsEncodedAsNullAsTheJsonProtocolWritesIt() throws Exception {
+        ObjectNode response = jsonMapper.createObjectNode();
+        response.put("FirewallName", "inspection");
+        response.set("LoggingConfiguration", jsonMapper.createObjectNode().path("LoggingConfiguration"));
+
+        JsonNode decoded = cborMapper.readTree(AwsJsonCborController.nodeToSmithyCbor(response));
+
+        assertTrue(decoded.get("LoggingConfiguration").isNull(), decoded.toString());
+        assertEquals(jsonMapper.writeValueAsString(response), jsonMapper.writeValueAsString(decoded));
+    }
+
+    @Test
     void smithyRpcV2DecodedRequestTimestampIsNotScaled() throws Exception {
         // The read side (plain bodyToJson, no legacyDialect) must leave a decoded
         // timestamp-shaped field completely untouched - this is the exact regression

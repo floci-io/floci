@@ -2,13 +2,13 @@ package io.floci.aws.services.glue.schemaregistry;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.glue.schemaregistry.model.MetadataInfo;
 import io.floci.aws.services.glue.schemaregistry.model.Registry;
 import io.floci.aws.services.glue.schemaregistry.model.RegistryId;
 import io.floci.aws.services.glue.schemaregistry.model.Schema;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -706,6 +706,20 @@ class GlueSchemaRegistryServiceTest {
                 service.registerSchemaVersion(
                         new SchemaId("reg", "users", null), AVRO_V2_BACKWARD_OK, REGION));
         assertEquals("InvalidInputException", ex.getErrorCode());
+        assertEquals("Compatibility DISABLED does not allow versioning. SchemaId: "
+                + "SchemaId(schemaArn=null, schemaName=users, registryName=reg)", ex.getMessage());
+    }
+
+    @Test
+    void registerSchemaVersionWithDisabledCompatByArnNamesTheArn() {
+        preCreateRegistry();
+        String arn = service.createSchema(new RegistryId("reg", null),
+                "users", "AVRO", "DISABLED", null, AVRO_V1, null, REGION).schema().getSchemaArn();
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                service.registerSchemaVersion(new SchemaId(null, null, arn), AVRO_V2_BACKWARD_OK, REGION));
+        assertEquals("Compatibility DISABLED does not allow versioning. SchemaId: "
+                + "SchemaId(schemaArn=" + arn + ", schemaName=null, registryName=null)", ex.getMessage());
     }
 
     @Test

@@ -6,9 +6,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.ZipEntryStreams;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codebuild.model.Build;
@@ -24,6 +25,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -74,9 +76,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
-import java.util.zip.Inflater;
-import java.util.zip.InflaterInputStream;
-import java.util.zip.ZipEntry;
 
 @ApplicationScoped
 public class CodePipelineService implements StoredResourceArns {
@@ -1391,7 +1390,19 @@ public class CodePipelineService implements StoredResourceArns {
                 owner, JsonNodes.asText(actionTypeId.path("provider")),
                 JsonNodes.asText(actionTypeId.path("version")));
         ArrayNode jobs = mapper.createArrayNode();
-        int maximum = Math.max(1, JsonNodes.asInt(request.path("maxBatchSize"), 1));
+        int maximum = 1;
+        if (request.hasNonNull("maxBatchSize")) {
+            JsonNode maxBatchSize = request.get("maxBatchSize");
+            if (!maxBatchSize.isIntegralNumber() || !JsonNodes.canConvertToInt(maxBatchSize)) {
+                throw new AwsException("ValidationException", "maxBatchSize must be an integer", 400);
+            }
+            maximum = JsonNodes.asInt(maxBatchSize, 0);
+            if (maximum < 1) {
+                throw SmithyValidationErrors.validationException(
+                        SmithyValidationErrors.Violations.WITHOUT_VALUES.valueTooSmall(
+                                "maxBatchSize", Integer.toString(maximum), 1));
+            }
+        }
         for (CodePipelineStoredItem item : items(account, region, "job")) {
             if (jobs.size() >= maximum) {
                 break;
@@ -2395,7 +2406,7 @@ public class CodePipelineService implements StoredResourceArns {
                     boolean symlink = (entry.getUnixMode() & 0xF000) == 0xA000;
                     ByteArrayOutputStream linkTarget = new ByteArrayOutputStream();
                     CRC32 crc = new CRC32();
-                    try (InputStream in = openEntryStream(zipFile, entry)) {
+                    try (InputStream in = ZipEntryStreams.open(zipFile, entry)) {
                         byte[] chunk = new byte[8192];
                         int n;
                         while ((n = in.read(chunk)) >= 0) {
@@ -2452,39 +2463,6 @@ public class CodePipelineService implements StoredResourceArns {
         Path root = Path.of("/root");
         Path linkDir = root.resolve(linkName).getParent();
         return !linkDir.resolve(target).normalize().startsWith(root);
-    }
-
-    /** Ends the Inflater when the stream closes; InflaterInputStream leaves a caller-supplied one open. */
-    private static final class EndingInflaterInputStream extends InflaterInputStream {
-        private EndingInflaterInputStream(InputStream in) {
-            super(in, new Inflater(true));
-        }
-
-        @Override
-        public void close() throws IOException {
-            try {
-                super.close();
-            } finally {
-                inf.end();
-            }
-        }
-    }
-
-    // ZipFile's decoding stream accessor dispatches on entry.getMethod() through a switch that also
-    // covers BZIP2, DEFLATE64, XZ and ZSTD, instantiating the matching CompressorInputStream
-    // inline; GraalVM's static analysis resolves every branch of that switch because the method
-    // itself is reachable, not just the branch a given entry happens to take, and XZ/ZSTD need
-    // org.tukaani:xz / com.github.luben:zstd-jni on the classpath at native link time to do so.
-    // GitHub archives are ordinary zips (STORED or DEFLATED only), so decoding just those two
-    // methods off the entry's raw bytes avoids the dispatch method and the optional codecs.
-    private static InputStream openEntryStream(ZipFile zipFile, ZipArchiveEntry entry) throws IOException {
-        InputStream raw = zipFile.getRawInputStream(entry);
-        return switch (entry.getMethod()) {
-            case ZipEntry.STORED -> raw;
-            case ZipEntry.DEFLATED -> new EndingInflaterInputStream(raw);
-            default -> throw new IOException(
-                    "Unsupported zip compression method " + entry.getMethod() + " for entry " + entry.getName());
-        };
     }
 
     private void executeCodeBuild(CodePipelineExecution execution, JsonNode action,

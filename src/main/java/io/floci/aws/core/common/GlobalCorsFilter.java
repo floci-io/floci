@@ -91,7 +91,8 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
         // The API Gateway data plane owns CORS for deployed routes. REST APIs dispatch
         // OPTIONS to an integration, while HTTP APIs answer from CorsConfiguration in
         // ApiGatewayExecuteController; neither should be short-circuited here (#1928).
-        if (isDeployedApiPath(requestContext.getUriInfo().getPath())) {
+        if (isDeployedApiPath(requestContext.getUriInfo().getPath())
+                || isLambdaFunctionUrlPath(requestContext.getUriInfo().getPath())) {
             return;
         }
 
@@ -132,7 +133,8 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
 
         // See filter(request): deployed API Gateway responses carry either integration-owned
         // REST CORS headers or API-owned HTTP API CORS headers.
-        if (isDeployedApiPath(requestContext.getUriInfo().getPath())) {
+        if (isDeployedApiPath(requestContext.getUriInfo().getPath())
+                || isLambdaFunctionUrlPath(requestContext.getUriInfo().getPath())) {
             return;
         }
 
@@ -175,6 +177,14 @@ public class GlobalCorsFilter implements ContainerRequestFilter, ContainerRespon
         return p.startsWith("/execute-api/")
                 || p.startsWith("/_aws/execute-api/")
                 || p.contains("/_user_request_");
+    }
+
+    private static boolean isLambdaFunctionUrlPath(String path) {
+        if (path == null) {
+            return false;
+        }
+        String p = path.startsWith("/") ? path : "/" + path;
+        return p.startsWith("/lambda-url/");
     }
 
     private record CorsSettings(boolean disabled,

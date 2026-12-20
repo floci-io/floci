@@ -8,13 +8,13 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.S3DestinationValidation;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bcmdataexports.model.DataQuery;
 import io.floci.aws.services.bcmdataexports.model.DestinationConfiguration;
 import io.floci.aws.services.bcmdataexports.model.Export;
 import io.floci.aws.services.bcmdataexports.model.ExportExecution;
 import io.floci.aws.services.bcmdataexports.model.RefreshCadence;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -93,7 +93,8 @@ public class BcmDataExportsService {
                     "An export with the name " + incoming.getName() + " already exists.", 400);
         }
 
-        String exportArn = buildArn(region, accountId, incoming.getName());
+        String exportArn = regionResolver.buildArn("bcm-data-exports", region, accountId,
+                "export/" + incoming.getName());
         long now = System.currentTimeMillis();
         incoming.setExportArn(exportArn);
         incoming.setCreatedAt(now);
@@ -360,10 +361,6 @@ public class BcmDataExportsService {
             throw new AwsException("ValidationException",
                     "RefreshCadence.Frequency must be one of " + ALLOWED_FREQUENCY, 400);
         }
-    }
-
-    private String buildArn(String region, String accountId, String exportName) {
-        return regionResolver.buildArn("bcm-data-exports", region, "export/" + exportName);
     }
 
     private static String exportKey(String exportArn) {

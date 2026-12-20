@@ -53,6 +53,19 @@ class S3ResourcePolicyProviderTest {
     }
 
     @Test
+    void aBucketIsInTheRegionS3KeepsForIt() {
+        S3Service s3Service = mock(S3Service.class);
+        when(s3Service.findBucketRegion("bucket")).thenReturn(Optional.of("eu-west-1"));
+        S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service);
+
+        assertEquals("eu-west-1", provider.resourceRegion("s3", "arn:aws:s3:::bucket/a/key.txt"));
+        assertEquals("eu-west-1", provider.resourceRegion("s3", "arn:aws:s3:::bucket"));
+        assertNull(provider.resourceRegion("s3", "arn:aws:s3:::missing"));
+        assertNull(provider.resourceRegion("s3", "arn:aws:s3:::*"));
+        assertNull(provider.resourceRegion("sqs", "arn:aws:s3:::bucket"));
+    }
+
+    @Test
     void resolveResourceArnLeavesWildcardsAndOtherServicesAlone() {
         S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(mock(S3Service.class));
 

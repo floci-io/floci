@@ -8,12 +8,31 @@ import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
 import io.floci.aws.services.appsync.graphql.SchemaRegistry;
 import io.floci.aws.services.appsync.graphql.auth.LambdaAuthorizerCache;
-import io.floci.aws.services.appsync.model.*;
+import io.floci.aws.services.appsync.model.AdditionalAuthenticationProvider;
+import io.floci.aws.services.appsync.model.ApiAssociation;
+import io.floci.aws.services.appsync.model.ApiKey;
+import io.floci.aws.services.appsync.model.AppSyncType;
+import io.floci.aws.services.appsync.model.AuthenticationType;
+import io.floci.aws.services.appsync.model.ChannelNamespace;
+import io.floci.aws.services.appsync.model.DataSource;
+import io.floci.aws.services.appsync.model.DataSourceType;
+import io.floci.aws.services.appsync.model.DomainName;
+import io.floci.aws.services.appsync.model.FunctionConfiguration;
+import io.floci.aws.services.appsync.model.GraphqlApi;
+import io.floci.aws.services.appsync.model.Resolver;
+import io.floci.aws.services.appsync.model.ResolverKind;
+import io.floci.aws.services.appsync.model.ResolverRuntimeName;
+import io.floci.aws.services.appsync.model.SchemaCreationStatus;
+import io.floci.aws.services.appsync.model.SchemaCreationStatusType;
+import io.floci.aws.services.appsync.model.SourceApiAssociation;
+import io.floci.aws.services.appsync.model.SourceApiAssociationConfig;
+import io.floci.aws.services.appsync.model.SourceApiAssociationSummary;
+import io.floci.aws.services.appsync.model.TypeFormat;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -26,7 +45,15 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -372,6 +399,7 @@ public class AppSyncService {
     }
 
     public Page<DataSource> listDataSources(String apiId, Integer maxResults, String nextToken) {
+        getGraphqlApi(apiId);
         return paginate(dataSourceStore.scan(k -> k.startsWith(apiId + "::")), nextToken, maxResults);
     }
 
@@ -482,6 +510,7 @@ public class AppSyncService {
     }
 
     public Page<Resolver> listResolversByType(String apiId, String typeName, Integer maxResults, String nextToken) {
+        getGraphqlApi(apiId);
         List<Resolver> filtered = resolverStore.scan(k -> k.startsWith(apiId + "::")).stream()
                 .filter(r -> typeName.equals(r.getTypeName()))
                 .toList();
@@ -489,6 +518,7 @@ public class AppSyncService {
     }
 
     public Page<Resolver> listResolversByFunction(String apiId, String functionId, Integer maxResults, String nextToken) {
+        getGraphqlApi(apiId);
         getFunction(apiId, functionId);
         List<Resolver> all = resolverStore.scan(k -> k.startsWith(apiId + "::")).stream()
                 .filter(r -> functionId.equals(r.getFunctionId()))
@@ -559,6 +589,7 @@ public class AppSyncService {
     }
 
     public Page<FunctionConfiguration> listFunctions(String apiId, Integer maxResults, String nextToken) {
+        getGraphqlApi(apiId);
         return paginate(functionStore.scan(k -> k.startsWith(apiId + "::")), nextToken, maxResults);
     }
 
@@ -630,6 +661,7 @@ public class AppSyncService {
     }
 
     public Page<AppSyncType> listTypes(String apiId, Integer maxResults, String nextToken) {
+        getGraphqlApi(apiId);
         assertSchemaNotBusy(apiId);
         return paginate(typeStore.scan(k -> k.startsWith(apiId + "::")), nextToken, maxResults);
     }
@@ -683,6 +715,7 @@ public class AppSyncService {
     }
 
     public Page<ApiKey> listApiKeys(String apiId, Integer maxResults, String nextToken) {
+        getGraphqlApi(apiId);
         return paginate(apiKeyStore.scan(k -> k.startsWith(apiId + "::")), nextToken, maxResults);
     }
 
@@ -952,6 +985,7 @@ public class AppSyncService {
     }
 
     public Page<ChannelNamespace> listChannelNamespaces(String apiId, Integer maxResults, String nextToken) {
+        getGraphqlApi(apiId);
         return paginate(channelNamespaceStore.scan(k -> k.startsWith(apiId + "::")), nextToken, maxResults);
     }
 

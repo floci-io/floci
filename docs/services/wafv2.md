@@ -48,6 +48,18 @@ Floci emulates the AWS WAF v2 management API. Web ACLs, IP sets, regex pattern s
 | `ListTagsForResource` | Lists tags for a WAF resource |
 <!-- floci:actions:end -->
 
+With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
+Reference lists for it, read from the request: a web ACL, IP set, regex pattern set or rule group by
+the ARN member a request gives (`ARN`, `ResourceARN`, `ResourceArn`, `WebACLArn`), as
+`arn:aws:wafv2:<region>:<account>:regional/webacl/<name>/<id>` or `global/...`, the ARNs WAF v2
+mints. `UpdateWebACL` and `UpdateRuleGroup` are checked on the resource whose current `LockToken`
+they give, of either scope the request's Region reaches. A request naming a resource by its `Name`,
+`Scope` and `Id` alone, and `CreateIPSet` and `CreateRegexPatternSet`, are checked on
+`<Scope>/<type>/*/*`, the scope as the request spells it (`REGIONAL` or `CLOUDFRONT`), and
+`CreateWebACL` and `CreateRuleGroup` on `*`, as the generated table reads them. An
+`aws:ResourceTag` condition reads the tags Floci keeps on the web ACL, IP set, regex pattern set or
+rule group.
+
 ## Scope
 
 WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSync) or `CLOUDFRONT`. Pass `--scope` on every call; `CLOUDFRONT`-scoped requests target the partition's CloudFront region (`us-east-1`, or `cn-northwest-1` in China) as on real AWS. The `CLOUDFRONT` scope exists only where CloudFront does, the commercial and China partitions; elsewhere it is a `WAFInvalidParameterException`. See [AWS Partitions](../configuration/partitions.md).

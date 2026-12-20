@@ -39,15 +39,19 @@ public class SecretRotationScheduler {
 
     @Inject
     public SecretRotationScheduler(SecretsManagerService service, EmulatorConfig config) {
+        this(service, config, Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "secretsmanager-rotation-scheduler");
+            thread.setDaemon(true);
+            return thread;
+        }));
+    }
+
+    SecretRotationScheduler(SecretsManagerService service, EmulatorConfig config, ScheduledExecutorService executor) {
         this.service = service;
         this.tickIntervalSeconds = config.services().secretsmanager().rotationTickSeconds();
         this.enabled = config.services().secretsmanager().enabled()
                 && config.services().secretsmanager().scheduledRotationEnabled();
-        this.executor = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "secretsmanager-rotation-scheduler");
-            t.setDaemon(true);
-            return t;
-        });
+        this.executor = executor;
     }
 
     /** Test seam: a scheduler that never starts its thread, so {@link #tick} drives it directly. */

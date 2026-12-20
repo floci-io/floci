@@ -1,5 +1,11 @@
 package io.floci.aws.core.storage;
 
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -165,7 +171,7 @@ class AtomicStorageBatchTest {
     void readsContinueWhileSnapshotSerializationIsPaused(String mode) throws Exception {
         TypeReference<Map<String, SnapshotValue>> type = new TypeReference<>() {};
         StorageBackend<String, SnapshotValue> store = "wal".equals(mode)
-                ? new WalStorage<>(directory.resolve("data.json"), directory.resolve("data.wal"), type, Long.MAX_VALUE)
+                ? new WalStorage<>(directory.resolve("data.json"), directory.resolve("data.wal"), type, Long.MAX_VALUE, WalDialect.AWS_CBOR)
                 : new PersistentStorage<>(directory.resolve("data.json"), type);
         store.load();
         store.putAllAtomically(Map.of("value", new SnapshotValue(3, null, null)));
@@ -270,7 +276,7 @@ class AtomicStorageBatchTest {
     void everyTornBatchPrefixRetainsLegacyRecordsAndAllowsLaterWrites() throws Exception {
         Path snapshot = directory.resolve("original.json");
         Path log = directory.resolve("original.wal");
-        WalStorage<String, Integer> store = new WalStorage<>(snapshot, log, TYPE, Long.MAX_VALUE);
+        WalStorage<String, Integer> store = new WalStorage<>(snapshot, log, TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         store.load();
         try {
             // Ordinary writes retain the old PUT/DELETE encoding.
@@ -285,7 +291,7 @@ class AtomicStorageBatchTest {
                 Path replayLog = directory.resolve("replay-" + length + ".wal");
                 Path replaySnapshot = directory.resolve("replay-" + length + ".json");
                 Files.write(replayLog, Arrays.copyOf(complete, length));
-                WalStorage<String, Integer> recovered = new WalStorage<>(replaySnapshot, replayLog, TYPE, Long.MAX_VALUE);
+                WalStorage<String, Integer> recovered = new WalStorage<>(replaySnapshot, replayLog, TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
                 recovered.load();
                 try {
                     assertEquals(length == complete.length ? 1 : 3, recovered.get("source").orElseThrow(),
@@ -294,7 +300,7 @@ class AtomicStorageBatchTest {
                             "prefix " + length);
                     assertTrue(recovered.get("deleted").isEmpty());
                     recovered.putAllAtomically(Map.of("later", 7));
-                    Map<String, Integer> replayed = WalStorage.readContents(replaySnapshot, replayLog, TYPE);
+                    Map<String, Integer> replayed = WalStorage.readContents(replaySnapshot, replayLog, TYPE, WalDialect.AWS_CBOR);
                     assertEquals(7, replayed.get("later"));
                     assertEquals(4, replayed.get("source") + replayed.get("destination"));
                 } finally {
@@ -309,7 +315,7 @@ class AtomicStorageBatchTest {
     @Test
     void walAppendFailureDoesNotPublishAndCanRetry() throws Exception {
         Path log = directory.resolve("data.wal");
-        WalStorage<String, Integer> store = new WalStorage<>(directory.resolve("data.json"), log, TYPE, Long.MAX_VALUE);
+        WalStorage<String, Integer> store = new WalStorage<>(directory.resolve("data.json"), log, TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         store.load();
         try {
             store.putAllAtomically(Map.of("source", 3, "destination", 1));
@@ -325,7 +331,7 @@ class AtomicStorageBatchTest {
             Files.move(saved, log);
             store.putAllAtomically(Map.of("source", 1, "destination", 3));
             assertEquals(Map.of("source", 1, "destination", 3),
-                    WalStorage.readContents(directory.resolve("data.json"), log, TYPE));
+                    WalStorage.readContents(directory.resolve("data.json"), log, TYPE, WalDialect.AWS_CBOR));
         } finally {
             store.shutdown();
         }
@@ -335,7 +341,7 @@ class AtomicStorageBatchTest {
     void tornWalDeletionBatchNeverRemovesOnlySomeKeys() throws Exception {
         Path snapshot = directory.resolve("data.json");
         Path log = directory.resolve("data.wal");
-        WalStorage<String, Integer> writer = new WalStorage<>(snapshot, log, TYPE, Long.MAX_VALUE);
+        WalStorage<String, Integer> writer = new WalStorage<>(snapshot, log, TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         writer.load();
         try {
             writer.putAllAtomically(Map.of("a", 1, "b", 2, "keep", 3));
@@ -348,7 +354,7 @@ class AtomicStorageBatchTest {
                 Path replayLog = directory.resolve("replay-" + length + ".wal");
                 Files.write(replaySnapshot, initial);
                 Files.write(replayLog, Arrays.copyOf(complete, length));
-                WalStorage<String, Integer> replay = new WalStorage<>(replaySnapshot, replayLog, TYPE, Long.MAX_VALUE);
+                WalStorage<String, Integer> replay = new WalStorage<>(replaySnapshot, replayLog, TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
                 replay.load();
                 try {
                     boolean deleted = length == complete.length;
@@ -369,7 +375,7 @@ class AtomicStorageBatchTest {
             case "persistent" -> new PersistentStorage<>(directory.resolve("data.json"), TYPE);
             case "hybrid" -> new HybridStorage<>(directory.resolve("data.json"), TYPE, Long.MAX_VALUE);
             case "wal" -> new WalStorage<>(directory.resolve("data.json"), directory.resolve("data.wal"),
-                    TYPE, Long.MAX_VALUE);
+                    TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
             default -> new InMemoryStorage<>();
         };
     }

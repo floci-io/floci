@@ -257,7 +257,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), isNull(), isNull(), isNull(), eq(region));
         String sent = captor.getValue();
         assertEquals("{\"id\": \"msg-123\", \"content\": \"hello world\"}", sent);
     }
@@ -280,7 +280,7 @@ class PipesTargetInvokerTest {
 
         invoker.invoke(pipe, "{\"g\":\"other\"}", "us-east-1");
 
-        verify(sqsService).sendMessage(anyString(), eq("{\"g\":\"other\"}"), eq(0), eq("grp"), eq("dup"),
+        verify(sqsService).sendMessage(anyString(), eq("{\"g\":\"other\"}"), isNull(), eq("grp"), eq("dup"),
                 eq("us-east-1"));
     }
 
@@ -292,7 +292,7 @@ class PipesTargetInvokerTest {
 
         invoker.invoke(pipe, "{\"body\":{\"g\":\"grp\",\"d\":7}}", "us-east-1");
 
-        verify(sqsService).sendMessage(anyString(), eq("{\"t\": \"grp\"}"), eq(0), eq("grp"), eq("7"),
+        verify(sqsService).sendMessage(anyString(), eq("{\"t\": \"grp\"}"), isNull(), eq("grp"), eq("7"),
                 eq("us-east-1"));
     }
 
@@ -302,7 +302,7 @@ class PipesTargetInvokerTest {
 
         invoker.invoke(pipe, "{\"body\":{\"o\":{\"a\":1,\"b\":\"c\"}}}", "us-east-1");
 
-        verify(sqsService).sendMessage(anyString(), anyString(), eq(0), eq("{\"a\":1,\"b\":\"c\"}"), isNull(),
+        verify(sqsService).sendMessage(anyString(), anyString(), isNull(), eq("{\"a\":1,\"b\":\"c\"}"), isNull(),
                 eq("us-east-1"));
     }
 
@@ -423,7 +423,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), isNull(), isNull(), isNull(), eq(region));
         assertEquals("{\"id\": \"\"}", captor.getValue());
     }
 
@@ -436,7 +436,7 @@ class PipesTargetInvokerTest {
 
         invoker.invoke(pipe, payload, region);
 
-        verify(sqsService).sendMessage(anyString(), eq(payload), eq(0), isNull(), isNull(), eq(region));
+        verify(sqsService).sendMessage(anyString(), eq(payload), isNull(), isNull(), isNull(), eq(region));
     }
 
     @Test
@@ -461,6 +461,25 @@ class PipesTargetInvokerTest {
     }
 
     @Test
+    void invoke_surfacesAThrottledTargetFunctionAsAFailure() {
+        Pipe pipe = createPipe("arn:aws:lambda:us-east-1:000000000000:function:my-fn", null);
+        doThrow(new AwsException("TooManyRequestsException", "Rate Exceeded.", 429)).when(lambdaService)
+                .invoke(anyString(), anyString(), any(byte[].class), any(InvocationType.class));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoker.invoke(pipe, "{}", "us-east-1"));
+        assertEquals("TooManyRequestsException", thrown.getErrorCode());
+    }
+
+    @Test
+    void publishDeadLetter_publishesTheMessageWithoutASubjectOrAttributes() {
+        String topic = "arn:aws:sns:eu-west-1:000000000000:pipe-dlq-topic";
+
+        invoker.publishDeadLetter(topic, "{\"version\":\"1.0\"}", "us-east-1");
+
+        verify(snsService).publish(topic, null, "{\"version\":\"1.0\"}", null, "eu-west-1");
+    }
+
+    @Test
     void inputTemplate_objectValuePreservedAsJson() {
         String region = "us-east-1";
         ObjectNode tp = MAPPER.createObjectNode();
@@ -472,7 +491,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), isNull(), isNull(), isNull(), eq(region));
         assertEquals("{\"data\": {\"key\":\"value\"}}", captor.getValue());
     }
 
@@ -750,7 +769,7 @@ class PipesTargetInvokerTest {
         invoker.invoke(pipe, payload, region);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
-        verify(sqsService).sendMessage(anyString(), captor.capture(), eq(0), isNull(), isNull(), eq(region));
+        verify(sqsService).sendMessage(anyString(), captor.capture(), isNull(), isNull(), isNull(), eq(region));
         assertEquals(
                 "{\"message\": \"user registered\", \"messageType\": \"REGISTRATION\"}",
                 captor.getValue());

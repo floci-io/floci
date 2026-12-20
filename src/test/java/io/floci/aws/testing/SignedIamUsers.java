@@ -38,7 +38,7 @@ public final class SignedIamUsers {
                 .collect(Collectors.joining("&"));
         return given().headers(AwsRequestSigner.signedAs("test", "test", "iam")
                         .headersFor("POST", endpoint, Map.of(), body.getBytes(StandardCharsets.UTF_8)))
-                .contentType("application/x-www-form-urlencoded").body(body).post(endpoint);
+                .contentType("application/x-www-form-urlencoded; charset=UTF-8").body(body).post(endpoint);
     }
 
     /** Creates a user with one access key and no inline policy. */

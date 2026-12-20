@@ -23,15 +23,17 @@ string or a list of strings without an enum. The members are kept in sorted orde
 checks them in: RunMicrovm's egress connectors before its ingress ones.
 
 Where a request names no connector in a member, or an empty list, AWS checks the Lambda-managed connector the
-MicroVM gets instead (measured, us-east-1). Those are recorded in `WHEN_ABSENT` and vendored as `whenAbsent`,
-the connector's name, which Floci reads as `arn:<partition>:lambda:<region>:aws:network-connector:<name>`.
-An operation whose request names no connector this rule reads is in `NOT_READ` with its reason, and generation
-fails on one that is in neither.
+MicroVM gets instead. Neither source says which, nor any AWS page in so many words, so `MEASURED` gives it from
+AWS itself, each entry with a link to its evidence: a recording on AWS published in a Floci pull request. It is
+vendored as `whenAbsent`, the connector's name, which Floci reads as
+`arn:<partition>:lambda:<region>:aws:network-connector:<name>`. An operation whose request names no connector this
+rule reads is vendored as not read, with the reason botocore gives: it does not have the operation yet, its
+protocol is one the rule does not read, or no member of its request names a connector.
 
 The two gates split along the sources, as for the passed role table:
 
 - `--check` is offline and needs the pinned botocore. The file must be well-formed, and every operation's
-  members must be exactly what the rule and `WHEN_ABSENT` give from botocore for the models the file names.
+  members must be exactly what the rule and `MEASURED` give from botocore for the models the file names.
 - `--verify` is online and stdlib-only. Every operation the file carries must still list the action, for the
   same SDK clients. An operation AWS has added is reported without failing: until the next sync it passes
   connectors unchecked, which is where it was before this file existed.
@@ -66,22 +68,38 @@ CONNECTOR_MEMBER_RE = re.compile(r"networkconnector(arn)?s?$", re.IGNORECASE)
 # A Lambda-managed connector's name.
 MANAGED_CONNECTOR_RE = re.compile(r"^aws-network-connector:[A-Z_]+$")
 
-# The connector AWS checks for a member the request leaves out or gives as an empty list, measured on AWS
-# with a caller allowed every other action the request needs.
-WHEN_ABSENT = {
-    "lambda:CreateMicrovmImage": {"egressNetworkConnectors[]": "aws-network-connector:INTERNET_EGRESS"},
-    "lambda:RunMicrovm": {"egressNetworkConnectors[]": "aws-network-connector:INTERNET_EGRESS",
-                          "ingressNetworkConnectors[]": "aws-network-connector:HTTP_INGRESS"},
-    "lambda:UpdateMicrovmImage": {"egressNetworkConnectors[]": "aws-network-connector:INTERNET_EGRESS"},
+# MEASURED: the Lambda-managed connector AWS checks for a member the request leaves out or gives as an empty list,
+# which neither botocore nor the Service Reference says.
+#
+# This is the only place in this generator that states a value rather than deriving it, and it is closed to
+# everything but AWS's own word. An entry is admitted only when ALL of these hold:
+#
+#   1. From AWS. Its evidence is AWS itself: a probe run against real AWS published with its results in a Floci
+#      pull request, an AWS response recorded verbatim, or AWS's documentation saying it in so many words, the
+#      sentence quoted. An analogy with another operation and what a Floci handler does are NOT evidence.
+#   2. Named by botocore. The member is one the rule reads from the operation's request.
+#   3. Lambda-managed. The connector is a Lambda-managed connector's name (`MANAGED_CONNECTOR_RE`).
+#   4. Linked. The evidence carries an https link to itself.
+#
+# The generator refuses an entry that breaks 2, 3 or 4; review enforces 1.
+_MICROVM_RECORDING = "https://github.com/floci-io/floci/pull/6699"
+_EGRESS = (f"recorded on AWS in us-east-1, with a caller allowed every other action the request needs, and published "
+           f"in {_MICROVM_RECORDING}: \"A MicroVM request with no egress connector, or an empty list, is checked on "
+           "arn:aws:lambda:<region>:aws:network-connector:aws-network-connector:INTERNET_EGRESS\"")
+_INGRESS = (f"recorded on AWS in us-east-1, with a caller allowed every other action the request needs, and "
+            f"published in {_MICROVM_RECORDING}: \"RunMicrovm with no ingress connector is checked on "
+            "aws-network-connector:HTTP_INGRESS\"")
+MEASURED: dict[str, dict[str, tuple[str, str]]] = {
+    "lambda:CreateMicrovmImage": {"egressNetworkConnectors[]": ("aws-network-connector:INTERNET_EGRESS", _EGRESS)},
+    "lambda:RunMicrovm": {"egressNetworkConnectors[]": ("aws-network-connector:INTERNET_EGRESS", _EGRESS),
+                          "ingressNetworkConnectors[]": ("aws-network-connector:HTTP_INGRESS", _INGRESS)},
+    "lambda:UpdateMicrovmImage": {"egressNetworkConnectors[]": ("aws-network-connector:INTERNET_EGRESS", _EGRESS)},
 }
 
-# Operations the reference lists with the action whose request names no connector this file can read.
-NOT_READ = {
-    # AWS checks the connector in httpConfig.networkConnectorArn (measured, us-east-1), which botocore's
-    # model does not have yet.
-    "appsync:CreateDataSource": "botocore's model has no request member that names a connector",
-    "appsync:UpdateDataSource": "botocore's model has no request member that names a connector",
-}
+# Why an operation the reference lists with the action is not read, as botocore says it.
+NOT_IN_BOTOCORE = "the pinned botocore does not have the operation yet, so its request cannot be read"
+UNREADABLE_PROTOCOL = "the request uses a protocol this file does not read"
+NO_CONNECTOR = "botocore's model has no request member that names a connector"
 
 
 # --------------------------------------------------------------------------- #
@@ -153,20 +171,15 @@ def connector_members(model: dict, operation: str) -> list[str]:
 # The vendored document
 # --------------------------------------------------------------------------- #
 def entry_for(operation: str, models: dict[str, dict]) -> dict:
-    """What the file says for one operation, from the models of its namespace."""
+    """What the file says for one operation, from the models of its namespace and what AWS was measured to check."""
     name = operation.split(":", 1)[1]
     members = sorted({path for model in models.values() for path in connector_members(model, name)})
-    if operation in NOT_READ:
-        if members:
-            raise ValueError(f"{operation}: NOT_READ says it names no connector, but its request has {members}")
-        return {"notRead": NOT_READ[operation]}
-    if not members:
-        raise ValueError(f"{operation}: no request member names a network connector; "
-                         f"say why it is not read (NOT_READ)")
-    absent = WHEN_ABSENT.get(operation, {})
+    absent = {member: connector for member, (connector, _evidence) in MEASURED.get(operation, {}).items()}
     unknown = sorted(set(absent) - set(members))
     if unknown:
-        raise ValueError(f"{operation}: WHEN_ABSENT names {unknown}, which its request does not have")
+        raise ValueError(f"{operation}: MEASURED names {unknown}, which its request does not have")
+    if not members:
+        return {"notRead": unread_reason(name, models)}
     connectors = []
     for path in members:
         connector: dict = {"member": path}
@@ -176,12 +189,36 @@ def entry_for(operation: str, models: dict[str, dict]) -> dict:
     return {"connectors": connectors}
 
 
+def unread_reason(operation: str, models: dict[str, dict]) -> str:
+    """Why botocore gives no member of the operation's request that names a connector."""
+    modeled = [model for model in models.values() if operation in model["operations"]]
+    if not modeled:
+        return NOT_IN_BOTOCORE
+    return NO_CONNECTOR if any(readable(model) for model in modeled) else UNREADABLE_PROTOCOL
+
+
+def measured_problems(upstream: dict[str, dict]) -> list[str]:
+    """Each `MEASURED` entry for an operation the reference does not list with the action, naming no Lambda-managed
+    connector, or with no https link to its evidence."""
+    problems = []
+    for operation, members in sorted(MEASURED.items()):
+        if operation not in upstream:
+            problems.append(f"MEASURED names {operation}, which the reference does not list with "
+                            f"{ACTION[0]}:{ACTION[1]}")
+        for member, (connector, evidence) in sorted(members.items()):
+            if not MANAGED_CONNECTOR_RE.match(connector):
+                problems.append(f"MEASURED gives {operation}'s {member} {connector!r}, no Lambda-managed connector")
+            if "https://" not in evidence:
+                problems.append(f"MEASURED gives {operation}'s {member} with no link to the evidence of AWS it rests "
+                                f"on")
+    return problems
+
+
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
     upstream = passed_connector_operations(documents)
-    stale = sorted((set(WHEN_ABSENT) | set(NOT_READ)) - set(upstream)) + sorted(set(WHEN_ABSENT) & set(NOT_READ))
-    if stale:
-        raise ValueError(f"WHEN_ABSENT or NOT_READ names {stale}, which the reference does not list with "
-                         f"{ACTION[0]}:{ACTION[1]}, or both name it")
+    problems = measured_problems(upstream)
+    if problems:
+        raise ValueError("; ".join(problems))
     namespaces: dict[str, set[str]] = {}
     for operation, value in upstream.items():
         namespaces.setdefault(namespace_of(operation), set()).update(value["clients"])
@@ -274,8 +311,9 @@ def validate(document: dict) -> list[str]:
 
 
 def derive(document: dict, data: Path) -> list[str]:
-    """Where the members the file gives differ from what botocore gives for the models it names."""
-    problems: list[str] = []
+    """Where the members the file gives differ from what botocore gives for the models it names, and where a
+    `MEASURED` entry is not admissible for the operations the file carries."""
+    problems: list[str] = measured_problems(document["operations"])
     for operation, entry in document["operations"].items():
         models = load_models(data, set(document["namespaces"][namespace_of(operation)]))
         try:

@@ -4,6 +4,7 @@ import io.floci.aws.testing.MainSources;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -16,6 +17,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -196,6 +198,37 @@ class AwsQueryActionRoutingParityTest {
         });
 
         assertTrue(wrong.isEmpty(), "AwsQueryController.UNVERSIONED_OWNERS: " + wrong);
+    }
+
+    /**
+     * A request an SDK built on an older API version of a service sends declares that version, and reaches the service
+     * when that version has its action: EC2's 2014-09-01 {@code DescribeAccountAttributes} is EC2's, though RDS, tried
+     * first, has a 2014-09-01 too, one without that action. Only a service declaring the same version with the action
+     * may take it first, which no request could tell apart.
+     */
+    @Test
+    void anOlderApiVersionsActionReachesAServiceWhoseVersionHasIt() throws IOException {
+        assertEquals("ec2", AwsQueryController.inferServiceFromAction("DescribeAccountAttributes", "2014-09-01"));
+        assertEquals("rds", AwsQueryController.inferServiceFromAction("DescribeAccountAttributes", "2014-10-31"));
+        Map<String, QueryServiceModels.ServiceModel> models;
+        try (InputStream in = getClass().getResourceAsStream("/" + QueryServiceModels.RESOURCE_NAME)) {
+            models = QueryServiceModels.parse(in);
+        }
+        List<String> wrong = new ArrayList<>();
+        models.forEach((service, model) -> model.olderVersions().forEach((version, actions) -> {
+            for (String action : actions) {
+                String reached = AwsQueryController.inferServiceFromAction(action, version);
+                QueryServiceModels.ServiceModel other = models.get(reached);
+                Set<String> older = other == null ? null : other.olderVersions().get(version);
+                boolean tie = other != null && (older != null ? older.contains(action)
+                        : other.apiVersions().contains(version) && other.operations().contains(action));
+                if (!service.equals(reached) && !tie) {
+                    wrong.add(service + " " + version + " " + action + " reaches " + reached);
+                }
+            }
+        }));
+
+        assertTrue(wrong.isEmpty(), "An older API version's action must reach its service: " + wrong);
     }
 
     /**

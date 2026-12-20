@@ -21,6 +21,10 @@ import java.util.Map;
 @ApplicationScoped
 public class ExternalMetadataWriter {
     private static final Logger LOG = Logger.getLogger(ExternalMetadataWriter.class);
+    /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a federated schema over Aurora or RDS PostgreSQL. */
+    private static final int POSTGRES_SCHEMA_KIND = 3;
+    /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a federated schema over a MySQL database. */
+    private static final int MYSQL_SCHEMA_KIND = 8;
     /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a schema over an Amazon Kinesis data stream. */
     private static final int KINESIS_SCHEMA_KIND = 9;
     /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a schema over an Amazon MSK cluster. */
@@ -51,6 +55,19 @@ public class ExternalMetadataWriter {
         run(backend, refreshMskSql(binding), false);
     }
 
+    record FederatedColumnMetadata(String columnName, String externalType, boolean nullable) { }
+
+    record FederatedTableMetadata(String tableName, String tableType, List<FederatedColumnMetadata> columns) { }
+
+    public void refreshFederated(BackendSql backend, FederatedSchemaBinding binding) {
+        refreshFederated(backend, binding, List.of());
+    }
+
+    public void refreshFederated(BackendSql backend, FederatedSchemaBinding binding,
+                                 List<FederatedTableMetadata> tables) {
+        run(backend, refreshFederatedSql(binding, tables), false);
+    }
+
     public void purge(BackendSql backend, String schemaName) {
         run(backend, purgeSql(schemaName), true);
     }
@@ -75,7 +92,7 @@ public class ExternalMetadataWriter {
      * A schema over a Kinesis stream lists as kind 9 with no tables.
      */
     String refreshKinesisSql(KinesisSchemaBinding binding) {
-        return refreshStreamingSql(binding.schemaName(), KINESIS_SCHEMA_KIND,
+        return refreshTablelessSql(binding.schemaName(), KINESIS_SCHEMA_KIND, "",
                 Map.of("IAM_ROLE", binding.iamRoleArn()));
     }
 
@@ -87,17 +104,78 @@ public class ExternalMetadataWriter {
                 "IAM_ROLE", binding.iamRoleArn(),
                 "AUTHENTICATION", binding.authentication(),
                 "CLUSTER_ARN", binding.clusterArn());
-        return refreshStreamingSql(binding.schemaName(), MSK_SCHEMA_KIND, options);
+        return refreshTablelessSql(binding.schemaName(), MSK_SCHEMA_KIND, "", options);
     }
 
     /**
-     * Streaming external schemas list with no tables: their streams or topics are read only through a
-     * streaming materialized view, and Redshift documents no external database name for them.
+     * A federated schema lists as kind 3 (PostgreSQL) or 8 (MySQL), with the source database as its database
+     * name. Its tables and columns are populated when introspected.
      */
-    private String refreshStreamingSql(String schemaName, int kind, Map<String, ?> options) {
+    String refreshFederatedSql(FederatedSchemaBinding binding) {
+        return refreshFederatedSql(binding, List.of());
+    }
+
+    String refreshFederatedSql(FederatedSchemaBinding binding, List<FederatedTableMetadata> tables) {
+        Map<String, Object> options = new LinkedHashMap<>();
+        if (binding.federatedSchema() != null) {
+            options.put("SCHEMA", binding.federatedSchema());
+        }
+        options.put("URI", binding.uri());
+        options.put("PORT", binding.port());
+        options.put("IAM_ROLE", binding.iamRoleArn());
+        options.put("SECRET_ARN", binding.secretArn());
+        int kind = switch (binding.engine()) {
+            case POSTGRES -> POSTGRES_SCHEMA_KIND;
+            case MYSQL -> MYSQL_SCHEMA_KIND;
+        };
+        List<Map<String, Object>> tableRows = new ArrayList<>();
+        List<Map<String, Object>> columnRows = new ArrayList<>();
+        if (tables != null) {
+            for (FederatedTableMetadata table : tables) {
+                tableRows.add(row(
+                        "tablename", table.tableName(),
+                        "tabletype", table.tableType(),
+                        "location", "",
+                        "input_format", "",
+                        "output_format", "",
+                        "serialization_lib", "",
+                        "serde_parameters", "{}",
+                        "compressed", 0,
+                        "parameters", "{}"));
+                int number = 1;
+                if (table.columns() != null) {
+                    for (FederatedColumnMetadata column : table.columns()) {
+                        columnRows.add(row(
+                                "tablename", table.tableName(),
+                                "columnname", column.columnName(),
+                                "external_type", column.externalType(),
+                                "columnnum", number++,
+                                "part_key", 0,
+                                "is_nullable", column.nullable() ? "true" : "false"));
+                    }
+                }
+            }
+        }
         Map<String, Object> payload = row(
                 "eskind", kind,
-                "databasename", "",
+                "databasename", binding.federatedDatabase(),
+                "esoptions", json(options),
+                "tables", tableRows,
+                "columns", columnRows,
+                "partitions", List.of());
+        return "SELECT floci_internal.refresh_external_catalog(" + literal(binding.schemaName()) + ", "
+                + literal(json(payload)) + "::jsonb)";
+    }
+
+    /**
+     * An external schema whose tables are not listed. Streaming schemas have none to list, their streams or topics
+     * being read only through a streaming materialized view, and Redshift documents no external database name for
+     * them, so theirs is empty.
+     */
+    private String refreshTablelessSql(String schemaName, int kind, String databaseName, Map<String, ?> options) {
+        Map<String, Object> payload = row(
+                "eskind", kind,
+                "databasename", databaseName,
                 "esoptions", json(options),
                 "tables", List.of(),
                 "columns", List.of(),

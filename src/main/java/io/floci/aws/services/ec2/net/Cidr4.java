@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2.net;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -93,6 +94,25 @@ public final class Cidr4 {
 
     public boolean containsAddress(long address) {
         return address >= network && address <= broadcast();
+    }
+
+    /**
+     * The entry of {@code entries} whose destination block is the most specific to hold {@code address}, as a route
+     * table picks a route: the longest prefix wins, and the first of equally specific entries is kept.
+     *
+     * @return the entry, or empty when no destination holds the address; a destination that does not parse holds none
+     */
+    public static <T> Optional<T> mostSpecific(Iterable<T> entries, Function<T, String> destination, long address) {
+        T best = null;
+        int bestPrefix = -1;
+        for (T entry : entries) {
+            Optional<Cidr4> block = parse(destination.apply(entry));
+            if (block.isPresent() && block.get().containsAddress(address) && block.get().prefix() > bestPrefix) {
+                best = entry;
+                bestPrefix = block.get().prefix();
+            }
+        }
+        return Optional.ofNullable(best);
     }
 
     public boolean contains(Cidr4 other) {

@@ -175,6 +175,48 @@ class SesReceiptRuleSetReorderCloneV1IntegrationTest {
                 .body(containsString("Value found where not expected"));
 
         query(AUTH, "ReorderReceiptRuleSet").formParam("RuleSetName", RS)
+                .formParam("RuleNames.member.00", "r1")
+        .when().post("/").then().statusCode(400)
+                .body(containsString("0 is not a valid index"));
+
+        // Index 0 comes first, then the illegal and sparse indexes in index order, then a key that
+        // is no number, then a leading zero, wherever each key stands in the request.
+        query(AUTH, "ReorderReceiptRuleSet").formParam("RuleSetName", RS)
+                .formParam("RuleNames.member.x", "r1")
+                .formParam("RuleNames.member.01", "r2")
+                .formParam("RuleNames.member.0", "r3")
+        .when().post("/").then().statusCode(400)
+                .body(containsString("0 is not a valid index"));
+
+        query(AUTH, "ReorderReceiptRuleSet").formParam("RuleSetName", RS)
+                .formParam("RuleNames.member.x", "r1")
+                .formParam("RuleNames.member.214748370", "r2")
+        .when().post("/").then().statusCode(400)
+                .body(containsString("Index 214748370 is illegal"));
+
+        query(AUTH, "ReorderReceiptRuleSet").formParam("RuleSetName", RS)
+                .formParam("RuleNames.member.x", "r1")
+                .formParam("RuleNames.member.1", "r2")
+                .formParam("RuleNames.member.20", "r3")
+                .formParam("RuleNames.member.214748370", "r4")
+        .when().post("/").then().statusCode(400)
+                .body(containsString("Excessively sparse input would skip 19 list elements"));
+
+        // A leading zero still places its member, so the skip counts from it.
+        query(AUTH, "ReorderReceiptRuleSet").formParam("RuleSetName", RS)
+                .formParam("RuleNames.member.1", "r1")
+                .formParam("RuleNames.member.03", "r2")
+                .formParam("RuleNames.member.15", "r3")
+        .when().post("/").then().statusCode(400)
+                .body(containsString("Excessively sparse input would skip 12 list elements"));
+
+        query(AUTH, "ReorderReceiptRuleSet").formParam("RuleSetName", RS)
+                .formParam("RuleNames.member.01", "r1")
+                .formParam("RuleNames.member.x", "r2")
+        .when().post("/").then().statusCode(400)
+                .body(containsString("Start of list found where not expected"));
+
+        query(AUTH, "ReorderReceiptRuleSet").formParam("RuleSetName", RS)
                 .formParam("RuleNames.member.x", "r1")
         .when().post("/").then().statusCode(400)
                 .body(containsString("Start of list found where not expected"));

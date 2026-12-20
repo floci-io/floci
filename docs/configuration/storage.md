@@ -41,9 +41,6 @@ This is a batch/replay guarantee, not a claim of hardware power-loss durability.
 | `FLOCI_STORAGE_PERSISTENT_PATH` | `./data` | Base directory for all persistent data |
 | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval (milliseconds) |
 
-!!! note "Code default vs shipped default"
-    The Java `@WithDefault` for `storage.mode` is `hybrid`, but the published Docker image ships with `memory` set in `application.yml`. Running the stock image gives you `memory` unless you set `FLOCI_STORAGE_MODE`.
-
 ### Journaled stores under `persistent` mode
 
 Most stores under `persistent` mode are rewritten in full on every change, which keeps the file

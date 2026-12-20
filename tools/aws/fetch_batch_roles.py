@@ -46,12 +46,16 @@ from pathlib import Path
 
 API_REFERENCE = "https://docs.aws.amazon.com/batch/latest/APIReference/"
 USER_GUIDE = "https://docs.aws.amazon.com/batch/latest/userguide/"
+SAGEMAKER_API = "https://docs.aws.amazon.com/sagemaker/latest/APIReference/"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/batch-roles.json"
 
 # The members that name a role, each by the API reference page and anchor describing it: a request member of an
 # operation (`operation`) or a member of a type a request holds (`type`). One that updates another's role
-# (`updates`) names it in the same words, but for "updated", and its role is that member's.
+# (`updates`) names it in the same words, but for "updated", and its role is that member's. One holding the request
+# of the service a job queues (`request`) names the role that request's member does, by the user guide's sentence
+# naming that service's operation, the value of the member saying which service it is, and the operation's entry
+# for the member naming its role.
 MEMBERS = (
     {"operation": "CreateComputeEnvironment", "member": "serviceRole"},
     {"operation": "UpdateComputeEnvironment", "member": "serviceRole"},
@@ -61,6 +65,16 @@ MEMBERS = (
     {"type": "ManagedInstancesProvider", "member": "infrastructureRoleArn"},
     {"type": "UpdateManagedInstancesProviderConfiguration", "member": "infrastructureRoleArn",
      "updates": {"type": "ManagedInstancesProvider", "member": "infrastructureRoleArn"}},
+    {"operation": "SubmitServiceJob", "member": "serviceRequestPayload",
+     "request": {"page": USER_GUIDE + "service-job-payload.html",
+                 "says": r"For SageMaker Training jobs, this payload contains the same parameters you would use with "
+                         r"the SageMaker AI CreateTrainingJob API\.",
+                 "when": {"member": "serviceJobType",
+                          "says": r"For SageMaker Training jobs, specify (?P<value>SAGEMAKER_TRAINING) ?\."},
+                 "operationPage": SAGEMAKER_API + "API_CreateTrainingJob.html",
+                 "entry": "sagemaker-CreateTrainingJob-request-RoleArn", "key": "RoleArn",
+                 "keySays": r"To be able to pass this role to SageMaker, the caller of this API must have the "
+                            r"iam:PassRole permission\."}},
 )
 # A description naming the service the role is passed to.
 PASSED_TO_RE = re.compile(r"\biam:PassedToService\s*:\s*(?P<service>[a-z0-9.-]+\.amazonaws\.com)")
@@ -71,9 +85,12 @@ TRUST_RE = re.compile(r'"Principal"\s*:\s*\{\s*"Service"')
 # The description's sentence linking the guide's page of the role.
 SEE_RE = re.compile(r'For more information, see\s*<a[^>]*href="(?P<href>[^"#][^"]*)"')
 # A service-linked role page's sentence naming the services the role trusts.
-TRUSTS_RE = re.compile(r"\btrusts the following services to assume the role:\s*(?P<services>[a-z0-9.-]+\.amazonaws\.com"
+TRUSTS_RE = re.compile(r"\btrusts the following services? to assume the role:\s*(?P<services>[a-z0-9.-]+\.amazonaws\.com"
                        r"(?:\s*(?:,|and)\s*[a-z0-9.-]+\.amazonaws\.com)*)")
 SERVICE_RE = re.compile(r"[a-z0-9.-]+\.amazonaws\.com")
+# An API reference's sentence naming the service principal the role a request gives must trust (CloudWatch Logs'
+# CreateImportTask: 'The provided IAM role must trust the "cloudtrail.amazonaws.com" principal').
+MUST_TRUST_RE = re.compile(r'\bmust trust the "(?P<service>[a-z0-9.-]+\.amazonaws\.com)" principal')
 
 
 def text(fragment: str) -> str:
@@ -120,19 +137,37 @@ def read_description(page: str, member: dict) -> tuple[str, list[str]]:
     return text(found), links
 
 
+def statements(policy: object) -> list[dict]:
+    """The statements of the policies a JSON example holds: its own, or those of a policy it nests, as the output of
+    iam create-service-linked-role holds the role's trust policy under Role.AssumeRolePolicyDocument."""
+    if isinstance(policy, list):
+        return [statement for value in policy for statement in statements(value)]
+    if not isinstance(policy, dict):
+        return []
+    if isinstance(policy.get("Statement"), list):
+        return [statement for statement in policy["Statement"] if isinstance(statement, dict)]
+    if isinstance(policy.get("Statement"), dict):
+        # IAM's policy grammar lets Statement be one statement rather than a list of them.
+        return [policy["Statement"]]
+    return [statement for value in policy.values() for statement in statements(value)]
+
+
 def trusted_by(page: str) -> set[str]:
-    """The service principals the page's trust policies name, or its service-linked role says it trusts."""
+    """The service principals the page's trust policies name, its service-linked role says it trusts, or it says the
+    role must trust."""
     services: set[str] = set()
     for block in re.findall(r"<pre[^>]*>(.*?)</pre>", page, re.S):
         shown = code(block)
         if not TRUST_RE.search(shown):
             continue
         policy = shown[shown.index("{"):shown.rindex("}") + 1]
-        for statement in json.loads(policy)["Statement"]:
-            service = statement["Principal"]["Service"]
-            services.update([service] if isinstance(service, str) else service)
+        for statement in statements(json.loads(policy)):
+            service = statement.get("Principal", {}).get("Service")
+            if service is not None:
+                services.update([service] if isinstance(service, str) else service)
     for match in TRUSTS_RE.finditer(text(body(page))):
         services.update(SERVICE_RE.findall(match.group("services")))
+    services.update(match.group("service") for match in MUST_TRUST_RE.finditer(text(body(page))))
     return services
 
 
@@ -174,6 +209,32 @@ def role_page(member: dict, links: list[str], fetch) -> dict:
     return {"rolePage": link, **role}
 
 
+def request_document(member: dict, fetch) -> tuple[dict, list[str]]:
+    """What a member holding the request of the service a job queues names (`request`): the key of that request naming
+    the role, by the entry of the queued operation's page saying its caller passes it, read while the job's type
+    member holds the value its entry gives for that service; with the sentences saying each, and the pages read."""
+    request = member["request"]
+    guide = re.search(request["says"], text(body(fetch(request["page"]))))
+    if guide is None:
+        raise ValueError(f"{request['page']} no longer says {request['says']!r}: its layout changed")
+    when = request["when"]
+    type_entry = {"operation": member["operation"], "member": when["member"]}
+    typed, _ = read_description(fetch(api_page(type_entry)), type_entry)
+    value = re.search(when["says"], typed)
+    if value is None:
+        raise ValueError(f"{api_page(type_entry)}'s entry {anchor(type_entry)} no longer says {when['says']!r}")
+    match = re.search(r'id="' + re.escape(request["entry"]) + r'"[^>]*>(?P<entry>.*?)</dd>',
+                      fetch(request["operationPage"]), re.S)
+    key = re.search(request["keySays"], text(match.group("entry"))) if match else None
+    if key is None:
+        raise ValueError(f"{request['operationPage']}'s entry {request['entry']} no longer says "
+                         f"{request['keySays']!r}")
+    return ({"namesRole": True, "document": request["key"], "when": {when["member"]: value.group("value")},
+             "whenSentence": value.group(0), "requestPage": request["page"], "requestSentence": guide.group(0),
+             "documentPage": request["operationPage"], "documentSentence": key.group(0)},
+            [request["page"], request["operationPage"]])
+
+
 def first_sentence(description: str) -> str:
     return description.split(". ", 1)[0].rstrip(". ")
 
@@ -200,7 +261,11 @@ def build(fetch) -> dict:
         named = {key: member[key] for key in ("operation", "type") if key in member}
         entry = {**named, "member": member["member"], "description": description}
         passed_to = PASSED_TO_RE.search(description)
-        if "updates" in member:
+        if "request" in member:
+            document, read = request_document(member, fetch)
+            entry.update(document)
+            pages += [api_page(member), *read]
+        elif "updates" in member:
             entry.update(updated_role(member, description, members))
             pages.append(api_page(member))
         elif passed_to:
@@ -221,7 +286,10 @@ def build(fetch) -> dict:
             "note": "Each member's description on its API reference page, copied as it stands; the service it names "
                     "where it names one, the role of the member it updates where it names that role in the same words "
                     "(sameRoleAs), and otherwise the title of the user guide's page of its role and the service "
-                    "principals that page's trust policies name, or those of the pages it lists (trustPages).",
+                    "principals that page's trust policies name, or those of the pages it lists (trustPages). A member "
+                    "holding the request of the service a job queues names the role of that request's key (document) "
+                    "while the job's type is the value its entry gives (when), by the user guide's sentence naming the "
+                    "service's operation (requestSentence) and that operation's entry for the key (documentSentence).",
         },
         "members": members,
     }

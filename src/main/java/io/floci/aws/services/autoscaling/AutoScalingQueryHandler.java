@@ -9,7 +9,21 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.services.autoscaling.model.*;
+import io.floci.aws.services.autoscaling.model.AsgInstance;
+import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
+import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
+import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
+import io.floci.aws.services.autoscaling.model.InstanceRefresh;
+import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
+import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
+import io.floci.aws.services.autoscaling.model.LifecycleHook;
+import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
+import io.floci.aws.services.autoscaling.model.ScalingActivity;
+import io.floci.aws.services.autoscaling.model.ScalingPolicy;
+import io.floci.aws.services.autoscaling.model.ScheduledAction;
+import io.floci.aws.services.autoscaling.model.WarmPoolConfiguration;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -21,7 +35,15 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
-import java.util.*;
+import java.util.AbstractMap;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 
 @ApplicationScoped
 public class AutoScalingQueryHandler {
@@ -222,6 +244,7 @@ public class AutoScalingQueryHandler {
         AutoScalingGroup asg = service.createAutoScalingGroup(region,
                 p.getFirst("AutoScalingGroupName"),
                 p.getFirst("LaunchConfigurationName"),
+                p.getFirst("InstanceId"),
                 p.getFirst("LaunchTemplate.LaunchTemplateId"),
                 p.getFirst("LaunchTemplate.LaunchTemplateName"),
                 p.getFirst("LaunchTemplate.Version"),
@@ -625,7 +648,7 @@ public class AutoScalingQueryHandler {
 
     private Response handleDescribeAutoScalingInstances(MultivaluedMap<String, String> p, String region) {
         List<AutoScalingService.AutoScalingInstanceDetails> instances = service.describeAutoScalingInstances(
-                region, memberList(p, "InstanceIds"));
+                region, memberList(p, "InstanceIds"), p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeAutoScalingInstancesResponse", NS)
                   .start("DescribeAutoScalingInstancesResult")
@@ -754,11 +777,8 @@ public class AutoScalingQueryHandler {
     }
 
     private static void appendEnabledMetricsXml(XmlBuilder xml, List<String> enabledMetrics) {
-        if (enabledMetrics == null || enabledMetrics.isEmpty()) {
-            return;
-        }
         xml.start("EnabledMetrics");
-        for (String metric : enabledMetrics) {
+        for (String metric : enabledMetrics == null ? List.<String>of() : enabledMetrics) {
             xml.start("member")
                .elem("Metric", metric)
                .elem("Granularity", AutoScalingService.METRICS_GRANULARITY)
@@ -1052,8 +1072,8 @@ public class AutoScalingQueryHandler {
 
     private Response handleDescribeLoadBalancers(MultivaluedMap<String, String> p, String region) {
         String name = p.getFirst("AutoScalingGroupName");
-        List<String> lbNames = service.describeAutoScalingGroups(region, List.of(name))
-                .stream().findFirst().map(AutoScalingGroup::getLoadBalancerNames).orElse(List.of());
+        List<String> lbNames = service.describeLoadBalancers(region, name,
+                nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeLoadBalancersResponse", NS)
                   .start("DescribeLoadBalancersResult")
@@ -1166,6 +1186,8 @@ public class AutoScalingQueryHandler {
                 .start("PutScalingPolicyResponse", NS)
                   .start("PutScalingPolicyResult")
                     .elem("PolicyARN", policy.getPolicyArn())
+                    // Floci creates no CloudWatch alarm for a policy, so the list it answers is empty.
+                    .start("Alarms").end("Alarms")
                   .end("PutScalingPolicyResult")
                   .raw(AwsQueryResponse.responseMetadata())
                 .end("PutScalingPolicyResponse").build());
@@ -1431,7 +1453,8 @@ public class AutoScalingQueryHandler {
 
     private Response handleDescribeScalingActivities(MultivaluedMap<String, String> p, String region) {
         List<ScalingActivity> activities = service.describeScalingActivities(
-                region, p.getFirst("AutoScalingGroupName"), indexedMembers(p, "ActivityIds"));
+                region, p.getFirst("AutoScalingGroupName"), indexedMembers(p, "ActivityIds"),
+                p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeScalingActivitiesResponse", NS)
                   .start("DescribeScalingActivitiesResult")
@@ -1943,7 +1966,8 @@ public class AutoScalingQueryHandler {
 
     private Response handleDescribeTrafficSources(MultivaluedMap<String, String> p, String region) {
         Map<String, String> sources = service.describeTrafficSources(region,
-                p.getFirst("AutoScalingGroupName"), p.getFirst("TrafficSourceType"));
+                p.getFirst("AutoScalingGroupName"), p.getFirst("TrafficSourceType"),
+                nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeTrafficSourcesResponse", NS)
                   .start("DescribeTrafficSourcesResult")

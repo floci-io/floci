@@ -26,6 +26,16 @@ class HttpApiForwardedHeadersTest {
         assertEquals(List.of("10.0.0.1"), result.get("X-Forwarded-For"));
     }
 
+    /** RFC 7239 section 6.2 names a preceding entity whose identity is not known {@code unknown}. */
+    @Test
+    void callerWithoutAnAddressIsUnknown() {
+        Map<String, List<String>> result = HttpApiForwardedHeaders.apply(
+                Map.of("x-forwarded-for", List.of("198.51.100.7")), null, "10.0.0.1", "api.example.test", "https");
+
+        assertEquals(List.of("for=198.51.100.7,for=unknown;by=10.0.0.1;host=api.example.test;proto=https"),
+                result.get("Forwarded"));
+    }
+
     @Test
     void callersChainMovesToForwardedAndClientComesLast() {
         Map<String, List<String>> result = apply(Map.of("x-forwarded-for", List.of("198.51.100.7, 198.51.100.8", "198.51.100.9")));

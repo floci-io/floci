@@ -1,11 +1,13 @@
 {
   "_source": {
     "generator": "tools/aws/regen_resource_groups_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "operations": {
     "CreateGroup": "CreateGroupInput",
+    "ListGroups": "ListGroupsInput",
     "GetGroup": "GetGroupInput",
+    "GetGroupQuery": "GetGroupQueryInput",
     "DeleteGroup": "DeleteGroupInput",
     "GroupResources": "GroupResourcesInput",
     "ListGroupResources": "ListGroupResourcesInput"
@@ -63,6 +65,13 @@
         "Group": "GroupStringV2"
       }
     },
+    "GetGroupQueryInput": {
+      "type": "structure",
+      "members": {
+        "GroupName": "GroupName",
+        "Group": "GroupString"
+      }
+    },
     "GroupConfigurationItem": {
       "type": "structure",
       "required": [
@@ -109,6 +118,43 @@
       "max": 40,
       "pattern": "AWS::[a-zA-Z0-9]+::[a-zA-Z0-9]+"
     },
+    "GroupFilter": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "Values"
+      ],
+      "members": {
+        "Name": "GroupFilterName",
+        "Values": "GroupFilterValues"
+      }
+    },
+    "GroupFilterList": {
+      "type": "list",
+      "member": "GroupFilter"
+    },
+    "GroupFilterName": {
+      "type": "string",
+      "enum": [
+        "resource-type",
+        "configuration-type",
+        "owner",
+        "display-name",
+        "criticality"
+      ]
+    },
+    "GroupFilterValue": {
+      "type": "string",
+      "min": 1,
+      "max": 300,
+      "pattern": "AWS::(AllSupported|[a-zA-Z0-9]+::[a-zA-Z0-9]+)|[\\s\\p{L}0-9_\\.-]*"
+    },
+    "GroupFilterValues": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "GroupFilterValue"
+    },
     "GroupName": {
       "type": "string",
       "min": 1,
@@ -130,6 +176,12 @@
         "ResourceArns": "ResourceArnList"
       }
     },
+    "GroupString": {
+      "type": "string",
+      "min": 1,
+      "max": 1600,
+      "pattern": "[a-zA-Z0-9_\\.-]{1,300}|[a-zA-Z0-9_\\.-]{1,150}/[a-z0-9]{26}|arn:aws(-[a-z]+)*:resource-groups:[a-z]{2}(-[a-z]+)+-\\d{1}:[0-9]{12}:group/([a-zA-Z0-9_\\.-]{1,300}|[a-zA-Z0-9_\\.-]{1,150}/[a-z0-9]{26})"
+    },
     "GroupStringV2": {
       "type": "string",
       "min": 1,
@@ -142,6 +194,14 @@
         "GroupName": "GroupName",
         "Group": "GroupStringV2",
         "Filters": "ResourceFilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListGroupsInput": {
+      "type": "structure",
+      "members": {
+        "Filters": "GroupFilterList",
         "MaxResults": "MaxResults",
         "NextToken": "NextToken"
       }

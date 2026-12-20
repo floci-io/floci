@@ -71,6 +71,10 @@ class CloudWatchLogsGroupPaginationIntegrationTest {
         Response first = logs("DescribeLogGroups", Map.of("logGroupNamePrefix", prefix))
                 .then().statusCode(200).extract().response();
         assertEquals(50, first.jsonPath().getList("logGroups").size());
+        Response explicitNull = logs("DescribeLogGroups",
+                "{\"logGroupNamePrefix\":\"" + prefix + "\",\"limit\":null}")
+                .then().statusCode(200).extract().response();
+        assertEquals(50, explicitNull.jsonPath().getList("logGroups").size());
         String token = first.path("nextToken");
         assertNotNull(token);
         Response last = logs("DescribeLogGroups", Map.of("logGroupNamePrefix", prefix, "nextToken", token))
@@ -92,10 +96,16 @@ class CloudWatchLogsGroupPaginationIntegrationTest {
     @ParameterizedTest
     @CsvSource({"0, greater than or equal to 1", "51, less than or equal to 50"})
     void reportsOutOfRangeLimitsWithSmithyValidation(int limit, String constraint) {
+        String message = "1 validation error detected: Value '" + limit
+                + "' at 'limit' failed to satisfy constraint: Member must have value " + constraint;
         logs("DescribeLogGroups", Map.of("limit", limit)).then().statusCode(400)
                 .body("__type", equalTo("InvalidParameterException"))
-                .body("message", equalTo("1 validation error detected: Value '" + limit
-                        + "' at 'limit' failed to satisfy constraint: Member must have value " + constraint));
+                .body("message", equalTo(message));
+        createGroups(1);
+        logs("DescribeLogStreams", Map.of("logGroupName", groups.getFirst(), "limit", limit))
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo(message));
     }
 
     @ParameterizedTest
@@ -119,6 +129,44 @@ class CloudWatchLogsGroupPaginationIntegrationTest {
         logs("DescribeLogGroups", Map.of("nextToken", "bad!")).then().statusCode(400)
                 .body("__type", equalTo("InvalidParameterException"))
                 .body("message", equalTo(streamError));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "51", "1.5", "\"one\"", "999999999999999999999"})
+    void describeLogStreamsRejectsInvalidLimits(String limit) {
+        createGroups(1);
+        given().contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "Logs_20140328.DescribeLogStreams")
+                .body("{\"logGroupName\":\"" + groups.getFirst() + "\",\"limit\":" + limit + "}")
+                .post("/").then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 50})
+    void describeLogStreamsAcceptsLimitBounds(int limit) {
+        createGroups(1);
+        logs("DescribeLogStreams", Map.of("logGroupName", groups.getFirst(), "limit", limit))
+                .then().statusCode(200);
+    }
+
+    @Test
+    void describeLogStreamsTreatsNullLimitLikeOmittedLimit() {
+        createGroups(1);
+        String group = groups.getFirst();
+        for (String stream : List.of("first", "second")) {
+            logs("CreateLogStream", Map.of("logGroupName", group, "logStreamName", stream))
+                    .then().statusCode(200);
+        }
+        Response omitted = logs("DescribeLogStreams", Map.of("logGroupName", group))
+                .then().statusCode(200).extract().response();
+        Response explicitNull = logs("DescribeLogStreams",
+                "{\"logGroupName\":\"" + group + "\",\"limit\":null}")
+                .then().statusCode(200).extract().response();
+        assertEquals(List.of("first", "second"), omitted.jsonPath().getList("logStreams.logStreamName"));
+        assertEquals(omitted.jsonPath().getList("logStreams.logStreamName"),
+                explicitNull.jsonPath().getList("logStreams.logStreamName"));
+        assertFalse(explicitNull.jsonPath().getMap("$").containsKey("nextToken"));
     }
 
     @Test

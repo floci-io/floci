@@ -275,6 +275,23 @@ def test_cloudfront_zones_from_both_sources_agree():
     assert r.parse_cdk_cloudfront_zones(TS_CLOUDFRONT) == r.parse_go_cloudfront_zones(GO_CLIENT)
 
 
+def test_cloudfront_zones_accept_partition_switch_and_eusc():
+    source = """
+func (c *AWSClient) CloudFrontDistributionHostedZoneID(ctx context.Context) string {
+    switch c.Partition(ctx) {
+    case endpoints.AwsCnPartitionID:
+        return "Z3RFFRIM2A3IF5"
+    case endpoints.AwsEuscPartitionID:
+        return "Z02010231DDS20FNRTLEC"
+    default:
+        return "Z2FDTNDATAQYW2" // See https://docs.aws.amazon.com/Route53/latest/APIReference/API_AliasTarget.html
+    }
+}
+"""
+    assert r.parse_go_cloudfront_zones(source) == {
+        "aws": "Z2FDTNDATAQYW2", "aws-cn": "Z3RFFRIM2A3IF5", "aws-eusc": "Z02010231DDS20FNRTLEC"}
+
+
 def test_vpc_endpoint_exceptions_are_per_region_and_service():
     services, prefixes, cn_suffix = r.parse_vpc_endpoint_exceptions(TS_VPCE)
     assert services == {"cn-northwest-1": ["ecr.api", "s3", "sts"], "us-isof-south-1": ["ebs", "ecr.api"]}
@@ -311,6 +328,43 @@ def test_the_regional_saml_sign_in_urls_are_the_form_without_the_provider_id(tmp
     with pytest.raises(ValueError):
         r.parse_guide_sentence("the sign-in URL format with the optional region-code .\n\n"
                                "https:// region-code .signin.aws.amazon.com/saml/acs/ IdP-ID", sentence, page)
+
+
+@pytest.mark.parametrize(("partition", "domain", "qualifier"), [
+    ("aws", "aws.amazon.com", "optional"),
+    ("aws-eusc", "amazonaws-eusc.eu", "required"),
+])
+def test_regional_saml_urls_accept_native_markdown(tmp_path, partition, domain, qualifier):
+    _, _, guides, _ = write_sources(tmp_path)
+    acs_page, _ = r.SAML_REGIONAL_ACS_SENTENCES[partition]
+    acs_example = '"saml:aud": "https://{{region-code}}.signin.DOMAIN/saml/acs/{{SAMLSP4SHN3UIS2D558H46}}"'
+    (guides / acs_page).write_text(acs_example.replace("DOMAIN", domain))
+    sign_in_page, _ = r.SAML_REGIONAL_SIGN_IN_SENTENCES[partition]
+    (guides / sign_in_page).write_text(
+        f"The following example shows the sign-in URL format with the {qualifier}\n"
+        "`region-code`.\n\n`https://{{region-code}}.signin." + domain + "/saml`\n")
+
+    assert r.parse_saml_regional_acs_urls(guides)[partition] == f"https://{{region}}.signin.{domain}/saml/acs/{{id}}"
+    assert r.parse_saml_regional_sign_in_urls(guides)[partition] == f"https://{{region}}.signin.{domain}/saml"
+
+
+@pytest.mark.parametrize("url", [
+    "`https://{{region-code}}.signin.aws.amazon.com/saml",
+    "https://{{region-code}}.signin.aws.amazon.com/saml`",
+])
+def test_regional_saml_sign_in_rejects_an_unpaired_code_delimiter(url):
+    page, pattern = r.SAML_REGIONAL_SIGN_IN_SENTENCES["aws"]
+    document = f"sign-in URL format with the optional `region-code`.\n\n{url}\n"
+    with pytest.raises(ValueError, match="expected one value"):
+        r.parse_guide_sentence(document, pattern, page)
+
+
+@pytest.mark.parametrize("placeholder", ["{{region-code}", "{region-code}}"])
+def test_regional_saml_acs_rejects_unbalanced_replaceable_placeholders(placeholder):
+    page, pattern = r.SAML_REGIONAL_ACS_SENTENCES["aws"]
+    document = GUIDE_COMMERCIAL_SAML.replace("region-code", placeholder)
+    with pytest.raises(ValueError, match="expected one value"):
+        r.parse_guide_sentence(document, pattern, page)
 
 
 def test_the_china_cloudfront_suffix_parses_from_the_markdown_escaped_form():
@@ -368,6 +422,12 @@ def test_api_gateway_regional_zones_resolve_the_region_by_its_description():
     assert "(US-West)" in west_only and "(US-East)" not in west_only
     with pytest.raises(ValueError, match="no regional endpoint hosted zone for us-gov-east-1"):
         r.parse_apigateway_regional_zones(west_only, PARTITIONS)
+
+
+@pytest.mark.parametrize("ending", [" |", " |  ", " |\r\n", "\r\n"])
+def test_api_gateway_endpoint_table_accepts_markdown_row_endings(ending):
+    table = "| US East | us-east-1 | execute-api.us-east-1.amazonaws.com | HTTPS | Z1UJRXOUMOOFQ8" + ending
+    assert r.parse_apigateway_endpoint_zones(table) == {"us-east-1": "Z1UJRXOUMOOFQ8"}
 
 
 def test_api_gateway_endpoint_table_reads_the_data_plane_rows_only():

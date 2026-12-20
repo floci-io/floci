@@ -31,6 +31,16 @@ class CloudWatchMetricsException extends AwsException {
         return new CloudWatchMetricsException("InvalidParameterValue", "InvalidParameterValueException", message, 400);
     }
 
+    /**
+     * A request its operation's validation refuses, where the body names the shape in its Coral namespace,
+     * {@code com.amazon.coral.validate#ValidationException}, as recorded for the resource metrics configuration
+     * operations.
+     */
+    static CloudWatchMetricsException validationError(String message) {
+        return new CloudWatchMetricsException("ValidationError", "com.amazon.coral.validate#ValidationException",
+                message, 400);
+    }
+
     static CloudWatchMetricsException invalidParameterCombination(String message) {
         return new CloudWatchMetricsException("InvalidParameterCombination", "InvalidParameterCombinationException",
                 message, 400);

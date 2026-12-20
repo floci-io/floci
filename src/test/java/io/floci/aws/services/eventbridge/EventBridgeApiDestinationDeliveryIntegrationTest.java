@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -98,14 +99,16 @@ class EventBridgeApiDestinationDeliveryIntegrationTest {
 
     @Test
     void deliveryIsDroppedWhenOauthTokenRequestFails() throws Exception {
-        CountDownLatch delivered = new CountDownLatch(1);
+        AtomicBoolean tokenRequested = new AtomicBoolean();
+        AtomicBoolean delivered = new AtomicBoolean();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/token", exchange -> {
+            tokenRequested.set(true);
             exchange.sendResponseHeaders(401, -1);
             exchange.close();
         });
         server.createContext("/hook", exchange -> {
-            delivered.countDown();
+            delivered.set(true);
             reply(exchange, "{}");
         });
         server.start();
@@ -127,7 +130,8 @@ class EventBridgeApiDestinationDeliveryIntegrationTest {
 
             putEvent("oauth.fail");
 
-            assertFalse(delivered.await(2, TimeUnit.SECONDS),
+            assertTrue(tokenRequested.get(), "expected a token request for the matched event");
+            assertFalse(delivered.get(),
                     "an event must not be sent unauthenticated when the token request fails");
         } finally {
             server.stop(0);

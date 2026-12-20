@@ -3,8 +3,6 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
@@ -17,6 +15,8 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.testing.StartGate;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -432,8 +432,7 @@ class DynamoDbConcurrencyIntegrationTest {
     @RepeatedTest(REPEATS)
     void concurrent_updateItem_preserves_stream_order() throws InterruptedException {
         TableDefinition table = createCounterTable("us-east-1");
-        StreamDescription sd = streamService.enableStream(
-                table.getTableName(), table.getTableArn(), "NEW_IMAGE", "us-east-1");
+        StreamDescription sd = streamService.enableStream(table, "NEW_IMAGE", "us-east-1");
 
         String pk = "streamed";
         ObjectNode key = pkKey(pk);

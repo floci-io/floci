@@ -14,6 +14,8 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -106,6 +108,12 @@ public class AlarmEvaluator {
         this.handlers = handlers;
         this.queries = queries;
         this.nanoTime = nanoTime;
+        // SetAlarmState invokes the new state's actions on a change, as AWS does; the hold only skips evaluation
+        metricsService.onForcedState(forced -> {
+            if ("ALARM".equals(forced.stateValue())) {
+                dispatchForcedAlarm(forced.alarmName(), forced.region());
+            }
+        });
     }
 
     @PostConstruct
@@ -224,6 +232,10 @@ public class AlarmEvaluator {
         }
         String region = alarm.getRegion();
         int period = alarm.getPeriod();
+        if (alarm.stateHeld(Instant.now().getEpochSecond())) {
+            // SetAlarmState holds until the next evaluation; its actions fired once, from the listener
+            return;
+        }
         int evaluationPeriods = alarm.getEvaluationPeriods();
         int range = evaluationRange(evaluationPeriods);
         long nowBucket = (Instant.now().getEpochSecond() / period) * period;
@@ -232,25 +244,43 @@ public class AlarmEvaluator {
         Instant start = Instant.ofEpochSecond(oldestBucket);
         Instant end = Instant.ofEpochSecond(lastCompleteBucket + period);
 
-        List<CloudWatchMetricsService.Datapoint> retrieved = metricsService.getMetricStatistics(
-                alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
-                start, end, period, List.of(alarm.getStatistic()), alarm.getUnit(), region);
-
         Double[] buckets = new Double[range];
-        for (CloudWatchMetricsService.Datapoint dp : retrieved) {
-            long bucket = (dp.timestamp().getEpochSecond() / period) * period;
-            int index = (int) ((bucket - oldestBucket) / period);
-            if (index >= 0 && index < range) {
-                buckets[index] = CloudWatchMetricsService.resolveStatValue(dp, alarm.getStatistic());
+        boolean[] lowSamples = new boolean[range];
+        BigDecimal percentile = percentileOf(alarm);
+        if (percentile == null) {
+            List<CloudWatchMetricsService.Datapoint> retrieved = metricsService.getMetricStatistics(
+                    alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
+                    start, end, period, List.of(alarm.getStatistic()), alarm.getUnit(), region);
+            for (CloudWatchMetricsService.Datapoint dp : retrieved) {
+                int index = bucketIndex(dp.timestamp(), period, oldestBucket);
+                if (index >= 0 && index < range) {
+                    buckets[index] = CloudWatchMetricsService.resolveStatValue(dp, alarm.getStatistic());
+                }
+            }
+        } else {
+            BigDecimal minimumSamples = minimumSignificantSamples(percentile);
+            for (CloudWatchMetricsService.PercentileDatapoint dp : metricsService.getMetricPercentiles(
+                    alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
+                    start, end, period, percentile, alarm.getUnit(), region)) {
+                int index = bucketIndex(dp.timestamp(), period, oldestBucket);
+                if (index >= 0 && index < range) {
+                    buckets[index] = dp.value();
+                    lowSamples[index] = minimumSamples != null
+                            && BigDecimal.valueOf(dp.sampleCount()).compareTo(minimumSamples) < 0;
+                }
             }
         }
 
         List<Double> real = new ArrayList<>();
-        for (Double value : buckets) {
-            if (value != null) {
-                real.add(value);
+        List<Boolean> realLowSamples = new ArrayList<>();
+        for (int i = 0; i < range; i++) {
+            if (buckets[i] != null) {
+                real.add(buckets[i]);
+                realLowSamples.add(lowSamples[i]);
             }
         }
+        boolean ignoredLowSamples = "ignore".equalsIgnoreCase(alarm.getEvaluateLowSampleCountPercentile())
+                && realLowSamples.subList(Math.max(real.size() - evaluationPeriods, 0), real.size()).contains(true);
 
         String newState;
         String reason;
@@ -291,17 +321,38 @@ public class AlarmEvaluator {
                         + breaching + " real datapoint(s) breaching the threshold.";
             }
         }
+        if (ignoredLowSamples) {
+            newState = alarm.getStateValue();
+            reason = alarm.getStateReason();
+        }
 
         if (!newState.equals(alarm.getStateValue())) {
             metricsService.setAlarmState(alarm.getAlarmName(), newState, reason, null, region);
         }
 
-        if ("ALARM".equals(newState)) {
-            Optional<MetricAlarm> current = metricsService.enabledMetricAlarm(alarm.getAlarmName(), region);
-            if (current.isPresent()) {
-                dispatch(current.get(), latestValue, region);
-            }
+        // Read back rather than trust the local newState: a concurrent SetAlarmState can hold the
+        // write above, and dispatch must follow what actually landed, not what this tick computed.
+        dispatchWhileInAlarm(alarm.getAlarmName(), latestValue, region);
+    }
+
+    private void dispatchWhileInAlarm(String alarmName, double metricValue, String region) {
+        Optional<MetricAlarm> current = metricsService.enabledMetricAlarm(alarmName, region);
+        // A held state was forced during this evaluation: its actions ran once, from the forced-state listener.
+        if (current.isPresent() && "ALARM".equals(current.get().getStateValue())
+                && !current.get().stateHeld(Instant.now().getEpochSecond())) {
+            dispatch(current.get(), metricValue, region);
         }
+    }
+
+    /**
+     * Runs the actions of a transition into ALARM that a client forced. The state is the one the transition captured,
+     * not the alarm's state now, so a later change cannot lose or repeat it; a PromQL alarm runs its scaling actions
+     * through {@link #scalingView}, as an evaluated one does.
+     */
+    private void dispatchForcedAlarm(String alarmName, String region) {
+        metricsService.enabledMetricAlarm(alarmName, region)
+                .map(alarm -> alarm.promQlCriteria() == null ? alarm : scalingView(alarm))
+                .ifPresent(alarm -> dispatch(alarm, Double.NaN, region));
     }
 
     /**
@@ -318,7 +369,7 @@ public class AlarmEvaluator {
      * comparison". An alarm whose query does neither triggers none.
      */
     void evaluatePromQl(MetricAlarm alarm, long now) {
-        if (!isDue(alarm, now)) {
+        if (!isDue(alarm, now) || alarm.stateHeld(now / 1000)) {
             return;
         }
         // Read before the query runs: the stored alarm may change while it does.
@@ -510,12 +561,41 @@ public class AlarmEvaluator {
         }
     }
 
+    private static int bucketIndex(Instant timestamp, int period, long oldestBucket) {
+        long bucket = (timestamp.getEpochSecond() / period) * period;
+        return (int) ((bucket - oldestBucket) / period);
+    }
+
+    /** The percentile an alarm's {@code pNN} ExtendedStatistic names, or null when it has none. */
+    private static BigDecimal percentileOf(MetricAlarm alarm) {
+        if (alarm.getStatistic() != null && !alarm.getStatistic().isBlank()) {
+            return null;
+        }
+        return CloudWatchMetricsService.percentileOf(alarm.getExtendedStatistic());
+    }
+
+    /**
+     * The fewest samples a period needs before a percentile is statistically significant, below
+     * which an alarm set to ignore low sample counts keeps its state: 10/(1-p) from p50 up to but
+     * excluding p100, 10/p above p0 and below p50, as CloudWatch documents. Null for p0 and p100,
+     * which the rule does not cover.
+     */
+    private static BigDecimal minimumSignificantSamples(BigDecimal percentile) {
+        BigDecimal hundred = BigDecimal.valueOf(100);
+        if (percentile.signum() == 0 || percentile.compareTo(hundred) >= 0) {
+            return null;
+        }
+        BigDecimal divisor = percentile.compareTo(BigDecimal.valueOf(50)) >= 0
+                ? hundred.subtract(percentile) : percentile;
+        return BigDecimal.valueOf(1000).divide(divisor, MathContext.DECIMAL64);
+    }
+
     private static boolean isEvaluable(MetricAlarm alarm) {
         return alarm.getRegion() != null
                 && alarm.getMetrics().isEmpty()
                 && alarm.getNamespace() != null && !alarm.getNamespace().isBlank()
                 && alarm.getMetricName() != null && !alarm.getMetricName().isBlank()
-                && alarm.getStatistic() != null && !alarm.getStatistic().isBlank()
+                && ((alarm.getStatistic() != null && !alarm.getStatistic().isBlank()) || percentileOf(alarm) != null)
                 && alarm.getPeriod() != null && alarm.getPeriod() > 0
                 && alarm.getEvaluationPeriods() > 0
                 && alarm.getComparisonOperator() != null;

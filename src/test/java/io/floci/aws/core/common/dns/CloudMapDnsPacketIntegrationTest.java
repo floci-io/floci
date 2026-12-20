@@ -88,13 +88,11 @@ class CloudMapDnsPacketIntegrationTest {
     @Test
     void unknownCallerRetainsPrivateCloudMapAnswersAcrossTheWire() throws Exception {
         String namespace = namespaceWithApiInstance();
-        byte[] request = DnsTestQuery.query("api." + namespace, 1, 0x1234);
+        String name = "api." + namespace;
+        byte[] request = DnsTestQuery.query(name, 1, 0x1234);
         for (List<DnsRecordSource> sources : bothSourceOrders()) {
             byte[] response = query(new EmbeddedDnsServer(List.of(), sources, List.of(), List.of()), request);
-            assertEquals(0, ByteBuffer.wrap(response).getShort(2) & 15);
-            assertEquals(1, ByteBuffer.wrap(response).getShort(6));
-            assertArrayEquals(new byte[]{(byte) 172, 31, 0, 6},
-                    Arrays.copyOfRange(response, response.length - 4, response.length));
+            DnsTestQuery.assertAddress(response, "172.31.0.6", name);
         }
     }
 

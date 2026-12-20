@@ -1,5 +1,6 @@
 package io.floci.aws.services.acm;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -29,6 +30,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * JSON handler for AWS Certificate Manager (ACM) API operations.
@@ -74,6 +77,14 @@ public class AcmJsonHandler {
                 .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                 .build();
         };
+    }
+
+    private ObjectNode resourceRecordNode(DomainValidation dv) {
+        ObjectNode rrNode = objectMapper.createObjectNode();
+        rrNode.put("Name", dv.resourceRecord().name());
+        rrNode.put("Type", dv.resourceRecord().type());
+        rrNode.put("Value", dv.resourceRecord().value());
+        return rrNode;
     }
 
     private Response handleResendValidationEmail(JsonNode request, String region) {
@@ -141,10 +152,9 @@ public class AcmJsonHandler {
 
         // AWS returns RequestInProgressException for certificates still pending validation
         if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION) {
-            throw new AwsException(
-                "RequestInProgressException",
-                "The certificate request is in progress. The certificate body is not yet available.",
-                400);
+            throw new AwsException("RequestInProgressException",
+                "Certificate " + certificateArn + " in account " + AwsArnUtils.parse(certificateArn).accountId()
+                    + " not yet issued", 400);
         }
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -330,7 +340,8 @@ public class AcmJsonHandler {
                 .entity(new AwsErrorResponse("ValidationException", "Options is required"))
                 .build();
         }
-        service.updateCertificateOptions(certificateArn, parseUpdateOptions(optionsNode), region);
+        service.updateCertificateOptions(certificateArn, parseUpdateOptions(optionsNode),
+            optionsNode.has("ValidationMethod"), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -369,6 +380,9 @@ public class AcmJsonHandler {
 
         node.put("Status", cert.getStatus().name());
         node.put("Type", cert.getType().name());
+        if (cert.getManagedBy() != null) {
+            node.put("ManagedBy", cert.getManagedBy());
+        }
 
         if (cert.getKeyAlgorithm() != null) {
             node.put("KeyAlgorithm", cert.getKeyAlgorithm().getAwsName());
@@ -415,11 +429,13 @@ public class AcmJsonHandler {
                 dvNode.put("ValidationStatus", dv.validationStatus());
                 dvNode.put("ValidationMethod", dv.validationMethod());
                 if (dv.resourceRecord() != null) {
-                    ObjectNode rrNode = objectMapper.createObjectNode();
-                    rrNode.put("Name", dv.resourceRecord().name());
-                    rrNode.put("Type", dv.resourceRecord().type());
-                    rrNode.put("Value", dv.resourceRecord().value());
-                    dvNode.set("ResourceRecord", rrNode);
+                    dvNode.set("ResourceRecord", resourceRecordNode(dv));
+                }
+                if (dv.httpRedirect() != null) {
+                    ObjectNode redirect = objectMapper.createObjectNode();
+                    redirect.put("RedirectFrom", dv.httpRedirect().redirectFrom());
+                    redirect.put("RedirectTo", dv.httpRedirect().redirectTo());
+                    dvNode.set("HttpRedirect", redirect);
                 }
                 if (dv.validationEmails() != null && !dv.validationEmails().isEmpty()) {
                     ArrayNode emails = objectMapper.createArrayNode();
@@ -478,6 +494,9 @@ public class AcmJsonHandler {
 
         node.put("Status", cert.getStatus().name());
         node.put("Type", cert.getType().name());
+        if (cert.getManagedBy() != null) {
+            node.put("ManagedBy", cert.getManagedBy());
+        }
 
         if (cert.getKeyAlgorithm() != null) {
             node.put("KeyAlgorithm", cert.getKeyAlgorithm().getAwsName());
@@ -560,7 +579,7 @@ public class AcmJsonHandler {
     private ValidationMethod parseValidationMethod(String method) {
         if (method == null) return ValidationMethod.DNS;
         try {
-            return ValidationMethod.valueOf(method.toUpperCase());
+            return ValidationMethod.requestable(method.toUpperCase());
         } catch (IllegalArgumentException e) {
             throw new AwsException(
                 "ValidationException",
@@ -572,7 +591,10 @@ public class AcmJsonHandler {
     private CertificateOptions parseOptions(JsonNode optionsNode) {
         if (optionsNode.isMissingNode()) return null;
         String ctPref = JsonNodes.asText(optionsNode.path("CertificateTransparencyLoggingPreference"), "ENABLED");
-        return new CertificateOptions(ctPref, "DISABLED");
+        // The request is the one place Export can be set: "You cannot update the value of Export after the
+        // certificate is created" (CertificateOptions in the model).
+        String export = parseOptionValue(optionsNode, "Export");
+        return new CertificateOptions(ctPref, export == null ? "DISABLED" : export);
     }
 
     private List<CertificateStatus> parseCertificateStatuses(JsonNode node) {

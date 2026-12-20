@@ -18,11 +18,9 @@ import software.amazon.awssdk.services.cognitoidentityprovider.model.CreateUserP
 import software.amazon.awssdk.services.cognitoidentityprovider.model.VerifiedAttributeType;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -231,25 +229,11 @@ class CognitoConfirmSignUpVerificationTest {
     }
 
     private static String fetchVerificationCodeFromSns(String phoneNumber) throws Exception {
-        URI uri = TestFixtures.endpoint()
-                .resolve("/_aws/sns?phone=" + URLEncoder.encode(phoneNumber, StandardCharsets.UTF_8));
-
-        HttpResponse<String> resp = HTTP.send(
-                HttpRequest.newBuilder()
-                        .uri(uri)
-                        .GET()
-                        .timeout(Duration.ofSeconds(10))
-                        .build(),
-                HttpResponse.BodyHandlers.ofString()
-        );
-
-        JsonNode messages = JSON.readTree(resp.body()).path("messages");
-        assertThat(messages.isArray() && !messages.isEmpty())
+        List<String> messages = TestFixtures.textedMessages(phoneNumber);
+        assertThat(messages)
                 .as("SNS should have received a verification SMS for %s", phoneNumber)
-                .isTrue();
-
-        String body = messages.get(0).path("Message").asText();
-        return extractSixDigitCode(body);
+                .isNotEmpty();
+        return extractSixDigitCode(messages.get(0));
     }
 
     private static String extractSixDigitCode(String body) {

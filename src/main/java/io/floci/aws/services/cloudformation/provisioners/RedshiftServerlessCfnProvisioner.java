@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService.NamespaceUpdateSnapshot;
 import io.floci.aws.services.redshiftserverless.WorkgroupSettings;
@@ -25,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 import static io.floci.aws.services.cloudformation.provisioners.CfnRollback.REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR;
 
@@ -32,10 +34,16 @@ import static io.floci.aws.services.cloudformation.provisioners.CfnRollback.REDS
  * Provisions {@code AWS::RedshiftServerless::Namespace} and {@code AWS::RedshiftServerless::Workgroup}.
  * Both types use their name as the physical id, which is what {@code Ref} returns.
  *
+ * <p>The CloudFormation engine treats {@code NamespaceName} as create-only for namespaces.
+ * For workgroups, the create-only properties are {@code WorkgroupName} and {@code NamespaceName}.
+ * An unnamed resource keeps its generated name on in-place updates and
+ * gets a new name on replacement. In-place namespace updates snapshot the prior state for rollback.
+ *
  * <p>The registry schema declares every read-only attribute under a nested pointer
  * ({@code /properties/Namespace/NamespaceArn}), so {@code Fn::GetAtt} takes the dotted form
  * ({@code Namespace.NamespaceArn}, {@code Workgroup.Endpoint.Address}) and each is set under that
- * exact key.
+ * exact key. An update carries the prior attributes forward, so attributes absent from the live
+ * resource must be removed.
  */
 @ApplicationScoped
 public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner {
@@ -67,13 +75,14 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
-        switch (r.getResourceType()) {
-            case NAMESPACE -> provisionNamespace(r, props, ctx);
-            case WORKGROUP -> provisionWorkgroup(r, props, ctx);
+        boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
+        NamedChange change = switch (r.getResourceType()) {
+            case NAMESPACE -> provisionNamespace(r, props, ctx, priorIsStub);
+            case WORKGROUP -> provisionWorkgroup(r, props, ctx, priorIsStub);
             default -> throw new IllegalStateException(
                     "RedshiftServerlessCfnProvisioner cannot provision " + r.getResourceType());
-        }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+        };
+        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
     }
 
     @Override
@@ -137,9 +146,11 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         return ReplacementCleanup.rollback(resource, this::delete);
     }
 
-    private void provisionNamespace(StackResource r, JsonNode props, ProvisionContext ctx) {
-        String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "NamespaceName"),
-                r.getLogicalId(), NAME_MAX_LENGTH, true);
+    private NamedChange provisionNamespace(StackResource r, JsonNode props, ProvisionContext ctx, boolean priorIsStub) {
+        NamedChange change = ctx.changes(NAMESPACE, props, ctx.resolveOptional(props, "NamespaceName"),
+                r.getLogicalId(), NAME_MAX_LENGTH, true, UnaryOperator.identity(), priorIsStub);
+        String name = change.name();
+        boolean inPlace = ctx.isUpdate() && !change.replaces() && !priorIsStub;
         String adminUsername = ctx.resolveOptional(props, "AdminUsername");
         String adminUserPassword = ctx.resolveOptional(props, "AdminUserPassword");
         String manageAdminPasswordProperty = ctx.resolveOptional(props, "ManageAdminPassword");
@@ -153,7 +164,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         Namespace namespace;
-        if (ctx.reusesPriorEntity(name)) {
+        if (inPlace) {
             String dbName = ctx.resolveOptional(props, "DbName");
             String currentDbName = service.getNamespace(name, ctx.region()).getDbName();
             if (dbName != null && !dbName.equals(currentDbName)) {
@@ -191,37 +202,34 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         r.getAttributes().put("Namespace.LogExports", String.join(",", namespace.getLogExports()));
         if (namespace.getAdminUsername() != null) {
             r.getAttributes().put("Namespace.AdminUsername", namespace.getAdminUsername());
+        } else {
+            r.getAttributes().remove("Namespace.AdminUsername");
         }
         if (namespace.getDefaultIamRoleArn() != null) {
             r.getAttributes().put("Namespace.DefaultIamRoleArn", namespace.getDefaultIamRoleArn());
         } else {
-            // An update carries the prior attributes forward, so a role the template dropped must be removed.
             r.getAttributes().remove("Namespace.DefaultIamRoleArn");
         }
+        return change;
     }
 
-    private void provisionWorkgroup(StackResource r, JsonNode props, ProvisionContext ctx) {
+    private NamedChange provisionWorkgroup(StackResource r, JsonNode props, ProvisionContext ctx, boolean priorIsStub) {
         for (String unsupported : UNSUPPORTED_WORKGROUP_PROPERTIES) {
             if (ctx.resolveOptional(props, unsupported) != null) {
                 LOG.warnv("{0} is not supported on AWS::RedshiftServerless::Workgroup {1}; restoring from a "
                         + "snapshot is not emulated and the property is ignored", unsupported, r.getLogicalId());
             }
         }
-        String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "WorkgroupName"),
-                r.getLogicalId(), NAME_MAX_LENGTH, true);
+        NamedChange change = ctx.changes(WORKGROUP, props, ctx.resolveOptional(props, "WorkgroupName"),
+                r.getLogicalId(), NAME_MAX_LENGTH, true, UnaryOperator.identity(), priorIsStub);
+        String name = change.name();
+        boolean inPlace = ctx.isUpdate() && !change.replaces() && !priorIsStub;
         String namespaceName = ctx.resolveOptional(props, "NamespaceName");
         WorkgroupSettings settings = settings(props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         Workgroup workgroup;
-        if (ctx.reusesPriorEntity(name)) {
-            Workgroup current = service.getWorkgroup(name, ctx.region());
-            if (namespaceName != null && !namespaceName.equals(current.getNamespaceName())) {
-                throw new AwsException("ValidationException",
-                        "NamespaceName cannot be changed in place; a workgroup belongs to one namespace for its "
-                                + "lifetime, so remove the workgroup from the template and add it back",
-                        400);
-            }
+        if (inPlace) {
             workgroup = service.updateWorkgroup(name, settings, ctx.region());
             reconcileTags(workgroup.getWorkgroupArn(), tags, ctx);
         } else {
@@ -246,7 +254,10 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         r.getAttributes().put("Workgroup.Endpoint.Port", String.valueOf(workgroup.getEndpoint().getPort()));
         if (workgroup.getMaxCapacity() != null) {
             r.getAttributes().put("Workgroup.MaxCapacity", String.valueOf(workgroup.getMaxCapacity()));
+        } else {
+            r.getAttributes().remove("Workgroup.MaxCapacity");
         }
+        return change;
     }
 
     private static String configParametersJson(List<ConfigParameter> parameters) {

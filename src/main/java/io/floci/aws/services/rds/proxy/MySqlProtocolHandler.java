@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -43,10 +44,11 @@ import java.util.regex.Pattern;
  * to the plain byte-for-byte {@link #bridge}.
  *
  * <p>With IAM database authentication enabled, an IAM token offered in cleartext
- * ({@code mysql_clear_password}) is validated by the proxy, which then authenticates the session to
- * the backend as the master user. Clients normally reveal the token only after the server asks them
- * to switch to {@code mysql_clear_password}, so when the backend rejects a non-master login the proxy
- * asks for that switch itself (see {@link #authenticateIamUserAfterAuthSwitch}).
+ * ({@code mysql_clear_password}) is validated by the proxy, which then logs the session in to the
+ * backend as the token's user, with a password only the proxy knows for it (see
+ * {@link RdsMysqlIamLogins}), and never as any other user. Clients normally reveal the token only
+ * after the server asks them to switch to {@code mysql_clear_password}, so when the backend rejects a
+ * non-master login the proxy asks for that switch itself (see {@link #authenticateIamUserAfterAuthSwitch}).
  */
 public class MySqlProtocolHandler {
 
@@ -89,10 +91,8 @@ public class MySqlProtocolHandler {
                     + "(?:\\s+AS\\s+(?:'(?:\\\\.|''|[^'\\\\])*'|\"(?:\\\\.|\"\"|[^\"\\\\])*\"|0x[0-9A-Fa-f]+))?"
                     + "(?!\\s+AS\\b)",
             Pattern.CASE_INSENSITIVE);
-    private static final String NO_MATCHING_PASSWORD_HASH =
-            "*0000000000000000000000000000000000000000";
     private static final String IAM_AUTH_PLUGIN_REPLACEMENT =
-            "IDENTIFIED WITH mysql_native_password AS '" + NO_MATCHING_PASSWORD_HASH + "'";
+            "IDENTIFIED WITH mysql_native_password AS '" + RdsMysqlIamLogins.NO_MATCHING_PASSWORD_HASH + "'";
 
     public static void handleAuth(Socket client, Socket backend,
                                   PostgresProtocolHandler.BackendConnector backendConnector,
@@ -102,7 +102,7 @@ public class MySqlProtocolHandler {
                                   PasswordValidator passwordValidator,
                                   int handshakeTimeoutMillis,
                                   IamUserChecker iamUserChecker,
-                                  RdsProxyBinding binding) throws IOException {
+                                  RdsProxyBinding binding, IamUserLogins iamUserLogins) throws IOException {
 
         client.setSoTimeout(handshakeTimeoutMillis);
         // The backend accepted the TCP connection but may never answer (or answer only
@@ -191,7 +191,7 @@ public class MySqlProtocolHandler {
         }
 
         // Phase 4: Validate credentials against the backend nonce.
-        // IAM token sent up front in cleartext: validate SigV4, then connect to backend as master.
+        // IAM token sent up front in cleartext: validate SigV4, then log the backend in as the token's user.
         // Master user: validate the scramble locally against the known master password.
         // Non-master users: pass through — the backend validates their scramble directly.
         ParsedHandshakeResponse parsed = parseHandshakeResponse(
@@ -209,12 +209,6 @@ public class MySqlProtocolHandler {
                 valid = false;
             } else if (iamLogin) {
                 valid = sigV4.validate(clearPassword(parsed.authData()), clientUsername, binding);
-                if (valid) {
-                    clientResponseRaw = rewriteHandshakeCredentials(
-                            clientResponseRaw, parsed, masterUsername,
-                            scramblePassword(masterPassword, backendNonce, backendAuthPlugin),
-                            backendAuthPlugin);
-                }
             } else if (masterUser) {
                 byte[] expected = scramblePassword(
                         masterPassword, backendNonce, backendAuthPlugin);
@@ -235,6 +229,21 @@ public class MySqlProtocolHandler {
             clientOut.flush();
             closeQuietly(client);
             closeQuietly(backend);
+            return;
+        }
+
+        if (iamLogin) {
+            // The client sent its HandshakeResponse at the sequence the backend's verdict now follows.
+            Socket loggedIn = logInIamUser(clientOut, (clientResponseRaw[3] & 0xFF) + sequenceOffset + 1,
+                    backend, backendNonce, backendAuthPlugin, clientResponseRaw, parsed, backendConnector,
+                    iamUserLogins, handshakeTimeoutMillis);
+            if (loggedIn == null) {
+                closeQuietly(client);
+                return;
+            }
+            client.setSoTimeout(0);
+            loggedIn.setSoTimeout(0);
+            bridge(client, loggedIn, parsed.capabilities());
             return;
         }
 
@@ -260,8 +269,7 @@ public class MySqlProtocolHandler {
                 closeQuietly(backend);
                 authenticateIamUserAfterAuthSwitch(
                         client, clientIn, clientOut, verdict[3] & 0xFF, clientResponseRaw, parsed,
-                        backendNonce, backendConnector, masterUsername, masterPassword, sigV4,
-                        handshakeTimeoutMillis, binding);
+                        backendNonce, backendConnector, sigV4, handshakeTimeoutMillis, binding, iamUserLogins);
                 return;
             }
             clientOut.write(verdict);
@@ -328,9 +336,9 @@ public class MySqlProtocolHandler {
      * Standard clients (libmysqlclient, PyMySQL, mysql2, Connector/J) answer the plugin the server
      * advertised with a scramble of the IAM token, and send the token itself only when asked to
      * switch to {@code mysql_clear_password}, as RDS does for {@code AWSAuthenticationPlugin} users.
-     * The backend holds those users with a password hash that never matches (see
-     * {@link #rewriteIamAuthPlugin}), so it rejects the scramble. This turns that rejection into the
-     * auth switch, validates the token, and authenticates the session as master on a fresh backend
+     * The backend holds those users with a password hash only the proxy can answer (see
+     * {@link RdsMysqlIamLogins}), so it rejects the scramble. This turns that rejection into the auth
+     * switch, validates the token, and logs the session in as the token's user on a fresh backend
      * connection, since the backend drops the one whose login failed.
      *
      * @param switchSequence the sequence number the client expects the server's next packet at
@@ -338,9 +346,8 @@ public class MySqlProtocolHandler {
     private static void authenticateIamUserAfterAuthSwitch(
             Socket client, InputStream clientIn, OutputStream clientOut, int switchSequence,
             byte[] clientResponseRaw, ParsedHandshakeResponse parsed, byte[] nonce,
-            PostgresProtocolHandler.BackendConnector backendConnector,
-            String masterUsername, String masterPassword, RdsSigV4Validator sigV4,
-            int handshakeTimeoutMillis, RdsProxyBinding binding) throws IOException {
+            PostgresProtocolHandler.BackendConnector backendConnector, RdsSigV4Validator sigV4,
+            int handshakeTimeoutMillis, RdsProxyBinding binding, IamUserLogins iamUserLogins) throws IOException {
         if (!(client instanceof SSLSocket ssl) || !ssl.getSession().isValid()) {
             closeQuietly(client);
             return;
@@ -371,47 +378,155 @@ public class MySqlProtocolHandler {
             return;
         }
 
-        Socket backend = backendConnector.connect();
-        try {
-            backend.setSoTimeout(handshakeTimeoutMillis);
-            InputStream backendIn = backend.getInputStream();
-            OutputStream backendOut = backend.getOutputStream();
-            byte[] handshake = readMysqlPacketRaw(backendIn);
-            if (handshake == null || handshake.length < 5) {
-                LOG.warnv("MySQL backend sent no handshake");
-                closeQuietly(client);
-                closeQuietly(backend);
-                return;
-            }
-            String authPlugin = extractMysqlAuthPlugin(handshake);
-            byte[] masterResponse = rewriteHandshakeCredentials(
-                    clientResponseRaw, parsed, masterUsername,
-                    scramblePassword(masterPassword, extractMysqlNonce(handshake), authPlugin),
-                    authPlugin);
-            // The fresh connection has seen nothing yet: it expects this response at sequence 1 and
-            // answers at 2, while the client expects that answer at nextSequence.
-            masterResponse[3] = 1;
-            backendOut.write(masterResponse);
-            backendOut.flush();
-
-            byte[] verdict = relayConnectionPhase(
-                    clientIn, clientOut, backendIn, backendOut, nextSequence - 2);
-            if (verdict == null) {
-                closeQuietly(client);
-                closeQuietly(backend);
-                return;
-            }
-            clientOut.write(verdict);
-            clientOut.flush();
-            client.setSoTimeout(0);
-            backend.setSoTimeout(0);
-        } catch (Exception e) {
-            LOG.warnv("MySQL IAM auth against the backend failed: {0}", e.getMessage());
+        Socket backend = logInIamUser(clientOut, nextSequence, null, null, null, clientResponseRaw, parsed,
+                backendConnector, iamUserLogins, handshakeTimeoutMillis);
+        if (backend == null) {
             closeQuietly(client);
-            closeQuietly(backend);
             return;
         }
+        client.setSoTimeout(0);
+        backend.setSoTimeout(0);
         bridge(client, backend, parsed.capabilities());
+    }
+
+    /**
+     * Logs a backend connection in as the user of a valid IAM token, with the password only the proxy knows (see
+     * {@link RdsMysqlIamLogins}), and sends the client the backend's verdict at {@code clientSequence}. A login the
+     * backend denies is tried once more on a new connection when the user has an account with that password now,
+     * which it has once {@link IamUserLogins#settle} gave it to its accounts still holding the hash the proxy
+     * creates an IAM user with. The backend refuses the password to any other user, so a token for a user that is
+     * not an IAM user, or does not exist, is refused as on RDS. A backend this opens is closed unless it is
+     * returned, also when the client cannot be sent its verdict.
+     *
+     * @param backend a connection that has sent its handshake, which {@code nonce} and {@code authPlugin} come
+     *                from, or null to open one
+     * @return the backend logged in as the user, or null once the client was refused and the backend closed
+     */
+    static Socket logInIamUser(OutputStream clientOut, int clientSequence, Socket backend, byte[] nonce,
+                               String authPlugin, byte[] clientResponseRaw, ParsedHandshakeResponse parsed,
+                               PostgresProtocolHandler.BackendConnector backendConnector,
+                               IamUserLogins iamUserLogins, int handshakeTimeoutMillis) throws IOException {
+        String user = parsed.username();
+        String password = iamUserLogins.password();
+        Socket owned = backend;
+        try {
+            byte[] verdict;
+            if (owned == null) {
+                owned = backendConnector.connect();
+                verdict = logInNewBackend(owned, clientResponseRaw, parsed, password, handshakeTimeoutMillis);
+            } else {
+                verdict = logInBackend(owned, nonce, authPlugin, clientResponseRaw, parsed, password);
+            }
+            if (verdict != null && isAccessDenied(verdict) && iamUserLogins.settle(user)) {
+                closeQuietly(owned);
+                owned = backendConnector.connect();
+                verdict = logInNewBackend(owned, clientResponseRaw, parsed, password, handshakeTimeoutMillis);
+            }
+            if (verdict != null && (verdict[4] & 0xFF) == OK_PACKET_MARKER) {
+                verdict[3] = (byte) clientSequence;
+                clientOut.write(verdict);
+                clientOut.flush();
+                Socket loggedIn = owned;
+                owned = null;
+                return loggedIn;
+            }
+            if (verdict != null && (verdict[4] & 0xFF) == ERR_PACKET_MARKER) {
+                verdict[3] = (byte) clientSequence;
+                clientOut.write(verdict);
+            } else {
+                writeMysqlPacket(clientOut, clientSequence, buildErrorPacket(ER_ACCESS_DENIED_ERROR,
+                        "Access denied for user '" + user + "'@'localhost' (using password: YES)"));
+            }
+            clientOut.flush();
+            return null;
+        } finally {
+            if (owned != null) {
+                closeQuietly(owned);
+            }
+        }
+    }
+
+    /** {@link #logInBackend} on a connection that has sent nothing yet. */
+    private static byte[] logInNewBackend(Socket backend, byte[] clientResponseRaw, ParsedHandshakeResponse parsed,
+                                          String password, int handshakeTimeoutMillis) throws IOException {
+        backend.setSoTimeout(handshakeTimeoutMillis);
+        byte[] handshake = readMysqlPacketRaw(backend.getInputStream());
+        if (handshake == null || handshake.length < 5) {
+            LOG.warnv("MySQL backend sent no handshake");
+            return null;
+        }
+        return logInBackend(backend, extractMysqlNonce(handshake), extractMysqlAuthPlugin(handshake),
+                clientResponseRaw, parsed, password);
+    }
+
+    /**
+     * Sends {@code backend} the client's HandshakeResponse as its user with {@code password}, keeping the client's
+     * database, attributes and compression level, and answers an auth switch itself. Returns the backend's OK or
+     * ERR, or null when the backend went away or asked for something the proxy cannot answer.
+     */
+    private static byte[] logInBackend(Socket backend, byte[] nonce, String authPlugin, byte[] clientResponseRaw,
+                                       ParsedHandshakeResponse parsed, String password) throws IOException {
+        byte[] scramble = scrambleForBackend(password, nonce, authPlugin);
+        if (scramble == null) {
+            return null;
+        }
+        InputStream backendIn = backend.getInputStream();
+        OutputStream backendOut = backend.getOutputStream();
+        byte[] response = rewriteHandshakeCredentials(clientResponseRaw, parsed, parsed.username(), scramble,
+                authPlugin);
+        // The backend never saw an SSLRequest: it expects the response at sequence 1.
+        response[3] = 1;
+        backendOut.write(response);
+        backendOut.flush();
+        while (true) {
+            byte[] packet = readMysqlPacketRaw(backendIn);
+            if (packet == null || packet.length < 5) {
+                return null;
+            }
+            int marker = packet[4] & 0xFF;
+            if (marker == OK_PACKET_MARKER || marker == ERR_PACKET_MARKER) {
+                return packet;
+            }
+            if (marker == AUTH_SWITCH_REQUEST_MARKER) {
+                // An account whose plugin is not the one the handshake named: answer that plugin's challenge.
+                int nameEnd = 5;
+                while (nameEnd < packet.length && packet[nameEnd] != 0) {
+                    nameEnd++;
+                }
+                String plugin = new String(packet, 5, nameEnd - 5, StandardCharsets.UTF_8);
+                int dataEnd = packet.length > nameEnd + 1 && packet[packet.length - 1] == 0
+                        ? packet.length - 1 : packet.length;
+                byte[] challenge = Arrays.copyOfRange(packet, Math.min(nameEnd + 1, dataEnd), dataEnd);
+                byte[] answer = scrambleForBackend(password, challenge, plugin);
+                if (answer == null) {
+                    return null;
+                }
+                writeMysqlPacket(backendOut, (packet[3] & 0xFF) + 1, answer);
+                backendOut.flush();
+            } else if (marker != AUTH_MORE_DATA_MARKER || packet.length < 6
+                    || (packet[5] & 0xFF) != CACHING_SHA2_FAST_AUTH_SUCCESS) {
+                // caching_sha2_password full authentication wants the password in clear, which the proxy does not
+                // send over the backend's plaintext connection.
+                return null;
+            }
+        }
+    }
+
+    /**
+     * The scramble of the IAM password for {@code authPlugin}, or null for a plugin the proxy cannot answer, such as
+     * one that would take the password in clear.
+     */
+    private static byte[] scrambleForBackend(String password, byte[] nonce, String authPlugin) {
+        if (!MYSQL_NATIVE_PASSWORD.equals(authPlugin) && !CACHING_SHA2_PASSWORD.equals(authPlugin)) {
+            LOG.warnv("MySQL backend asked an IAM login for authentication plugin {0}, which the proxy does not "
+                    + "answer", authPlugin);
+            return null;
+        }
+        try {
+            return scramblePassword(password, nonce, authPlugin);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("SHA-1 and SHA-256 are always available", e);
+        }
     }
 
     /** mysql_clear_password sends the password NUL-terminated. */
@@ -598,7 +713,7 @@ public class MySqlProtocolHandler {
      * connection attributes and a zstd compression level. Records where the auth-response and plugin
      * name fields sit so {@link #rewriteHandshakeCredentials} can copy everything else verbatim.
      */
-    private static ParsedHandshakeResponse parseHandshakeResponse(byte[] data) {
+    static ParsedHandshakeResponse parseHandshakeResponse(byte[] data) {
         int i = 0;
         // 4 bytes: capabilities
         int caps = (data[i] & 0xFF) | ((data[i + 1] & 0xFF) << 8)
@@ -675,9 +790,9 @@ public class MySqlProtocolHandler {
      * @param pluginStart payload offset of the client plugin name field (where it would be if absent)
      * @param pluginEnd   payload offset just past the client plugin name field
      */
-    private record ParsedHandshakeResponse(int capabilities, String username, byte[] authData,
-                                           String authPlugin, int authEnd, int pluginStart,
-                                           int pluginEnd) {}
+    record ParsedHandshakeResponse(int capabilities, String username, byte[] authData,
+                                   String authPlugin, int authEnd, int pluginStart,
+                                   int pluginEnd) {}
 
     /**
      * Rebuilds a HandshakeResponse41 with other credentials and client plugin name, copying the
@@ -762,7 +877,7 @@ public class MySqlProtocolHandler {
     // ── Scramble ──────────────────────────────────────────────────────────────
 
     private static byte[] scramblePassword(String password, byte[] nonce, String authPlugin)
-            throws Exception {
+            throws GeneralSecurityException {
         return switch (authPlugin) {
             case CACHING_SHA2_PASSWORD -> scrambleCachingSha2Password(password, nonce);
             case MYSQL_NATIVE_PASSWORD -> scrambleNativePassword(password, nonce);
@@ -771,7 +886,7 @@ public class MySqlProtocolHandler {
         };
     }
 
-    private static byte[] scrambleNativePassword(String password, byte[] nonce) throws Exception {
+    private static byte[] scrambleNativePassword(String password, byte[] nonce) throws GeneralSecurityException {
         if (password == null || password.isEmpty()) {
             return new byte[0];
         }
@@ -792,7 +907,7 @@ public class MySqlProtocolHandler {
     }
 
     private static byte[] scrambleCachingSha2Password(String password, byte[] nonce)
-            throws Exception {
+            throws GeneralSecurityException {
         if (password == null || password.isEmpty()) {
             return new byte[0];
         }
@@ -857,6 +972,19 @@ public class MySqlProtocolHandler {
     @FunctionalInterface
     public interface IamUserChecker {
         boolean isIamUser(String username);
+    }
+
+    /** How the proxy logs the backend in as the user of a valid IAM token (see {@link RdsMysqlIamLogins}). */
+    public interface IamUserLogins {
+        /** The password of every IAM user, which only the proxy knows. */
+        String password();
+
+        /**
+         * Gives each account of {@code user} that still has the hash the proxy creates an IAM user with the
+         * {@link #password}, and says whether the user now has an account with it. False when that could not be
+         * done.
+         */
+        boolean settle(String user);
     }
 
     private static byte[] buildErrorPacket(int errorCode, String message) throws IOException {

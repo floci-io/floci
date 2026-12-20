@@ -23,6 +23,27 @@ class SmithyValidationErrorsTest {
     }
 
     @Test
+    void sizeOutOfRange_quotesTheListInTheQuotedFormOnly() {
+        SmithyValidationErrors.Violations quoted = SmithyValidationErrors.Violations.QUOTED;
+        assertEquals("Value '[]' at 'names' failed to satisfy constraint: Member must have length greater than or"
+                + " equal to 1", quoted.sizeOutOfRange("names", "[]", 0, 1, 2));
+        assertEquals("Value '[a, b, c]' at 'names' failed to satisfy constraint: Member must have length less than"
+                + " or equal to 2", quoted.sizeOutOfRange("names", "[a, b, c]", 3, 1, 2));
+        assertNull(quoted.sizeOutOfRange("names", "[a]", 1, 1, 2));
+        assertEquals("Value at 'names' failed to satisfy constraint: Member must have length less than or equal to 2",
+                SmithyValidationErrors.Violations.WITHOUT_VALUES.sizeOutOfRange("names", "[a, b, c]", 3, 1, 2));
+    }
+
+    @Test
+    void memberLengthOutOfRange_quotesTheListAndNestsTheMemberRules() {
+        assertEquals("Value '[ok, ]' at 'names' failed to satisfy constraint: Member must satisfy constraint:"
+                + " [Member must have length less than or equal to 255, Member must have length greater than or"
+                + " equal to 1]", SmithyValidationErrors.memberLengthOutOfRange("names", List.of("ok", ""), 1, 255));
+        assertNull(SmithyValidationErrors.memberLengthOutOfRange("names", List.of("ok"), 1, 255));
+        assertNull(SmithyValidationErrors.memberLengthOutOfRange("names", List.of(), 1, 255));
+    }
+
+    @Test
     void exception_carriesTheGivenCodeAsA400() {
         AwsException e = SmithyValidationErrors.exception("ValidationError", List.of("v"));
         assertEquals("ValidationError", e.getErrorCode());

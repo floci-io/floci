@@ -8,7 +8,7 @@
 <!-- floci:actions:start -->
 | Action | Description |
 | --- | --- |
-| `RequestCertificate` | Request a new certificate (auto-issued for emulation) |
+| `RequestCertificate` | Request a new certificate (issued immediately by default; set `validation-wait-seconds: -1` to keep it `PENDING_VALIDATION`) |
 | `DescribeCertificate` | Get certificate details and validation status |
 | `GetCertificate` | Retrieve the certificate and chain in PEM format |
 | `ListCertificates` | List all certificates with optional status filtering |
@@ -28,8 +28,10 @@
 
 ## Emulation Behavior
 
-- **Auto-Issuance:** All requested certificates are immediately issued with status `ISSUED`, and every entry in `DomainValidationOptions` reports `ValidationStatus: SUCCESS` (no DNS/email validation required). With a validation wait configured, both stay pending until the wait has passed, for `DNS` and `EMAIL` validation alike: there is no approval mail to confirm, so the wait stands in for the approval, and a certificate never times out.
-- **Validation Artefacts:** `DomainValidationOptions` follows the validation method as on AWS. `DNS` validation carries the `ResourceRecord` CNAME to publish; `EMAIL` validation carries no record but `ValidationEmails`, the five conventional mailboxes (`admin@`, `administrator@`, `hostmaster@`, `postmaster@`, `webmaster@`) of the `ValidationDomain`, which is the domain itself (wildcard stripped) or the one given in the request's `DomainValidationOptions`. An option naming a domain that is not on the certificate, or a `ValidationDomain` that is not the domain or one of its parents, is rejected with `InvalidDomainValidationOptionsException`. Real ACM also mails the WHOIS contacts, which Floci cannot know.
+- **Issuance:** By default (`FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS=0`) a requested certificate is issued at once and every entry in `DomainValidationOptions` reports `ValidationStatus: SUCCESS`, so Terraform's `aws_acm_certificate_validation` completes. Set it to `N > 0` to issue `N` seconds after the request, or to `-1` for the AWS behaviour: a requested public certificate (`AMAZON_ISSUED`) stays `PENDING_VALIDATION`, with every entry `PENDING_VALIDATION`, until validated. Floci does not look for the DNS record in Route 53 or wait for an approval mail, so under `-1` nothing issues it. This applies to `DNS` and `EMAIL` validation alike. A `PRIVATE` certificate is always issued immediately. Under `-1` an `AWS::CertificateManager::Certificate` resource is still issued as soon as it is created, so the resources that depend on it in a stack can be created.
+- **While pending (`-1`, or within a wait):** the certificate has signed nothing yet, so `DescribeCertificate` omits `Serial`, `NotBefore` and `NotAfter`. `GetCertificate` fails with `RequestInProgressException`, `RenewCertificate` and `ExportCertificate` with `ResourceNotFoundException`, `RevokeCertificate` with `ValidationException`, `UpdateCertificateOptions` with `InvalidStateException` (or `ValidationException` when it names `ValidationMethod` or a different `Export`), and a load balancer listener refuses the certificate.
+- **Validation Artefacts:** `DomainValidationOptions` follows the validation method as on AWS. `DNS` validation carries the `ResourceRecord` CNAME to publish, `_<32 hex>.<domain>.` pointing at `_<32 hex>.<label>.acm-validations.aws.`, one per name with a wildcard and its apex sharing one; `EMAIL` validation carries no record but `ValidationEmails`, the five conventional mailboxes (`admin@`, `administrator@`, `hostmaster@`, `postmaster@`, `webmaster@`) of the `ValidationDomain`, which is the domain itself (wildcard stripped) or the one given in the request's `DomainValidationOptions`. An option naming a domain that is not on the certificate, or a `ValidationDomain` that is not the domain or one of its parents, is rejected with `InvalidDomainValidationOptionsException`. Real ACM also mails the WHOIS contacts, which Floci cannot know.
+- **CloudFront Managed Certificates:** a certificate CloudFront requests for a distribution tenant's `ManagedCertificateRequest` reports `ManagedBy: CLOUDFRONT` and `HTTP` validation, and each `DomainValidationOptions` entry carries the `HttpRedirect` to serve: `RedirectFrom` is `http://<domain>/.well-known/pki-validation/<token>.txt` and `RedirectTo` the same file under `https://validation.<region>.acm-validations.aws/<id>`, where `<id>` is a 12-character hexadecimal identifier, as in the ACM User Guide's example. `RequestCertificate` itself still takes only `DNS` or `EMAIL`.
 - **Real Cryptography:** Certificates are generated with real RSA/EC keys and valid X.509 structure
 - **One Local CA:** Every issued certificate (`AMAZON_ISSUED` and `PRIVATE`) is signed by Floci's local root CA, and `GetCertificate` returns that CA as `CertificateChain`. Trust it once (`GET /_floci/ca.pem`, see [TLS](../configuration/tls.md)) and both Floci's HTTPS endpoint and every ACM certificate validate. `DescribeCertificate` reports `Issuer` as the CA's name, `CN=Floci Local CA`, where AWS reports `Amazon`. `ImportCertificate` keeps the chain you upload.
 - **CA on First Use:** The CA is created under `{persistent-path}/tls/` the first time a certificate is issued, also with TLS off and in `memory` storage mode, so that directory must be writable. A certificate keeps the chain it was issued with; after a CA regeneration, delete and re-request it.
@@ -38,15 +40,16 @@
 - **Certificate Types:** `AMAZON_ISSUED` (default) and `PRIVATE` (when `CertificateAuthorityArn` is provided)
 - **Imported keys:** `ImportCertificate` requires a private key that matches the certificate. A rejected import leaves an existing certificate unchanged.
 - **Reimport:** Importing replacement material under an existing `CertificateArn` preserves the certificate's current tags. Use `AddTagsToCertificate` and `RemoveTagsFromCertificate` to change them.
-- **Export:** Only `PRIVATE` type certificates can be exported with their private key
-- **In use:** `DescribeCertificate` lists under `InUseBy` the CloudFront distribution of each Cognito custom domain that uses the certificate, each CloudFront distribution whose `ViewerCertificate.ACMCertificateArn` names it, and each ELBv2 or Classic load balancer whose listener serves it. `DeleteCertificate` refuses with `ResourceInUseException` while that list is not empty. Other consumers, such as API Gateway domain names, are not tracked yet.
+- **Export:** `PRIVATE` type certificates, and public ones requested with `Options.Export` set to `ENABLED`, can be exported with their private key
+- **Export option:** `Export` is fixed when the certificate is requested. `UpdateCertificateOptions` refuses a different value with `ValidationException` ("Export option for certificates cannot be updated"), as the model states, and accepts the value the certificate already carries.
+- **In use:** `DescribeCertificate` lists under `InUseBy` the CloudFront distribution of each Cognito custom domain that uses the certificate, each CloudFront distribution whose `ViewerCertificate.ACMCertificateArn` names it, each CloudFront distribution tenant whose managed certificate it is, each ELBv2 or Classic load balancer whose listener serves it, and each API Gateway custom domain name (REST or HTTP/WebSocket) whose `certificateArn` or `regionalCertificateArn` names it. `DeleteCertificate` refuses with `ResourceInUseException` while that list is not empty. On AWS the certificate is bound to a CloudFront distribution or load balancer that API Gateway owns for the domain, and the ARN `InUseBy` reports for it has not been measured; Floci lists the domain name's own ARN (`arn:aws:apigateway:<region>::/domainnames/<name>`), which names what has to be deleted to release the certificate.
 
 ## Configuration
 
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ACM_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS` | `0` | Seconds to wait before transitioning a certificate from `PENDING_VALIDATION` to `ISSUED` (0 = immediate) |
+| `FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS` | `0` | Seconds to wait before transitioning a certificate from `PENDING_VALIDATION` to `ISSUED` (0 = immediate, `-1` = never, as on AWS) |
 
 ## Examples
 

@@ -61,7 +61,8 @@ Floci follows a layered design:
 
 - `EmulatorConfig`
 - `ServiceRegistry`
-- `StorageBackend` + `StorageFactory`
+- `StorageBackend` + `StorageFactory`: storage from floci-core (`io.floci.core.storage`); `io.floci.aws.core.storage.StorageFactory` is the facade services inject, with AWS account and Region scoping
+- Docker container labels: floci-core's `FlociLabels` (`io.floci.core.docker`)
 - `AwsJson11Controller`
 - `AwsQueryController`
 - `AwsException` + `AwsExceptionMapper`
@@ -73,7 +74,7 @@ Floci follows a layered design:
 
 - `io.floci.aws.config`
 - `io.floci.aws.core.common`
-- `io.floci.aws.core.storage`
+- `io.floci.aws.core.storage`: AWS account and Region scoping over floci-core's backends
 - `io.floci.aws.lifecycle`
 - `io.floci.aws.services.<service>`
 
@@ -121,14 +122,23 @@ Floci must implement real AWS wire protocols.
 Floci serves every AWS partition, not only the commercial one, so a literal that bakes
 `aws` into a code path is a bug in a GovCloud, China, ISO or EUSC deployment even when it
 prints correctly in `us-east-1`. `make partition-check` (CI: Partition Literals) inventories
-`src/main/java` for `arn:aws:` prefixes, `amazonaws.com` hosts, Route 53 hosted-zone ids,
-hand-rolled `arn:aws[a-z-]*:` regexes, `Arn.of(...)` calls with a blank region and comparisons
+`src/main/java` for `arn:aws:` prefixes, a DNS suffix of any partition (`amazonaws.com`,
+`amazonaws.com.cn`, `c2s.ic.gov`, ...: `dns-suffix`), Route 53 hosted-zone ids, a hand-rolled
+regex for an ARN's partition segment (`arn:aws[a-z-]*:`, `arn:[^:]+:`, `arn:.*:`: `arn-regex`),
+`Arn.of(...)` calls with a blank region and comparisons
 with the literal `"aws"` against `tools/partition/baseline.tsv`, per file. It also inventories
 ARNs handled by hand: `"arn:" + ...` concatenation (`arn-concat`, except a pattern built from
-`PARTITION_REGEX`), `startsWith("arn:")` checks (`arn-probe`) and `split(":")` on a value named
-`*arn*`/`*Arn*` (`arn-split`). Every category's baseline is empty, so any new site fails.
-A literal in a new file fails, growth in an existing file fails, and a drop fails until you
-run `make partition-baseline` and commit the smaller baseline.
+`PARTITION_REGEX`), `startsWith("arn:")` checks (`arn-probe`), `split(":")` on a value named
+`*arn*`/`*Arn*`/`*ARN*` and `split(":", 6)` on any value (`arn-split`), a substring probe for a
+segment such as `contains(":sns:")`, `indexOf(":role/")` or `endsWith(":root")` (`arn-contains`),
+`lastIndexOf('/')`, `lastIndexOf(':')` or `split("/")` on an ARN-named value (`arn-slice`), an
+`"arn:%s..."` format string, `append("arn:")`, `String.join(":", "arn", ...)` or a constant
+`"arn:"` (`arn-format`), and `buildArn` or `Arn.of("iam"|"sts"|"cloudfront"|"organizations"|"route53", region, ...)`
+or `new Arn(partition, service, "", ...)` (`global-arn-region`). The sites that predate a category
+are recorded per file in the baseline, and a count only shrinks: a site in a file with no row
+fails, growth in a file fails, and a drop fails until you
+run `make partition-baseline` and commit the smaller baseline. Remove a site when you touch its
+code; never regenerate the baseline to admit a new one.
 
 - Mint ARNs through `AwsArnUtils.Arn.of(...)` / `RegionResolver.buildArn(...)`, recognise
   them with `AwsArnUtils.isArn` / `PARTITION_REGEX`, read their fields with
@@ -136,6 +146,14 @@ run `make partition-baseline` and commit the smaller baseline.
   DNS suffix (`AwsRegions.dnsSuffixFor`). A parameter that takes a name or an ARN, where AWS
   answers a malformed ARN with its own error, tells the two apart with
   `AwsArnUtils.looksLikeArn` (any value starting `arn:`); `isArn` would treat that value as a name.
+- Each hand-rolled shape has a helper. An ARN of one service and resource type is
+  `AwsArnUtils.isArnFor(value, service, resourceType)`, not a regex or `contains(":sns:")`. The
+  resource's type and id are `Arn.resourceType()` and `Arn.resourceId()`, not `lastIndexOf('/')`
+  or `split("/")`. Request input that must be an ARN goes through `AwsArnUtils.parseOrThrow`, and
+  the Region of a value that may be a name or an ARN is `AwsArnUtils.regionIfArn`. A request
+  routed to another Region takes it through `RequestContext.applyRegion`, which sets that Region's
+  partition with it. IAM and STS principals go through `AwsArnShapes`:
+  `roleName`, `isIamUser`, `isAccountRoot`, `assumedRoleToRoleArn`.
 - A regionless ARN (IAM, STS, CloudFront, Organizations, an S3 bucket) never goes through
   `Arn.of(service, "", ...)`, which silently means `aws`: use `RegionResolver.buildGlobalArn`
   for the request's partition, or `Arn.global(partition, ...)` with the resource's own
@@ -151,7 +169,11 @@ run `make partition-baseline` and commit the smaller baseline.
   legacy per-partition forms a policy may still use before matching.
 - A literal that is genuinely partition-invariant (an XML namespace URI, an S3 canned-ACL
   grantee URI) goes in `tools/partition/allowlist.yaml` with a reason, or ends its line
-  with `// partition-literal: <reason>`. Both are printed by `make partition-audit`.
+  with `// partition-literal: <reason>`. Both are printed by `make partition-audit`. An allowlist
+  pattern is matched against the line without its comments. A line that trips several categories
+  can excuse one and leave the rest counted: `// partition-literal[arn-regex]: <reason>`. A
+  validation pattern quoted verbatim from the AWS model is excused that way, with the model
+  member as the reason.
 - Tests are not scanned; only assert a partition-dependent value when the test is about
   partitions.
 
@@ -400,10 +422,12 @@ the registry and stubs what nothing serves; never add type-specific code to it.
     `src/test/resources/cloudformation/getatt-attribute-gaps.tsv` with a reason;
     `CfnSchemaCoverageTest` requires every unset attribute to be fixed or recorded.
     A new type also needs its row in `schema-surface.tsv` (same directory): run
-    `make cfn-schema-surface-sync`. A writable property the provisioner never reads goes in
-    `writable-property-gaps.tsv`. A provisioner arm that decides drops (reads `ctx.changes(...).dropped()`)
+    `make cfn-schema-surface-sync`. A provisioner arm that decides drops (reads `ctx.changes(...).dropped()`)
     records, for each writable property it reads, what a drop does in `drop-policy.tsv` (same
-    directory).
+    directory). A writable property the provisioner never reads goes in
+    `src/main/resources/cloudformation/writable-property-gaps.tsv`, which Floci reads to name it in the
+    resource's stack event; start its reason with "rejected" only when the provisioner refuses it with
+    a ValidationError, which leaves it out of that.
 
 References: `SqsCfnProvisioner` (smallest), `Ec2LaunchTemplateCfnProvisioner`
 (update-in-place and replacement), `LogsCfnProvisioner` (reconcile-vs-replace update).

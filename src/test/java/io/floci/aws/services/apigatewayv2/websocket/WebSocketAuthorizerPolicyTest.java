@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.AuthorizerPolicyFixtures;
@@ -79,9 +80,8 @@ class WebSocketAuthorizerPolicyTest {
         authorizer.setAuthorizerType("REQUEST");
         authorizer.setAuthorizerUri("arn:aws:lambda:us-east-1:000000000000:function:authorizer");
         when(gateway.getAuthorizer("us-east-1", "api", "auth")).thenReturn(authorizer);
-        WebSocketProxyEventBuilder builder = new WebSocketProxyEventBuilder();
-        builder.objectMapper = mapper;
-        builder.regionResolver = new RegionResolver("us-east-1", "000000000000");
+        WebSocketProxyEventBuilder builder =
+                new WebSocketProxyEventBuilder(mapper, new RegionResolver("us-east-1", "000000000000"));
         when(lambda.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + "authorizer"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     JsonNode event = mapper.readTree((byte[]) invocation.getArgument(2));
@@ -89,19 +89,22 @@ class WebSocketAuthorizerPolicyTest {
                     assertEquals("arn:aws:execute-api:us-east-1:000000000000:api/test/$connect", arn);
                     String rendered = AuthorizerPolicyFixtures.renderStatements(statements, arn);
                     String payload = "{\"principalId\":\"user\",\"policyDocument\":{\"Version\":\"2012-10-17\","
-                            + "\"Statement\":" + rendered + "},\"context\":{\"tenant\":7}}";
+                            + "\"Statement\":" + rendered + "},\"context\":{\"principalId\":\"other\",\"tenant\":7}}";
                     return new InvokeResult(200, null, payload.getBytes(StandardCharsets.UTF_8), null, "request");
                 });
         WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda, builder, mapper,
                 new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)));
-        WebSocketAuthorizerService.AuthorizerResult result = service.invokeAndEvaluate("us-east-1", "api", "test", "auth",
-                "connection", 0, Map.of(), Map.of(), sourceIp, secureTransport, "agent", Map.of());
+        WebSocketAuthorizerService.AuthorizerResult result = service.invokeAndEvaluate(
+                new ConnectionInfo("connection", "api", "test", "us-east-1", 0, 0, sourceIp, "agent"), "auth",
+                Map.of(), Map.of(), new RequestConnection(sourceIp, secureTransport, Map.of()), Map.of());
         assertEquals(expectedStatus, result.statusCode());
         assertEquals(expectedStatus == 200, result.allowed());
         if (result.allowed()) {
-            assertEquals(Map.of("tenant", 7), result.context());
+            // AWS gives the connection's events the principal, which a context key of that name does not replace,
+            // and each context value as a string
+            assertEquals(Map.of("principalId", "user", "tenant", "7"), result.authorizer());
         } else {
-            assertNull(result.context());
+            assertNull(result.authorizer());
         }
     }
 }

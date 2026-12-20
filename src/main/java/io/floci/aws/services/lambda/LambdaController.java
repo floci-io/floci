@@ -111,10 +111,22 @@ public class LambdaController {
         ObjectNode root = objectMapper.createObjectNode();
         root.set("Configuration", objectMapper.valueToTree(buildReadConfiguration(fn, effectiveQualifier)));
         ObjectNode code = root.putObject("Code");
-        if ("Image".equals(fn.getPackageType()) && fn.getImageUri() != null) {
+        // Read as a pair under the lock UpdateFunctionCode writes it under (see LambdaFunctionStore).
+        String imageUri;
+        String resolvedImageUri;
+        if ("Image".equals(fn.getPackageType())) {
+            synchronized (lambdaService.lockForImageUriPair(fn.getFunctionArn())) {
+                imageUri = fn.getImageUri();
+                resolvedImageUri = fn.getResolvedImageUri();
+            }
+        } else {
+            imageUri = null;
+            resolvedImageUri = null;
+        }
+        if ("Image".equals(fn.getPackageType()) && imageUri != null) {
             code.put("RepositoryType", "ECR");
-            code.put("ImageUri", fn.getImageUri());
-            code.put("ResolvedImageUri", fn.getImageUri());
+            code.put("ImageUri", imageUri);
+            code.put("ResolvedImageUri", resolvedImageUri != null ? resolvedImageUri : imageUri);
         } else {
             String base = uriInfo.getBaseUri().toString();
             if (base.endsWith("/")) {
@@ -387,12 +399,18 @@ public class LambdaController {
     @GET
     @Path("/event-source-mappings")
     public Response listEventSourceMappings(@QueryParam("FunctionName") String functionArn,
-                                            @QueryParam("EventSourceArn") String eventSourceArn) {
-        List<EventSourceMapping> esms = lambdaService.listEventSourceMappings(functionArn, eventSourceArn);
+                                            @QueryParam("EventSourceArn") String eventSourceArn,
+                                            @QueryParam("MaxItems") String maxItems,
+                                            @QueryParam("Marker") String marker) {
+        PaginatedResult<EventSourceMapping> page =
+                lambdaService.listEventSourceMappings(functionArn, eventSourceArn, maxItems, marker);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("EventSourceMappings");
-        for (EventSourceMapping esm : esms) {
+        for (EventSourceMapping esm : page.items()) {
             items.add(objectMapper.valueToTree(buildEsmResponse(esm)));
+        }
+        if (page.nextToken() != null) {
+            root.put("NextMarker", page.nextToken());
         }
         return Response.ok(root).build();
     }
@@ -737,9 +755,11 @@ public class LambdaController {
     private Map<String, Double> extractRoutingConfig(Map<String, Object> rc) {
         if (rc == null) return null;
         Object weights = rc.get("AdditionalVersionWeights");
-        if (!(weights instanceof Map)) return null;
-        Map<String, Object> raw = (Map<String, Object>) weights;
-        if (raw.isEmpty()) return null;
+        if (weights != null && !(weights instanceof Map)) {
+            throw new AwsException("InvalidParameterValueException", "AdditionalVersionWeights must be an object", 400);
+        }
+        // A present RoutingConfig without weights is the SDK's spelling of "clear": it skips a nil map.
+        Map<String, Object> raw = weights instanceof Map ? (Map<String, Object>) weights : Map.of();
         Map<String, Double> result = new HashMap<>();
         raw.forEach((k, v) -> result.put(k, ((Number) v).doubleValue()));
         return result;
@@ -753,7 +773,7 @@ public class LambdaController {
     private static void unqualifyArn(Map<String, Object> configuration) {
         if (configuration.get("FunctionArn") instanceof String arn
                 && !"$LATEST".equals(configuration.get("Version"))) {
-            configuration.put("FunctionArn", arn.substring(0, arn.lastIndexOf(':')));
+            configuration.put("FunctionArn", LambdaArnUtils.unqualifiedArn(arn));
         }
     }
 

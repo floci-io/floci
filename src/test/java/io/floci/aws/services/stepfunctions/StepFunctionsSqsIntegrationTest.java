@@ -205,6 +205,23 @@ class StepFunctionsSqsIntegrationTest {
 
     @Test
     @Order(7)
+    void awsSdk_listValue_fails_withSdkStyleErrorName() throws Exception {
+        String definition = buildStateMachineDefinition("arn:aws:states:::aws-sdk:sqs:sendMessage", """
+                {
+                    "QueueUrl": "%s",
+                    "MessageBody": "noop",
+                    "MessageAttributes": {"a": {"DataType": "String", "StringListValues": []}}
+                }
+                """.formatted(queueUrl));
+
+        String smArn = createStateMachine("aws-sdk-sqs-list-value-" + System.currentTimeMillis(), definition);
+        String execArn = startExecution(smArn, "{}");
+        Response failed = waitForFailedExecution(execArn);
+        assertEquals("Sqs.UnsupportedOperationException", failed.jsonPath().getString("error"));
+    }
+
+    @Test
+    @Order(8)
     void cleanup_deleteQueues() {
         deleteQueue(queueUrl);
         deleteQueue(callbackQueueUrl);

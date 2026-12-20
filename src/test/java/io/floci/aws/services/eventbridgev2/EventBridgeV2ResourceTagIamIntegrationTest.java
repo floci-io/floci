@@ -11,18 +11,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
-import software.amazon.awssdk.services.eventbridgev2.model.EventBridgeV2Exception;
 import software.amazon.awssdk.services.eventbridgev2.model.EventSourceConfiguration;
 import software.amazon.awssdk.services.eventbridgev2.model.WebhookAuthConfiguration;
 
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Supplier;
 
+import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.assertDenied;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -53,12 +51,14 @@ class EventBridgeV2ResourceTagIamIntegrationTest {
             try (EventBridgeV2Client limited = AwsTestClients.create(EventBridgeV2Client.builder(),
                     credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
                 assertDenied(() -> limited.describeEventBus(r -> r.eventBusArn(taggedBus)));
+                assertDenied(() -> limited.updateEventBus(r -> r.eventBusArn(taggedBus).description("x")));
                 assertDenied(() -> limited.describeEventSource(r -> r.eventSourceArn(taggedSource)));
                 assertDenied(() -> limited.describeSubscriber(r -> r.subscriberArn(taggedSubscriber)));
                 assertDenied(() -> limited.createEventSource(r -> r.name("new-" + suffix).eventBusArn(taggedBus)
                         .configuration(webhook())));
 
                 assertEquals(plainBus, limited.describeEventBus(r -> r.eventBusArn(plainBus)).eventBusArn());
+                assertEquals("x", limited.updateEventBus(r -> r.eventBusArn(plainBus).description("x")).description());
                 assertNotNull(limited.describeEventSource(r -> r.eventSourceArn(plainSource)).eventSourceArn());
                 assertEquals(taggedSource, limited.revokeResource(r -> r.arn(taggedSource)).arn());
             }
@@ -101,10 +101,5 @@ class EventBridgeV2ResourceTagIamIntegrationTest {
         return EventSourceConfiguration.fromWebhookEventsConfiguration(webhook -> webhook.roleArn(ROLE)
                 .authConfiguration(WebhookAuthConfiguration.builder().staticTokenAuthConfiguration(
                         token -> token.tokenHttpHeader("X-Token").secretValue("s3cret-token")).build()));
-    }
-
-    private static void assertDenied(Supplier<?> call) {
-        EventBridgeV2Exception exception = assertThrows(EventBridgeV2Exception.class, call::get);
-        assertEquals("AccessDeniedException", exception.awsErrorDetails().errorCode());
     }
 }

@@ -1,8 +1,8 @@
 package io.floci.aws.services.cognito.verification;
 
 import io.floci.aws.core.common.Digests;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
 import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;

@@ -9,6 +9,7 @@ import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EventRuleQueue;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.TcpListenerProbe;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
@@ -24,7 +25,7 @@ import tools.jackson.databind.JsonNode;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
-import java.net.Socket;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -135,8 +136,9 @@ class RdsStopStartDockerNightlyIntegrationTest {
         DbInstance running = rdsService.getDbInstance(id);
         String containerId = running.getContainerId();
         int port = running.getEndpoint().port();
+        InetSocketAddress endpoint = new InetSocketAddress("localhost", port);
         psql(containerId, "CREATE TABLE marker(v text); INSERT INTO marker VALUES ('before-stop');");
-        assertTrue(portOpen(port), "the endpoint must accept connections while available");
+        assertTrue(TcpListenerProbe.accepts(endpoint), "the endpoint must accept connections while available");
 
         query("StopDBInstance")
                 .formParam("DBInstanceIdentifier", id)
@@ -147,7 +149,7 @@ class RdsStopStartDockerNightlyIntegrationTest {
         DbInstance stopped = rdsService.getDbInstance(id);
         assertNull(stopped.getContainerId(), "a stopped instance has no container");
         assertFalse(containerExists(containerId), "the container is gone while stopped");
-        assertFalse(portOpen(port), "the endpoint refuses connections while stopped");
+        assertFalse(TcpListenerProbe.accepts(endpoint), "the endpoint refuses connections while stopped");
 
         query("ModifyDBInstance")
                 .formParam("DBInstanceIdentifier", id)
@@ -167,7 +169,7 @@ class RdsStopStartDockerNightlyIntegrationTest {
         waitForInstance(id, "available");
         DbInstance started = rdsService.getDbInstance(id);
         assertTrue(started.getEndpoint().port() == port, "the endpoint keeps its port");
-        assertTrue(portOpen(port), "the endpoint accepts connections again");
+        assertTrue(TcpListenerProbe.accepts(endpoint), "the endpoint accepts connections again");
         assertTrue(psql(started.getContainerId(), "SELECT v FROM marker;").contains("before-stop"),
                 "the row written before the stop must survive on the volume");
 
@@ -227,14 +229,6 @@ class RdsStopStartDockerNightlyIntegrationTest {
                 .when().post("/").then().statusCode(200);
         query("DeleteDBCluster").formParam("DBClusterIdentifier", cluster).formParam("SkipFinalSnapshot", "true")
                 .when().post("/").then().statusCode(200);
-    }
-
-    private static boolean portOpen(int port) {
-        try (Socket socket = new Socket("localhost", port)) {
-            return socket.isConnected();
-        } catch (IOException e) {
-            return false;
-        }
     }
 
     private boolean containerExists(String containerId) {

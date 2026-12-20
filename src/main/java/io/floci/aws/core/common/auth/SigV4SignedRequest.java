@@ -5,18 +5,29 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 
 /**
  * A SigV4 signature as a request carries it, in the {@code Authorization} header or in a presigned
- * query, and the limits AWS puts on its age. Shared by {@code ExecuteApiSigV4Authorizer} (API Gateway)
- * and {@code LambdaWebIamAuth} (Lambda Web Functions). Each caller decides which placement wins when a
- * request carries both, and where it reads the session token.
+ * query, and the limits AWS puts on its age. Shared by {@code ExecuteApiSigV4Authorizer} (API Gateway),
+ * {@code SigV4HttpRequestAuthenticator} (Lambda Web Functions, OpenSearch's SigV4 front) and
+ * {@code ChannelAuthentication} (Session Manager's message gateway). Each caller decides which placement wins
+ * when a request carries both, and where it reads the session token.
  */
 public record SigV4SignedRequest(String credential, String signedHeaders, String signature, String amzDate,
                                  Long expiresSeconds, boolean presigned) {
 
     public static final String ALGORITHM = "AWS4-HMAC-SHA256";
+    /** The query parameters a presigned request carries its signature and its session token in. */
+    public static final Set<String> PRESIGN_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date",
+            "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature", "X-Amz-Security-Token");
+    /** The parameters whose presence makes S3 read a query as a presign, complete or not. */
+    public static final Set<String> PRESIGN_SIGNAL_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential",
+            "X-Amz-Signature");
+    /** The parameters a SigV4 presigned query must carry, as S3 requires them. */
+    public static final Set<String> REQUIRED_PRESIGN_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential",
+            "X-Amz-Date", "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature");
     /** AWS refuses a signing time more than five minutes from its own clock. */
     public static final long MAX_CLOCK_SKEW_SECONDS = 300;
     /** The longest {@code X-Amz-Expires} AWS accepts, seven days. */

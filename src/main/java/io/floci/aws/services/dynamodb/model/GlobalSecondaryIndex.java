@@ -26,6 +26,9 @@ public class GlobalSecondaryIndex {
     private Long warmWriteUnitsPerSecond;
     // Null until the first UpdateContributorInsights call on this index.
     private ContributorInsights contributorInsights;
+    // Null means ACTIVE.
+    private String indexStatus;
+    private Boolean backfilling;
 
     public GlobalSecondaryIndex() {
         this.provisionedThroughput = new ProvisionedThroughput(0, 0);
@@ -87,6 +90,18 @@ public class GlobalSecondaryIndex {
     public void setContributorInsights(ContributorInsights contributorInsights) {
         this.contributorInsights = contributorInsights;
     }
+
+    public String getIndexStatus() { return indexStatus; }
+    public void setIndexStatus(String indexStatus) { this.indexStatus = indexStatus; }
+
+    public Boolean getBackfilling() { return backfilling; }
+    public void setBackfilling(Boolean backfilling) { this.backfilling = backfilling; }
+
+    public boolean creating() { return "CREATING".equals(indexStatus); }
+
+    public boolean inAllocation() { return creating() && !Boolean.TRUE.equals(backfilling); }
+
+    public boolean inBackfill() { return creating() && Boolean.TRUE.equals(backfilling); }
 
     @JsonIgnore
     public String getPartitionKeyName() {

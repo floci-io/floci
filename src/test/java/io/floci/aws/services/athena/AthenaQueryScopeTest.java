@@ -65,7 +65,7 @@ class AthenaQueryScopeTest {
         doAnswer(invocation -> {
             handedToDuck.complete(List.of(invocation.getArgument(1), invocation.getArgument(3)));
             return null;
-        }).when(duckClient).execute(anyString(), any(), any(), any());
+        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
         AthenaService athena = new AthenaService(storageFactory, duckClient, glueService, mock(S3Service.class),
                 AthenaTestConfigs.realQueries(), vertx, ddlBuilder, regionResolver, mock(AthenaIcebergStatements.class),
                 mock(IamEnforcementFilter.class));

@@ -147,10 +147,13 @@ class AppSyncCfnIntegrationTest {
           "Outputs": {
             "ApiId": {"Value": {"Fn::GetAtt": ["GraphQlApi", "ApiId"]}},
             "ApiRef": {"Value": {"Ref": "GraphQlApi"}},
+            "ApiArn": {"Value": {"Fn::GetAtt": ["GraphQlApi", "Arn"]}},
             "GraphQLUrl": {"Value": {"Fn::GetAtt": ["GraphQlApi", "GraphQLUrl"]}},
             "DataSourceName": {"Value": {"Fn::GetAtt": ["GraphQlDsAccountDb", "Name"]}},
             "FunctionId": {"Value": {"Fn::GetAtt": ["GraphQlFnGetMessages", "FunctionId"]}},
-            "ApiKey": {"Value": {"Fn::GetAtt": ["GraphQlApiKey", "ApiKey"]}}
+            "ApiKey": {"Value": {"Fn::GetAtt": ["GraphQlApiKey", "ApiKey"]}},
+            "ApiKeyRef": {"Value": {"Ref": "GraphQlApiKey"}},
+            "ApiKeyArn": {"Value": {"Fn::GetAtt": ["GraphQlApiKey", "Arn"]}}
           }
         }
         """;
@@ -335,7 +338,14 @@ class AppSyncCfnIntegrationTest {
         // unset attribute yields, so a real id is the assertion that matters.
         assertNotEquals("GraphQlApi.ApiId", apiId);
         assertNotEquals("GraphQlFnGetMessages.FunctionId", functionId);
-        assertEquals(apiId, outputValue(created, "ApiRef"));
+        // Ref is the API's ARN, as on AWS, whose registry schema names Arn the primary identifier;
+        // Fn::GetAtt ApiId keeps the bare id that the child resources take.
+        assertEquals(outputValue(created, "ApiArn"), outputValue(created, "ApiRef"));
+        assertTrue(outputValue(created, "ApiRef").endsWith(":apis/" + apiId),
+                "Ref should be the api's ARN: " + outputValue(created, "ApiRef"));
+        assertEquals(outputValue(created, "ApiKeyArn"), outputValue(created, "ApiKeyRef"));
+        assertTrue(outputValue(created, "ApiKeyRef").endsWith(":apis/" + apiId + "/apikeys/" + apiKey),
+                "Ref should be the key's ARN: " + outputValue(created, "ApiKeyRef"));
         assertEquals("accountDB", outputValue(created, "DataSourceName"));
         assertTrue(outputValue(created, "GraphQLUrl").contains(apiId),
                 "GraphQLUrl should address the api: " + outputValue(created, "GraphQLUrl"));

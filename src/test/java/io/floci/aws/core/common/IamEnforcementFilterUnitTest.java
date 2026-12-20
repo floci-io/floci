@@ -1,6 +1,13 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import org.junit.jupiter.api.Test;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -11,6 +18,58 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * the SDK compatibility suite where SigV4 signing is available.
  */
 class IamEnforcementFilterUnitTest {
+
+    private static final String MTLS_DOMAIN = "arn:aws:apigateway:us-east-1::/domainnames/mtls.example.com";
+    private static final String PLAIN_DOMAIN = "arn:aws:apigateway:us-east-1::/domainnames/plain.example.com";
+    private static final String PORTAL = "arn:aws:apigateway:us-east-1:123456789012:/portals/p1";
+    private static final String PRODUCT = "arn:aws:apigateway:us-east-1:123456789012:/portalproducts/pp1";
+
+    /** API Gateway as it would keep a domain holding mutual TLS settings and a portal including a product. */
+    private static final StoredResourceArns RECORDS = new StoredResourceArns() {
+        @Override
+        public String namespace() {
+            return "apigateway";
+        }
+
+        @Override
+        public Optional<String> find(String type, List<String> names, String region) {
+            return Optional.empty();
+        }
+
+        @Override
+        public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+            if (MTLS_DOMAIN.equals(arn)) {
+                return Map.of("mutualTlsAuthentication", List.of("{\"truststoreUri\":\"s3://b/k\"}"));
+            }
+            return PORTAL.equals(arn) ? Map.of("includedPortalProductArns", List.of(PRODUCT, PLAIN_DOMAIN)) : Map.of();
+        }
+    };
+    private static final Function<String, StoredResourceArns> SERVICES =
+            namespace -> "apigateway".equals(namespace) ? RECORDS : null;
+
+    // --- heldBy ---
+
+    @Test
+    void aCompanionARecordCallsForIsCheckedOnTheResourcesWhoseRecordHoldsTheMember() {
+        IamAuthorizedActions.Companion removal = companion("apigateway:DeleteDomainName",
+                "apigateway:RemoveCertificateFromDomain");
+        assertEquals(List.of(MTLS_DOMAIN),
+                IamEnforcementFilter.heldBy(removal, List.of(MTLS_DOMAIN, PLAIN_DOMAIN, "*"), SERVICES));
+        assertEquals(List.of(), IamEnforcementFilter.heldBy(removal, List.of(MTLS_DOMAIN), namespace -> null));
+    }
+
+    @Test
+    void aCompanionARecordCallsForWithTypesIsCheckedOnWhatTheRecordHoldsOfThem() {
+        IamAuthorizedActions.Companion products = companion("apigateway:PublishPortal",
+                "apigateway:GetPortalProduct");
+        assertEquals(List.of(PRODUCT), IamEnforcementFilter.heldBy(products, List.of(PORTAL), SERVICES));
+        assertEquals(List.of(), IamEnforcementFilter.heldBy(products, List.of(MTLS_DOMAIN), SERVICES));
+    }
+
+    private static IamAuthorizedActions.Companion companion(String operation, String action) {
+        return IamAuthorizedActions.companions(operation).stream()
+                .filter(companion -> companion.action().equals(action)).findFirst().orElseThrow();
+    }
 
     // --- parseS3Resource ---
 

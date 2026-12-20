@@ -1,7 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.FlowLogService;
+import io.floci.aws.services.kms.KmsService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -13,6 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 /** The cleanup record's orphan handling in isolation: what a provisioner records and what the engine's merge carries. */
 class ReplacementCleanupTest {
@@ -39,6 +48,52 @@ class ReplacementCleanupTest {
         assertEquals(List.of("AWS::EC2::Subnet:subnet-replacement:us-east-1"), deleted);
         assertTrue(result.complete());
         assertFalse(ReplacementCleanup.hasReplacement(r));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({
+        "AWS::KMS::Key, 11111111-2222-4333-8444-555555555555",
+        "AWS::EC2::FlowLog, fl-0123456789abcdef0",
+        "AWS::EC2::SecurityGroup, sg-0123456789abcdef0"
+    })
+    void committedUpdateDeletesTheOrphanFromAFailedUpdate(String type, String orphanId) {
+        KmsService kms = mock(KmsService.class);
+        FlowLogService flowLogs = mock(FlowLogService.class);
+        Ec2Service ec2 = mock(Ec2Service.class);
+        CfnResourceProvisioner provisioner = switch (type) {
+            case "AWS::KMS::Key" -> new KmsCfnProvisioner(kms);
+            case "AWS::EC2::FlowLog" -> new Ec2FlowLogCfnProvisioner(flowLogs, ec2);
+            case "AWS::EC2::SecurityGroup" -> new Ec2SecurityGroupCfnProvisioner(ec2);
+            default -> throw new AssertionError(type);
+        };
+        StackResource restored = new StackResource();
+        restored.setResourceType(type);
+        restored.setPhysicalId("live-id");
+        assertEquals(UpdateCleanupResult.notApplicable(), provisioner.completeUpdate(restored));
+        verifyNoInteractions(kms, flowLogs, ec2);
+
+        StackResource attempted = new StackResource();
+        attempted.setLogicalId("Resource");
+        attempted.setResourceType(type);
+        attempted.setPhysicalId(orphanId);
+        String region = "eu-west-2";
+        ProvisionContext ctx = new ProvisionContext(null, region, "000000000000", "stack", restored.getPhysicalId());
+        assertThrows(IllegalStateException.class, () -> CfnRollback.guarded(attempted, ctx, true,
+                () -> { throw new IllegalStateException("Replacement delete failed"); },
+                () -> { },
+                () -> { throw new IllegalStateException("Update failed"); }));
+        ReplacementCleanup.mergeDisplaced(restored, attempted);
+
+        assertEquals(new UpdateCleanupResult(true, true, orphanId, 0, null), provisioner.completeUpdate(restored),
+                "Committed cleanup for " + type);
+        switch (type) {
+            case "AWS::KMS::Key" -> verify(kms).scheduleKeyDeletion(orphanId, 7, region);
+            case "AWS::EC2::FlowLog" -> verify(flowLogs).deleteFlowLogs(region, List.of(orphanId));
+            case "AWS::EC2::SecurityGroup" -> verify(ec2).deleteSecurityGroup(region, orphanId);
+            default -> throw new AssertionError(type);
+        }
+        assertEquals(UpdateCleanupResult.notApplicable(), provisioner.completeUpdate(restored));
+        verifyNoMoreInteractions(kms, flowLogs, ec2);
     }
 
     @Test
@@ -105,7 +160,7 @@ class ReplacementCleanupTest {
         r.setResourceType("AWS::Cognito::UserPoolUserToGroupAttachment");
 
         ReplacementCleanup.record(r, new ProvisionContext(null, "us-east-1", "000000000000", "stack", "pool|group|user"),
-                Map.of("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Membership",
+                Map.of("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Membership"),
                         "__FlociCognitoMemberships", "{\"pool|group|user\":[\"pool\",\"group\",\"user\"]}"));
 
         assertTrue(ReplacementCleanup.hasReplacement(r));
@@ -124,6 +179,18 @@ class ReplacementCleanupTest {
         assertEquals("arn:aws:stub:::Subnet", r.getAttributes().get("Arn"));
         assertEquals(List.of("subnet-replacement"), deleted);
         assertFalse(ReplacementCleanup.hasReplacement(r));
+    }
+
+    @Test
+    void rollingBackAReplacedEcrRepositoryPutsItsEmptyOnDeleteBack() {
+        StackResource r = resource("app-new");
+        r.getAttributes().put(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR, "true");
+        ReplacementCleanup.record(r, update("app-old"), Map.of(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR, "false"));
+
+        assertTrue(ReplacementCleanup.rollback(r, (type, id, region) -> { }));
+
+        assertEquals("app-old", r.getPhysicalId());
+        assertEquals("false", r.getAttributes().get(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR));
     }
 
     private static ProvisionContext stubUpdate() {

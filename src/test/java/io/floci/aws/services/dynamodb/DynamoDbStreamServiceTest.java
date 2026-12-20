@@ -3,19 +3,23 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -47,6 +51,11 @@ class DynamoDbStreamServiceTest {
         service = new DynamoDbStreamService(mapper, storage);
     }
 
+    private static TableDefinition viewTypeTable() {
+        return new TableDefinition("ViewTypeTable", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), "us-east-1", "000000000000");
+    }
+
     private TableDefinition createTestTableWithStream() {
         TableDefinition tableDef = new TableDefinition("TestTable",
                         List.of(new KeySchemaElement("userId", "HASH")),
@@ -63,11 +72,26 @@ class DynamoDbStreamServiceTest {
      * table reports the requested one — CloudFormation can request this on an UpdateStack.
      */
     @Test
+    void aStreamEnabledAgainInTheSameMillisecondTakesTheNextLabel() {
+        Clock frozen = Clock.fixed(Instant.parse("2026-12-17T01:01:36.953Z"), ZoneOffset.UTC);
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, storage,
+                DynamoDbStreamService.Settings.DEFAULTS, frozen);
+
+        StreamDescription first = streams.enableStream(viewTypeTable(), "KEYS_ONLY", "us-east-1");
+        streams.disableStream(TABLE_ARN);
+        StreamDescription second = streams.enableStream(viewTypeTable(), "KEYS_ONLY", "us-east-1");
+
+        assertEquals("2026-12-17T01:01:36.953", first.getStreamLabel());
+        assertEquals("2026-12-17T01:01:36.954", second.getStreamLabel());
+        assertEquals(TABLE_ARN + "/stream/2026-12-17T01:01:36.954", second.getStreamArn());
+    }
+
+    @Test
     void reEnablingALiveStreamRetargetsItsViewType() {
-        service.enableStream("ViewTypeTable", TABLE_ARN, "NEW_AND_OLD_IMAGES", "us-east-1");
+        service.enableStream(viewTypeTable(), "NEW_AND_OLD_IMAGES", "us-east-1");
 
         StreamDescription sd =
-                service.enableStream("ViewTypeTable", TABLE_ARN, "KEYS_ONLY", "us-east-1");
+                service.enableStream(viewTypeTable(), "KEYS_ONLY", "us-east-1");
 
         assertEquals("KEYS_ONLY", sd.getStreamViewType());
         assertEquals("ENABLED", sd.getStreamStatus());
@@ -82,9 +106,9 @@ class DynamoDbStreamServiceTest {
                 "us-east-1", "000000000000");
         table.setStreamEnabled(true);
 
-        service.enableStream("ViewTypeTable", TABLE_ARN, "NEW_AND_OLD_IMAGES", "us-east-1");
+        service.enableStream(viewTypeTable(), "NEW_AND_OLD_IMAGES", "us-east-1");
         StreamDescription sd =
-                service.enableStream("ViewTypeTable", TABLE_ARN, "KEYS_ONLY", "us-east-1");
+                service.enableStream(viewTypeTable(), "KEYS_ONLY", "us-east-1");
 
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"},\"name\":{\"S\":\"a\"}}");
         service.captureEvent("INSERT", null, item, table, "us-east-1");
@@ -129,7 +153,7 @@ class DynamoDbStreamServiceTest {
     @Test
     void rejectsAnIteratorWhenItsSequenceNumberHasBeenTrimmed() throws Exception {
         TableDefinition table = createTestTableWithStream();
-        service.enableStream(table.getTableName(), table.getTableArn(), "NEW_IMAGE", "us-east-1");
+        service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
 
         service.captureEvent("INSERT", null, item, table, "us-east-1");
@@ -153,8 +177,7 @@ class DynamoDbStreamServiceTest {
                 List.of(new AttributeDefinition("userId", "S")),
                 "us-east-1", "000000000000");
         table.setStreamEnabled(true);
-        StreamDescription stream = service.enableStream(
-                table.getTableName(), table.getTableArn(), "NEW_IMAGE", "us-east-1");
+        StreamDescription stream = service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
         String iterator = service.getShardIterator(
                 stream.getStreamArn(), DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null);
@@ -176,8 +199,7 @@ class DynamoDbStreamServiceTest {
                 List.of(new AttributeDefinition("userId", "S")),
                 "us-east-1", "000000000000");
         table.setStreamEnabled(true);
-        StreamDescription stream = service.enableStream(
-                table.getTableName(), table.getTableArn(), "NEW_IMAGE", "us-east-1");
+        StreamDescription stream = service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
         String iterator = service.getShardIterator(
                 stream.getStreamArn(), DynamoDbStreamService.SHARD_ID, "LATEST", null);
@@ -199,8 +221,7 @@ class DynamoDbStreamServiceTest {
                 List.of(new AttributeDefinition("userId", "S")),
                 "us-east-1", "000000000000");
         table.setStreamEnabled(true);
-        StreamDescription stream = service.enableStream(
-                table.getTableName(), table.getTableArn(), "NEW_IMAGE", "us-east-1");
+        StreamDescription stream = service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
         String iterator = service.getShardIterator(
                 stream.getStreamArn(), DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null);
@@ -216,9 +237,18 @@ class DynamoDbStreamServiceTest {
     }
 
     @Test
+    void aRecordIsPastRetentionOnlyOnceItIsMoreThan24HoursOld() {
+        Instant now = Instant.ofEpochSecond(1_796_000_000L);
+        long dayAgo = now.getEpochSecond() - Duration.ofHours(24).toSeconds();
+
+        assertFalse(DynamoDbStreamService.pastRetention(dayAgo, now), "exactly 24 hours old, the record is kept");
+        assertTrue(DynamoDbStreamService.pastRetention(dayAgo - 1, now), "24 hours and a second old, it is past");
+    }
+
+    @Test
     void appliesInclusiveAndExclusiveSequencePositions() throws Exception {
         TableDefinition table = createTestTableWithStream();
-        service.enableStream(table.getTableName(), table.getTableArn(), "NEW_IMAGE", "us-east-1");
+        service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
 
         service.captureEvent("INSERT", null, item, table, "us-east-1");
@@ -242,7 +272,7 @@ class DynamoDbStreamServiceTest {
     @Test
     void resumesAtTheRetainedSequenceAfterTheHeadIsTrimmed() throws Exception {
         TableDefinition table = createTestTableWithStream();
-        service.enableStream(table.getTableName(), table.getTableArn(), "NEW_IMAGE", "us-east-1");
+        service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
 
         service.captureEvent("EVENT_1", null, item, table, "us-east-1");
@@ -264,7 +294,7 @@ class DynamoDbStreamServiceTest {
     @Test
     void advancesToTheNextSequenceWithoutDuplicatingRecords() throws Exception {
         TableDefinition table = createTestTableWithStream();
-        service.enableStream(table.getTableName(), table.getTableArn(), "NEW_IMAGE", "us-east-1");
+        service.enableStream(table, "NEW_IMAGE", "us-east-1");
         JsonNode item = mapper.readTree("{\"userId\":{\"S\":\"u1\"}}");
 
         service.captureEvent("EVENT_1", null, item, table, "us-east-1");
@@ -283,7 +313,7 @@ class DynamoDbStreamServiceTest {
     @Test
     void concurrentCapturesKeepSequenceNumbersInPageOrder() throws Exception {
         TableDefinition table = createTestTableWithStream();
-        service.enableStream(table.getTableName(), table.getTableArn(), "KEYS_ONLY", "us-east-1");
+        service.enableStream(table, "KEYS_ONLY", "us-east-1");
         CountDownLatch firstBuildingKeys = new CountDownLatch(1);
         CountDownLatch resumeFirstCapture = new CountDownLatch(1);
         ObjectNode firstItem = new ObjectNode(mapper.getNodeFactory()) {
@@ -361,8 +391,8 @@ class DynamoDbStreamServiceTest {
     void sameNamedTablesInTwoAccountsKeepSeparateStreams() throws Exception {
         TableDefinition tableA = sharedNameTable(ACCOUNT_A);
         TableDefinition tableB = sharedNameTable(ACCOUNT_B);
-        StreamDescription streamA = service.enableStream(SHARED_TABLE, tableA.getTableArn(), "NEW_IMAGE", "us-east-1");
-        StreamDescription streamB = service.enableStream(SHARED_TABLE, tableB.getTableArn(), "NEW_IMAGE", "us-east-1");
+        StreamDescription streamA = service.enableStream(tableA, "NEW_IMAGE", "us-east-1");
+        StreamDescription streamB = service.enableStream(tableB, "NEW_IMAGE", "us-east-1");
 
         service.captureEvent("INSERT", null, mapper.readTree("{\"userId\":{\"S\":\"a\"}}"),
                 tableA, "us-east-1");
@@ -379,20 +409,15 @@ class DynamoDbStreamServiceTest {
     }
 
     @Test
-    void disablingOrDeletingOneAccountsStreamLeavesTheOtherEnabled() {
+    void disablingOneAccountsStreamLeavesTheOtherEnabled() {
         TableDefinition tableA = sharedNameTable(ACCOUNT_A);
         TableDefinition tableB = sharedNameTable(ACCOUNT_B);
-        StreamDescription streamA = service.enableStream(SHARED_TABLE, tableA.getTableArn(), "NEW_IMAGE", "us-east-1");
-        StreamDescription streamB = service.enableStream(SHARED_TABLE, tableB.getTableArn(), "NEW_IMAGE", "us-east-1");
+        StreamDescription streamA = service.enableStream(tableA, "NEW_IMAGE", "us-east-1");
+        StreamDescription streamB = service.enableStream(tableB, "NEW_IMAGE", "us-east-1");
 
         service.disableStream(tableA.getTableArn());
 
         assertEquals("DISABLED", service.describeStream(streamA.getStreamArn()).getStreamStatus());
-        assertEquals("ENABLED", service.describeStream(streamB.getStreamArn()).getStreamStatus());
-
-        service.deleteStream(tableA.getTableArn());
-
-        assertThrows(AwsException.class, () -> service.describeStream(streamA.getStreamArn()));
         assertEquals("ENABLED", service.describeStream(streamB.getStreamArn()).getStreamStatus());
     }
 
@@ -429,9 +454,8 @@ class DynamoDbStreamServiceTest {
                 "us-east-1", "111111111111");
         otherAccountTable.setStreamEnabled(true);
 
-        StreamDescription first = service.enableStream("ViewTypeTable", TABLE_ARN, "NEW_IMAGE", "us-east-1");
-        StreamDescription second = service.enableStream(
-                "ViewTypeTable", otherAccountTable.getTableArn(), "NEW_IMAGE", "us-east-1");
+        StreamDescription first = service.enableStream(viewTypeTable(), "NEW_IMAGE", "us-east-1");
+        StreamDescription second = service.enableStream(otherAccountTable, "NEW_IMAGE", "us-east-1");
 
         assertNotEquals(first.getStreamArn(), second.getStreamArn());
         assertEquals(1, service.listStreams("ViewTypeTable", "000000000000", "us-east-1").size());
@@ -452,16 +476,12 @@ class DynamoDbStreamServiceTest {
         assertEquals(1, firstRecords.size());
         // A shared/global counter would number this record 000000000000000000002.
         assertEquals("000000000000000000001", firstRecords.get(0).getSequenceNumber());
-
-        service.deleteStream(otherAccountTable.getTableArn());
-        assertEquals(0, service.listStreams("ViewTypeTable", "111111111111", "us-east-1").size());
-        assertEquals(1, service.listStreams("ViewTypeTable", "000000000000", "us-east-1").size());
     }
 
     @Test
     void captureEvent_ttlRemoval_isMarkedAsATtlDeletion() throws Exception {
         TableDefinition table = sharedNameTable(ACCOUNT_A);
-        StreamDescription stream = service.enableStream(SHARED_TABLE, table.getTableArn(), "OLD_IMAGE", "us-east-1");
+        StreamDescription stream = service.enableStream(table, "OLD_IMAGE", "us-east-1");
 
         service.captureEvent("REMOVE", mapper.readTree("{\"userId\":{\"S\":\"a\"}}"), null, table, "us-east-1", true);
 
@@ -473,7 +493,7 @@ class DynamoDbStreamServiceTest {
     @Test
     void captureEvent_deleteItemRemoval_isNotATtlDeletion() throws Exception {
         TableDefinition table = sharedNameTable(ACCOUNT_A);
-        StreamDescription stream = service.enableStream(SHARED_TABLE, table.getTableArn(), "OLD_IMAGE", "us-east-1");
+        StreamDescription stream = service.enableStream(table, "OLD_IMAGE", "us-east-1");
 
         service.captureEvent("REMOVE", mapper.readTree("{\"userId\":{\"S\":\"a\"}}"), null, table, "us-east-1");
 

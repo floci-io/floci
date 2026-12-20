@@ -13,8 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Consumer;
-import java.util.function.Function;
 
 /** Provisions {@code AWS::Kinesis::Stream}. */
 @ApplicationScoped
@@ -42,6 +40,8 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        Map<String, String> attributesBefore = new LinkedHashMap<>(r.getAttributes());
         String explicitName = ctx.resolveOptional(props, "Name");
         String priorPhysicalId = ctx.priorPhysicalId();
         String name;
@@ -102,8 +102,8 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         // provision() re-runs on every UpdateStack, so a same-named stream already on file must be
         // reconciled instead of re-created (createStream throws ResourceInUseException). ShardCount
         // changes aren't reconciled here: KinesisService has no UpdateShardCount support to call into.
-        KinesisStream stream = sameNameExistingResource(priorPhysicalId, name,
-                n -> kinesisService.describeStream(n, ctx.region()));
+        KinesisStream prior = existingStream(priorPhysicalId, ctx.region());
+        KinesisStream stream = ctx.reusesPriorEntity(name) ? prior : null;
         if (stream != null) {
             String desiredMode = streamMode != null ? streamMode : DEFAULT_STREAM_MODE;
             KinesisService.validateStreamMode(desiredMode);
@@ -143,13 +143,12 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         } else {
             stream = kinesisService.createStream(name, shardCount, streamMode, null, tags, retention,
                     encryptionType, encryptionKeyId, ctx.region());
-            deleteRenamedResource(priorPhysicalId, name,
-                    id -> kinesisService.deleteStream(id, ctx.region()), "Kinesis stream");
         }
 
         // Ref returns the stream name; Fn::GetAtt Arn returns the stream ARN.
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", stream.getStreamArn());
+        ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && !ctx.reusesPriorEntity(name));
     }
 
     /** aws-kinesis-stream.json: both members are required and KMS is the only EncryptionType. */
@@ -170,35 +169,20 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         return value == null || value.isBlank() ? null : value;
     }
 
-    /**
-     * The resource already on file under this same name, or null when this is a create or a rename.
-     * Copied from the monolith, which still has callers for it.
-     */
-    private <T> T sameNameExistingResource(String priorPhysicalId, String name, Function<String, T> lookup) {
-        if (priorPhysicalId == null || !priorPhysicalId.equals(name)) {
+    /** The stream already on file under the prior name, or null when it does not exist. */
+    private KinesisStream existingStream(String name, String region) {
+        if (name == null) {
             return null;
         }
         try {
-            return lookup.apply(name);
+            return kinesisService.describeStream(name, region);
         } catch (AwsException notFound) {
-            // Expected when the resource was deleted out of band since the prior update; the
-            // caller falls back to creating it fresh under the same name.
+            if (!"ResourceNotFoundException".equals(notFound.getErrorCode())) {
+                throw notFound;
+            }
+            // Expected when the resource was deleted out of band since the prior update.
             LOG.debugv(notFound, "No existing {0} found on file, falling back to create", name);
             return null;
-        }
-    }
-
-    /** Best-effort removal of the old resource after a rename. Copied, as above. */
-    private void deleteRenamedResource(String priorPhysicalId, String newName, Consumer<String> delete,
-                                       String resourceKind) {
-        if (priorPhysicalId == null || priorPhysicalId.equals(newName)) {
-            return;
-        }
-        try {
-            delete.accept(priorPhysicalId);
-        } catch (RuntimeException e) {
-            LOG.warnv(e, "Failed to delete renamed {0} {1} after replacement by {2}",
-                    resourceKind, priorPhysicalId, newName);
         }
     }
 

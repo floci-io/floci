@@ -4,9 +4,16 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.resourceexplorer2.model.*;
+import io.floci.aws.services.resourceexplorer2.model.IncludedProperty;
+import io.floci.aws.services.resourceexplorer2.model.Index;
+import io.floci.aws.services.resourceexplorer2.model.IndexType;
+import io.floci.aws.services.resourceexplorer2.model.SearchFilter;
+import io.floci.aws.services.resourceexplorer2.model.View;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -309,11 +316,13 @@ public class ResourceExplorer2Controller {
 
     @POST
     @Path("/ListManagedViews")
-    public Response listManagedViews(String body) throws IOException {
+    public Response listManagedViews(@Context HttpHeaders headers, String body) throws IOException {
         JsonNode req = parseBody(body);
         Integer maxResults = validatedMaxResults(req, MAX_RESULTS_VIEWS);
         String nextToken = optString(req, "NextToken");
-        return Response.ok(service.listManagedViews(maxResults, nextToken)).build();
+        String region = regionResolver.resolveRegion(headers);
+        return Response.ok(service.listManagedViews(region, optString(req, "ServicePrincipal"), maxResults,
+                nextToken)).build();
     }
 
     @POST

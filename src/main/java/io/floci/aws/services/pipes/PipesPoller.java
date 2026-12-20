@@ -5,20 +5,24 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.kafka.KafkaHeaderDto;
 import io.floci.aws.core.common.kafka.KafkaOffsetDto;
 import io.floci.aws.core.common.kafka.KafkaRecordDto;
 import io.floci.aws.core.common.kafka.KafkaTopicPartition;
+import io.floci.aws.services.dynamodb.DynamoDbStreamService;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
+import io.floci.aws.services.kinesis.model.KinesisShard;
+import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.services.lambda.StreamBatchFailures;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.sqs.SqsEventRecordBuilder;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.core.lifecycle.Resettable;
 import io.vertx.core.Vertx;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -31,12 +35,16 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -47,8 +55,16 @@ import java.util.function.LongSupplier;
 public class PipesPoller implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(PipesPoller.class);
-    private static final long POLL_INTERVAL_MS = 1000;
+    static final long POLL_INTERVAL_MS = 1000;
     private static final int DEFAULT_BATCH_SIZE = 10;
+    private static final String RETRY_ATTEMPTS_EXHAUSTED = "RetryAttemptsExhausted";
+    private static final String RECORD_AGE_EXCEEDED = "RecordAgeExceeded";
+    private static final long FIRST_RETRY_BACKOFF_MS = 300;
+    private static final long MAX_RETRY_BACKOFF_MS = 60_000;
+    private static final DateTimeFormatter DEAD_LETTER_TIMESTAMP =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter DEAD_LETTER_ARRIVAL =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(ZoneOffset.UTC);
     /**
      * An event bus, queue or topic takes at most this many events in one request, and AWS does not
      * invoke such a target with an enrichment's array past it: the batch fails instead.
@@ -66,9 +82,10 @@ public class PipesPoller implements Resettable {
     private final String baseUrl;
     private final RegionResolver regionResolver;
     private volatile LongSupplier clockMs = System::currentTimeMillis;
+    private volatile long pollIntervalMs = POLL_INTERVAL_MS;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> activePolls = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, String> kinesisIterators = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, KinesisProgress> kinesisProgress = new ConcurrentHashMap<>();
     /** Per pipe, its DynamoDB Stream progress, which a poll only starts while the pipe polls. */
     private final ConcurrentHashMap<String, DynamoDbProgress> dynamoDbProgress = new ConcurrentHashMap<>();
     private final ExecutorService pollExecutor = Executors.newCachedThreadPool(r -> {
@@ -104,6 +121,11 @@ public class PipesPoller implements Resettable {
         this.clockMs = clockMs;
     }
 
+    /** Lets a test start pipes whose timer does not fire while it drives their polls itself. */
+    void setPollIntervalForTest(long pollIntervalMs) {
+        this.pollIntervalMs = pollIntervalMs;
+    }
+
     @PreDestroy
     void shutdown() {
         pollExecutor.shutdownNow();
@@ -116,7 +138,7 @@ public class PipesPoller implements Resettable {
         timerIds.values().forEach(vertx::cancelTimer);
         timerIds.clear();
         activePolls.clear();
-        kinesisIterators.clear();
+        kinesisProgress.clear();
         dynamoDbProgress.clear();
     }
 
@@ -125,7 +147,12 @@ public class PipesPoller implements Resettable {
         if (timerIds.containsKey(pipeKey)) {
             return;
         }
-        long timerId = vertx.setPeriodic(POLL_INTERVAL_MS, id -> pollAndInvoke(pipe));
+        // A restarted pipe resumes from its checkpoint but retries a failing batch from scratch, as AWS does.
+        // The retries get a new map rather than a cleared one, so a poll that outlived the stop records its
+        // failure where no later poll looks.
+        dynamoDbProgress.computeIfPresent(pipeKey, (key, progress) -> new DynamoDbProgress(
+                progress.committed(), progress.finished(), new ConcurrentHashMap<>()));
+        long timerId = vertx.setPeriodic(pollIntervalMs, id -> pollAndInvoke(pipe));
         timerIds.put(pipeKey, timerId);
         LOG.infov("Pipe {0}: started polling source {1}", pipe.getName(), pipe.getSource());
     }
@@ -135,7 +162,7 @@ public class PipesPoller implements Resettable {
         Long timerId = timerIds.remove(pipeKey);
         if (timerId != null) {
             vertx.cancelTimer(timerId);
-            kinesisIterators.remove(pipeKey);
+            kinesisProgress.remove(pipeKey);
             kafkaConsumerManager.close(pipe);
             LOG.infov("Pipe {0}: stopped polling", pipe.getName());
         }
@@ -163,11 +190,11 @@ public class PipesPoller implements Resettable {
                 String sourceArn = pipe.getSource();
                 // A source that names no Region, such as a self-managed Kafka URI, polls in the default Region.
                 String region = regionResolver.regionOf(sourceArn);
-                if (sourceArn.contains(":sqs:")) {
+                if (AwsArnUtils.isArnFor(sourceArn, "sqs")) {
                     pollSqs(pipe, region);
-                } else if (sourceArn.contains(":kinesis:")) {
+                } else if (AwsArnUtils.isArnFor(sourceArn, "kinesis")) {
                     pollKinesis(pipe, region);
-                } else if (sourceArn.contains(":dynamodb:")) {
+                } else if (AwsArnUtils.isArnFor(sourceArn, "dynamodb")) {
                     pollDynamoDbStreams(pipe, region);
                 } else if (isKafkaSource(sourceArn)) {
                     pollKafka(pipe, region);
@@ -272,14 +299,55 @@ public class PipesPoller implements Resettable {
         }
     }
 
+    /**
+     * The next iterator of each shard being read, and the closed shards read to their end, by shard ID.
+     * A stream recreated under the same name reuses the shard IDs of the one before it, so this holds
+     * only for the stream created at {@code streamCreated}.
+     */
+    private record KinesisProgress(Instant streamCreated, Map<String, String> iterators, Set<String> finished) {}
+
+    /**
+     * Reads every readable shard once. A shard that a split or merge created waits until its parents are
+     * read to their end, so the records of a partition key stay in order.
+     */
     void pollKinesis(Pipe pipe, String region) {
-        String pipeKey = pipeKey(pipe);
         String streamName = kinesisStreamName(pipe.getSource());
+        KinesisStream stream = kinesisService.describeStreamForAccount(pipe.getAccountId(), streamName, region);
+        Instant streamCreated = stream.getStreamCreationTimestamp();
+        KinesisProgress progress = kinesisProgress.compute(pipeKey(pipe), (key, current) ->
+                current != null && Objects.equals(current.streamCreated(), streamCreated)
+                        ? current
+                        : new KinesisProgress(streamCreated, new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet()));
+        Set<String> listed = new HashSet<>();
+        stream.getShards().forEach(shard -> listed.add(shard.getShardId()));
+        for (KinesisShard shard : stream.getShards()) {
+            String shardId = shard.getShardId();
+            if (progress.finished().contains(shardId)
+                    || awaitsParent(shard.getParentShardId(), listed, progress)
+                    || awaitsParent(shard.getAdjacentParentShardId(), listed, progress)) {
+                continue;
+            }
+            try {
+                pollKinesisShard(pipe, region, streamName, shardId, progress);
+            } catch (Exception e) {
+                LOG.warnv("Pipe {0}: failed to poll {1} of Kinesis stream {2}: {3} ({4})", pipe.getName(),
+                        shardId, streamName, e.getMessage(), e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private static boolean awaitsParent(String parentShardId, Set<String> listed, KinesisProgress progress) {
+        return parentShardId != null && listed.contains(parentShardId)
+                && !progress.finished().contains(parentShardId);
+    }
+
+    private void pollKinesisShard(Pipe pipe, String region, String streamName, String shardId,
+                                  KinesisProgress progress) {
         String pipeAccountId = pipe.getAccountId();
         int batchSize = getBatchSize(pipe, "KinesisStreamParameters");
-        String iterator = kinesisIterators.get(pipeKey);
+        String iterator = progress.iterators().get(shardId);
         if (iterator == null) {
-            iterator = initKinesisIterator(streamName, region, pipeAccountId);
+            iterator = initKinesisIterator(streamName, shardId, region, pipeAccountId);
             if (iterator == null) {
                 return;
             }
@@ -290,21 +358,18 @@ public class PipesPoller implements Resettable {
                     : kinesisService.getRecords(iterator, batchSize, region);
             String nextIterator = (String) result.get("NextShardIterator");
             List<?> records = (List<?>) result.get("Records");
-            if (nextIterator == null && records != null && !records.isEmpty()) {
-                KinesisRecord last = (KinesisRecord) records.getLast();
-                nextIterator = pipeAccountId != null
-                        ? kinesisService.getShardIteratorForAccount(pipeAccountId, streamName,
-                                "shardId-000000000000", "AFTER_SEQUENCE_NUMBER", last.getSequenceNumber(), region)
-                        : kinesisService.getShardIterator(streamName, "shardId-000000000000",
-                                "AFTER_SEQUENCE_NUMBER", last.getSequenceNumber(), null, region);
+            // Moves on before filtering or delivery, so a batch is read once whatever becomes of it.
+            if (nextIterator == null) {
+                progress.iterators().remove(shardId);
+                progress.finished().add(shardId);
+            } else {
+                progress.iterators().put(shardId, nextIterator);
             }
-            // Remember even the initial exhausted cursor, before filtering or delivery.
-            kinesisIterators.put(pipeKey, nextIterator != null ? nextIterator : iterator);
             if (records == null || records.isEmpty()) {
                 return;
             }
-            LOG.infov("Pipe {0}: received {1} Kinesis record(s)", pipe.getName(), records.size());
-            List<ObjectNode> recordNodes = buildKinesisRecordNodes(records, pipe, region);
+            LOG.infov("Pipe {0}: received {1} Kinesis record(s) from {2}", pipe.getName(), records.size(), shardId);
+            List<ObjectNode> recordNodes = buildKinesisRecordNodes(records, pipe, shardId, region);
             List<JsonNode> filtered = filterMatcher.applyFilterCriteria(
                     new ArrayList<>(recordNodes), pipe.getSourceParameters());
             if (filtered.isEmpty()) {
@@ -317,26 +382,26 @@ public class PipesPoller implements Resettable {
             }
         } catch (AwsException e) {
             if ("ExpiredIteratorException".equals(e.getErrorCode())) {
-                kinesisIterators.remove(pipeKey);
+                progress.iterators().remove(shardId);
             }
             throw e;
         }
     }
 
     /**
-     * Opens an iterator on the stream's first shard. Floci polls that one shard and delivers one
-     * batch at a time, so a pipe's {@code ParallelizationFactor} is persisted and returned on the
+     * Opens an iterator at the shard's oldest record. Floci reads the shards in turn and delivers one
+     * batch at a time from each, so a pipe's {@code ParallelizationFactor} is persisted and returned on the
      * wire but not enforced here: see docs/services/pipes.md.
      */
-    private String initKinesisIterator(String streamName, String region, String accountId) {
+    private String initKinesisIterator(String streamName, String shardId, String region, String accountId) {
         try {
             return (accountId != null)
                     ? kinesisService.getShardIteratorForAccount(
-                            accountId, streamName, "shardId-000000000000", "TRIM_HORIZON", null, region)
+                            accountId, streamName, shardId, "TRIM_HORIZON", null, region)
                     : kinesisService.getShardIterator(
-                            streamName, "shardId-000000000000", "TRIM_HORIZON", null, null, region);
+                            streamName, shardId, "TRIM_HORIZON", null, null, region);
         } catch (Exception e) {
-            LOG.warnv("Failed to get Kinesis shard iterator for {0}: {1}", streamName, e.getMessage());
+            LOG.warnv("Failed to get Kinesis shard iterator for {0} of {1}: {2}", shardId, streamName, e.getMessage());
             return null;
         }
     }
@@ -355,32 +420,55 @@ public class PipesPoller implements Resettable {
         DynamoDbProgress progress = dynamoDbProgress.computeIfAbsent(pipeKey(pipe), key -> timerIds.containsKey(key)
                 ? new DynamoDbProgress(latest
                         ? new ConcurrentHashMap<>(streamReader.newestSequenceNumbers(stream))
-                        : new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet())
+                        : new ConcurrentHashMap<>(), ConcurrentHashMap.newKeySet(), new ConcurrentHashMap<>())
                 : null);
         if (progress == null) {
             return;
         }
         // ponytail: a shard whose read throws ends the tick for the shards after it; the next tick
         // starts over from committed progress, so it only delays them.
-        for (DynamoDbStreamReader.Shard shard
-                : DynamoDbStreamReader.readable(streamReader.shards(stream), progress.finished())) {
-            pollDynamoDbShard(pipe, region, stream, shard.shardId(), progress.committed(), progress.finished());
+        List<DynamoDbStreamReader.Shard> shards = streamReader.shards(stream);
+        // A shard the stream no longer lists took its failing batch with it.
+        Set<String> listed = new HashSet<>();
+        shards.forEach(shard -> listed.add(shard.shardId()));
+        progress.retries().keySet().removeIf(key -> !listed.contains(key.shardId()));
+        for (DynamoDbStreamReader.Shard shard : DynamoDbStreamReader.readable(shards, progress.finished())) {
+            pollDynamoDbShard(pipe, region, stream, shard.shardId(), progress);
         }
     }
 
-    /** The newest sequence delivered or sent to the DLQ by shard, and the shards read to their end. */
-    private record DynamoDbProgress(Map<String, String> committed, Set<String> finished) {}
+    /**
+     * The newest sequence disposed of by shard, the shards read to their end, and the failing batches
+     * waiting for a retry, by {@link RetryKey}. A delete drops it whole, so a poll that raced the
+     * delete writes only to a progress no pipe reads.
+     */
+    private record DynamoDbProgress(Map<String, String> committed, Set<String> finished,
+                                    Map<RetryKey, StreamRetry> retries) {}
 
     /**
      * Reads one batch after the shard's committed sequence and commits it only once the batch is
-     * filtered out, delivered, or sent to the DLQ, so an undisposed batch is read again next poll.
+     * filtered out, delivered, sent to the DLQ or discarded, so an undisposed batch is read again next
+     * poll. A failing batch is read again with the records it first had, so later records wait behind
+     * it rather than join it, and not before its backoff ends. Records past {@code MaximumRecordAgeInSeconds}
+     * at the head of the batch are sent to the DLQ, or discarded, undelivered, and the rest of the batch
+     * follows on the next poll. As on AWS, a record's age is checked when the batch is read and when its
+     * retry is due, not while it waits. Records past the stream's 24 hours at the head of the batch are skipped
+     * as a trimmed head is, on the first read or a retry, whether or not the stream's retention is on, as AWS no
+     * longer has them.
      */
     private void pollDynamoDbShard(Pipe pipe, String region, DynamoDbStreamReader.Stream stream, String shardId,
-                                   Map<String, String> committed, Set<String> finished) {
+                                   DynamoDbProgress progress) {
+        Map<String, String> committed = progress.committed();
         String sequence = committed.get(shardId);
+        RetryKey retryKey = new RetryKey(shardId, sequence);
+        StreamRetry retry = progress.retries().get(retryKey);
+        if (retry != null && clockMs.getAsLong() < retry.notBefore()) {
+            return;
+        }
+        int limit = retry == null ? getBatchSize(pipe, "DynamoDBStreamParameters") : retry.recordCount();
         DynamoDbStreamReader.RecordsPage page;
         try {
-            page = streamReader.readAfter(stream, shardId, sequence, getBatchSize(pipe, "DynamoDBStreamParameters"));
+            page = streamReader.readAfter(stream, shardId, sequence, limit);
         } catch (AwsException e) {
             if (!"TrimmedDataAccessException".equals(e.getErrorCode())) {
                 throw e;
@@ -388,16 +476,50 @@ public class PipesPoller implements Resettable {
             LOG.warnv("Pipe {0}: DynamoDB Stream checkpoint {1} on {2} was trimmed, restarting at the trim "
                     + "horizon; records between were dropped from the stream", pipe.getName(), sequence, shardId);
             committed.remove(shardId);
+            progress.retries().keySet().removeIf(key -> key.shardId().equals(shardId));
+            if (retry != null) {
+                // The failing batch may still be at the trim horizon; the head check of the next read keeps its
+                // retries if so, and drops them if it was trimmed too.
+                progress.retries().put(new RetryKey(shardId, null), retry);
+            }
             return;
         }
         List<DynamoDbStreamReader.Record> records = page.records();
         if (records.isEmpty()) {
+            progress.retries().remove(retryKey);
             if (page.closed()) {
-                finished.add(shardId);
+                progress.finished().add(shardId);
             }
             return;
         }
-        LOG.infov("Pipe {0}: received {1} DynamoDB Stream record(s)", pipe.getName(), records.size());
+        if (retry != null && !records.getFirst().sequenceNumber().equals(retry.first())) {
+            // The failing batch's head left the stream (trimmed by retention or by the stream's record cap),
+            // so its retries belong to records that are gone; the next poll reads a new batch.
+            LOG.warnv("Pipe {0}: the failing DynamoDB Stream batch from {1} on {2} left the stream before it was "
+                    + "delivered; its records were dropped from the stream", pipe.getName(), retry.first(), shardId);
+            progress.retries().remove(retryKey);
+            return;
+        }
+        Instant now = Instant.ofEpochMilli(clockMs.getAsLong());
+        int gone = DynamoDbStreamService.leadingRecordsWritten(
+                records.stream().map(DynamoDbStreamReader.Record::awsRecord).toList(),
+                created -> DynamoDbStreamService.pastRetention(created, now));
+        if (gone > 0) {
+            // On AWS a record past the stream's 24 hours has left it. Floci's stream still holds it while its retention
+            // is off, so the pipe skips it as a trimmed head, and the next poll reads a new batch with fresh retries.
+            LOG.warnv("Pipe {0}: {1} DynamoDB Stream record(s) from {2} on {3} are older than the 24 hours a stream "
+                    + "keeps a record; they were skipped undelivered", pipe.getName(), gone,
+                    records.getFirst().sequenceNumber(), shardId);
+            progress.retries().remove(retryKey);
+            committed.put(shardId, records.get(gone - 1).sequenceNumber());
+            return;
+        }
+        if (retry != null) {
+            LOG.debugv("Pipe {0}: retrying {1} DynamoDB Stream record(s) of a failing batch",
+                    pipe.getName(), records.size());
+        } else {
+            LOG.infov("Pipe {0}: received {1} DynamoDB Stream record(s)", pipe.getName(), records.size());
+        }
         List<JsonNode> recordNodes = new ArrayList<>(records.size());
         for (DynamoDbStreamReader.Record record : records) {
             ObjectNode node = DynamoDbTtlIdentity.toEventRecord(record.awsRecord());
@@ -405,19 +527,192 @@ public class PipesPoller implements Resettable {
             recordNodes.add(node);
         }
         List<JsonNode> filtered = filterMatcher.applyFilterCriteria(recordNodes, pipe.getSourceParameters());
-        // ponytail: a partially delivered non-Lambda batch is redelivered whole (at-least-once).
-        if (!filtered.isEmpty() && !disposeDynamoDbBatch(pipe, filtered, region)) {
-            LOG.warnv("Pipe {0}: DynamoDB Stream batch on {1} was neither delivered nor sent to a DLQ, "
-                    + "retrying it next poll", pipe.getName(), shardId);
-            return;
+        String disposedThrough = records.getLast().sequenceNumber();
+        if (!filtered.isEmpty()) {
+            JsonNode params = dynamoDbStreamParameters(pipe);
+            int expired = expiredRecords(params, filtered, clockMs.getAsLong());
+            if (expired > 0) {
+                LOG.warnv("Pipe {0}: {1} DynamoDB Stream record(s) on {2} older than MaximumRecordAgeInSeconds, "
+                        + "not delivered", pipe.getName(), expired, shardId);
+                deadLetter(pipe, filtered.subList(0, expired), region, shardId, RECORD_AGE_EXCEEDED);
+                if (expired < filtered.size()) {
+                    disposedThrough = sequenceOf(filtered.get(expired - 1));
+                    if (retry != null) {
+                        carryRetryPast(progress.retries(), retryKey, retry, records, shardId, disposedThrough);
+                    }
+                    committed.put(shardId, disposedThrough);
+                    return;
+                }
+            } else if (!disposeDynamoDbBatch(pipe, params, filtered, region, shardId,
+                    retry == null ? 0 : retry.retries())) {
+                int retries = retry == null ? 1 : retry.retries() + 1;
+                progress.retries().put(retryKey, new StreamRetry(retries, clockMs.getAsLong() + retryBackoffMs(retries),
+                        records.size(), records.getFirst().sequenceNumber()));
+                return;
+            }
         }
-        committed.put(shardId, records.get(records.size() - 1).sequenceNumber());
+        progress.retries().remove(retryKey);
+        committed.put(shardId, disposedThrough);
     }
 
-    private boolean disposeDynamoDbBatch(Pipe pipe, List<JsonNode> filtered, String region) {
-        return hasEnrichment(pipe)
-                ? deliverEnrichedBatch(pipe, filtered, region)
-                : deliverRecords(pipe, filtered, region) == 0;
+    /**
+     * Delivers a stream batch under the source's retry policy and returns whether it is disposed of:
+     * delivered, sent to the dead-letter queue, or discarded. A failed batch is read again once its
+     * backoff ends, and after {@code MaximumRetryAttempts} retries it goes to the dead-letter queue, or is
+     * discarded when the pipe has none. Unset or {@code -1}, the limit never runs out, as on AWS. Every
+     * failure counts, a throttled Lambda function too, as AWS counts it.
+     */
+    private boolean disposeDynamoDbBatch(Pipe pipe, JsonNode params, List<JsonNode> filtered, String region,
+                                         String shardId, int retries) {
+        if (tryDeliverStreamBatch(pipe, filtered, region)) {
+            return true;
+        }
+        if (retriesSpent(params, retries)) {
+            LOG.warnv("Pipe {0}: DynamoDB Stream batch on {1} failed after {2} retries, MaximumRetryAttempts "
+                    + "reached", pipe.getName(), shardId, retries);
+            deadLetter(pipe, filtered, region, shardId, RETRY_ATTEMPTS_EXHAUSTED);
+            return true;
+        }
+        LOG.warnv("Pipe {0}: DynamoDB Stream batch on {1} was not delivered, retry {2} after its backoff",
+                pipe.getName(), shardId, retries + 1);
+        return false;
+    }
+
+    private JsonNode dynamoDbStreamParameters(Pipe pipe) {
+        JsonNode sourceParameters = pipe.getSourceParameters();
+        return sourceParameters == null
+                ? objectMapper.createObjectNode()
+                : sourceParameters.path("DynamoDBStreamParameters");
+    }
+
+    /**
+     * Moves a failing batch's retry state past its expired head records to the checkpoint after them, so the
+     * younger records keep their retries and their backoff.
+     */
+    private static void carryRetryPast(Map<RetryKey, StreamRetry> retryStates, RetryKey key, StreamRetry retry,
+                                       List<DynamoDbStreamReader.Record> read, String shardId, String checkpoint) {
+        int next = 0;
+        while (!read.get(next).sequenceNumber().equals(checkpoint)) {
+            next++;
+        }
+        next++;
+        retryStates.remove(key);
+        retryStates.put(new RetryKey(shardId, checkpoint), new StreamRetry(retry.retries(), retry.notBefore(),
+                read.size() - next, read.get(next).sequenceNumber()));
+    }
+
+    private static String sequenceOf(JsonNode record) {
+        return JsonNodes.asText(record.path("dynamodb").path("SequenceNumber"));
+    }
+
+    /**
+     * The retries a failing stream batch has had, the time before which it is not tried again, and how many
+     * records it was read with and the first of them.
+     */
+    private record StreamRetry(int retries, long notBefore, int recordCount, String first) {}
+
+    /**
+     * A failing stream batch is known by its shard and the checkpoint it is read after, {@code null} for the
+     * trim horizon.
+     */
+    private record RetryKey(String shardId, String checkpoint) {}
+
+    /**
+     * The wait before retry {@code retries} of a failing stream batch: 300 ms, doubled per retry, up to a
+     * minute, as observed on AWS (which adds jitter). The poller ticks every second, so the first retries
+     * come on the next ticks.
+     */
+    static long retryBackoffMs(int retries) {
+        int doublings = Math.min(Math.max(retries - 1, 0), 16);
+        return Math.min(FIRST_RETRY_BACKOFF_MS << doublings, MAX_RETRY_BACKOFF_MS);
+    }
+
+    /** Whether a batch that failed after {@code retries} retries has no retry left under {@code MaximumRetryAttempts}. */
+    private static boolean retriesSpent(JsonNode streamParameters, int retries) {
+        int maximum = JsonNodes.asInt(streamParameters.path("MaximumRetryAttempts"), -1);
+        return StreamBatchFailures.retryAttemptsExhausted(maximum, retries + 1);
+    }
+
+    /**
+     * How many records at the head of the batch were written {@code MaximumRecordAgeInSeconds} ago or more.
+     */
+    private static int expiredRecords(JsonNode streamParameters, List<JsonNode> records, long nowMillis) {
+        int maximum = JsonNodes.asInt(streamParameters.path("MaximumRecordAgeInSeconds"), -1);
+        return DynamoDbStreamService.leadingRecordsWritten(records,
+                created -> StreamBatchFailures.maximumRecordAgeExceeded(maximum, created * 1_000L, nowMillis));
+    }
+
+    /**
+     * Delivers the batch once, without the dead-letter queue, and returns whether the target took all of
+     * it. A Lambda function or an enrichment gets the batch in one call; any other target gets each record
+     * in its own request, all of them even after one fails, and a retry sends the whole batch again, so a
+     * record the target took is delivered again, as AWS does.
+     */
+    private boolean tryDeliverStreamBatch(Pipe pipe, List<JsonNode> records, String region) {
+        try {
+            if (hasEnrichment(pipe)) {
+                enrichAndDeliver(pipe, bareArray(records), region);
+                return true;
+            }
+            if (isLambdaTarget(pipe)) {
+                targetInvoker.invoke(pipe, wrapRecords(records), region);
+                return true;
+            }
+        } catch (Exception e) {
+            LOG.warnv("Pipe {0}: delivery failed: {1} ({2})",
+                    pipe.getName(), e.getMessage(), e.getClass().getSimpleName());
+            return false;
+        }
+        boolean delivered = true;
+        for (JsonNode record : records) {
+            try {
+                targetInvoker.invoke(pipe, record.toString(), region);
+            } catch (Exception e) {
+                LOG.warnv("Pipe {0}: delivery failed: {1} ({2})",
+                        pipe.getName(), e.getMessage(), e.getClass().getSimpleName());
+                delivered = false;
+            }
+        }
+        return delivered;
+    }
+
+    /**
+     * Sends the dead-letter message of discarded stream records: not the records, but where they are in
+     * the stream, in the shape AWS sends. Without a queue, or when it refuses the message, the records are
+     * dropped, as AWS drops them and moves on.
+     */
+    private void deadLetter(Pipe pipe, List<JsonNode> records, String region, String shardId, String condition) {
+        String first = sequenceOf(records.getFirst());
+        String last = sequenceOf(records.getLast());
+        String dlqArn = getDlqArn(pipe);
+        if (dlqArn == null) {
+            LOG.warnv("Pipe {0}: no dead-letter queue, DynamoDB Stream record(s) {1} to {2} on {3} dropped",
+                    pipe.getName(), first, last, shardId);
+            return;
+        }
+        ObjectNode message = objectMapper.createObjectNode();
+        message.putObject("context")
+                .put("partnerResourceArn", pipe.getArn())
+                .put("condition", condition);
+        message.put("version", "1.0");
+        message.put("timestamp", DEAD_LETTER_TIMESTAMP.format(Instant.ofEpochMilli(clockMs.getAsLong())));
+        message.putObject("DDBStreamBatchInfo")
+                .put("shardId", shardId)
+                .put("startSequenceNumber", first)
+                .put("endSequenceNumber", last)
+                .put("approximateArrivalOfFirstRecord", arrivalOf(records.getFirst()))
+                .put("approximateArrivalOfLastRecord", arrivalOf(records.getLast()))
+                .put("batchSize", records.size())
+                .put("streamArn", pipe.getSource());
+        if (!sendToDeadLetterQueue(pipe, message.toString(), region)) {
+            LOG.warnv("Pipe {0}: DLQ {1} refused DynamoDB Stream record(s) {2} to {3} on {4}, dropped",
+                    pipe.getName(), dlqArn, first, last, shardId);
+        }
+    }
+
+    private static String arrivalOf(JsonNode record) {
+        long created = JsonNodes.asLong(record.path("dynamodb").path("ApproximateCreationDateTime"), 0L);
+        return DEAD_LETTER_ARRIVAL.format(Instant.ofEpochSecond(created));
     }
 
     void pollKafka(Pipe pipe, String region) {
@@ -594,10 +889,10 @@ public class PipesPoller implements Resettable {
     // ──────────────────────────── Invocation & DLQ ────────────────────────────
 
     private int deliverRecords(Pipe pipe, List<JsonNode> records, String region) {
-        // Enrichment (source → filter → ENRICHMENT → target) is applied on the SQS and DynamoDB Streams
-        // source paths (see deliverEnrichedBatch). Kinesis and Kafka sources deliver the filtered
-        // records straight to the target, so a pipe that configures an enrichment on those sources
-        // bypasses it; see docs/services/pipes.md.
+        // Enrichment (source → filter → ENRICHMENT → target) is applied on the SQS source path (see
+        // deliverEnrichedBatch) and the DynamoDB Streams one (see tryDeliverStreamBatch). Kinesis and
+        // Kafka sources deliver the filtered records straight to the target, so a pipe that configures an
+        // enrichment on those sources bypasses it; see docs/services/pipes.md.
         if (isLambdaTarget(pipe)) {
             return invokeWithDlq(pipe, wrapRecords(records), region) ? 0 : records.size();
         }
@@ -629,23 +924,31 @@ public class PipesPoller implements Resettable {
      * Runs the pipe enrichment once over the filtered batch and forwards its response to the target.
      * The enrichment Lambda receives the events as a bare JSON array; a null/empty enrichment response
      * skips the target (AWS behavior) while the batch still counts as delivered. A failure sends the
-     * batch to the DLQ. Returns whether the batch is disposed of, which the source acts on in its own
-     * way: SQS deletes its messages and a stream commits its position.
+     * batch to the DLQ. Returns whether the batch is disposed of, so SQS can delete its messages. A
+     * DynamoDB stream source goes through {@link #tryDeliverStreamBatch} instead, under its retry policy.
      */
     private boolean deliverEnrichedBatch(Pipe pipe, List<JsonNode> filtered, String region) {
         String eventsArray = bareArray(filtered);
         try {
-            String enriched = targetInvoker.applyEnrichment(pipe, eventsArray, region);
-            if (enriched != null) {
-                for (String targetPayload : enrichedTargetPayloads(pipe, enriched)) {
-                    targetInvoker.invoke(pipe, targetPayload, region);
-                }
-            }
+            enrichAndDeliver(pipe, eventsArray, region);
             return true;
         } catch (Exception e) {
             LOG.warnv("Pipe {0}: enriched delivery failed: {1} ({2})",
                     pipe.getName(), e.getMessage(), e.getClass().getSimpleName());
             return sendToDeadLetterQueue(pipe, eventsArray, region);
+        }
+    }
+
+    /**
+     * Runs the enrichment on the batch and invokes the target with what it returned; an empty answer invokes
+     * nothing. Throws when the enrichment or a target invocation fails.
+     */
+    private void enrichAndDeliver(Pipe pipe, String eventsArray, String region) {
+        String enriched = targetInvoker.applyEnrichment(pipe, eventsArray, region);
+        if (enriched != null) {
+            for (String targetPayload : enrichedTargetPayloads(pipe, enriched)) {
+                targetInvoker.invoke(pipe, targetPayload, region);
+            }
         }
     }
 
@@ -714,8 +1017,12 @@ public class PipesPoller implements Resettable {
             return false;
         }
         try {
-            String queueUrl = AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl);
-            sqsService.sendMessage(queueUrl, payload, 0, region);
+            // A dead-letter queue can be an SNS topic as well as an SQS queue.
+            if (AwsArnUtils.isArnFor(dlqArn, "sns")) {
+                targetInvoker.publishDeadLetter(dlqArn, payload, region);
+            } else {
+                sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl), payload, null, region);
+            }
             LOG.infov("Pipe {0}: sent failed records to DLQ {1}", pipe.getName(), dlqArn);
             return true;
         } catch (Exception e) {
@@ -770,14 +1077,14 @@ public class PipesPoller implements Resettable {
         return nodes;
     }
 
-    List<ObjectNode> buildKinesisRecordNodes(List<?> records, Pipe pipe, String region) {
+    List<ObjectNode> buildKinesisRecordNodes(List<?> records, Pipe pipe, String shardId, String region) {
         List<ObjectNode> nodes = new ArrayList<>();
         for (Object record : records) {
             KinesisRecord kr = (KinesisRecord) record;
             ObjectNode eventRecord = objectMapper.createObjectNode();
             eventRecord.put("eventSource", "aws:kinesis");
             eventRecord.put("eventVersion", "1.0");
-            eventRecord.put("eventID", "shardId-000000000000:" + kr.getSequenceNumber());
+            eventRecord.put("eventID", shardId + ":" + kr.getSequenceNumber());
             eventRecord.put("eventName", "aws:kinesis:record");
             eventRecord.put("invokeIdentityArn", pipe.getRoleArn());
             eventRecord.put("awsRegion", region);
@@ -798,12 +1105,12 @@ public class PipesPoller implements Resettable {
 
     private List<ObjectNode> buildKafkaRecordNodes(List<KafkaRecordDto> records, Pipe pipe) {
         List<ObjectNode> nodes = new ArrayList<>();
-        String eventSource = pipe.getSource().contains(":kafka:") ? "aws:kafka" : "SelfManagedKafka";
+        String eventSource = AwsArnUtils.isArnFor(pipe.getSource(), "kafka") ? "aws:kafka" : "SelfManagedKafka";
         String bootstrapServers = kafkaConsumerManager.resolveBootstrapServers(pipe);
         for (KafkaRecordDto record : records) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("eventSource", eventSource);
-            if (pipe.getSource().contains(":kafka:")) {
+            if (AwsArnUtils.isArnFor(pipe.getSource(), "kafka")) {
                 node.put("eventSourceArn", pipe.getSource());
             } else {
                 node.put("bootstrapServers", bootstrapServers);
@@ -850,16 +1157,15 @@ public class PipesPoller implements Resettable {
     // ──────────────────────────── Utilities ────────────────────────────
 
     private static boolean isLambdaTarget(Pipe pipe) {
-        String targetArn = pipe.getTarget();
-        return targetArn.contains(":lambda:") || targetArn.contains(":function:");
+        return AwsArnUtils.isArnFor(pipe.getTarget(), "lambda");
     }
 
     private static boolean isStateMachineTarget(Pipe pipe) {
-        return pipe.getTarget().contains(":states:");
+        return AwsArnUtils.isArnFor(pipe.getTarget(), "states");
     }
 
     private static boolean isKafkaSource(String sourceArn) {
-        return sourceArn.startsWith("smk://") || sourceArn.contains(":kafka:");
+        return sourceArn.startsWith("smk://") || AwsArnUtils.isArnFor(sourceArn, "kafka");
     }
 
     private static String base64(byte[] value) {

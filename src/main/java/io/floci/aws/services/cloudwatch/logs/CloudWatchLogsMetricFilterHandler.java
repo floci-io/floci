@@ -109,7 +109,7 @@ class CloudWatchLogsMetricFilterHandler {
         CloudWatchLogsMetricFilterService.DescribeMetricFiltersResult result = metricFilters.describeMetricFilters(
                 text(request, "logGroupName"), text(request, "filterNamePrefix"), text(request, "metricName"),
                 text(request, "metricNamespace"), text(request, "nextToken"),
-                limit(request), region);
+                CloudWatchLogsHandler.describeLimit(request, 50), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode filters = response.putArray("metricFilters");
         result.metricFilters().forEach(filter -> filters.add(render(filter)));
@@ -200,17 +200,6 @@ class CloudWatchLogsMetricFilterHandler {
         if (node == null || !node.isArray()) {
             throw invalid(member + " must be an array.");
         }
-    }
-
-    private static Integer limit(JsonNode request) {
-        if (!request.has("limit")) {
-            return null;
-        }
-        JsonNode node = request.get("limit");
-        if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node) || JsonNodes.intValue(node) < 1 || JsonNodes.intValue(node) > 50) {
-            throw invalid("limit must be an integer between 1 and 50.");
-        }
-        return JsonNodes.intValue(node);
     }
 
     private static AwsException invalid(String message) {

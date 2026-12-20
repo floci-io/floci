@@ -34,22 +34,24 @@ Supported MVP 2 behavior:
 - Jobs data plane: pending-job listing, `StartNextPendingJobExecution`, `DescribeJobExecution`, and `UpdateJobExecution` with version conflicts and terminal-state checks.
 - Endpoint discovery accepts `iot:Jobs` and `iot:CredentialProvider` in addition to IoT Data endpoint types.
 - MQTT clients can use QoS 1 subscribe/publish paths with broker PUBACK and delivery behavior.
-- MQTT persistent sessions: a connection with MQTT 3.1.1 `cleanSession=0`, or MQTT 5 with a Session Expiry Interval above 0, keeps its subscriptions when it disconnects, and each QoS 1 message matching one of its QoS 1 subscriptions is stored for it. A reconnect with `cleanSession=0` (MQTT 5 `Clean Start=0`) gets `sessionPresent=1` and the stored messages after the `CONNACK`, without subscribing again; a clean connect discards the session. An MQTT 3.1.1 session expires after AWS's default persistent session expiry period of one hour, an MQTT 5 session after its Session Expiry Interval, at most that hour; a longer interval is lowered to it and the `CONNACK` reports the lowered value. An MQTT 5 `DISCONNECT` with a Session Expiry Interval replaces the one from `CONNECT`, and 0 ends the session, but cannot make a session that connected with 0 persistent. As on AWS, a session is resumed only from the account and Region that created it and over the MQTT version that created it, and QoS 0 messages are not stored.
+- MQTT persistent sessions: a connection with MQTT 3.1.1 `cleanSession=0`, or MQTT 5 with a Session Expiry Interval above 0, keeps its subscriptions when it disconnects, and each QoS 1 message matching one of its QoS 1 subscriptions is stored for it and expires after the Message Expiry Interval on the MQTT 5 `PUBLISH`, if set. As on AWS, 0 counts as 1 second. A reconnect with `cleanSession=0` (MQTT 5 `Clean Start=0`) gets `sessionPresent=1` and the stored messages after the `CONNACK`, without subscribing again; a clean connect discards the session. An MQTT 3.1.1 session expires after AWS's default persistent session expiry period of one hour, an MQTT 5 session after its Session Expiry Interval, at most that hour; a longer interval is lowered to it and the `CONNACK` reports the lowered value. An MQTT 5 `DISCONNECT` with a Session Expiry Interval replaces the one from `CONNECT`, and 0 ends the session, but cannot make a session that connected with 0 persistent. As on AWS, a session is resumed only from the account and Region that created it and over the MQTT version that created it, and QoS 0 messages are not stored.
 - IoT Data connection APIs for live MQTT sessions: `GetConnection`, `DeleteConnection`, `ListSubscriptions`, and `SendDirectMessage`. `ListSubscriptions` also answers for a disconnected persistent session in the caller's account and Region.
 - `DeleteConnection` closes active MQTT client sessions through the embedded broker. A persistent session is kept for its reconnect unless `cleanSession=true`, which discards it.
+- The broker publishes a client's Last Will once when the connection ends, unless the client sent an MQTT 3.1.1 `DISCONNECT`, an MQTT 5 `DISCONNECT` with reason code `0x00`, or `DeleteConnection` set `preventWillMessage=true`. As on AWS, an MQTT 5 `DISCONNECT` with any other reason code publishes the will and the broker ignores the Will Delay Interval. If the will has a Message Expiry Interval, a QoS 1 copy stored for a disconnected persistent session expires after that interval, counted from the end of the connection. The broker honors Will Retain. As on AWS, a will on a Device Shadow topic reaches subscribers and topic rules but does not change the shadow.
+- The broker refuses a `CONNECT` with Will QoS above 1, a `+` or `#` in the will topic or Will Retain set on a topic starting with `$` before checking the client's permissions. Without Will Retain, a will topic starting with `$` must be under `$aws/things/` or `$aws/rules/`. If policies apply, they must allow `iot:Publish` on the will topic. On MQTT 5 the broker answers `CONNACK` with reason code `0x9B` for unsupported QoS 2, `0x81` for malformed QoS 3, `0x80` (unspecified error) for Will Retain on a reserved topic, `0x90` (topic name invalid) for any other disallowed `$` topic or `0x87` (not authorized) for a wildcard or a will topic the policies do not allow. Each answer carries the reason string AWS sends. On MQTT 3.1.1 the broker closes the connection without a `CONNACK` in all these cases.
 - IoT rules can dispatch matching payloads to SQS, SNS, S3, DynamoDB v2, Kinesis, Lambda, Kinesis Data Firehose, CloudWatch Logs, and MQTT republish targets.
 
 Current MVP 2 limitations:
 
-- `DeleteConnection.preventWillMessage` is accepted for SDK request compatibility, but the embedded broker does not expose selective Last Will suppression.
-- HTTP IoT Data `Publish` reaches MQTT subscribers as an MQTT publish does, whatever account and region they connected in: the broker has neither, where AWS runs one per account and region. It refuses a `qos` other than 0 or 1 with AWS's `InvalidRequestException`. Its MQTT 5 metadata (`contentType`, `correlationData`, `messageExpiry`, `payloadFormatIndicator`, `responseTopic`, `userProperties`) is accepted but not forwarded.
+- Of a Last Will's MQTT 5 properties only the user properties are forwarded. Like all retained messages in Floci, a retained will does not expire. A broker shutdown publishes no will. A WebSocket Close frame without an MQTT `DISCONNECT` counts as a lost connection and publishes the will. AWS treats the Close frame as a client disconnect.
+- HTTP IoT Data `Publish` reaches MQTT subscribers as an MQTT publish does, whatever account and region they connected in: the broker has neither, where AWS runs one per account and region. It refuses a `qos` other than 0 or 1 with AWS's `InvalidRequestException`. Its MQTT 5 metadata (`contentType`, `correlationData`, `messageExpiry`, `payloadFormatIndicator`, `responseTopic`, `userProperties`) is accepted but not forwarded. `messageExpiry` does not expire stored messages.
 - A retained message is also sent on a subscription to a wildcard filter that matches its topic. AWS sends it only to a subscription naming its exact topic.
 - A QoS 1 copy sent to a subscriber is never retried, and no limit applies to how many stay unacknowledged. AWS holds further copies once a client has 100 unacknowledged and retries them for up to an hour (16 minutes for MQTT 5).
 - `SendDirectMessage` publishes to the requested MQTT topic through the embedded broker. Unlike AWS IoT Core, it does not yet bypass subscription matching to deliver to a client that is not subscribed to that topic.
 - `GetConnection` reports live sessions only. `ListSubscriptions` also reports the subscriptions of a disconnected persistent session.
-- A persistent session does not store the QoS 1 copies that were sent but not acknowledged when its connection dropped. Stored messages are sent all at once on reconnect, not at AWS's 10 per second, do not expire by their MQTT 5 Message Expiry Interval, and are not limited by AWS's queued messages per second quota. Sessions are in memory only: a broker restart or an emulator reset discards them.
+- A persistent session does not store the QoS 1 copies that were sent but not acknowledged when its connection dropped. Stored messages are sent all at once on reconnect, not at AWS's 10 per second, and are not limited by AWS's queued messages per second quota. Sessions are in memory only: a broker restart or an emulator reset discards them.
 - Jobs reserved MQTT topics remain follow-up scope; Jobs Data HTTP APIs are implemented first.
-- Dynamic thing groups, job rollouts, cancellations, documents from S3, and advanced job scheduling are not yet modeled. Fleet indexing has its configuration and a bounded `SearchIndex` subset, see [Fleet Indexing](#fleet-indexing).
+- Job rollouts, cancellations, documents from S3, and advanced job scheduling are not yet modeled. Fleet indexing has its configuration and a bounded `SearchIndex` subset, see [Fleet Indexing](#fleet-indexing).
 
 ## Domain Configurations
 
@@ -89,8 +91,8 @@ Status: control plane, `TestInvokeAuthorizer` and MQTT `CONNECT` enforcement.
 The function is invoked synchronously with the event AWS IoT sends (`protocolData`, `protocols`, `token` for a signed authorizer, `signatureVerified`, `connectionMetadata`), and its answer is checked as AWS checks it: `isAuthenticated`, a `principalId` of 1 to 128 letters and digits, at most 10 `policyDocuments` of at most 2048 characters each that parse as JSON objects, and TTLs from 300 to 86400 seconds. Omitted TTLs become 300 (`refreshAfterInSeconds`) and 86400 (`disconnectAfterInSeconds`), and a policy returned as a JSON object becomes one compact string. A signed authorizer verifies the token's SHA256withRSA signature against each of its keys before the function is invoked.
 
 - `TestInvokeAuthorizer` works on `ACTIVE` and `INACTIVE` authorizers. It returns the request errors (`InvalidRequestException`) and answer errors (`InvalidResponseException`) with AWS's messages, and passes the contexts on as given: header case is kept and `queryString` keeps its leading `?`.
-- An MQTT `CONNECT` on the plaintext listener or on [MQTT over WebSocket](#mqtt-over-websocket) that names an authorizer, in the username (`<clientId>?x-amz-customauthorizer-name=<name>`), the WebSocket URL query or the `x-amz-customauthorizer-name` upgrade header, is admitted only when the authorizer exists and is `ACTIVE`, the signature verifies for a signed authorizer, the answer is valid, `isAuthenticated` is `true`, and the returned policies allow `iot:Connect` on `arn:aws:iot:<region>:<account>:client/<clientId>`. The event carries the username with its query, the password in base64, and for WebSocket the lower-cased upgrade headers, the query string without `?` and, over TLS, the server name.
-- A refused MQTT 3.1.1 client is disconnected without a `CONNACK`; an MQTT 5 client gets `CONNACK` reason code `0x87` with the reason string AWS sends, then the connection closes.
+- An MQTT `CONNECT` on the plaintext listener or on [MQTT over WebSocket](#mqtt-over-websocket) that names an authorizer, in the username (`<clientId>?x-amz-customauthorizer-name=<name>`), the WebSocket URL query or the `x-amz-customauthorizer-name` upgrade header, is admitted only when the authorizer exists and is `ACTIVE`, the signature verifies for a signed authorizer, the answer is valid, `isAuthenticated` is `true`, and the returned policies allow `iot:Connect` on `arn:aws:iot:<region>:<account>:client/<clientId>`. Before invoking the authorizer the broker refuses a will with QoS above 1 (MQTT 5 reason code `0x9B` or `0x81`), a wildcard in its topic or a disallowed `$` topic; afterwards the returned policies must allow `iot:Publish` on the will topic. The event carries the username with its query, the password in base64, and for WebSocket the lower-cased upgrade headers, the query string without `?` and, over TLS, the server name.
+- A client the authorizer or its policies refuse is disconnected without a `CONNACK` on MQTT 3.1.1; an MQTT 5 client gets `CONNACK` reason code `0x87` with the reason string AWS sends, then the connection closes.
 - A `CONNECT` over MQTT over WebSocket that names no authorizer and whose upgrade URL carries no SigV4 signature (`X-Amz-Signature` in the query) goes through the account's default authorizer (`SetDefaultAuthorizer`), as on AWS. Without a default authorizer it is refused the same way. On the plaintext listener a `CONNECT` that names no authorizer is admitted.
 - The returned policies also decide the session's `iot:Publish`, `iot:Subscribe` and `iot:Receive`, see [Topic authorization](#topic-authorization).
 
@@ -158,7 +160,7 @@ A search of `AWS_ThingGroups` reports the caller's thing groups in the `thingGro
 Results:
 
 - A thing has `thingName` and `thingId`, and `thingTypeName`, `thingGroupNames` and `attributes` only when it has them. `shadow` and `deviceDefender` are never returned: Floci keeps no indexed shadow document.
-- A thing group has `thingGroupName` and `thingGroupId`, and `thingGroupDescription` and `attributes`, both read from its `thingGroupProperties`, only when it has them. `parentGroupNames` is never returned: Floci models static groups, so no group has a parent.
+- A thing group has `thingGroupName` and `thingGroupId`, and `thingGroupDescription` and `attributes`, both read from its `thingGroupProperties`, only when it has them. `parentGroupNames` is never returned: Floci models no group hierarchy, so no group has a parent. Dynamic thing groups are listed in this index too.
 - Things and thing groups come in their own name order. AWS does not specify an order.
 - `maxResults` and `nextToken` page the results. Without `maxResults` every match comes in one page. The token marks the last document returned, so the next page continues after it even when documents before it were deleted, as on AWS. A token continues only the request that issued it: the same `queryString`, and `indexName` and `queryVersion` sent the same way, since an omitted member differs from its explicit default. `maxResults` may change between pages.
 - An index answers at once: a thing or a thing group is searchable as soon as it is created, where AWS takes a few seconds.
@@ -178,6 +180,48 @@ Current limitations:
 - `customFields` types are not applied to search: attribute values are matched as strings.
 - `connectivity.sessionExpiry` and the socket information of `filter.connectivity.includeSocketInformation` are not reported.
 - `managedFields` and `customFields` sent in the thing group configuration are checked (the custom fields for their types only) but not stored: `GetIndexingConfiguration` reports the managed fields the mode selects and no custom fields.
+
+## Software Package Catalog
+
+Status: control plane only.
+
+`CreatePackage`, `GetPackage`, `ListPackages`, `UpdatePackage`, `DeletePackage`, `CreatePackageVersion`, `GetPackageVersion`, `ListPackageVersions`, `UpdatePackageVersion`, `DeletePackageVersion`, `GetPackageConfiguration` and `UpdatePackageConfiguration` are served on the REST-JSON paths the AWS SDKs use. Packages, versions and the configuration are stored per account and Region.
+
+- A new version is `DRAFT`. `UpdatePackageVersion` with `PUBLISH` publishes a draft or deprecated version, and `DEPRECATE` deprecates a published one. `attributes`, `artifact` and `recipe` change only while the version is a draft.
+- Only a published or deprecated version can be a package's default version. The default version cannot be deleted, and a package cannot be deleted while it has versions.
+- `ListPackageVersions` lists the newest version first. `DeletePackageVersion` on a package that does not exist is refused with `ValidationException`; a missing version of an existing package, and `DeletePackage` on a missing package, succeed.
+- Packages and package versions take tags.
+- Requests must be signed for `iot`: an unsigned request, or one signed for another service, on `/packages` or `/package-configuration` is left to S3, so buckets of those names keep working.
+
+Limitations: artifacts are not read from S3, `clientToken` is not used for idempotency, the SBOM operations are not served, and `versionUpdateByJobsConfig` is stored but jobs do not update the `$package` shadow.
+
+## Dynamic Thing Groups
+
+`CreateDynamicThingGroup`, `UpdateDynamicThingGroup` and `DeleteDynamicThingGroup` manage groups whose members are the things a [fleet indexing](#fleet-indexing) query matches. Thing indexing must be on, and cannot be turned off while a dynamic group exists. The query is the `SearchIndex` subset Floci evaluates over `AWS_Things`.
+
+- Membership is evaluated when it is read: `ListThingsInThingGroup`, `ListThingGroupsForThing` and `CreateJob` targeting the group see the things that match at that moment. A `SNAPSHOT` or `CONTINUOUS` job gets executions only for the members it had when it was created.
+- `DescribeThingGroup` reports `queryString`, `indexName`, `queryVersion` and `status` `ACTIVE`.
+- `AddThingToThingGroup`, `RemoveThingFromThingGroup`, `UpdateThingGroup` and `DeleteThingGroup` are refused on a dynamic group.
+- A `thingGroupNames` term, in `SearchIndex` or in a dynamic group query, matches static groups only. Tags on dynamic groups are not stored.
+
+## Job Templates
+
+`CreateJobTemplate`, `DescribeJobTemplate`, `ListJobTemplates` and `DeleteJobTemplate` are served. A template takes its document from `document`, `documentSource` or the job named by `jobArn`. `CreateJob` with `jobTemplateArn` takes the template's document unless the request has its own, and the template's description unless the request has one. Rollout, abort, timeout, retry, maintenance window, presigned URL and destination package version settings are stored and returned by `DescribeJobTemplate` but not applied to jobs. Template tags and AWS managed templates are not supported.
+
+Requests to `/dynamic-thing-groups` and `/job-templates` must be signed for `iot`: other requests on those paths are left to S3.
+
+## Commands
+
+`CreateCommand`, `GetCommand`, `ListCommands`, `UpdateCommand`, `DeleteCommand`, `GetCommandExecution`, `ListCommandExecutions` and `DeleteCommandExecution` are served, and `StartCommandExecution` for requests signed as `iot-jobs-data`, as the IoT Jobs Data Plane signs it. Commands and executions are stored per account and Region.
+
+- In the `AWS-IoT` namespace a command needs a `payload` or a `payloadTemplate`.
+- `StartCommandExecution` targets a thing ARN, registered or not, or an MQTT client ARN. Every declared mandatory parameter needs a value in the request or a default. A command with a static `payload` takes no `parameters`, and a deprecated command cannot be started.
+- **Executions are not delivered to devices**: nothing is published to the command MQTT topics and device responses are not read. An execution is `CREATED` until its `executionTimeoutSeconds` (default 10) have passed, then `TIMED_OUT` with the reason code `$NO_RESPONSE_FROM_DEVICE`. As only a device report completes an execution, `completedAt` is never set. As AWS deletes only an execution its device ended, `DeleteCommandExecution` refuses every stored one.
+- `DeleteCommand` removes a command deprecated for 12 hours or more at once (204). Any other is deprecated and `pendingDeletion` (202), is no longer listed, and disappears once that time has passed.
+- `ListCommandExecutions` needs `startedTimeFilter`, read against the creation time, or `completedTimeFilter`, which matches nothing here.
+- Value conditions are not evaluated, `payloadTemplate` is not substituted, and command tags are not stored.
+
+Requests on `/commands` and `/command-executions` must be signed for IoT: other requests on those paths are left to S3.
 
 ## Logging Options
 
@@ -249,15 +293,19 @@ mosquitto_sub -h localhost -p 8883 --cafile ca.pem --cert device.crt --key devic
 
 #### Device verification on 8883
 
+The broker refuses a will with QoS above 1, a wildcard in its topic or a disallowed `$` topic before checking the certificate.
+
 The connection is admitted when all of these hold, otherwise the broker answers `CONNACK` not authorized (return code `5`, reason code `0x87` on MQTT 5) and closes the connection:
 
 1. A certificate was presented and the SHA-256 of its DER encoding is a registered `certificateId` (`CreateKeysAndCertificate`, `CreateCertificateFromCsr` or `RegisterCertificateWithoutCA`), in any account and region. Who signed it does not matter, registration does, as on AWS. AWS selects the account from the server name, which Floci does not yet do, so a certificate registered in more than one account is refused. Within one account, the registration in the alphabetically first region is used.
 2. The certificate is `ACTIVE` and inside its validity dates.
 3. The default versions of the policies attached to the certificate (`AttachPolicy` with the certificate ARN as target, in the certificate's own account and region) allow `iot:Connect` on `arn:aws:iot:<region>:<account>:client/<clientId>`. No attached policy means deny, and an explicit `Deny` wins.
 
-The connection carries these condition keys: `iot:ClientId`, `aws:SourceIp`, `iot:DomainName` (the server name the client sent in the TLS handshake, absent when it dialled an IP address), `iot:Connection.Thing.IsAttached` and, only when the client id names a thing attached to the certificate with `AttachThingPrincipal`, `iot:Connection.Thing.ThingName`, `iot:Connection.Thing.ThingTypeName` and `iot:Connection.Thing.Attributes[name]`. They are also what the policy's own `${...}` resolves against, in the `Resource` and `Condition` elements and nowhere else, read by the same resolver as an IAM policy's variables: key names are case-insensitive, `${*}`, `${?}` and `${$}` stand for those three characters, and a variable with no value, the certificate variables `iot:Certificate.*` among them, leaves a `Resource` pattern matching no resource and a `Condition` value null. A document that does not declare `"Version": "2012-10-17"` has no variables at all, `${iot:ClientId}` there being the literal text it looks like.
+A connection that passes these checks and carries a will must also be allowed `iot:Publish` on the will topic by the certificate's policies. A will refused for its QoS, its topic or the policies closes an MQTT 3.1.1 connection without a `CONNACK`; an MQTT 5 client gets the `CONNACK` reason code and reason string AWS sends.
 
-Differences from AWS: AWS rejects an unregistered, inactive or expired certificate during the TLS handshake and closes an MQTT 3.1.1 connection it does not authorize without a `CONNACK`; Floci completes the handshake and always answers with the return code, so the reason is visible to the client. Deactivating the certificate takes effect on the next connect, and so does a policy change for the `iot:Connect` decision; established sessions are not dropped for either. Attaching, detaching or changing a policy does apply to an established session's next publish, subscribe and delivery, see [Topic authorization](#topic-authorization). Policies attached to thing groups are not consulted, and exclusive thing attachment (`thingPrincipalType`) is not modelled: the thing is always the one named by the client id.
+The connection carries these condition keys: `iot:ClientId`, `aws:SourceIp`, `iot:DomainName` (the server name the client sent in the TLS handshake, absent when it dialled an IP address), `iot:Connection.Thing.IsAttached` and, only when the client id names a thing attached to the certificate with `AttachThingPrincipal`, `iot:Connection.Thing.ThingName`, `iot:Connection.Thing.ThingTypeName` and `iot:Connection.Thing.Attributes[name]`. Floci reads the list and where each value comes from out of the IoT developer guide's policy variable pages, in a table generated from them and botocore's IoT model (`src/main/resources/aws/iot-policy-variables.json`): the client id and server name are the connection's fields as a custom authorizer's event gives them, the thing values are `DescribeThing`'s, and `IsAttached` is whether `AttachThingPrincipal` attached the thing to the certificate. They are also what the policy's own `${...}` resolves against, in the `Resource` and `Condition` elements and nowhere else, read by the same resolver as an IAM policy's variables: key names are case-insensitive, `${*}`, `${?}` and `${$}` stand for those three characters, and a variable with no value, the certificate variables `iot:Certificate.*` among them, leaves a `Resource` pattern matching no resource and a `Condition` value null. A document that does not declare `"Version": "2012-10-17"` has no variables at all, `${iot:ClientId}` there being the literal text it looks like.
+
+Differences from AWS: AWS rejects an unregistered, inactive or expired certificate during the TLS handshake and closes an MQTT 3.1.1 connection it does not authorize without a `CONNACK`; Floci completes the handshake and answers certificate and `iot:Connect` failures with the return code, so the reason is visible to the client. Deactivating the certificate takes effect on the next connect, and so does a policy change for the `iot:Connect` decision; established sessions are not dropped for either. Attaching, detaching or changing a policy does apply to an established session's next publish, subscribe and delivery, see [Topic authorization](#topic-authorization). Policies attached to thing groups are not consulted, and exclusive thing attachment (`thingPrincipalType`) is not modelled: the thing is always the one named by the client id.
 
 #### Topic authorization
 
@@ -337,7 +385,7 @@ in AWS's order:
 - `timestamp` is epoch milliseconds.
 - `sessionIdentifier` is a random UUID, the same on the connected and the disconnected event of one session.
 - `principalIdentifier` is the device certificate ID on 8883. It is omitted on 1883, on `/mqtt` (Floci does not verify SigV4) and for a connection admitted by a custom authorizer.
-- `ipAddress`, on the connected event only, is the client's address. A WebSocket client reports its own address, not the bridge's loopback socket; `GetConnection` returns the same address, with the WebSocket client's own port as `sourcePort`.
+- `ipAddress`, on the connected event only, is the client's address. A WebSocket client reports its own address, not the bridge's loopback socket; `GetConnection` returns the same address, with the WebSocket client's own port as `sourcePort`, and a custom authorizer's policy sees it as `aws:SourceIp`. With [TLS](../configuration/tls.md) on, a WebSocket client's address and port are those of the client Floci's TLS proxy accepted, not the proxy's own loopback connection, and a client's own `X-Forwarded-For` doesn't change them.
 - `versionNumber` counts per client id: `0` for a new client id, `+2` when the client id reconnects after its session ended (`0`, `2`, `4`), and `+1` for a session that takes over the client id from a connected one. AWS starts again from `0` after about an hour without a connection; Floci keeps counting, across state resets, until the process restarts.
 
 `clientInitiatedDisconnect` is `true` only for `CLIENT_INITIATED_DISCONNECT`:
@@ -436,8 +484,41 @@ Current accepted limitation:
 - QoS 2 and advanced MQTT 5 property semantics remain follow-up scope.
 - At most 1,000 MQTT publishes are pending rule evaluation, running or waiting. While that many are pending, further publishes are still delivered to subscribers but their topic rules are skipped, with one warning logged until the backlog drains.
 - REST shadow errors are not published to `rejected`.
-- MQTT shadow request topics are not themselves delivered to rules or subscribers.
+- An MQTT `PUBLISH` on a shadow request topic is handled as a shadow request and is not itself delivered to rules or subscribers.
 - An IoT Data `Publish` to a shadow request topic does not update the shadow, and a `republish` that targets a shadow request topic is not processed as a shadow request.
+
+## IAM
+
+With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), each control plane request is checked as the action
+AWS checks for its operation, on the resources it names, from the generated tables: a thing, a policy, a certificate, a
+topic rule, a job, a thing group, a thing type, an authorizer or a package by the name or id its path gives, and a
+domain configuration named by its name alone on the ARN Floci minted for it. A request naming a role passes it to IoT
+and needs `iam:PassRole` on it (a topic rule action's `roleArn`, a role alias, a job's presigned URL configuration, the
+logging options), a create carrying tags needs `iot:TagResource`, and an `aws:ResourceTag` condition reads the tags
+Floci holds on a policy, a topic rule, an authorizer, a domain configuration, a package or a package version. A topic
+rule's payload sent wrapped under `topicRulePayload`, which Floci also takes, is checked as the body AWS's wire form
+sends.
+
+The IoT Data plane signs as `iotdata` and the Jobs Data plane as `iot-jobs-data`, neither an IAM namespace, so each is
+checked under the namespace the Service Authorization Reference lists its actions in: the IoT Data plane's requests as
+`iot:` actions (`Publish` on its topic, a shadow on its thing), and the Jobs Data plane's as `iotjobsdata:` actions on
+the thing they name, with `DescribeJobExecution` and `UpdateJobExecution` checked with their path's `jobId` as
+`iot:JobId`. The Jobs Data plane's `StartCommandExecution` is checked as `iot:StartCommandExecution`, as AWS lists it,
+on the command and the thing its request names; signed for the control plane, the same `POST /command-executions` is
+`ListCommandExecutions`. The two planes also share `GET /things/{thingName}/jobs` and
+`GET /things/{thingName}/jobs/{jobId}`, and each answers only its own members: the Jobs Data plane's
+`GetPendingJobExecutions` lists every queued and in-progress execution and no finished one, and the control plane's
+`DescribeJobExecution` leaves out the job document the Jobs Data plane's carries. `StartNextPendingJobExecution` is
+checked whether its `$next` is sent as itself or as `%24next`.
+
+Not checked yet: `iot:StartCommandExecution`'s `iot:CommandExecutionParameterBoolean`, `...Number` and `...String`
+keys, whose parameter values AWS does not say which member of a request's `parameters` each reads.
+
+Floci also serves three routes under a method AWS IoT does not give them: `PUT /rules/{ruleName}`,
+`GET /attached-policies/{target}` and `GET /policy-targets/{policyName}`. No IAM action covers one, so with
+[enforcement](iam.md#iam-enforcement-mode) on they are refused with `MethodNotAllowedException` (405), except to
+the `test` access key, which enforcement does not check. Send AWS's own method, `POST`, which is checked as
+`iot:CreateTopicRule`, `iot:ListAttachedPolicies` and `iot:ListTargetsForPolicy`.
 
 ## Implementation Shape
 
@@ -470,6 +551,9 @@ Phase 8 adds stored IoT topic rules and dispatches matching IoT publishes to rul
 Supported rule behavior:
 
 - `CreateTopicRule`, `GetTopicRule`, `ListTopicRules`, `EnableTopicRule`, `DisableTopicRule`, and `DeleteTopicRule` through AWS SDK-compatible IoT control-plane paths.
+- `CreateTopicRule` applies the tags its request sends in the `x-amz-tagging` header (`key1=value1&key2=value2`), so
+  `ListTagsForResource` on the rule's ARN returns them, and refuses more than the 50 tags IoT keeps on a resource as
+  `InvalidRequestException`; `ReplaceTopicRule` keeps the rule's tags.
 - Rule SQL parsing and evaluation for the subset described under [Rule SQL](#rule-sql): the `SELECT` projection,
   the `FROM` topic filter, and the `WHERE` predicate.
 - MQTT-style topic filter matching for exact topics, `+`, and terminal `#`.
@@ -497,7 +581,7 @@ for rules restored from storage. The grammar Floci understands is:
 
 ```
 statement  := SELECT item (',' item)* FROM '<topic filter>' [WHERE expr]
-item       := '*' | operand [AS identifier]
+item       := '*' [AS identifier] | operand [AS identifier]
 expr       := term (OR term)*
 term       := factor (AND factor)*
 factor     := NOT factor | '(' expr ')' | operand [comparison operand | IN operand]
@@ -506,6 +590,7 @@ operand    := path | literal | array | call
 array      := '[' [operand (',' operand)*] ']'
 call       := topic() | topic(<segment>) | startswith(operand, operand) | endswith(operand, operand)
             | clientid() | timestamp() | accountid() | newuuid() | isNull(operand) | isUndefined(operand)
+            | parse_time(operand, operand [, operand])
 path       := identifier ('.' identifier)*
 literal    := 'string' | "string" | number | TRUE | FALSE | NULL
 ```
@@ -517,6 +602,9 @@ Semantics:
 - `clientid()` is the MQTT client that published the message, or `N/A` for an IoT Data `Publish`
   over HTTP and for a device shadow event, as on AWS. `accountid()` is the account that owns the rule. `timestamp()` is the
   current time in milliseconds since the epoch. `newuuid()` is a fresh random UUID.
+- `parse_time(pattern, t[, zone])` prints the millisecond timestamp `t` with a Joda-Time pattern and
+  English names, in UTC unless `zone` names another time zone. `t` is a number or a numeric string, and
+  its fraction is dropped. Any other `t`, an invalid pattern or an unknown zone makes the result undefined.
 - `isNull(x)` is true only for a JSON `null`, `isUndefined(x)` only for a missing field or an
   undefined expression. Neither is ever undefined itself.
 - `x IN y` is true when the array `y` holds a value equal to `x` under the equality rules below,
@@ -526,9 +614,12 @@ Semantics:
   silently dropped.
 - A select item without `AS` is written under the last segment of its path, or under the function
   name, so `topic()` becomes `topic`.
-- When `*` is present, every payload field is copied first and the other select items are written
+- With a bare `*`, every payload field is copied first and the other select items are written
   over it. `SELECT *, topic() as topic` on a payload that already has a `topic` field therefore
   yields the MQTT topic, which is what AWS does.
+- `* AS x` writes the whole payload document under `x`, beside the other select items, so
+  `SELECT * AS payload, topic(2) AS device_id` nests the message instead of copying its fields. A
+  JSON array is nested the same way.
 - A select item whose value is undefined is left out of the document.
 - A missing field, an out of range topic segment, and a function argument that cannot be converted
   are `Undefined`, as in AWS. It spreads: a comparison, `AND`, `OR` or `NOT` with an undefined
@@ -552,9 +643,11 @@ Semantics:
 - `startswith` and `endswith` convert numbers, booleans, arrays and objects to their string form
   first. A `null` or undefined argument makes the result undefined.
 - String literals use single or double quotes, doubled to escape the quote itself.
-- A statement that selects only `*` forwards the published bytes unchanged, so the payload does not
-  have to be JSON when there is no `WHERE`. Any other statement needs a JSON object: a payload that
-  is not one is logged at DEBUG and the rule does not fire.
+- A statement that selects only `*` forwards the published bytes. A statement that reads nothing from
+  the payload, such as `SELECT topic(2) AS device_id`, accepts any payload. One that reads it, through
+  a field, `* AS x` or `*` beside other items, needs a JSON object, an array or an empty payload. Any
+  other payload is logged at DEBUG and the rule does not fire. In an array every field is undefined,
+  and `*` beside other items writes the array under `$unknown`. An empty payload is undefined.
 
 Statements outside this grammar are not rejected. They are stored as sent and keep the behavior they
 had before Floci evaluated rule SQL: the topic filter is read out of the statement and the rule fires

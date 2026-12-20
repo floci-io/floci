@@ -14,6 +14,7 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,6 +25,8 @@ import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -33,16 +36,19 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -50,26 +56,30 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class FirehoseServiceTest {
 
-    private static final String UUID_REGEX = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     /** AWS delivers every format as application/octet-stream, compressed or not. */
     private static final String OCTET_STREAM = "application/octet-stream";
     private static final String FIVE_RECORDS = "{\"n\":0}\n{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n{\"n\":4}\n";
 
     private FirehoseService firehoseService;
     private KinesisService kinesisService;
+    private boolean appendRecordNewline = true;
+    private FirehoseLambdaTransformer lambdaTransformer;
     private StorageFactory storageFactory;
     private Map<String, AccountAwareStorageBackend<?>> backends;
     private S3Service s3Service;
@@ -104,13 +114,13 @@ class FirehoseServiceTest {
         firehoseService.createDeliveryStream("m-stream", null);
 
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("a-stream"), true),
-                firehoseService.listDeliveryStreams(1, null));
+                firehoseService.listDeliveryStreams(1, null, null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("m-stream"), true),
-                firehoseService.listDeliveryStreams(1, "a-stream"));
+                firehoseService.listDeliveryStreams(1, "a-stream", null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("m-stream", "z-stream"), false),
-                firehoseService.listDeliveryStreams(10, "b-stream"));
+                firehoseService.listDeliveryStreams(10, "b-stream", null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of(), false),
-                firehoseService.listDeliveryStreams(1, "z-stream"));
+                firehoseService.listDeliveryStreams(1, "z-stream", null));
     }
 
     /**
@@ -122,6 +132,7 @@ class FirehoseServiceTest {
         when(firehoseCfg.enabled()).thenReturn(true);
         when(firehoseCfg.tickIntervalSeconds()).thenReturn(10L);
         when(firehoseCfg.flushRecordCount()).thenReturn(flushRecordCount);
+        when(firehoseCfg.appendRecordNewline()).thenReturn(appendRecordNewline);
         EmulatorConfig.ServicesConfig servicesCfg = mock(EmulatorConfig.ServicesConfig.class);
         when(servicesCfg.firehose()).thenReturn(firehoseCfg);
         EmulatorConfig config = mock(EmulatorConfig.class);
@@ -131,9 +142,9 @@ class FirehoseServiceTest {
         // A real KinesisService, not a mock: the point of the source poller is that it
         // sees what a GetRecords consumer sees, and a stubbed one could not show that.
         kinesisService = kinesisDecorator.apply(new KinesisService(storageFactory, regionResolver));
+        lambdaTransformer = mock(FirehoseLambdaTransformer.class);
         return new FirehoseService(storageFactory, s3Service, kinesisService,
-                regionResolver, clock, config, mock(FirehoseParquetConverter.class),
-                mock(FirehoseLambdaTransformer.class));
+                regionResolver, clock, config, mock(FirehoseParquetConverter.class), lambdaTransformer);
     }
 
     /** The committed source checkpoint, as a restarted service would read it back. */
@@ -142,23 +153,6 @@ class FirehoseServiceTest {
         AccountAwareStorageBackend<Map<String, String>> store =
                 (AccountAwareStorageBackend<Map<String, String>>) backends.get("firehose/source-iterators.json");
         return store.getForAccount("000000000000", "us-east-1/" + deliveryStream);
-    }
-
-    /**
-     * Spin until {@code thread} is parked entering a monitor or {@code task} has finished,
-     * whichever comes first, so the assertions that follow see a settled state rather than
-     * a thread that was merely never scheduled.
-     */
-    private static void awaitParkedOrDone(AtomicReference<Thread> thread, Future<?> task)
-            throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline && !task.isDone()) {
-            Thread th = thread.get();
-            if (th != null && th.getState() == Thread.State.BLOCKED) {
-                return;
-            }
-            Thread.sleep(5);
-        }
     }
 
     private static S3Destination destination(String bucketArn, String compressionFormat) {
@@ -396,7 +390,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("floci-firehose-results");
-        assertTrue(key.matches("2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -408,7 +402,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("events/data/2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("events/data/2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -420,7 +414,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("2026/01/01/01/my-stream-1-2026-01-01-01-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("2026/01/01/01/my-stream-1-2026-01-01-01-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -446,7 +440,7 @@ class FirehoseServiceTest {
 
         putRecordsAndFlush("my-stream");
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("events/2026/01/01/09/my-stream-3-2026-01-01-09-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("events/2026/01/01/09/my-stream-3-2026-01-01-09-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -551,13 +545,17 @@ class FirehoseServiceTest {
     }
 
     @Test
-    void timeBasedFlushKeepsBufferWhileDefaultIntervalHasNotElapsed() {
+    void timeBasedFlushMeasuresTheIntervalFromTheBufferedRecord() {
         firehoseService.createDeliveryStream("idle-stream", null);
+        Instant precedingTick = clock.instant();
+        clock.advance(Duration.ofMillis(500));
         putRecords("idle-stream", 2);
 
-        firehoseService.flushDueBuffers(clock.instant().plusSeconds(299));
-
+        firehoseService.flushDueBuffers(precedingTick.plusSeconds(300));
         verifyNothingDelivered();
+
+        firehoseService.flushDueBuffers(precedingTick.plusSeconds(310));
+        assertEquals("{\"n\":0}\n{\"n\":1}\n", delivered("floci-firehose-results").text());
     }
 
     @Test
@@ -568,6 +566,27 @@ class FirehoseServiceTest {
         firehoseService.flushDueBuffers(clock.instant().plusSeconds(300));
 
         assertEquals("{\"n\":0}\n{\"n\":1}\n", delivered("floci-firehose-results").text());
+    }
+
+    @Test
+    void nextTickDeliversDueRecordsAfterSourcePollingFails() {
+        AccountAwareStorageBackend<DeliveryStreamDescription> streams =
+                spy(AccountAwareStorageBackend.inMemory("000000000000"));
+        backends.put("firehose/streams.json", streams);
+        firehoseService = newService(0);
+        firehoseService.createDeliveryStream("retry-stream", null);
+        putRecords("retry-stream", 5);
+        clock.advance(Duration.ofMinutes(5));
+        doThrow(new IllegalStateException("stream storage unavailable")).doCallRealMethod()
+                .when(streams).scanAllAccountEntries(any());
+
+        firehoseService.tickSafely();
+        verify(streams).scanAllAccountEntries(any());
+        verifyNothingDelivered();
+
+        firehoseService.tickSafely();
+        verify(streams, times(2)).scanAllAccountEntries(any());
+        assertEquals(FIVE_RECORDS, delivered("floci-firehose-results").text());
     }
 
     @Test
@@ -670,7 +689,7 @@ class FirehoseServiceTest {
 
         Delivered delivered = delivered("custom-bucket");
         // Ending in the UUID means nothing was appended to the object name.
-        assertTrue(delivered.key().matches(".*-" + UUID_REGEX), delivered.key());
+        assertTrue(delivered.key().matches(".*-" + UUID_PATTERN), delivered.key());
         assertEquals(OCTET_STREAM, delivered.contentType());
         assertNull(delivered.contentEncoding());
         assertEquals(FIVE_RECORDS, delivered.text());
@@ -773,6 +792,42 @@ class FirehoseServiceTest {
         assertEquals("GZIP", described.getCompressionFormat());
     }
 
+    @Test
+    void partitionedRecordsWithRepeatedKeysShareOneObjectPerResolvedPrefix() {
+        S3Destination s3 = destination("arn:aws:s3:::partitioned", null);
+        s3.setPrefix("tenant=!{partitionKeyFromLambda:tenant}/");
+        DeliveryStreamDescription.ProcessingConfiguration processing =
+                new DeliveryStreamDescription.ProcessingConfiguration();
+        processing.setEnabled(true);
+        s3.setProcessingConfiguration(processing);
+        DeliveryStreamDescription.DynamicPartitioningConfiguration partitioning =
+                new DeliveryStreamDescription.DynamicPartitioningConfiguration();
+        partitioning.setEnabled(true);
+        s3.setDynamicPartitioningConfiguration(partitioning);
+        firehoseService.createDeliveryStream("partitioned-stream", s3);
+        List<byte[]> transformed = List.of(bytes("a"), bytes("b"), bytes("c"), bytes("d"));
+        when(lambdaTransformer.transform(any(), anyString(), anyList(), any())).thenReturn(
+                new FirehoseLambdaTransformer.Outcome(transformed,
+                        List.of(Map.of("tenant", "t1"), Map.of("tenant", "t2"),
+                                Map.of("tenant", "t1", "unused", "x"), Map.of("tenant", "t2")),
+                        0, 0, null));
+        putRecords("partitioned-stream", 4);
+        firehoseService.flush("partitioned-stream");
+
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
+        verify(s3Service, times(2)).putObject(eq("partitioned"), key.capture(), body.capture(),
+                anyString(), anyMap(), any(PutObjectOptions.class));
+        assertTrue(key.getAllValues().get(0).startsWith("tenant=t1/"), key.getAllValues().get(0));
+        assertEquals("a\nc\n", new String(body.getAllValues().get(0), StandardCharsets.UTF_8));
+        assertTrue(key.getAllValues().get(1).startsWith("tenant=t2/"), key.getAllValues().get(1));
+        assertEquals("b\nd\n", new String(body.getAllValues().get(1), StandardCharsets.UTF_8));
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
     /**
      * Record payloads are arbitrary bytes, so a delivery must not round-trip them
      * through a String: that replaces every byte sequence that is not valid UTF-8.
@@ -786,6 +841,41 @@ class FirehoseServiceTest {
 
         assertArrayEquals(new byte[]{(byte) 0xff, (byte) 0xfe, 0x00, (byte) 0x80, '\n'},
                 delivered("floci-firehose-results").body());
+    }
+
+    @Test
+    void withoutTheAppendedNewlineRecordsAreConcatenatedVerbatimAsOnAws() {
+        appendRecordNewline = false;
+        firehoseService = newService(0);
+        firehoseService.createDeliveryStream("verbatim-stream", null);
+        for (String data : List.of("abc", "abc\n", "abc")) {
+            firehoseService.putRecord("verbatim-stream", new Record(data.getBytes(StandardCharsets.UTF_8)));
+        }
+        firehoseService.flush("verbatim-stream");
+
+        assertEquals("abcabc\nabc", delivered("floci-firehose-results").text());
+    }
+
+    /** A processor that gzips each record makes a multi-member gzip object, which an appended newline corrupts. */
+    @Test
+    void gzippedRecordsDeliveredVerbatimDecompressAsOneMultiMemberObject() throws IOException {
+        appendRecordNewline = false;
+        firehoseService = newService(0);
+        firehoseService.createDeliveryStream("gzip-members-stream", null);
+        List<String> lines = List.of("{\"n\":0}\n", "{\"n\":1}\n", "{\"n\":2}\n");
+        for (String line : lines) {
+            ByteArrayOutputStream member = new ByteArrayOutputStream();
+            try (GZIPOutputStream gzip = new GZIPOutputStream(member)) {
+                gzip.write(line.getBytes(StandardCharsets.UTF_8));
+            }
+            firehoseService.putRecord("gzip-members-stream", new Record(member.toByteArray()));
+        }
+        firehoseService.flush("gzip-members-stream");
+
+        byte[] body = delivered("floci-firehose-results").body();
+        try (GZIPInputStream gunzip = new GZIPInputStream(new ByteArrayInputStream(body))) {
+            assertEquals(String.join("", lines), new String(gunzip.readAllBytes(), StandardCharsets.UTF_8));
+        }
     }
 
 
@@ -1094,13 +1184,13 @@ class FirehoseServiceTest {
 
         // The first S3 write parks until released and then fails, like a slow S3 that
         // eventually answers with an error. Later writes succeed.
-        CountDownLatch firstWriteStarted = new CountDownLatch(1);
+        CompletableFuture<Thread> firstWriter = new CompletableFuture<>();
         CountDownLatch releaseFirstWrite = new CountDownLatch(1);
         AtomicBoolean firstWrite = new AtomicBoolean(true);
         when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(),
                 anyMap(), any(PutObjectOptions.class))).thenAnswer(invocation -> {
             if (firstWrite.getAndSet(false)) {
-                firstWriteStarted.countDown();
+                firstWriter.complete(Thread.currentThread());
                 releaseFirstWrite.await();
                 throw new RuntimeException("s3 unavailable");
             }
@@ -1125,7 +1215,7 @@ class FirehoseServiceTest {
             assertTrue(pollRead.await(2, TimeUnit.SECONDS), "the poll must read its page");
             // A takes "first" with its checkpoint and parks inside the S3 write.
             Future<?> flushA = pool.submit(() -> firehoseService.flush("sourced-stream"));
-            assertTrue(firstWriteStarted.await(2, TimeUnit.SECONDS), "flush A must reach its S3 write");
+            Thread firstFlushThread = firstWriter.get(2, TimeUnit.SECONDS);
             // P buffers "second" and leaves a checkpoint past both records pending.
             resumePoll.countDown();
             poll.get(2, TimeUnit.SECONDS);
@@ -1135,7 +1225,7 @@ class FirehoseServiceTest {
                 bThread.set(Thread.currentThread());
                 firehoseService.flush("sourced-stream");
             });
-            awaitParkedOrDone(bThread, flushB);
+            ThreadStates.awaitBlockedBehind(bThread::get, firstFlushThread, flushB, Duration.ofSeconds(5));
 
             // Committing B's checkpoint now would persist a position past "first" while
             // "first" is not durable: a restart before A's retry would skip it forever.
@@ -1143,13 +1233,13 @@ class FirehoseServiceTest {
                     "no checkpoint may be committed while an earlier batch is unresolved");
             verify(s3Service, times(1)).putObject(anyString(), anyString(), any(byte[].class), anyString(),
                     anyMap(), any(PutObjectOptions.class));
-            assertThrows(TimeoutException.class, () -> flushB.get(500, TimeUnit.MILLISECONDS),
-                    "a later flush must wait for the earlier batch to resolve");
 
             releaseFirstWrite.countDown();
             flushA.get(2, TimeUnit.SECONDS);
             flushB.get(2, TimeUnit.SECONDS);
         } finally {
+            resumePoll.countDown();
+            releaseFirstWrite.countDown();
             pool.shutdownNow();
         }
         // A's failure hands "first" back ahead of "second"; B then delivers both.

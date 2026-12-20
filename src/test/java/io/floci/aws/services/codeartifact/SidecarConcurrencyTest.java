@@ -21,7 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Focused unit coverage for the bounded-fan-out helper {@code PypiserverSidecarClient} and {@code
@@ -38,15 +37,20 @@ class SidecarConcurrencyTest {
     @Test
     void mapBoundedPreservesInputOrderRegardlessOfCompletionOrder() {
         List<Integer> items = List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
-        List<String> result = SidecarConcurrency.mapBounded(new Object(), items, i -> {
-            // Later items sleep less, so they would finish first if order depended on completion.
-            try {
-                Thread.sleep((11 - i) % 4);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                fail("interrupted");
+        CountDownLatch laterItems = new CountDownLatch(items.size() - 1);
+        List<String> result = SidecarConcurrency.mapBounded(new Object(), items, item -> {
+            String version = "v" + item;
+            if (item == 1) {
+                try {
+                    assertTrue(laterItems.await(5, TimeUnit.SECONDS), "later items did not finish mapping");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("interrupted while waiting for later items", e);
+                }
+            } else {
+                laterItems.countDown();
             }
-            return "v" + i;
+            return version;
         });
         assertThat(result, equalTo(List.of("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10")));
     }

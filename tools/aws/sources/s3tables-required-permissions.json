@@ -1,0 +1,57 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_s3Buckets_CreateTable.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_s3Buckets_CreateTableBucket.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3tables_required_permissions.py",
+    "retrieved": "2026-12-16",
+    "note": "Permissions bullets from the S3 Tables API reference, parsed into actions and request members."
+  },
+  "required": [
+    {
+      "operation": "CreateTable",
+      "permissions": [
+        {
+          "action": "s3tables:CreateTable"
+        },
+        {
+          "action": "s3tables:PutTableData",
+          "member": "metadata"
+        },
+        {
+          "action": "s3tables:PutTableEncryption",
+          "member": "encryptionConfiguration"
+        },
+        {
+          "action": "s3tables:PutTableStorageClass",
+          "member": "storageClassConfiguration"
+        },
+        {
+          "action": "s3tables:TagResource",
+          "member": "tags"
+        }
+      ]
+    },
+    {
+      "operation": "CreateTableBucket",
+      "permissions": [
+        {
+          "action": "s3tables:CreateTableBucket"
+        },
+        {
+          "action": "s3tables:PutTableBucketEncryption",
+          "member": "encryptionConfiguration"
+        },
+        {
+          "action": "s3tables:PutTableBucketStorageClass",
+          "member": "storageClassConfiguration"
+        },
+        {
+          "action": "s3tables:TagResource",
+          "member": "tags"
+        }
+      ]
+    }
+  ]
+}

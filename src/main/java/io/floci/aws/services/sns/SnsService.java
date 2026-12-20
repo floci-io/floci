@@ -2,6 +2,7 @@ package io.floci.aws.services.sns;
 
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -12,7 +13,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
@@ -20,8 +20,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
@@ -37,6 +35,10 @@ import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.core.json.CoreJackson;
+import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -67,10 +69,12 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -87,6 +91,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -102,6 +107,10 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Set<String> SMS_ATTRIBUTE_NAMES = Set.of("MonthlySpendLimit",
             "DeliveryStatusIAMRole", "DeliveryStatusSuccessSamplingRate", "DefaultSenderID",
             "DefaultSMSType", "UsageReportS3Bucket");
+    private static final Set<String> READ_ONLY_SUBSCRIPTION_ATTRIBUTES = Set.of("PendingConfirmation",
+            "ConfirmationToken", "ConfirmationWasAuthenticated", "SubscriptionArn", "TopicArn", "Protocol",
+            "Endpoint", "Owner");
+    private static final Set<String> ARN_ENDPOINT_PROTOCOLS = Set.of("sqs", "lambda", "firehose");
     private static final Pattern SMS_SENDER_ID = Pattern.compile("(?=.*[A-Za-z])[A-Za-z0-9]{1,11}");
     /** The format AWS accepts for a number it opts in or checks the opt-out status of. */
     private static final Pattern E164_PHONE_NUMBER = Pattern.compile("\\+[1-9][0-9]{1,14}");
@@ -115,8 +124,8 @@ public class SnsService implements Resettable, ResourceProvider {
             "de-DE", "fr-CA", "fr-FR", "it-IT", "ja-JP", "pt-BR", "kr-KR", "zh-CN", "zh-TW");
     /** An AWS account ID, the only principal {@code AddPermission} takes. */
     private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9]{12}");
-    /** The {@code MaxItems} ceiling on {@code ListSMSSandboxPhoneNumbers}, which is also its page size. */
-    private static final int SANDBOX_PAGE_SIZE = 100;
+    /** The page size of the SNS list operations: {@code ListSMSSandboxPhoneNumbers} caps {@code MaxItems} at it. */
+    private static final int PAGE_SIZE = 100;
     /**
      * The actions a topic policy statement can grant, which are SNS's actions in AWS's service
      * reference (https://servicereference.us-east-1.amazonaws.com/v1/sns/sns.json), plus
@@ -164,7 +173,6 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final int LARGE_PAYLOAD_SUBSCRIPTION_LIMIT = 100;
     private static final String MAXIMUM_MESSAGE_SIZE = "MaximumMessageSize";
     private static final int PUSH_CAPTURE_LIMIT = 1000;
-    private static final int MAX_SUBJECT_LENGTH = 100;
     private static final String CONTROL_TOWER_AGGREGATE_SECURITY_TOPIC =
             "aws-controltower-AggregateSecurityNotifications";
     private static final List<String> PENDING_CONFIRMATION_PROTOCOLS =
@@ -174,6 +182,9 @@ public class SnsService implements Resettable, ResourceProvider {
             "APNS", "APNS_SANDBOX", "GCM", "FCM");
     private static final Pattern PLATFORM_APP_NAME_PATTERN =
             Pattern.compile("[a-zA-Z0-9_.\\-]{1,256}");
+
+    /** The most levels a body policy can descend: how deep a parsed body nests, the limit floci-core sets. */
+    private static final int MAX_BODY_POLICY_DEPTH = CoreJackson.JACKSON2_MAX_NESTING_DEPTH;
 
     /**
      * Operator names that may not appear as a field name inside a {@code $or} array; their
@@ -606,7 +617,7 @@ public class SnsService implements Resettable, ResourceProvider {
                                                                              String region) {
         String prefix = smsAttributesKey(region) + "::";
         return Pagination.paginate(smsSandboxStore.scan(key -> key.startsWith(prefix)),
-                SmsSandboxPhoneNumber::getPhoneNumber, maxResults, nextToken, SANDBOX_PAGE_SIZE,
+                SmsSandboxPhoneNumber::getPhoneNumber, maxResults, nextToken, PAGE_SIZE,
                 "InvalidParameter");
     }
 
@@ -639,8 +650,16 @@ public class SnsService implements Resettable, ResourceProvider {
         }
     }
 
+    /**
+     * Whether {@code Publish} can text the number: an E.164 number only. A service that sends SMS through
+     * this one checks its destination with it before publishing, so both apply the same rule.
+     */
+    public static boolean isPublishablePhoneNumber(String phoneNumber) {
+        return phoneNumber != null && E164_PHONE_NUMBER.matcher(phoneNumber).matches();
+    }
+
     private static void requirePublishablePhoneNumber(String phoneNumber) {
-        if (!E164_PHONE_NUMBER.matcher(phoneNumber).matches()) {
+        if (!isPublishablePhoneNumber(phoneNumber)) {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: PhoneNumber Reason: " + phoneNumber + " is not valid to publish to", 400);
         }
@@ -709,16 +728,21 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public void deleteTopic(String topicArn, String region) {
+        requireSnsArn(topicArn);
         String key = topicKey(region, topicArn);
+        // AWS documents DeleteTopic as idempotent: a topic that does not exist is not an error.
         if (topicStore.get(key).isEmpty()) {
-            throw new AwsException("NotFound", "Topic does not exist.", 404);
+            return;
         }
         Set<String> deleted = new HashSet<>();
-        for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
-            subscriptionStore.delete(subKey(region, sub.getSubscriptionArn()));
-            deleted.add(sub.getSubscriptionArn());
+        // Held with subscribe's write so a subscription cannot land after the topic's cleanup.
+        synchronized (this) {
+            for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
+                subscriptionStore.delete(subKey(region, sub.getSubscriptionArn()));
+                deleted.add(sub.getSubscriptionArn());
+            }
+            topicStore.delete(key);
         }
-        topicStore.delete(key);
         cancelPendingRetries(deleted);
         LOG.infov("Deleted SNS topic: {0}", topicArn);
     }
@@ -726,6 +750,10 @@ public class SnsService implements Resettable, ResourceProvider {
     public List<Topic> listTopics(String region) {
         String prefix = "topic::" + region + "::";
         return topicStore.scan(k -> k.startsWith(prefix));
+    }
+
+    public PaginatedResult<Topic> listTopics(String nextToken, String region) {
+        return pageOfList(listTopics(region), Topic::getTopicArn, nextToken, "topics");
     }
 
     public boolean topicExists(String topicArn, String region) {
@@ -1089,10 +1117,75 @@ public class SnsService implements Resettable, ResourceProvider {
     public SubscriptionCreation subscribeWithStatus(String topicArn, String protocol,
                                                     String endpoint, String region,
                                                     Map<String, String> attributes) {
-        String topicKey = topicKey(region, topicArn);
-        if (topicStore.get(topicKey).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
+        if (findTopic(topicArn, region).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
+        String subscriber = regionResolver.getAccountId();
+        requireEndpointOfSubscriber(protocol, endpoint, subscriber, topicArn, attributes);
+        // A subscription belongs to the topic, so it is stored with the topic's account, where the
+        // topic's own fan-out looks for it, whichever account asked to subscribe.
+        return asTopicOwner(topicArn,
+                () -> subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber));
+    }
+
+    private void requireEndpointOfSubscriber(String protocol, String endpoint, String subscriber, String topicArn,
+                                             Map<String, String> attributes) {
+        String topicOwner = AwsArnUtils.accountOrDefault(topicArn, subscriber);
+        requireDeadLetterQueueOf(subscriber, attributes == null ? null : attributes.get(SUBSCRIPTION_REDRIVE_POLICY),
+                topicOwner);
+        if (subscriber.equals(topicOwner)) {
+            return;
+        }
+        String endpointOwner = protocol == null || endpoint == null ? subscriber : endpointAccount(protocol, endpoint, topicOwner);
+        // A queue of another account is subscribed pending its owner's confirmation; the other
+        // ARN-addressed endpoints cannot confirm, so they stay refused.
+        boolean endpointForeign = protocol != null && endpoint != null
+                && ARN_ENDPOINT_PROTOCOLS.contains(protocol)
+                && (endpointOwner == null
+                    || (!subscriber.equals(endpointOwner) && !"sqs".equals(protocol)));
+        if (endpointForeign) {
+            throw new AwsException("AuthorizationError",
+                    "Not authorized to subscribe an endpoint of another account to this topic.", 403);
+        }
+    }
+
+    /** A dead-letter queue is written to without its owner's consent, so it must be the subscription owner's own. */
+    private void requireDeadLetterQueueOf(String owner, String redrivePolicy, String topicOwner) {
+        String deadLetterArn = deadLetterTargetArn(redrivePolicy, "subscription");
+        if (deadLetterArn != null && !owner.equals(queueAccount(deadLetterArn, topicOwner))) {
+            throw new AwsException("AuthorizationError",
+                    "Not authorized to use a dead-letter queue of another account.", 403);
+        }
+    }
+
+    /**
+     * The account an endpoint delivers into. A queue is read exactly as delivery reads it: its URL is
+     * rebuilt as delivery does, and SQS names the account from that URL's last two path segments, so an
+     * ARN or URL cannot claim one account for the consent check and reach another at delivery.
+     */
+    private String endpointAccount(String protocol, String endpoint, String topicOwner) {
+        if (!"sqs".equals(protocol)) {
+            return AwsArnUtils.isArn(endpoint) ? AwsArnUtils.parse(endpoint).accountId() : null;
+        }
+        return queueAccount(endpoint, topicOwner);
+    }
+
+    /** A bare queue name is completed in the topic owner's account, the account the fan-out runs as. */
+    private String queueAccount(String queueEndpoint, String defaultAccount) {
+        // A value with a colon that is neither an ARN nor a URL names no queue.
+        if (queueEndpoint == null
+                || (queueEndpoint.contains(":") && !queueEndpoint.contains("://") && !AwsArnUtils.isArn(queueEndpoint))) {
+            return null;
+        }
+        String url = sqsArnToUrl(queueEndpoint);
+        if (!url.contains("://")) {
+            url = baseUrl + "/" + defaultAccount + "/" + url;
+        }
+        return SqsService.queueAccount(url);
+    }
+
+    private SubscriptionCreation subscribeToTopic(String topicArn, String protocol, String endpoint, String region,
+                                                  Map<String, String> attributes, String subscriber) {
         if (protocol == null || protocol.isBlank()) {
             throw new AwsException("InvalidParameter", "Protocol is required.", 400);
         }
@@ -1111,8 +1204,14 @@ public class SnsService implements Resettable, ResourceProvider {
             requireLargePayloadProtocol(protocol);
         }
 
+        String queueOwner = "sqs".equals(protocol) && endpoint != null
+                ? endpointAccount(protocol, endpoint, AwsArnUtils.accountOrDefault(topicArn, subscriber)) : null;
+        boolean foreignQueue = queueOwner != null && !subscriber.equals(queueOwner);
         Subscription subscription;
         synchronized (this) {
+            if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
+                throw new AwsException("NotFound", "Topic does not exist.", 404);
+            }
             for (Subscription existing : subscriptionsByTopic(topicArn, region)) {
                 if (protocol.equals(existing.getProtocol())
                         && Objects.equals(endpoint, existing.getEndpoint())) {
@@ -1122,12 +1221,11 @@ public class SnsService implements Resettable, ResourceProvider {
             }
 
             String subscriptionArn = topicArn + ":" + UUID.randomUUID().toString();
-            subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint,
-                    regionResolver.getAccountId());
+            subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint, subscriber);
             subscription.setAccountId(regionResolver.getAccountId());
             if (attributes != null) subscription.getAttributes().putAll(attributes);
 
-            if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol)) {
+            if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol) || foreignQueue) {
                 String token = UUID.randomUUID().toString().replace("-", "")
                         + UUID.randomUUID().toString().replace("-", "");
                 subscription.getAttributes().put("PendingConfirmation", "true");
@@ -1147,6 +1245,9 @@ public class SnsService implements Resettable, ResourceProvider {
         if (("http".equals(protocol) || "https".equals(protocol)) && endpoint != null) {
             sendSubscriptionConfirmation(subscription, topicArn, region);
         }
+        if (foreignQueue) {
+            sendQueueSubscriptionConfirmation(subscription, topicArn, region);
+        }
 
         return new SubscriptionCreation(subscription, true);
     }
@@ -1162,22 +1263,53 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public String confirmSubscription(String topicArn, String token, String region) {
-        if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
+        if (findTopic(topicArn, region).isEmpty()) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
-        for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
-            if (token.equals(sub.getAttributes().get("ConfirmationToken"))) {
-                sub.getAttributes().put("PendingConfirmation", "false");
-                sub.getAttributes().remove("ConfirmationToken");
-                subscriptionStore.put(subKey(region, sub.getSubscriptionArn()), sub);
-                LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
-                return sub.getSubscriptionArn();
+        return asTopicOwner(topicArn, () -> confirmOnTopic(topicArn, token, region));
+    }
+
+    private String confirmOnTopic(String topicArn, String token, String region) {
+        // Held with topic deletion so a confirmation cannot write a subscription back after its topic is gone.
+        synchronized (this) {
+            for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
+                if (token.equals(sub.getAttributes().get("ConfirmationToken"))) {
+                    sub.getAttributes().put("PendingConfirmation", "false");
+                    sub.getAttributes().remove("ConfirmationToken");
+                    subscriptionStore.put(subKey(region, sub.getSubscriptionArn()), sub);
+                    LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
+                    return sub.getSubscriptionArn();
+                }
             }
         }
         throw new AwsException("AuthorizationError", "Token is invalid for this topic.", 403);
     }
 
     public void unsubscribe(String subscriptionArn, String region) {
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            removeSubscription(subscriptionArn, region);
+            return null;
+        });
+    }
+
+    /**
+     * A subscription lives in its topic's account, but the account that subscribed owns it and must be
+     * able to manage it. Runs the action in the topic's account when the caller is that subscription's owner.
+     */
+    private <T> T asSubscriptionHolder(String subscriptionArn, String region, Supplier<T> action) {
+        String caller = regionResolver.getAccountId();
+        String topicOwner = AwsArnUtils.accountOrDefault(subscriptionArn, caller);
+        if (topicOwner == null || topicOwner.equals(caller)) {
+            return action.get();
+        }
+        boolean ownedByCaller = RequestScopes.callAs(topicOwner, () -> subscriptionStore
+                .get(subKey(region, subscriptionArn))
+                .map(sub -> caller.equals(sub.getOwner()))
+                .orElse(false));
+        return ownedByCaller ? RequestScopes.callAs(topicOwner, action) : action.get();
+    }
+
+    private void removeSubscription(String subscriptionArn, String region) {
         String key = subKey(region, subscriptionArn);
         if (subscriptionStore.get(key).isEmpty()) {
             throw new AwsException("NotFound", "Subscription does not exist.", 404);
@@ -1192,8 +1324,26 @@ public class SnsService implements Resettable, ResourceProvider {
         return subscriptionStore.scan(k -> k.startsWith(prefix));
     }
 
+    public PaginatedResult<Subscription> listSubscriptions(String nextToken, String region) {
+        return pageOfList(listSubscriptions(region), Subscription::getSubscriptionArn, nextToken, "subscriptions");
+    }
+
     public List<Subscription> listSubscriptionsByTopic(String topicArn, String region) {
         return subscriptionsByTopic(topicArn, region);
+    }
+
+    public PaginatedResult<Subscription> listSubscriptionsByTopic(String topicArn, String nextToken, String region) {
+        if (topicArn != null && findTopic(topicArn, region).isEmpty()) {
+            throw new AwsException("NotFound", "Topic does not exist.", 404);
+        }
+        return pageOfList(subscriptionsByTopic(topicArn, region), Subscription::getSubscriptionArn, nextToken,
+                "subscriptions:" + topicArn);
+    }
+
+    private static <T> PaginatedResult<T> pageOfList(List<T> all, Function<T, String> cursorOf, String nextToken,
+                                                     String namespace) {
+        return Pagination.paginate(all, cursorOf, PAGE_SIZE, nextToken, namespace,
+                token -> new AwsException("InvalidParameter", "Invalid parameter: NextToken", 400));
     }
 
     // Since this method is called by S3 and EventBridge, this doesn't need "phoneNumber" parameter.
@@ -1218,32 +1368,26 @@ public class SnsService implements Resettable, ResourceProvider {
                           String subject, String messageStructure,
                           Map<String, MessageAttributeValue> messageAttributes,
                           String messageGroupId, String messageDeduplicationId, String region) {
-        int messageBytes = message == null ? 0 : message.getBytes(StandardCharsets.UTF_8).length;
-        // The limit is a per-topic attribute, so it cannot be applied until the topic is in
-        // hand. SMS and mobile-push publishes never reach a topic and keep the AWS default.
-        int payloadSize = computePublishSize(messageBytes, messageAttributes);
-        validateSubject(subject);
+        if (topicArn == null && targetArn == null && phoneNumber == null) {
+            throw new AwsException("InvalidParameter", "TopicArn or TargetArn is required.", 400);
+        }
+        SnsPublishChecks.requireMembers(message, messageAttributes);
+        int payloadSize = computePublishSize(message.getBytes(StandardCharsets.UTF_8).length, messageAttributes);
 
-        // Send SMS
         if (phoneNumber != null) {
             requirePublishablePhoneNumber(phoneNumber);
+        }
+        SnsPublishChecks.rejectSurrogates(messageAttributes);
+        if (phoneNumber != null) {
+            checkContent(message, subject, messageAttributes);
             requireWithinMaxMessageSize(payloadSize, DEFAULT_MAX_MESSAGE_SIZE);
             return recordSms(phoneNumber, message, subject, region);
         }
 
-        // Send a message to topic or directly to a target ARN
         String effectiveArn = topicArn != null ? topicArn : targetArn;
-        if (effectiveArn == null) {
-            throw new AwsException("InvalidParameter", "TopicArn or TargetArn is required.", 400);
-        }
-        if (message == null || message.isBlank()) {
-            throw new AwsException("InvalidParameter", "Message is required.", 400);
-        }
-
         if (isEndpointArn(effectiveArn)) {
-            requireWithinMaxMessageSize(payloadSize, DEFAULT_MAX_MESSAGE_SIZE);
             return publishToEndpoint(effectiveArn, message, subject, messageStructure,
-                    messageAttributes, region);
+                    messageAttributes, payloadSize, region);
         }
         if (isPlatformApplicationArn(effectiveArn)) {
             throw new AwsException("InvalidParameter",
@@ -1255,6 +1399,13 @@ public class SnsService implements Resettable, ResourceProvider {
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
         return asTopicOwner(effectiveArn, () -> publishToTopic(topic, effectiveArn, payloadSize, message, subject,
                 messageStructure, messageAttributes, messageGroupId, messageDeduplicationId, region));
+    }
+
+    private static void checkContent(String message, String subject,
+                                     Map<String, MessageAttributeValue> messageAttributes) {
+        SnsPublishChecks.checkAttributes(messageAttributes);
+        SnsPublishChecks.checkEmptyMessage(message);
+        SnsPublishChecks.checkSubject(subject);
     }
 
     /**
@@ -1274,25 +1425,18 @@ public class SnsService implements Resettable, ResourceProvider {
                                   String subject, String messageStructure,
                                   Map<String, MessageAttributeValue> messageAttributes,
                                   String messageGroupId, String messageDeduplicationId, String region) {
-        requireWithinMaxMessageSize(payloadSize, maxMessageSize(topic));
-
+        checkContent(message, subject, messageAttributes);
         validateTopicMessageStructure(message, messageStructure);
 
         boolean isFifo = "true".equals(topic.getAttributes().get("FifoTopic"));
-        String dedupId = messageDeduplicationId;
-        if (isFifo) {
-            if (messageGroupId == null || messageGroupId.isBlank()) {
-                throw new AwsException("InvalidParameter",
-                        "MessageGroupId is required for FIFO topics.", 400);
-            }
-            if (dedupId == null && "true".equals(topic.getAttributes().get("ContentBasedDeduplication"))) {
-                dedupId = Digests.sha256Hex(message);
-            }
-            if (dedupId != null && isDuplicate(effectiveArn, messageGroupId, dedupId,
-                    isGroupScopedDeduplication(topic))) {
-                LOG.debugv("FIFO dedup: skipping duplicate for topic {0}, dedupId {1}", effectiveArn, dedupId);
-                return UUID.randomUUID().toString();
-            }
+        boolean contentBased = "true".equals(topic.getAttributes().get("ContentBasedDeduplication"));
+        SnsPublishChecks.checkGroupAndDeduplication(isFifo, contentBased, messageGroupId, messageDeduplicationId);
+        requireWithinMaxMessageSize(payloadSize, maxMessageSize(topic));
+
+        String dedupId = deduplicationId(message, messageDeduplicationId, isFifo && contentBased);
+        if (isFifo && isDuplicate(effectiveArn, messageGroupId, dedupId, isGroupScopedDeduplication(topic))) {
+            LOG.debugv("FIFO dedup: skipping duplicate for topic {0}, dedupId {1}", effectiveArn, dedupId);
+            return UUID.randomUUID().toString();
         }
 
         String messageId = UUID.randomUUID().toString();
@@ -1317,6 +1461,11 @@ public class SnsService implements Resettable, ResourceProvider {
         }
         LOG.debugv("Published message {0} to topic {1}", messageId, effectiveArn);
         return messageId;
+    }
+
+    private static String deduplicationId(String message, String requestedId, boolean contentBased) {
+        boolean requested = requestedId != null && !requestedId.isEmpty();
+        return contentBased && !requested ? Digests.sha256Hex(message) : requestedId;
     }
 
     // --- Mobile push (iOS / Android) ---
@@ -1493,7 +1642,7 @@ public class SnsService implements Resettable, ResourceProvider {
     private String publishToEndpoint(String endpointArn, String message, String subject,
                                      String messageStructure,
                                      Map<String, MessageAttributeValue> messageAttributes,
-                                     String region) {
+                                     int payloadSize, String region) {
         PlatformEndpoint endpoint = platformEndpointStore.get(endpointKey(region, endpointArn))
                 .orElseThrow(() -> new AwsException("NotFound", "Endpoint does not exist.", 404));
         if (!"true".equalsIgnoreCase(endpoint.getAttributes().getOrDefault("Enabled", "true"))) {
@@ -1507,6 +1656,8 @@ public class SnsService implements Resettable, ResourceProvider {
             throw new AwsException("PlatformApplicationDisabled",
                     "Platform application is disabled.", 400);
         }
+        checkContent(message, subject, messageAttributes);
+        requireWithinMaxMessageSize(payloadSize, DEFAULT_MAX_MESSAGE_SIZE);
         return capturePushForEndpoint(endpoint, app, message, subject, messageStructure, messageAttributes);
     }
 
@@ -1537,82 +1688,30 @@ public class SnsService implements Resettable, ResourceProvider {
      * Otherwise return the raw message.
      */
     private String resolveProtocolPayload(String protocol, String message, String messageStructure) {
-        if (messageStructure == null || !"json".equals(messageStructure)) {
+        if (!"json".equals(messageStructure)) {
             return message;
         }
-        JsonNode root;
-        try {
-            root = objectMapper.readTree(message);
-        } catch (Exception e) {
-            throw new AwsException("InvalidParameter",
-                    "Invalid parameter: Message Reason: Message is not valid JSON.", 400);
+        Map<String, String> entries = SnsStructuredMessage.read(objectMapper, message);
+        String payload = entries.get(protocol);
+        if (payload == null) {
+            payload = entries.get("default");
         }
-        if (!root.isObject()) {
+        if (payload == null) {
             throw new AwsException("InvalidParameter",
-                    "Invalid parameter: Message Reason: Messages must be a JSON object.",
+                    "Invalid parameter: Message Reason: Messages must have a '" + protocol
+                            + "' or 'default' key.",
                     400);
         }
-        // Real SNS ignores a key whose value isn't a string ("Non-string values will cause the
-        // key to be ignored"), falling through to default rather than stringifying it.
-        JsonNode protocolValue = root.get(protocol);
-        if (protocolValue != null && protocolValue.isString()) {
-            return JsonNodes.asText(protocolValue);
-        }
-        JsonNode defaultValue = root.get("default");
-        if (defaultValue != null && defaultValue.isString()) {
-            return JsonNodes.asText(defaultValue);
-        }
-        throw new AwsException("InvalidParameter",
-                "Invalid parameter: Message Reason: Messages must have a '" + protocol
-                        + "' or 'default' key.",
-                400);
+        return payload;
     }
 
-    /**
-     * Validates {@code MessageStructure="json"} on a topic {@code Publish} the way the real SNS
-     * API does: synchronously, before any fan-out. The message must be a JSON object carrying a
-     * top-level {@code default} entry. Validating here (rather than lazily inside per-subscriber
-     * delivery) means a malformed envelope surfaces to the caller as {@code InvalidParameter}
-     * instead of being silently swallowed while the {@code publish} call still reports success.
-     * {@code PublishBatch} runs the same check per entry, reporting a bad envelope as that entry's
-     * {@code BatchResultErrorEntry} rather than failing the whole batch.
-     */
     private void validateTopicMessageStructure(String message, String messageStructure) {
-        if (!"json".equals(messageStructure)) {
+        if (!"json".equalsIgnoreCase(messageStructure)) {
             return;
         }
-        JsonNode root;
-        try {
-            root = objectMapper.readTree(message);
-        } catch (Exception e) {
-            throw new AwsException("InvalidParameter",
-                    "Invalid parameter: Message Structure - JSON message body failed to parse", 400);
-        }
-        if (root == null || !root.isObject()) {
-            throw new AwsException("InvalidParameter",
-                    "Invalid parameter: Message Structure - JSON message body should be an object.", 400);
-        }
-        JsonNode defaultValue = root.get("default");
-        if (defaultValue == null || !defaultValue.isString()) {
+        if (!SnsStructuredMessage.read(objectMapper, message).containsKey("default")) {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: Message Structure - No default entry in JSON message body", 400);
-        }
-    }
-
-    /**
-     * Subjects must be UTF-8 text with no line breaks or control characters and at most 100
-     * characters long. A null or empty subject is the absent optional parameter and is accepted.
-     */
-    static void validateSubject(String subject) {
-        if (subject == null || subject.isEmpty()) {
-            return;
-        }
-        if (subject.length() > MAX_SUBJECT_LENGTH
-                || subject.chars().anyMatch(Character::isISOControl)) {
-            throw new AwsException("InvalidParameter",
-                    "Invalid parameter: Subject Reason: Subjects must be UTF-8 text with no line"
-                            + " breaks or control characters, and at most 100 characters long.",
-                    400);
         }
     }
 
@@ -1687,6 +1786,10 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public Map<String, String> getSubscriptionAttributes(String subscriptionArn, String region) {
+        return asSubscriptionHolder(subscriptionArn, region, () -> subscriptionAttributes(subscriptionArn, region));
+    }
+
+    private Map<String, String> subscriptionAttributes(String subscriptionArn, String region) {
         String key = subKey(region, subscriptionArn);
         Subscription sub = subscriptionStore.get(key)
                 .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
@@ -1712,14 +1815,39 @@ public class SnsService implements Resettable, ResourceProvider {
 
     public void setSubscriptionAttribute(String subscriptionArn, String attributeName,
                                          String attributeValue, String region) {
-        String key = subKey(region, subscriptionArn);
-        Subscription sub = subscriptionStore.get(key)
-                .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
-        if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
-            requireFirehoseRoleArn(attributeValue);
+        if (SUBSCRIPTION_REDRIVE_POLICY.equals(attributeName)) {
+            String caller = regionResolver.getAccountId();
+            String owner = RequestScopes.callAs(AwsArnUtils.accountOrDefault(subscriptionArn, caller),
+                    () -> subscriptionStore.get(subKey(region, subscriptionArn)).map(Subscription::getOwner)
+                            .orElse(caller));
+            requireDeadLetterQueueOf(owner == null ? caller : owner, attributeValue,
+                    AwsArnUtils.accountOrDefault(subscriptionArn, caller));
         }
-        sub.getAttributes().put(attributeName, attributeValue);
-        subscriptionStore.put(key, sub);
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region);
+            return null;
+        });
+    }
+
+    private void updateSubscriptionAttribute(String subscriptionArn, String attributeName,
+                                             String attributeValue, String region) {
+        if (attributeName == null || attributeName.isBlank()) {
+            throw new AwsException("InvalidParameter", "AttributeName is required.", 400);
+        }
+        if (READ_ONLY_SUBSCRIPTION_ATTRIBUTES.contains(attributeName)) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: AttributeName", 400);
+        }
+        String key = subKey(region, subscriptionArn);
+        // Held with topic deletion so an update cannot write a subscription back after its topic is gone.
+        synchronized (this) {
+            Subscription sub = subscriptionStore.get(key)
+                    .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
+            if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
+                requireFirehoseRoleArn(attributeValue);
+            }
+            sub.getAttributes().put(attributeName, attributeValue);
+            subscriptionStore.put(key, sub);
+        }
     }
 
     private static void requireFirehoseRoleArn(String roleArn) {
@@ -1733,7 +1861,15 @@ public class SnsService implements Resettable, ResourceProvider {
     public record BatchPublishResult(List<String[]> successful, List<String[]> failed) {
     }
 
+    public void checkBatchMembers(List<Map<String, Object>> entries) {
+        SnsPublishChecks.requireBatchMembers(entries);
+        for (Map<String, Object> entry : entries) {
+            SnsPublishChecks.rejectSurrogates(SnsPublishChecks.attributesOf(entry));
+        }
+    }
+
     public BatchPublishResult publishBatch(String topicArn, List<Map<String, Object>> entries, String region) {
+        checkBatchMembers(entries);
         Topic topic = findTopic(topicArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
         return asTopicOwner(topicArn, () -> publishBatchToTopic(topic, topicArn, entries, region));
@@ -1741,66 +1877,63 @@ public class SnsService implements Resettable, ResourceProvider {
 
     private BatchPublishResult publishBatchToTopic(Topic topic, String topicArn, List<Map<String, Object>> entries,
                                                    String region) {
+        SnsPublishChecks.checkBatchShape(entries);
         int batchSize = 0;
         for (Map<String, Object> entry : entries) {
             String message = (String) entry.get("Message");
-            @SuppressWarnings("unchecked")
-            Map<String, MessageAttributeValue> attrs =
-                    (Map<String, MessageAttributeValue>) entry.get("MessageAttributes");
-            int entryMessageBytes = message == null ? 0 : message.getBytes(StandardCharsets.UTF_8).length;
-            batchSize += computePublishSize(entryMessageBytes, attrs);
+            int entryMessageBytes = message.getBytes(StandardCharsets.UTF_8).length;
+            batchSize += computePublishSize(entryMessageBytes, SnsPublishChecks.attributesOf(entry));
         }
         if (batchSize > maxMessageSize(topic)) {
             throw new AwsException("BatchRequestTooLong",
                     "The length of all the messages put together is more than the limit.", 400);
         }
+        for (Map<String, Object> entry : entries) {
+            SnsPublishChecks.checkAttributes(SnsPublishChecks.attributesOf(entry));
+        }
 
         boolean isFifo = "true".equals(topic.getAttributes().get("FifoTopic"));
-        boolean groupScopedDedup = isGroupScopedDeduplication(topic);
+        boolean contentBased = "true".equals(topic.getAttributes().get("ContentBasedDeduplication"));
         List<String[]> successful = new ArrayList<>();
         List<String[]> failed = new ArrayList<>();
+        List<Map<String, Object>> accepted = new ArrayList<>();
+        for (Map<String, Object> entry : entries) {
+            try {
+                String message = (String) entry.get("Message");
+                SnsPublishChecks.checkEmptyMessage(message);
+                SnsPublishChecks.checkSubject((String) entry.get("Subject"));
+                validateTopicMessageStructure(message, (String) entry.get("MessageStructure"));
+                SnsPublishChecks.checkGroupAndDeduplication(isFifo, contentBased,
+                        (String) entry.get("MessageGroupId"), (String) entry.get("MessageDeduplicationId"));
+                accepted.add(entry);
+            } catch (AwsException e) {
+                if (isFifo) {
+                    throw e;
+                }
+                failed.add(new String[]{(String) entry.get("Id"), e.getErrorCode(), e.getMessage(), "true"});
+            }
+        }
+
+        boolean groupScopedDedup = isGroupScopedDeduplication(topic);
         String timestamp = MESSAGE_TIMESTAMP.format(Instant.now());
         String version = signatureVersion(topic);
         List<Subscription> subscriptions = subscriptionsByTopic(topicArn, region);
-        for (Map<String, Object> entry : entries) {
+        for (Map<String, Object> entry : accepted) {
             String id = (String) entry.get("Id");
             String message = (String) entry.get("Message");
-            if (message == null || message.isBlank()) {
-                failed.add(new String[]{id, "InvalidParameter", "Message is required.", "true"});
-                continue;
-            }
             String subject = (String) entry.get("Subject");
             String messageStructure = (String) entry.get("MessageStructure");
             String messageGroupId = (String) entry.get("MessageGroupId");
-            String messageDeduplicationId = (String) entry.get("MessageDeduplicationId");
-
-            try {
-                validateSubject(subject);
-                validateTopicMessageStructure(message, messageStructure);
-            } catch (AwsException e) {
-                failed.add(new String[]{id, e.getErrorCode(), e.getMessage(), "true"});
-                continue;
-            }
-
-            if (isFifo && (messageGroupId == null || messageGroupId.isBlank())) {
-                failed.add(new String[]{id, "InvalidParameter",
-                        "MessageGroupId is required for FIFO topics.", "true"});
-                continue;
-            }
-            // Derive deduplication ID if ContentBasedDeduplication is enabled and not provided
-            if (isFifo && messageDeduplicationId == null && "true".equals(topic.getAttributes().get("ContentBasedDeduplication"))) {
-                messageDeduplicationId = Digests.sha256Hex(message);
-            }
-            if (isFifo && messageDeduplicationId != null && isDuplicate(topicArn, messageGroupId,
-                    messageDeduplicationId, groupScopedDedup)) {
+            String messageDeduplicationId = deduplicationId(message, (String) entry.get("MessageDeduplicationId"),
+                    isFifo && contentBased);
+            if (isFifo && isDuplicate(topicArn, messageGroupId, messageDeduplicationId, groupScopedDedup)) {
                 successful.add(new String[]{id, UUID.randomUUID().toString()});
                 continue;
             }
 
             String messageId = UUID.randomUUID().toString();
             Notification notification = new Notification(messageId, timestamp, version, new HashMap<>());
-            @SuppressWarnings("unchecked")
-            Map<String, MessageAttributeValue> attrs = (Map<String, MessageAttributeValue>) entry.get("MessageAttributes");
+            Map<String, MessageAttributeValue> attrs = SnsPublishChecks.attributesOf(entry);
             JsonNode parsedBody = null;
             boolean bodyParseAttempted = false;
             for (Subscription sub : subscriptions) {
@@ -1968,47 +2101,223 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * Evaluates a filter policy object against a parsed JSON body. Each policy key must
-     * match (AND); a key's value is either a rule array (terminal) or an object (nested
-     * descent into the body at the same key).
+     * Evaluates a filter policy object against a parsed JSON body. AWS matches a body policy on
+     * dot-joined paths, so a dot in a policy key names a nested path: {@code {"a.b": [...]}} is the
+     * rule {@code {"a": {"b": [...]}}}. A nested policy that meets an array matches when one element
+     * satisfies all of it, however the policy spells its keys.
      */
     private boolean matchesBodyPolicy(JsonNode policy, JsonNode body) {
         if (!policy.isObject()) {
             return false;
         }
+        BodyPolicy compiled = BodyPolicy.compile(policy, 0);
+        return compiled != null && matchesBodyPolicy(compiled, body, new IdentityHashMap<>());
+    }
+
+    /**
+     * A body policy with its dotted keys split into levels: on each field, the rule arrays that must
+     * all hold and the nested policy, and the {@code $or} groups, each needing one clause to hold.
+     */
+    private record BodyPolicy(Map<String, List<JsonNode>> rules, Map<String, BodyPolicy> nested,
+                              List<List<BodyPolicy>> anyOf) {
+
+        private static BodyPolicy empty() {
+            return new BodyPolicy(new LinkedHashMap<>(), new LinkedHashMap<>(), new ArrayList<>());
+        }
+
+        /**
+         * The policy compiled {@code depth} levels into the body, or null when a value in it is
+         * neither a rule array nor an object, or its keys name a path deeper than a JSON body can be.
+         */
+        static BodyPolicy compile(JsonNode policy, int depth) {
+            BodyPolicy compiled = empty();
+            return compiled.add(policy, depth) ? compiled : null;
+        }
+
+        private boolean add(JsonNode policy, int depth) {
+            for (Map.Entry<String, JsonNode> entry : policy.properties()) {
+                JsonNode value = entry.getValue();
+                if (isOrOperator(entry.getKey(), value)) {
+                    List<BodyPolicy> clauses = new ArrayList<>();
+                    for (JsonNode clause : value) {
+                        BodyPolicy compiled = compile(clause, depth);
+                        if (compiled != null) {
+                            clauses.add(compiled);
+                        }
+                    }
+                    anyOf.add(clauses);
+                    continue;
+                }
+                List<String> path = pathSegments(entry.getKey());
+                if (depth + path.size() > MAX_BODY_POLICY_DEPTH) {
+                    return false;
+                }
+                BodyPolicy level = this;
+                for (String segment : path.subList(0, path.size() - 1)) {
+                    level = level.nested.computeIfAbsent(segment, field -> empty());
+                }
+                String field = path.getLast();
+                if (value.isArray()) {
+                    level.rules.computeIfAbsent(field, name -> new ArrayList<>()).add(value);
+                } else if (!value.isObject()
+                        || !level.nested.computeIfAbsent(field, name -> empty()).add(value, depth + path.size())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /**
+     * Whether {@code body} satisfies the compiled policy. {@code dottedIndexes} keeps, for each body
+     * object met, its dotted keys by first segment, so each object's keys are read once however many
+     * fields the policy names.
+     */
+    private boolean matchesBodyPolicy(BodyPolicy policy, JsonNode body,
+                                      Map<JsonNode, Map<String, DottedGroup>> dottedIndexes) {
         if (body != null && body.isArray()) {
             for (JsonNode element : body) {
-                if (matchesBodyPolicy(policy, element)) {
+                if (matchesBodyPolicy(policy, element, dottedIndexes)) {
                     return true;
                 }
             }
             return false;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = policy.properties().iterator();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> entry = fields.next();
-            String key = entry.getKey();
-            JsonNode ruleOrNested = entry.getValue();
-            if (isOrOperator(key, ruleOrNested)) {
-                if (!anyClauseMatches(ruleOrNested, clause -> matchesBodyPolicy(clause, body))) {
+        for (Map.Entry<String, List<JsonNode>> field : policy.rules().entrySet()) {
+            JsonNode value = (body != null && body.isObject()) ? body.get(field.getKey()) : null;
+            for (JsonNode rules : field.getValue()) {
+                if (!matchesBodyRules(value, rules)) {
                     return false;
                 }
-                continue;
             }
-            JsonNode bodyValue = (body != null && body.isObject()) ? body.get(key) : null;
-            if (ruleOrNested.isArray()) {
-                if (!matchesBodyRules(bodyValue, ruleOrNested)) {
-                    return false;
-                }
-            } else if (ruleOrNested.isObject()) {
-                if (!matchesBodyPolicy(ruleOrNested, bodyValue)) {
-                    return false;
-                }
-            } else {
+        }
+        for (Map.Entry<String, BodyPolicy> field : policy.nested().entrySet()) {
+            JsonNode value = nestedBodyValue(body, field.getKey(), dottedIndexes);
+            if (!matchesBodyPolicy(field.getValue(), value, dottedIndexes)) {
+                return false;
+            }
+        }
+        for (List<BodyPolicy> clauses : policy.anyOf()) {
+            if (clauses.stream().noneMatch(clause -> matchesBodyPolicy(clause, body, dottedIndexes))) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * The value a nested policy under {@code field} reads. A body key with a dot names a nested path
+     * as a policy key does, so the {@code "field.rest"} keys make an object of their {@code rest}s.
+     * That object adds the fields an object at {@code field} lacks, is one more element beside an
+     * array's, and stands for the field when it holds neither. The field's own value is never
+     * changed, so a rule on {@code field} itself still reads it as sent.
+     */
+    private JsonNode nestedBodyValue(JsonNode body, String field,
+                                     Map<JsonNode, Map<String, DottedGroup>> dottedIndexes) {
+        if (body == null || !body.isObject()) {
+            return null;
+        }
+        JsonNode value = body.get(field);
+        ObjectNode dotted = field.indexOf('.') < 0
+                ? remaindersOf(dottedIndexes.computeIfAbsent(body, this::dottedKeysByFirstSegment).get(field), field)
+                : dottedKeysUnder(body, field);
+        if (dotted == null) {
+            return value;
+        }
+        if (value instanceof ArrayNode elements) {
+            ArrayNode withDotted = objectMapper.createArrayNode();
+            withDotted.addAll(elements);
+            return withDotted.add(dotted);
+        }
+        if (value instanceof ObjectNode object) {
+            ObjectNode view = objectMapper.createObjectNode();
+            view.setAll(object);
+            for (Map.Entry<String, JsonNode> entry : dotted.properties()) {
+                if (!view.has(entry.getKey())) {
+                    view.set(entry.getKey(), entry.getValue());
+                }
+            }
+            return view;
+        }
+        return dotted;
+    }
+
+    /**
+     * A body object's dotted keys by their first segment: {@code {"a.b.c":1}} is in the group of
+     * {@code a}. The index is built once per object, so a policy naming many fields finds each
+     * field's keys by lookup rather than by scanning the object again, and a group holds its keys as
+     * the object does, so a segment no policy reads costs no copy.
+     */
+    private Map<String, DottedGroup> dottedKeysByFirstSegment(JsonNode object) {
+        Map<String, DottedGroup> byFirstSegment = null;
+        for (Map.Entry<String, JsonNode> entry : object.properties()) {
+            String key = entry.getKey();
+            int dot = key.indexOf('.');
+            if (dot >= 0 && dot < key.length() - 1) {
+                if (byFirstSegment == null) {
+                    byFirstSegment = new HashMap<>();
+                }
+                byFirstSegment.computeIfAbsent(key.substring(0, dot), segment -> new DottedGroup()).entries.add(entry);
+            }
+        }
+        return byFirstSegment == null ? Map.of() : byFirstSegment;
+    }
+
+    /**
+     * What follows {@code field.} in a group's keys, as an object: {@code {"a.b.c":1}} gives
+     * {@code {"b.c":1}} for {@code a}, which a policy that descends into {@code a} indexes by its own
+     * first dot in turn. It is built when a policy first reads the segment and kept, so each key is cut
+     * once per level.
+     */
+    private ObjectNode remaindersOf(DottedGroup group, String field) {
+        if (group == null) {
+            return null;
+        }
+        if (group.remainders == null) {
+            ObjectNode remainders = objectMapper.createObjectNode();
+            for (Map.Entry<String, JsonNode> entry : group.entries) {
+                remainders.set(entry.getKey().substring(field.length() + 1), entry.getValue());
+            }
+            group.remainders = remainders;
+        }
+        return group.remainders;
+    }
+
+    /** A body object's keys that share a first segment, and what follows it once a policy reads it. */
+    private static final class DottedGroup {
+        private final List<Map.Entry<String, JsonNode>> entries = new ArrayList<>();
+        private ObjectNode remainders;
+    }
+
+    /**
+     * The dotted keys under {@code field} when the field's own name has a dot, which only a policy key
+     * ending with a dot keeps: the keys that start with {@code field.} and go on past it.
+     */
+    private ObjectNode dottedKeysUnder(JsonNode object, String field) {
+        String prefix = field + ".";
+        ObjectNode dotted = null;
+        for (Map.Entry<String, JsonNode> entry : object.properties()) {
+            String key = entry.getKey();
+            if (key.length() > prefix.length() && key.startsWith(prefix)) {
+                if (dotted == null) {
+                    dotted = objectMapper.createObjectNode();
+                }
+                dotted.set(key.substring(prefix.length()), entry.getValue());
+            }
+        }
+        return dotted;
+    }
+
+    /**
+     * The segments of a dot-joined key, as AWS splits one (measured, us-east-1, 2026-12-11): an empty
+     * segment at the start or between two dots is a level named {@code ""}, so {@code a..b} reads
+     * {@code {"a":{"":{"b":...}}}}, while a key that ends with a dot is kept whole.
+     */
+    private static List<String> pathSegments(String key) {
+        if (key.indexOf('.') < 0 || key.endsWith(".")) {
+            return List.of(key);
+        }
+        return List.of(key.split("\\.", -1));
     }
 
     /**
@@ -2944,7 +3253,10 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private String subscriptionDeadLetterTargetArn(Subscription sub) {
-        String redrivePolicy = sub.getAttributes().get(SUBSCRIPTION_REDRIVE_POLICY);
+        return deadLetterTargetArn(sub.getAttributes().get(SUBSCRIPTION_REDRIVE_POLICY), sub.getSubscriptionArn());
+    }
+
+    private String deadLetterTargetArn(String redrivePolicy, String subscriptionArn) {
         if (redrivePolicy == null || redrivePolicy.isBlank()) {
             return null;
         }
@@ -2954,7 +3266,7 @@ public class SnsService implements Resettable, ResourceProvider {
             return AwsArnUtils.isArnFor(targetArn, "sqs") ? targetArn : null;
         } catch (Exception e) {
             LOG.warnv("Ignoring invalid SNS subscription RedrivePolicy for {0}: {1}",
-                    sub.getSubscriptionArn(), e.getMessage());
+                    subscriptionArn, e.getMessage());
             return null;
         }
     }
@@ -3110,23 +3422,26 @@ public class SnsService implements Resettable, ResourceProvider {
         }
     }
 
+    private String subscriptionConfirmationBody(Subscription subscription, String topicArn, String region) {
+        String token = subscription.getAttributes().get("ConfirmationToken");
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("Type", "SubscriptionConfirmation");
+        node.put("MessageId", UUID.randomUUID().toString());
+        node.put("TopicArn", topicArn);
+        node.put("Timestamp", MESSAGE_TIMESTAMP.format(Instant.now()));
+        node.put("Message", "You have chosen to subscribe to the topic " + topicArn
+                + ".\nTo confirm the subscription, visit the SubscribeURL included in this message.");
+        node.put("SubscribeURL", baseUrl + "/?Action=ConfirmSubscription&TopicArn=" + topicArn + "&Token=" + token);
+        node.put("Token", token);
+        messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
+                "SigningCertURL");
+        return objectMapper.writeValueAsString(node);
+    }
+
     private void sendSubscriptionConfirmation(Subscription subscription, String topicArn, String region) {
         if (httpClient == null) return;
         try {
-            String token = subscription.getAttributes().get("ConfirmationToken");
-            String subscribeUrl = baseUrl + "/?Action=ConfirmSubscription&TopicArn=" + topicArn + "&Token=" + token;
-            String timestamp = MESSAGE_TIMESTAMP.format(Instant.now());
-            ObjectNode node = objectMapper.createObjectNode();
-            node.put("Type", "SubscriptionConfirmation");
-            node.put("MessageId", UUID.randomUUID().toString());
-            node.put("TopicArn", topicArn);
-            node.put("Timestamp", timestamp);
-            node.put("Message", "You have chosen to subscribe to the topic " + topicArn + ".\nTo confirm the subscription, visit the SubscribeURL included in this message.");
-            node.put("SubscribeURL", subscribeUrl);
-            node.put("Token", token);
-            messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
-                    "SigningCertURL");
-            String body = objectMapper.writeValueAsString(node);
+            String body = subscriptionConfirmationBody(subscription, topicArn, region);
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(subscription.getEndpoint()))
@@ -3140,6 +3455,26 @@ public class SnsService implements Resettable, ResourceProvider {
             postScreenedAsync(request, subscription.getEndpoint(), "Sent SubscriptionConfirmation");
         } catch (Exception e) {
             LOG.warnv("Failed to send SubscriptionConfirmation to {0}: {1}", subscription.getEndpoint(), e.getMessage());
+        }
+    }
+
+    /** The queue's owner confirms the subscription from the message it receives, as with an HTTP endpoint. */
+    private void sendQueueSubscriptionConfirmation(Subscription subscription, String topicArn, String region) {
+        if (sqsService == null) {
+            return;
+        }
+        try {
+            String body = subscriptionConfirmationBody(subscription, topicArn, region);
+            String queueRegion = AwsArnUtils.isArn(subscription.getEndpoint())
+                    ? extractRegionFromArn(subscription.getEndpoint()) : region;
+            boolean fifoQueue = subscription.getEndpoint().endsWith(".fifo");
+            sqsService.sendMessage(sqsArnToUrl(subscription.getEndpoint()), body,
+                    null, fifoQueue ? "SubscriptionConfirmation" : null,
+                    fifoQueue ? UUID.randomUUID().toString() : null, Map.of(), null,
+                    ServicePrincipals.of("sns"), queueRegion != null ? queueRegion : region);
+        } catch (RuntimeException e) {
+            LOG.warnv("Failed to send SubscriptionConfirmation to queue {0}: {1}",
+                    subscription.getEndpoint(), e.getMessage());
         }
     }
 
@@ -3367,9 +3702,7 @@ public class SnsService implements Resettable, ResourceProvider {
 
     /** True for a bracketed IPv6 literal or a dotted IPv4 one, neither of which needs resolving. */
     private static boolean isIpLiteral(String host) {
-        String bare = host.startsWith("[") && host.endsWith("]")
-                ? host.substring(1, host.length() - 1)
-                : host;
+        String bare = NetworkExposureGuard.unbracket(host);
         return bare.indexOf(':') >= 0 || bare.matches("[0-9.]+");
     }
 
@@ -3426,6 +3759,16 @@ public class SnsService implements Resettable, ResourceProvider {
         return messageId;
     }
 
+    private static void requireSnsArn(String topicArn) {
+        Supplier<AwsException> invalid =
+                () -> new AwsException("InvalidParameter", "Invalid parameter: TopicArn", 400);
+        AwsArnUtils.Arn arn = AwsArnUtils.parseOrThrow(topicArn, invalid);
+        if (!"sns".equals(arn.service()) || arn.region().isEmpty()
+                || arn.accountId().isEmpty() || arn.resource().isEmpty()) {
+            throw invalid.get();
+        }
+    }
+
     private static String topicKey(String region, String arn) {
         return "topic::" + region + "::" + arn;
     }
@@ -3434,9 +3777,12 @@ public class SnsService implements Resettable, ResourceProvider {
         return "sub::" + region + "::" + subscriptionArn;
     }
 
-    /** All SMS messages published since last clear. Used by SnsInspectionController. */
+    /** All SMS messages published since last clear, oldest first. Used by SnsInspectionController. */
     public List<SentSms> getSentMessages() {
-        return smsStore.scan(k -> k.startsWith("sms::"));
+        return smsStore.scan(k -> k.startsWith("sms::")).stream()
+                .sorted(Comparator.comparing(SentSms::getSentAt,
+                        Comparator.nullsFirst(Comparator.<Instant>naturalOrder())))
+                .toList();
     }
 
     /** Drop all stored SMS records. Used by SnsInspectionController. */

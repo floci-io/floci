@@ -33,7 +33,8 @@ import java.util.Set;
  * <p>{@code PipesCfnProvisioner} carries its own richer record because it also snapshots the
  * entity's configuration for in-place rollback; this is the plain version for types without one.
  * A provisioner calls {@link #record} at the end of a successful {@code provision} and delegates
- * the cleanup hooks and {@link #rollback} here.
+ * the cleanup hooks and {@link #rollback} here. For an {@code engine} row in {@code replacement-policy.tsv},
+ * the dispatcher makes that call once the provisioner returns from an update.
  */
 public final class ReplacementCleanup {
 
@@ -180,12 +181,13 @@ public final class ReplacementCleanup {
      * Whether a revert puts back the prior value of an attribute: the public ones, and the hidden
      * {@link CfnRollback#USES_ATTR_PREFIX} ones, which describe the entity as the public ones do.
      * So are the {@code __Floci...TagKeys} records of the tag keys the stack owns, which name the
-     * live entity's tags as {@link Ec2Tags#recordKeys} writes them. Other {@code __Floci} keys are
+     * live entity's tags as {@link Ec2Tags#recordKeys} writes them. So is an ECR repository's
+     * {@link CfnRollback#ECR_EMPTY_ON_DELETE_ATTR}, which decides how the stack deletes it. Other {@code __Floci} keys are
      * rollback bookkeeping that outlives the revert.
      */
     private static boolean restoredOnRevert(String key) {
         return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX)
-                || key.endsWith("TagKeys");
+                || key.endsWith("TagKeys") || key.equals(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR);
     }
 
     /** Deletes a rolled-back replacement; one whose delete throws stays owed and named for the retry. */
@@ -347,6 +349,8 @@ public final class ReplacementCleanup {
                     entryAttempts++;
                     entry.put("cleanupAttempts", entryAttempts);
                     entry.put("cleanupFailureReason", deleteFailure.getMessage());
+                    LOG.warnv(deleteFailure, "Attempt {0} to delete replaced {1} of {2} failed",
+                            entryAttempts, physicalId, r.getLogicalId());
                 }
             }
             remaining.add(entry);
@@ -376,7 +380,7 @@ public final class ReplacementCleanup {
      * the next committed update or the stack delete removes it instead of nothing ever trying
      * again. Never retainable: a failed update created it.
      */
-    static void recordOrphan(StackResource r, String physicalId, String resourceType, String region) {
+    public static void recordOrphan(StackResource r, String physicalId, String resourceType, String region) {
         ObjectNode cleanup = readOrEmpty(r);
         if (region != null) {
             cleanup.put("region", region);

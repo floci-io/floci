@@ -6,6 +6,12 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.StorageFactories;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalFormat;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
@@ -24,6 +30,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -119,7 +126,7 @@ class StorageFormatFixtureTest {
     @Test
     void secretsLogReplaysOverItsSnapshot() {
         WalStorage<String, Secret> store = new WalStorage<>(install("wal/secrets-snapshot.json"),
-                install("wal/secrets.wal"), StorageFormatScenarios.SECRETS, INTERVAL_MS);
+                install("wal/secrets.wal"), StorageFormatScenarios.SECRETS, INTERVAL_MS, WalDialect.AWS_CBOR);
         try {
             store.load();
             assertThat(contents(store)).usingRecursiveComparison()
@@ -132,7 +139,7 @@ class StorageFormatFixtureTest {
     @Test
     void secretsSnapshotAloneHoldsTheCompactedSecrets() {
         WalStorage<String, Secret> store = new WalStorage<>(install("wal/secrets-snapshot.json"),
-                temp.resolve("absent.wal"), StorageFormatScenarios.SECRETS, INTERVAL_MS);
+                temp.resolve("absent.wal"), StorageFormatScenarios.SECRETS, INTERVAL_MS, WalDialect.AWS_CBOR);
         try {
             store.load();
             Map<String, Secret> expected = new TreeMap<>();
@@ -147,7 +154,7 @@ class StorageFormatFixtureTest {
     @Test
     void accountScopedLogReadsAnUnprefixedKeyInTheDefaultAccount() {
         WalStorage<String, Secret> wal = new WalStorage<>(install("wal/secrets-snapshot.json"),
-                install("wal/secrets.wal"), StorageFormatScenarios.SECRETS, INTERVAL_MS);
+                install("wal/secrets.wal"), StorageFormatScenarios.SECRETS, INTERVAL_MS, WalDialect.AWS_CBOR);
         AccountAwareStorageBackend<Secret> store = new AccountAwareStorageBackend<>(wal, null, ACCOUNT);
         try {
             store.load();
@@ -165,7 +172,7 @@ class StorageFormatFixtureTest {
     @Test
     void messagesLogReplays() {
         WalStorage<String, List<Message>> store = new WalStorage<>(temp.resolve("snapshot.json"),
-                install("wal/sqs-messages.wal"), StorageFormatScenarios.MESSAGES, INTERVAL_MS);
+                install("wal/sqs-messages.wal"), StorageFormatScenarios.MESSAGES, INTERVAL_MS, WalDialect.AWS_CBOR);
         try {
             store.load();
             assertThat(contents(store)).usingRecursiveComparison()
@@ -178,7 +185,7 @@ class StorageFormatFixtureTest {
     @Test
     void exportsLogReplaysBigDecimalsExactly() {
         WalStorage<String, ExportDescription> store = new WalStorage<>(temp.resolve("snapshot.json"),
-                install("wal/dynamodb-exports.wal"), StorageFormatScenarios.EXPORTS, INTERVAL_MS);
+                install("wal/dynamodb-exports.wal"), StorageFormatScenarios.EXPORTS, INTERVAL_MS, WalDialect.AWS_CBOR);
         try {
             store.load();
             assertExports(contents(store));
@@ -351,7 +358,11 @@ class StorageFormatFixtureTest {
             byte[] expected = fixtureBytes(name);
             byte[] actual = Files.readAllBytes(fresh.resolve(name));
             if (name.startsWith("wal/") && name.endsWith(".wal")) {
-                assertEquals(walRecords(expected), walRecords(actual), name);
+                // A log written today starts with floci-core's version 1 header; the records after it are the
+                // ones the fixture holds without one.
+                assertArrayEquals(WalFormat.header(), Arrays.copyOf(actual, WalFormat.HEADER_LENGTH), name);
+                assertEquals(walRecords(expected),
+                        walRecords(Arrays.copyOfRange(actual, WalFormat.HEADER_LENGTH, actual.length)), name);
             } else if (name.endsWith(".json")) {
                 assertEquals(jsonTree(expected), jsonTree(actual), name + ": values or structure differ");
                 assertEquals(jsonLines(expected), jsonLines(actual), name + ": formatting differs");
@@ -430,10 +441,10 @@ class StorageFormatFixtureTest {
                 byte op = in.readByte();
                 byte[] first = readFrame(in);
                 String record = switch (op) {
-                    case WalStorage.OP_PUT -> "PUT " + hex.formatHex(first) + " " + hex.formatHex(readFrame(in));
-                    case WalStorage.OP_DELETE -> "DELETE " + hex.formatHex(first);
-                    case WalStorage.OP_BATCH -> "BATCH " + Cbor.sortedContainer(first, 2);
-                    case WalStorage.OP_DELETE_BATCH -> "DELETE_BATCH " + Cbor.sortedContainer(first, 1);
+                    case WalFormat.OP_PUT -> "PUT " + hex.formatHex(first) + " " + hex.formatHex(readFrame(in));
+                    case WalFormat.OP_DELETE -> "DELETE " + hex.formatHex(first);
+                    case WalFormat.OP_BATCH -> "BATCH " + Cbor.sortedContainer(first, 2);
+                    case WalFormat.OP_DELETE_BATCH -> "DELETE_BATCH " + Cbor.sortedContainer(first, 1);
                     default -> throw new IOException("Unknown WAL op byte " + op);
                 };
                 records.add(record);

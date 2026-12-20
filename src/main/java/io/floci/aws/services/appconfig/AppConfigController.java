@@ -24,6 +24,7 @@ import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
@@ -176,7 +177,7 @@ public class AppConfigController {
                                                     @Context UriInfo uriInfo) {
         PaginatedResult<HostedConfigurationVersionSummary> page = service.listHostedConfigurationVersionsPage(
                 appId, profileId, parseListMaxResults(maxResults, uriInfo),
-                rawNextToken(nextToken, uriInfo));
+                rawNextToken(nextToken, uriInfo), uriInfo.getQueryParameters().getFirst("version_label"));
         return listResponse(page.items(), page.nextToken());
     }
 
@@ -188,9 +189,11 @@ public class AppConfigController {
                                                      @HeaderParam("Content-Type") String contentType,
                                                      @HeaderParam("Description") String description,
                                                      @HeaderParam("Latest-Version-Number") String latestVersionNumber,
+                                                     @Context HttpHeaders headers,
                                                      byte[] content) {
         HostedConfigurationVersion version = service.createHostedConfigurationVersion(
-                appId, profileId, content, contentType, description, parseLatestVersionNumber(latestVersionNumber));
+                appId, profileId, content, contentType, description, parseLatestVersionNumber(latestVersionNumber),
+                headers.getHeaderString("VersionLabel"));
         return versionResponse(version, 201);
     }
 
@@ -218,7 +221,12 @@ public class AppConfigController {
         rb.header("Configuration-Profile-Id", v.getConfigurationProfileId());
         rb.header("Version-Number", v.getVersionNumber());
         rb.header("Content-Type", v.getContentType());
-        if (v.getDescription() != null) rb.header("Description", v.getDescription());
+        if (v.getDescription() != null) {
+            rb.header("Description", v.getDescription());
+        }
+        if (v.getVersionLabel() != null) {
+            rb.header("VersionLabel", v.getVersionLabel());
+        }
         return rb.build();
     }
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.iot;
 
+import io.floci.aws.testutil.UrlEncodedTagSets;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
@@ -8,10 +9,10 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Arrays;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -122,7 +123,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void matchingTopicRuleRepublishesOnlyMatchingPublishes() throws Exception {
+    void matchingTopicRuleRepublishesOnlyMatchingPublishes() {
         given()
             .contentType("application/json")
             .body("""
@@ -335,7 +336,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void topicRuleMatchesOnlyPublishesInItsOwnRegion() throws Exception {
+    void topicRuleMatchesOnlyPublishesInItsOwnRegion() {
         createEuWest1RepublishRule("regionalMatchRule", "devices/regional/match", "devices/regional/match-republished");
 
         given()
@@ -364,7 +365,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void unsignedPublishEvaluatesRulesInEveryRegion() throws Exception {
+    void unsignedPublishEvaluatesRulesInEveryRegion() {
         createEuWest1RepublishRule("regionalUnsignedRule", "devices/regional/unsigned", "devices/regional/unsigned-republished");
 
         given()
@@ -379,7 +380,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void regionlessPublishFiresEveryMatchingRegionsRule() throws Exception {
+    void regionlessPublishFiresEveryMatchingRegionsRule() {
         createRepublishRule("eu-west-1", "fanoutRuleEu", "devices/regional/fanout", "devices/regional/fanout-eu");
         createRepublishRule("ap-south-1", "fanoutRuleAp", "devices/regional/fanout", "devices/regional/fanout-ap");
 
@@ -396,7 +397,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void nonSigV4AuthorizationPublishEvaluatesRulesInEveryRegion() throws Exception {
+    void nonSigV4AuthorizationPublishEvaluatesRulesInEveryRegion() {
         createRepublishRule("eu-west-1", "bearerRule", "devices/regional/bearer", "devices/regional/bearer-republished");
 
         given()
@@ -547,6 +548,139 @@ class IotTopicRuleIntegrationTest {
             .body("__type", equalTo("ResourceNotFoundException"));
     }
 
+    /**
+     * CreateTopicRule's {@code tags} member is sent in the {@code x-amz-tagging} header, "For URI Request parameters
+     * use format: ...key1=value1&key2=value2...": the rule is created with them, more than S3's 10 too, as IoT takes
+     * up to 50 on a resource, and a replace keeps them.
+     */
+    @Test
+    void createTopicRuleAppliesTheTagsOfItsTaggingHeader() {
+        String arn = "arn:aws:iot:us-east-1:000000000000:rule/headerTaggedRule";
+        String header = "team=web&cost%20center=a%26b&" + UrlEncodedTagSets.header(UrlEncodedTagSets.numbered(10));
+        try {
+            given()
+                .contentType("application/json")
+                .header("x-amz-tagging", header)
+                .body("""
+                    {"topicRulePayload": {"sql": "SELECT * FROM 'devices/tagged'", "actions": []}}
+                    """)
+            .when()
+                .post("/rules/headerTaggedRule")
+            .then()
+                .statusCode(200);
+            given()
+                .contentType("application/json")
+                .body("""
+                    {"topicRulePayload": {"sql": "SELECT * FROM 'devices/tagged/replaced'", "actions": []}}
+                    """)
+            .when()
+                .patch("/rules/headerTaggedRule")
+            .then()
+                .statusCode(200);
+
+            given()
+                .queryParam("resourceArn", arn)
+            .when()
+                .get("/tags")
+            .then()
+                .statusCode(200)
+                .body("tags.size()", equalTo(12))
+                .body("tags.find { it.Key == 'team' }.Value", equalTo("web"))
+                .body("tags.find { it.Key == 'cost center' }.Value", equalTo("a&b"))
+                .body("tags.find { it.Key == 'k9' }.Value", equalTo("v9"));
+        } finally {
+            given().delete("/rules/headerTaggedRule");
+        }
+    }
+
+    /** A PUT, which is not AWS's route for CreateTopicRule and has no tags checked by IAM, creates the rule with none. */
+    @Test
+    void createTopicRuleByPutAppliesNoTags() {
+        try {
+            given()
+                .contentType("application/json")
+                .header("x-amz-tagging", "team=web")
+                .body("""
+                    {"topicRulePayload": {"sql": "SELECT * FROM 'devices/put'", "actions": []}}
+                    """)
+            .when()
+                .put("/rules/putTaggedRule")
+            .then()
+                .statusCode(200);
+            given()
+                .queryParam("resourceArn", "arn:aws:iot:us-east-1:000000000000:rule/putTaggedRule")
+            .when()
+                .get("/tags")
+            .then()
+                .statusCode(200)
+                .body("tags.size()", equalTo(0));
+        } finally {
+            given().delete("/rules/putTaggedRule");
+        }
+    }
+
+    /** More tags than the 50 IoT keeps on a resource are refused, and no rule is created; 50 are taken. */
+    @Test
+    void createTopicRuleRefusesMoreTagsThanAResourceTakes() {
+        String rule = """
+            {"topicRulePayload": {"sql": "SELECT * FROM 'devices/many'", "actions": []}}
+            """;
+        try {
+            given()
+                .contentType("application/json")
+                .header("x-amz-tagging", UrlEncodedTagSets.header(UrlEncodedTagSets.numbered(51)))
+                .body(rule)
+            .when()
+                .post("/rules/tooManyTagsRule")
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidRequestException"));
+            given()
+            .when()
+                .get("/rules/tooManyTagsRule")
+            .then()
+                .statusCode(404);
+            given()
+                .contentType("application/json")
+                .header("x-amz-tagging", UrlEncodedTagSets.header(UrlEncodedTagSets.numbered(50)))
+                .body(rule)
+            .when()
+                .post("/rules/fiftyTagsRule")
+            .then()
+                .statusCode(200);
+            given()
+                .queryParam("resourceArn", "arn:aws:iot:us-east-1:000000000000:rule/fiftyTagsRule")
+            .when()
+                .get("/tags")
+            .then()
+                .statusCode(200)
+                .body("tags.size()", equalTo(50));
+        } finally {
+            given().delete("/rules/tooManyTagsRule");
+            given().delete("/rules/fiftyTagsRule");
+        }
+    }
+
+    /** A tagging header with a pair the handler cannot read is refused, and no rule is created. */
+    @Test
+    void createTopicRuleRefusesAMalformedTaggingHeader() {
+        given()
+            .contentType("application/json")
+            .header("x-amz-tagging", "team")
+            .body("""
+                {"topicRulePayload": {"sql": "SELECT * FROM 'devices/badtag'", "actions": []}}
+                """)
+        .when()
+            .post("/rules/badTagRule")
+        .then()
+            .statusCode(400);
+        given()
+        .when()
+            .get("/rules/badTagRule")
+        .then()
+            .statusCode(404);
+    }
+
     private static String auth(String region, String service) {
         return "AWS4-HMAC-SHA256 Credential=AKID/20260215/" + region + "/" + service
                 + "/aws4_request, SignedHeaders=host, Signature=abc";
@@ -608,16 +742,10 @@ class IotTopicRuleIntegrationTest {
             .statusCode(200);
     }
 
-    private void awaitPublishedEvent(String topic, byte[] payload) throws InterruptedException {
-        Instant deadline = Instant.now().plus(Duration.ofSeconds(2));
-        while (Instant.now().isBefore(deadline)) {
-            boolean found = eventRecorder.recentEvents().stream()
-                    .anyMatch(event -> topic.equals(event.topic()) && Arrays.equals(payload, event.payload()));
-            if (found) {
-                return;
-            }
-            Thread.sleep(25);
-        }
-        throw new AssertionError("IoT publish event was not recorded for topic " + topic);
+    private void awaitPublishedEvent(String topic, byte[] payload) {
+        await("the recorded IoT publish event for topic " + topic).atMost(Duration.ofSeconds(2))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25))
+                .until(() -> eventRecorder.recentEvents().stream()
+                        .anyMatch(event -> topic.equals(event.topic()) && Arrays.equals(payload, event.payload())));
     }
 }

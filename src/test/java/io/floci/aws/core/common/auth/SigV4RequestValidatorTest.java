@@ -157,6 +157,18 @@ class SigV4RequestValidatorTest {
     }
 
     @Test
+    void validateRefusesATokenSignedForATimeLaterThanTheClockSkewAllows() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
+        String later = SigV4TokenTestHelper.createRdsToken("db.example.local", 5432, "app_user",
+                "AKIDRDS", "secret-rds", Instant.now().plus(Duration.ofDays(30)), 900);
+        String withinSkew = SigV4TokenTestHelper.createRdsToken("db.example.local", 5432, "app_user",
+                "AKIDRDS", "secret-rds", Instant.now().plus(Duration.ofMinutes(10)), 900);
+
+        assertFalse(validate(iamService, later));
+        assertTrue(validate(iamService, withinSkew));
+    }
+
+    @Test
     void validateTakesAnExpiredTokenOnlyWithinTheGraceItIsGiven() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDDSQL", "secret-dsql");
         String token = SigV4TokenTestHelper.createDsqlToken("abc.dsql.eu-west-1.localhost.floci.io", "eu-west-1",

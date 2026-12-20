@@ -1,6 +1,7 @@
 package io.floci.aws.services.neptune;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
@@ -110,7 +111,7 @@ public class NeptuneQueryHandler {
         for (NeptuneCluster c : result) {
             xml.start("DBCluster").raw(clusterInnerXml(c)).end("DBCluster");
         }
-        xml.end("DBClusters").start("Marker").end("Marker");
+        xml.end("DBClusters");
         return Response.ok(AwsQueryResponse.envelope("DescribeDBClusters", AwsNamespaces.RDS, xml.build())).build();
     }
 
@@ -128,8 +129,14 @@ public class NeptuneQueryHandler {
     }
 
     public List<String> instanceRowsXml(String filterId, String region) {
+        return instanceRowsXml(filterId, region, List.of());
+    }
+
+    /** The instance rows of the clusters a {@code db-cluster-id} filter names; every row when it is empty. */
+    public List<String> instanceRowsXml(String filterId, String region, Collection<String> clusterIds) {
         return service.listDbInstances(filterId).stream()
                 .filter(i -> inRegion(i.getDbInstanceArn(), region))
+                .filter(i -> RdsFamilyQuerySupport.inCluster(i.getDbClusterIdentifier(), i.getDbInstanceArn(), clusterIds))
                 .map(this::instanceInnerXml)
                 .toList();
     }
@@ -236,7 +243,7 @@ public class NeptuneQueryHandler {
         for (NeptuneInstance i : result) {
             xml.start("DBInstance").raw(instanceInnerXml(i)).end("DBInstance");
         }
-        xml.end("DBInstances").start("Marker").end("Marker");
+        xml.end("DBInstances");
         return Response.ok(AwsQueryResponse.envelope("DescribeDBInstances", AwsNamespaces.RDS, xml.build())).build();
     }
 
@@ -441,7 +448,7 @@ public class NeptuneQueryHandler {
         xml.start("AvailabilityZones");
         List<String> zones = c.getAvailabilityZones();
         if (zones.isEmpty()) {
-            xml.elem("AvailabilityZone", config.defaultAvailabilityZone());
+            xml.elem("AvailabilityZone", AvailabilityZones.defaultForArn(c.getDbClusterArn(), config));
         } else {
             zones.forEach(zone -> xml.elem("AvailabilityZone", zone));
         }
@@ -523,7 +530,7 @@ public class NeptuneQueryHandler {
                 .elem("KmsKeyId", cluster != null ? cluster.getKmsKeyId() : null)
                 .elem("StorageType", cluster != null ? cluster.getStorageType() : null)
                 .elem("AvailabilityZone", i.getAvailabilityZone() != null
-                        ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
+                        ? i.getAvailabilityZone() : AvailabilityZones.defaultForArn(i.getDbInstanceArn(), config))
                 .elem("PreferredBackupWindow", backupWindow)
                 .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                         ? i.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)

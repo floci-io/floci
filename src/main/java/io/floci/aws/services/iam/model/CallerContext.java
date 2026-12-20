@@ -30,6 +30,10 @@ public record CallerContext(
         String principalArn,
         List<PolicySource> identityPolicySources
 ) {
+    /** The account root's implicit identity policy: it is no registered IAM identity, so it holds no stored policy. */
+    private static final String ROOT_ALLOW_ALL =
+            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+
     /** Source-compatible constructor for callers predating named policy sources. */
     public CallerContext(List<String> identityPolicies, String sessionPolicyDocument,
                          String boundaryPolicyDocument, List<List<String>> scpLevels,
@@ -52,6 +56,14 @@ public record CallerContext(
     /** Convenience factory: no session policy, no boundary, no SCPs. */
     public static CallerContext of(List<String> identityPolicies) {
         return new CallerContext(identityPolicies, null, null, null, null, null);
+    }
+
+    /**
+     * An account's root user: no policy of its own limits it, so its identity is allowed every action, bounded only by
+     * the service control policies {@link #withScpLevels} adds.
+     */
+    public static CallerContext accountRoot() {
+        return of(List.of(ROOT_ALLOW_ALL));
     }
 
     /** The context with each identity policy named by where it came from. */

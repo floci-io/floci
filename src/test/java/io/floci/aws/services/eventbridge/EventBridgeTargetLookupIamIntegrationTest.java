@@ -3,7 +3,6 @@ package io.floci.aws.services.eventbridge;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.Rule;
@@ -13,6 +12,8 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.core.storage.ScopedStorageBackend;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -137,7 +138,7 @@ class EventBridgeTargetLookupIamIntegrationTest {
     /** Public APIs cannot create pre-account rows; only the three owned fixture keys use this seam. */
     @SuppressWarnings("unchecked")
     private static <T> StorageBackend<String, T> raw(AccountAwareStorageBackend<T> store) throws ReflectiveOperationException {
-        Field delegate = AccountAwareStorageBackend.class.getDeclaredField("delegate");
+        Field delegate = ScopedStorageBackend.class.getDeclaredField("delegate");
         delegate.setAccessible(true);
         return (StorageBackend<String, T>) delegate.get(store);
     }

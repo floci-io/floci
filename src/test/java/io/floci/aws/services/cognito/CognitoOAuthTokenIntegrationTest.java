@@ -901,6 +901,76 @@ class CognitoOAuthTokenIntegrationTest {
                 .body("error", equalTo("invalid_request"));
     }
 
+    /**
+     * AWS reads both OAuth 2.0 endpoints from the query string when the body does not carry the
+     * parameter, which is how a client that posts an empty body sends a grant. A bogus refresh token
+     * answering invalid_grant, rather than invalid_request, is what shows the grant was parsed.
+     */
+    @Test
+    @Order(44)
+    void tokenAndRevokeReadTheirParametersFromTheQueryString() throws Exception {
+        SignedInUser user = signIn(poolId);
+
+        given()
+                .queryParam("grant_type", "refresh_token")
+                .queryParam("client_id", user.clientId())
+                .queryParam("refresh_token", "not-a-refresh-token")
+        .when()
+                .post("/cognito-idp/oauth2/token")
+        .then()
+                .statusCode(400)
+                .body(equalTo(INVALID_GRANT));
+
+        given()
+                .queryParam("client_id", user.clientId())
+                .queryParam("token", "not-a-token")
+        .when()
+                .post(REVOKE)
+        .then()
+                .statusCode(200);
+
+        given()
+                .queryParam("grant_type", "refresh_token")
+                .queryParam("client_id", user.clientId())
+                .queryParam("refresh_token", user.refreshToken())
+        .when()
+                .post("/cognito-idp/oauth2/token")
+        .then()
+                .statusCode(200)
+                .body("token_type", equalTo("Bearer"));
+    }
+
+    /**
+     * AWS merges the body and the query string, and a parameter present in both takes its body value.
+     * A valid grant spread across the two sources is what proves the merge: reading only one source
+     * would answer invalid_request, and letting the query win would refuse a token the body names.
+     */
+    @Test
+    @Order(45)
+    void tokenParametersMergeAcrossBodyAndQueryWithTheBodyWinning() throws Exception {
+        SignedInUser user = signIn(poolId);
+
+        given()
+            .formParam("grant_type", "refresh_token")
+            .formParam("client_id", user.clientId())
+            .queryParam("refresh_token", user.refreshToken())
+        .when()
+            .post("/cognito-idp/oauth2/token")
+        .then()
+            .statusCode(200)
+            .body("token_type", equalTo("Bearer"));
+
+        given()
+            .formParam("grant_type", "refresh_token")
+            .formParam("client_id", user.clientId())
+            .formParam("refresh_token", user.refreshToken())
+            .queryParam("refresh_token", "not-a-refresh-token")
+        .when()
+            .post("/cognito-idp/oauth2/token")
+        .then()
+            .statusCode(200)
+            .body("token_type", equalTo("Bearer"));
+    }
     private static String confidentialRefreshToken(String confidentialId, String secret) throws Exception {
         String username = "confidential-" + System.nanoTime();
         cognitoAction("AdminCreateUser", """

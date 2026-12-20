@@ -1,14 +1,26 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ecs.EcsClient;
+import software.amazon.awssdk.services.ecs.model.CapacityProvider;
+import software.amazon.awssdk.services.ecs.model.CapacityProviderStatus;
+import software.amazon.awssdk.services.ecs.model.CapacityProviderUpdateStatus;
+import software.amazon.awssdk.services.ecs.model.DescribeCapacityProvidersResponse;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.blankOrNullString;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 
 /**
@@ -114,34 +126,76 @@ class CloudFormationEcsCapacityIntegrationTest {
     }
 
     @Test
-    void stackDeleteRemovesProviderAndAssociations() throws Exception {
+    void stackUpdateRecreatesAnInactiveProviderAndStackDeleteToleratesItsRemoval() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String name = "cap-provider-recreate-" + suffix;
+        String stack = "cfn-ecscap-recreate-" + suffix;
+        String template = """
+                {
+                  "Resources": {
+                    "Provider": {
+                      "Type": "AWS::ECS::CapacityProvider",
+                      "Properties": {
+                        "Name": "%s",
+                        "AutoScalingGroupProvider": {
+                          "AutoScalingGroupArn": "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:x:autoScalingGroupName/asg-x"
+                        },
+                        "Tags": [{"Key": "owner", "Value": "before"}]
+                      }
+                    }
+                  }
+                }
+                """.formatted(name);
+        createStack(stack, template);
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
+            CapacityProvider deleting = ecs.deleteCapacityProvider(request -> request.capacityProvider(name))
+                    .capacityProvider();
+            assertThat(deleting.status(), equalTo(CapacityProviderStatus.DEPROVISIONING));
+            assertThat(deleting.updateStatus(), equalTo(CapacityProviderUpdateStatus.DELETE_IN_PROGRESS));
+            CfnRequests.cfn("UpdateStack", stack).header("Authorization", CFN_AUTH)
+                    .formParam("TemplateBody", template.replace("before", "after"))
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", CFN_AUTH);
+            CapacityProvider recreated = ecs.describeCapacityProviders(
+                    request -> request.capacityProviders(name).includeWithStrings("TAGS")).capacityProviders().getFirst();
+            assertThat(recreated.statusAsString(), equalTo("ACTIVE"));
+            assertThat(recreated.tags().getFirst().value(), equalTo("after"));
+            ecs.deleteCapacityProvider(request -> request.capacityProvider(name));
+        } finally {
+            CfnStackWaits.deleteStack(stack, CFN_AUTH);
+        }
+    }
+
+    @Test
+    void stackDeletionLeavesTheCapacityProviderInactive() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-ecscap-del-" + suffix;
         String clusterName = "cap-cluster-del-" + suffix;
         String providerName = "cap-provider-del-" + suffix;
 
         String stackArn = createStack(stackName, template(clusterName, providerName));
-        assertThat(describeCapacityProviders(providerName), containsString(providerName));
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
+            DescribeCapacityProvidersResponse before = ecs.describeCapacityProviders(
+                    request -> request.capacityProviders(providerName));
+            assertThat(before.failures(), empty());
+            assertThat(before.capacityProviders(), hasSize(1));
+            CapacityProvider provider = before.capacityProviders().getFirst();
+            assertThat(provider.name(), equalTo(providerName));
+            assertThat(provider.capacityProviderArn(), not(blankOrNullString()));
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+            CfnRequests.cfn("DeleteStack", stackName).header("Authorization", CFN_AUTH)
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stackArn, "DELETE_COMPLETE", CFN_AUTH);
 
-        String settled = awaitStackSettled(stackArn);
-        assertThat(settled, containsString("<StackStatus>DELETE_COMPLETE</StackStatus>"));
-
-        // The capacity provider must be deregistered, not left behind by an unsupported delete.
-        // A name that resolves to nothing comes back as a MISSING failure, so the provider is
-        // gone when the describe returns no providers at all.
-        String afterDelete = describeCapacityProviders(providerName);
-        assertThat(afterDelete, containsString("\"capacityProviders\":[]"));
-        assertThat(afterDelete, containsString("\"reason\":\"MISSING\""));
+            DescribeCapacityProvidersResponse after = ecs.describeCapacityProviders(
+                    request -> request.capacityProviders(providerName));
+            assertThat(after.failures(), empty());
+            assertThat(after.capacityProviders(), hasSize(1));
+            CapacityProvider deleted = after.capacityProviders().getFirst();
+            assertThat(deleted.capacityProviderArn(), equalTo(provider.capacityProviderArn()));
+            assertThat(deleted.statusAsString(), equalTo("INACTIVE"));
+            assertThat(deleted.updateStatusAsString(), equalTo("DELETE_COMPLETE"));
+        }
     }
 
     private static String template(String clusterName, String providerName) {
@@ -203,33 +257,6 @@ class CloudFormationEcsCapacityIntegrationTest {
             .header("X-Amz-Target", ECS_TARGET + "DescribeCapacityProviders")
             .contentType(ECS_CT)
             .body("{\"capacityProviders\":[\"" + providerName + "\"],\"include\":[\"TAGS\"]}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().asString();
-    }
-
-    private String awaitStackSettled(String stackArn) throws Exception {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            String xml = describeStacks(stackArn);
-            if (xml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")
-                    || xml.contains("<StackStatus>DELETE_FAILED</StackStatus>")) {
-                return xml;
-            }
-            Thread.sleep(200);
-        }
-        throw new AssertionError("Stack did not settle into DELETE_COMPLETE/DELETE_FAILED: "
-                + describeStacks(stackArn));
-    }
-
-    private String describeStacks(String stackArn) {
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DescribeStacks")
-            .formParam("StackName", stackArn)
         .when()
             .post("/")
         .then()

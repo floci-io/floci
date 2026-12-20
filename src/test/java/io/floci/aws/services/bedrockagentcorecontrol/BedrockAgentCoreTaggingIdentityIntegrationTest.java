@@ -46,17 +46,17 @@ class BedrockAgentCoreTaggingIdentityIntegrationTest {
     @Order(2)
     void tagUntagRoundTrip() {
         given().contentType("application/json").body("{\"tags\":{\"env\":\"prod\"}}")
-                .when().post("/tags/" + runtimeArn)
+                .when().post("/tags/{arn}", runtimeArn)
                 .then().statusCode(204);
 
-        given().when().get("/tags/" + runtimeArn)
+        given().when().get("/tags/{arn}", runtimeArn)
                 .then().statusCode(200)
                 .body("tags.env", equalTo("prod"));
 
-        given().when().delete("/tags/" + runtimeArn + "?tagKeys=env")
+        given().queryParam("tagKeys", "env").when().delete("/tags/{arn}", runtimeArn)
                 .then().statusCode(204);
 
-        given().when().get("/tags/" + runtimeArn)
+        given().when().get("/tags/{arn}", runtimeArn)
                 .then().statusCode(200)
                 .body("tags.env", nullValue());
     }
@@ -69,11 +69,11 @@ class BedrockAgentCoreTaggingIdentityIntegrationTest {
         String foreignAccount = runtimeArn.replace(":000000000000:", ":111111111111:");
         String foreignRegion = runtimeArn.replace(":us-east-1:", ":eu-west-1:");
 
-        given().when().get("/tags/" + foreignAccount).then().statusCode(404);
-        given().when().get("/tags/" + foreignRegion).then().statusCode(404);
+        given().when().get("/tags/{arn}", foreignAccount).then().statusCode(404);
+        given().when().get("/tags/{arn}", foreignRegion).then().statusCode(404);
 
         given().contentType("application/json").body("{\"tags\":{\"env\":\"stolen\"}}")
-                .when().post("/tags/" + foreignAccount)
+                .when().post("/tags/{arn}", foreignAccount)
                 .then().statusCode(404);
     }
 
@@ -84,7 +84,7 @@ class BedrockAgentCoreTaggingIdentityIntegrationTest {
         String replayArn = createRuntimeWithTags(clientToken, "{\"env\":\"dev\"}");
 
         assertEquals(firstArn, replayArn);
-        given().when().get("/tags/" + firstArn)
+        given().when().get("/tags/{arn}", firstArn)
                 .then().statusCode(200)
                 .body("tags.team", equalTo("ml"))
                 .body("tags.env", nullValue());
@@ -115,23 +115,25 @@ class BedrockAgentCoreTaggingIdentityIntegrationTest {
         try {
             given().header("Authorization", authorization).contentType("application/json")
                     .body("{\"tags\":{\"env\":\"dev\"}}")
-                    .when().post("/tags/" + arn).then().statusCode(204);
-            given().header("Authorization", authorization).when().get("/tags/" + arn)
+                    .when().post("/tags/{arn}", arn).then().statusCode(204);
+            given().header("Authorization", authorization).when().get("/tags/{arn}", arn)
                     .then().statusCode(200).body("tags.env", equalTo("dev"));
-            given().header("Authorization", authorization).when().delete("/tags/" + arn + "?tagKeys=env")
+            given().header("Authorization", authorization).queryParam("tagKeys", "env")
+                    .when().delete("/tags/{arn}", arn)
                     .then().statusCode(204);
-            given().header("Authorization", authorization).when().get("/tags/" + arn)
+            given().header("Authorization", authorization).when().get("/tags/{arn}", arn)
                     .then().statusCode(200).body("tags.env", nullValue());
 
             for (String foreign : new String[] {arn.replace(":111111111111:", ":222222222222:"),
                     arn.replace(":us-east-1:", ":eu-west-1:")}) {
-                given().header("Authorization", authorization).when().get("/tags/" + foreign)
+                given().header("Authorization", authorization).when().get("/tags/{arn}", foreign)
                         .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
                 given().header("Authorization", authorization).contentType("application/json")
                         .body("{\"tags\":{\"env\":\"stolen\"}}")
-                        .when().post("/tags/" + foreign).then().statusCode(404)
+                        .when().post("/tags/{arn}", foreign).then().statusCode(404)
                         .body("__type", equalTo("ResourceNotFoundException"));
-                given().header("Authorization", authorization).when().delete("/tags/" + foreign + "?tagKeys=env")
+                given().header("Authorization", authorization).queryParam("tagKeys", "env")
+                        .when().delete("/tags/{arn}", foreign)
                         .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
             }
         } finally {
@@ -187,18 +189,18 @@ class BedrockAgentCoreTaggingIdentityIntegrationTest {
                 .extract().path("gatewayArn");
 
         // tags provided at create time are retained
-        given().when().get("/tags/" + gwArn)
+        given().when().get("/tags/{arn}", gwArn)
                 .then().statusCode(200).body("tags.team", equalTo("core"));
 
         given().contentType("application/json").body("{\"tags\":{\"env\":\"prod\"}}")
-                .when().post("/tags/" + gwArn).then().statusCode(204);
-        given().when().get("/tags/" + gwArn)
+                .when().post("/tags/{arn}", gwArn).then().statusCode(204);
+        given().when().get("/tags/{arn}", gwArn)
                 .then().statusCode(200)
                 .body("tags.env", equalTo("prod"))
                 .body("tags.team", equalTo("core"));
 
-        given().when().delete("/tags/" + gwArn + "?tagKeys=env").then().statusCode(204);
-        given().when().get("/tags/" + gwArn)
+        given().queryParam("tagKeys", "env").when().delete("/tags/{arn}", gwArn).then().statusCode(204);
+        given().when().get("/tags/{arn}", gwArn)
                 .then().statusCode(200)
                 .body("tags.env", nullValue())
                 .body("tags.team", equalTo("core"));
@@ -215,32 +217,33 @@ class BedrockAgentCoreTaggingIdentityIntegrationTest {
                 .extract().path("memory.arn");
 
         // tags provided at create time are retained
-        given().when().get("/tags/" + memArn)
+        given().when().get("/tags/{arn}", memArn)
                 .then().statusCode(200).body("tags.team", equalTo("core"));
 
         given().contentType("application/json").body("{\"tags\":{\"env\":\"prod\"}}")
-                .when().post("/tags/" + memArn).then().statusCode(204);
-        given().when().get("/tags/" + memArn)
+                .when().post("/tags/{arn}", memArn).then().statusCode(204);
+        given().when().get("/tags/{arn}", memArn)
                 .then().statusCode(200)
                 .body("tags.env", equalTo("prod"))
                 .body("tags.team", equalTo("core"));
 
-        given().when().delete("/tags/" + memArn + "?tagKeys=env").then().statusCode(204);
-        given().when().get("/tags/" + memArn)
+        given().queryParam("tagKeys", "env").when().delete("/tags/{arn}", memArn).then().statusCode(204);
+        given().when().get("/tags/{arn}", memArn)
                 .then().statusCode(200)
                 .body("tags.env", nullValue())
                 .body("tags.team", equalTo("core"));
 
         // The identity guard covers memories too: a foreign-account ARN must not resolve.
         String foreignAccount = memArn.replace(":000000000000:", ":111111111111:");
-        given().when().get("/tags/" + foreignAccount).then().statusCode(404);
+        given().when().get("/tags/{arn}", foreignAccount).then().statusCode(404);
     }
 
     @Test
     @Order(6)
     void taggingNonexistentMemoryReturns404() {
         given().contentType("application/json").body("{\"tags\":{\"x\":\"y\"}}")
-                .when().post("/tags/arn:aws:bedrock-agentcore:us-east-1:000000000000:memory/nosuchmem-abc1234567")
+                .when().post("/tags/{arn}",
+                        "arn:aws:bedrock-agentcore:us-east-1:000000000000:memory/nosuchmem-abc1234567")
                 .then().statusCode(404);
     }
 
@@ -250,7 +253,7 @@ class BedrockAgentCoreTaggingIdentityIntegrationTest {
         // Workload identity ARNs are not taggable (AWS: runtime, gateway, memory, and the
         // built-in tool resources only).
         given().contentType("application/json").body("{\"tags\":{\"x\":\"y\"}}")
-                .when().post("/tags/arn:aws:bedrock-agentcore:us-east-1:000000000000:"
+                .when().post("/tags/{arn}", "arn:aws:bedrock-agentcore:us-east-1:000000000000:"
                         + "workload-identity-directory/default/workload-identity/wid_test_1")
                 .then().statusCode(400);
     }

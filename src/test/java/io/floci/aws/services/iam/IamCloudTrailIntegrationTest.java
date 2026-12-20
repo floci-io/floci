@@ -215,6 +215,25 @@ class IamCloudTrailIntegrationTest {
         assertThat(refused.path("requestParameters").isNull(), equalTo(true));
     }
 
+    /** A refused request naming its call by {@code Operation}, which the Query controller reads too, is recorded. */
+    @Test
+    void aRefusalOfACallNamedByOperationIsRecorded() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String user = "ct-op-" + suffix;
+        String logs = startTrail(suffix);
+        createUser(user);
+        String accessKeyId = createAccessKey(user);
+
+        XmlPath refusal = given().port(baseUri.getPort()).header("Authorization", auth(accessKeyId, "iam"))
+                .formParam("Operation", "ListUsers").formParam("Version", "2010-05-08")
+                .when().post("/").then().statusCode(403).extract().xmlPath();
+
+        JsonNode refused = only(iamRecords(logs, accessKeyId), "ListUsers", accessKeyId);
+        assertThat(refused.path("errorCode").asString(), equalTo("AccessDenied"));
+        assertThat(refused.path("requestID").asString(), equalTo(refusal.getString("ErrorResponse.RequestId")));
+        assertThat(refused.path("requestParameters").isNull(), equalTo(true));
+    }
+
     /** Event history keeps every management event, IAM's among them, whether or not a trail records it. */
     @Test
     void iamCallsReachEventHistoryWithoutATrail() {

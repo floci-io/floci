@@ -1,0 +1,155 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/glue/latest/dg/glue-specifying-resource-arns.html",
+      "https://docs.aws.amazon.com/glue/latest/dg/connect-glu-iceberg-rest.html",
+      "https://docs.aws.amazon.com/glue/latest/dg/create-databases-tables-s3-catalog.html",
+      "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-analytics-iam-policies-reference.html"
+    ],
+    "fetcher": "tools/aws/fetch_glue_catalog_arns.py",
+    "retrieved": "2026-12-13",
+    "note": "The AWS Glue Developer Guide's catalog, database and table ARNs, each with its example; its catalog IDs and the Iceberg REST endpoint's catalog path parameter for each; its AWS CLI commands adding a database and a table to the S3 Tables catalog, with their parameters; and the Aurora User Guide's sentence on an S3 Tables catalog's resource ARNs with the example statement it explains, copied as they stand."
+  },
+  "arns": [
+    {
+      "resourceType": "Catalog",
+      "format": "arn:aws:glue:<region>:<account-id>:catalog",
+      "example": "arn:aws:glue:us-east-1:123456789012:catalog"
+    },
+    {
+      "resourceType": "Database",
+      "format": "arn:aws:glue:<region>:<account-id>:database/<database name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:database/db1"
+    },
+    {
+      "resourceType": "Table",
+      "format": "arn:aws:glue:<region>:<account-id>:table/<database name>/<table name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:table/db1/tbl1"
+    },
+    {
+      "resourceType": "Federated S3 tables catalog (All table buckets)",
+      "format": "arn:aws:glue:<region>:<account-id>:catalog/s3tablescatalog",
+      "example": "arn:aws:glue:us-east-1:123456789012:catalog/s3tablescatalog"
+    },
+    {
+      "resourceType": "Federated S3 table bucket catalog (child catalog)",
+      "format": "arn:aws:glue:<region>:<account-id>:catalog/s3tablescatalog/<bucket name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:catalog/s3tablescatalog/amzn-s3-demo-bucket1"
+    },
+    {
+      "resourceType": "Federated S3 tables database",
+      "format": "arn:aws:glue:<region>:<account-id>:database/s3tablescatalog/<child catalog name>/<database name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:database/s3tablescatalog/amzn-s3-demo-bucket1/nsdb1"
+    },
+    {
+      "resourceType": "Federated S3 table",
+      "format": "arn:aws:glue:<region>:<account-id>:table/s3tablescatalog/<child catalog name>/<database name>/<table name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:table/s3tablescatalog/amzn-s3-demo-bucket1/nsdb1/s3tbl1"
+    },
+    {
+      "resourceType": "Federated S3 tables catalog (A single table bucket registered with Lake Formation)",
+      "format": "arn:aws:glue:<region>:<account-id>:catalog/<catalog name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:catalog/amzn-s3-demo-bucket1"
+    },
+    {
+      "resourceType": "Federated S3 tables database",
+      "format": "arn:aws:glue:<region>:<account-id>:catalog/<catalog name>/<database name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:database/amzn-s3-demo-bucket1/nsdb1"
+    },
+    {
+      "resourceType": "Federated S3 table",
+      "format": "arn:aws:glue:<region>:<account-id>:catalog/<catalog name>/<database name>/<table name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:table/amzn-s3-demo-bucket1/<nsdb1>/s3tbl1"
+    },
+    {
+      "resourceType": "Federated or managed catalog (top-level catalog in a multi-catalog)",
+      "format": "arn:aws:glue:<region>:<account-id>:catalog/<top-level catalog name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:catalog/nscatalog"
+    },
+    {
+      "resourceType": "Federated multi-level catalog (child catalog in a multi-level catalog)",
+      "format": "arn:aws:glue:<region>:<account-id>:catalog/<top-level catalog name>/<child catalog name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:catalog/nscatalog/dbcatalog"
+    },
+    {
+      "resourceType": "Federated database",
+      "format": "arn:aws:glue:<region>:<account-id>:database/<name space catalog name>/<child catalog name>/<database name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:database/nscatalog/dbcatalog/schemadb"
+    },
+    {
+      "resourceType": "Federated table",
+      "format": "arn:aws:glue:<region>:<account-id>:table/<name space catalog name>/<child catalog name>/<database name>/<table name>",
+      "example": "arn:aws:glue:us-east-1:123456789012:table/nscatalog/dbcatalog/schemadb/rstbl1"
+    },
+    {
+      "resourceType": "Catalog link container",
+      "format": "arn:aws:glue:<region>:<account-id>:catalog/<link container name>",
+      "example": "arn:aws:glue:glue:us-east-1:123456789012:catalog/linkcontainer-example"
+    },
+    {
+      "resourceType": "Database",
+      "format": "arn:aws:glue:<region>:<account-id>:catalog/<link container name>/<database name>",
+      "example": "arn:aws:glue:glue:us-east-1:123456789012:database/linkcontainer-example/link-db"
+    }
+  ],
+  "catalogIds": [
+    {
+      "accessPattern": "Access the default catalog in current account",
+      "catalogId": "not required",
+      "prefix": ":",
+      "exampleCatalogId": "not applicable",
+      "exampleRoute": "GET /v1/catalogs/:/namespaces"
+    },
+    {
+      "accessPattern": "Access the default catalog in a specific account",
+      "catalogId": "accountID",
+      "prefix": "accountID",
+      "exampleCatalogId": "111122223333",
+      "exampleRoute": "GET /v1/catalogs/111122223333/namespaces"
+    },
+    {
+      "accessPattern": "Access a nested catalog in current account",
+      "catalogId": "catalog1/catalog2",
+      "prefix": "catalog1/catalog2",
+      "exampleCatalogId": "rmscatalog1:db1",
+      "exampleRoute": "GET /v1/catalogs/rmscatalog1:db1/namespaces"
+    },
+    {
+      "accessPattern": "Access a nested catalog in a specific account",
+      "catalogId": "accountId:catalog1/catalog2",
+      "prefix": "accountId:catalog1/catalog2",
+      "exampleCatalogId": "123456789012/rmscatalog1:db1",
+      "exampleRoute": "GET /v1/catalogs/123456789012:rmscatalog1:db1/namespaces"
+    }
+  ],
+  "commands": [
+    {
+      "command": "create-database",
+      "parameters": {
+        "--region": "region",
+        "--catalog-id": "account-id:s3tablescatalog/my-catalog",
+        "--database-input": "{\"Name\": \"my-database\"}"
+      }
+    },
+    {
+      "command": "create-table",
+      "parameters": {
+        "--region": "region",
+        "--catalog-id": "account-id:s3tablescatalog/my-catalog",
+        "--database-name": "my-database",
+        "--table-input": "{ \"Name\": \"my-table\", \"Parameters\": { \"classification\": \"\", \"format\": \"ICEBERG\" }, \"StorageDescriptor\": { \"Columns\": [ {\"Name\": \"id\", \"Type\": \"int\", \"Parameters\": {}}, {\"Name\": \"val\", \"Type\": \"string\", \"Parameters\": {}} ] } }"
+      }
+    }
+  ],
+  "statement": {
+    "sentence": "Amazon S3 Tables table buckets appear in AWS Glue under the s3tablescatalog federated catalog, so the resource ARNs include the table bucket name in the catalog, database, and table paths.",
+    "actions": [
+      "glue:GetTable"
+    ],
+    "resources": [
+      "arn:aws:glue:us-east-1:111122223333:catalog/s3tablescatalog/amzn-s3-demo-table-bucket",
+      "arn:aws:glue:us-east-1:111122223333:database/s3tablescatalog/amzn-s3-demo-table-bucket/my_namespace",
+      "arn:aws:glue:us-east-1:111122223333:table/s3tablescatalog/amzn-s3-demo-table-bucket/my_namespace/orders"
+    ]
+  }
+}

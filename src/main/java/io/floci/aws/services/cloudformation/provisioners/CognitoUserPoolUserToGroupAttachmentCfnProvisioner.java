@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.cognito.CognitoService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -17,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for {@code AWS::Cognito::UserPoolUserToGroupAttachment}. {@code Ref}
@@ -59,14 +61,12 @@ public class CognitoUserPoolUserToGroupAttachmentCfnProvisioner implements CfnRe
         String username = require(props, "Username", ctx);
 
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        String physicalId = userPoolId + "|" + groupName + "|" + username;
+        String explicitName = userPoolId + "|" + groupName + "|" + username;
+        NamedChange change = ctx.changes(TYPE, props, explicitName, r.getLogicalId(), 0, false,
+                UnaryOperator.identity());
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
         ArrayNode membership = MAPPER.createArrayNode().add(userPoolId).add(groupName).add(username);
-        if (ctx.reusesPriorEntity(physicalId)) {
-            JsonNode prior = memberships(attributesBefore).get(physicalId);
-            if (prior != null && !prior.equals(membership)) {
-                throw CfnExceptions.customNamedReplacement(physicalId);
-            }
-        } else {
+        if (!inPlace) {
             String member = cognitoService.adminGetUser(userPoolId, username).getUsername();
             if (cognitoService.getGroup(userPoolId, groupName).getUserNames().contains(member)) {
                 throw new AwsException("AlreadyExists",
@@ -74,8 +74,8 @@ public class CognitoUserPoolUserToGroupAttachmentCfnProvisioner implements CfnRe
             }
             cognitoService.adminAddUserToGroup(userPoolId, groupName, username);
         }
-        r.setPhysicalId(physicalId);
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+        r.setPhysicalId(change.name());
+        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
         recordMembership(r, attributesBefore, membership);
     }
 

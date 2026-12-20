@@ -30,6 +30,7 @@ class TagOnCreateNamespacesIntegrationTest {
         }
         Set<String> unread = new TreeSet<>(served);
         unread.retainAll(TagOnCreateMembers.table().otherNamespaces());
-        assertEquals(Set.of(), unread, "add these to NAMESPACES or NOT_COVERED in tools/aws/regen_iam_tag_on_create.py");
+        assertEquals(Set.of(), unread, "run make iam-tag-on-create-sync, which reads every namespace Floci "
+                + "serves, or add these to NOT_COVERED in tools/aws/regen_iam_tag_on_create.py");
     }
 }

@@ -107,6 +107,7 @@ class AslExecutorIntrinsicMissingArgumentTest {
         assertIntrinsicFails("States.JsonToString($.nope)", "$.nope");
         assertIntrinsicFails("States.StringToJson($.nope)", "$.nope");
         assertIntrinsicFails("States.MathAdd($.nope, 1)", "$.nope");
+        assertIntrinsicFails("States.MathAdd('1', $.nope)", "$.nope");
         assertIntrinsicFails("States.ArrayContains($.nope, 1)", "$.nope");
         assertIntrinsicFails("States.JsonMerge($.nope, $.other, false)", "$.nope");
     }

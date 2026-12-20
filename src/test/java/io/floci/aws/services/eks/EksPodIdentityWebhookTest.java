@@ -9,11 +9,7 @@ import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -21,10 +17,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.awaitility.Awaitility.await;
@@ -48,31 +44,22 @@ class EksPodIdentityWebhookTest {
     private EksAddonService addons;
     private EksPodIdentityAssociationService associations;
     private EksPodIdentityWebhook webhook;
-    private final Map<String, EksClusterManager.ServiceAccountRead> serviceAccounts = new ConcurrentHashMap<>();
-    private final List<String> serviceAccountReads = new CopyOnWriteArrayList<>();
-    private final AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-11-24T00:00:00Z"));
+    private final Map<String, Map<String, Object>> serviceAccounts = new ConcurrentHashMap<>();
+    private final AtomicInteger reads = new AtomicInteger();
+    private volatile EksClusterManager.ServiceAccountRead unreadable;
     private volatile CountDownLatch readGate;
 
     private EksPodIdentityWebhook webhook(String endpoint) {
-        Clock clock = new Clock() {
-            @Override
-            public ZoneId getZone() {
-                return ZoneOffset.UTC;
-            }
+        return webhook(endpoint, Duration.ofMillis(500));
+    }
 
-            @Override
-            public Clock withZone(ZoneId zone) {
-                return this;
-            }
-
-            @Override
-            public Instant instant() {
-                return now.get();
-            }
-        };
+    /** A read lists the service accounts as they are when it starts, however long the cluster takes to answer. */
+    private EksPodIdentityWebhook webhook(String endpoint, Duration lookupTimeout) {
         return new EksPodIdentityWebhook(eks, addons, associations, () -> endpoint,
-                (cluster, namespace, name) -> {
-                    serviceAccountReads.add(namespace + "/" + name);
+                cluster -> {
+                    String listed = MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "List",
+                            "items", List.copyOf(serviceAccounts.values())));
+                    reads.incrementAndGet();
                     CountDownLatch gate = readGate;
                     if (gate != null) {
                         try {
@@ -81,10 +68,10 @@ class EksPodIdentityWebhookTest {
                             Thread.currentThread().interrupt();
                         }
                     }
-                    return serviceAccounts.getOrDefault(namespace + "/" + name,
-                            EksClusterManager.ServiceAccountRead.absent());
+                    EksClusterManager.ServiceAccountRead failure = unreadable;
+                    return failure != null ? failure : EksClusterManager.ServiceAccountRead.found(listed);
                 },
-                cluster -> "eu-west-1", clock, Duration.ofMillis(500));
+                cluster -> "eu-west-1", lookupTimeout);
     }
 
     @BeforeEach
@@ -370,9 +357,8 @@ class EksPodIdentityWebhookTest {
     }
 
     private void serviceAccount(String name, Map<String, String> annotations) throws Exception {
-        serviceAccounts.put("payments/" + name, EksClusterManager.ServiceAccountRead.found(
-                MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "ServiceAccount",
-                        "metadata", Map.of("name", name, "namespace", "payments", "annotations", annotations)))));
+        serviceAccounts.put("payments/" + name, Map.of("apiVersion", "v1", "kind", "ServiceAccount",
+                "metadata", Map.of("name", name, "namespace", "payments", "annotations", annotations)));
     }
 
     private Map<String, Object> reviewOf(String serviceAccount) {
@@ -425,7 +411,7 @@ class EksPodIdentityWebhookTest {
                   {"op":"add","path":"/spec/containers/0/volumeMounts","value":%1$s},
                   {"op":"add","path":"/spec/containers/0/env","value":%2$s}
                 ]""".formatted(mount, env)), patch);
-        assertEquals(List.of("payments/checkout"), serviceAccountReads);
+        assertEquals(1, reads.get());
     }
 
     /** Pod Identity takes precedence, as the upstream webhook's container credentials do; one mutation, never both. */
@@ -438,7 +424,7 @@ class EksPodIdentityWebhookTest {
 
         assertEquals("eks-pod-identity-token", patch.get(0).get("value").get(0).get("name").asString());
         assertFalse(patch.toString().contains("AWS_ROLE_ARN"), patch.toString());
-        assertEquals(List.of(), serviceAccountReads);
+        assertEquals(0, reads.get());
     }
 
     /** Without the agent there is no Pod Identity mutation, so the role ARN applies. */
@@ -454,13 +440,26 @@ class EksPodIdentityWebhookTest {
     }
 
     @Test
-    void aServiceAccountWithoutARoleArnOrThatCannotBeReadLeavesThePodUnchanged() throws Exception {
+    void serviceAccountsThatCannotBeReadOrParsedLeaveThePodUnchanged() throws Exception {
+        noPodIdentity();
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+
+        for (EksClusterManager.ServiceAccountRead read : List.of(EksClusterManager.ServiceAccountRead.failed(),
+                EksClusterManager.ServiceAccountRead.found("not json"))) {
+            unreadable = read;
+            Map<String, Object> review = reviewOf("checkout");
+
+            assertEquals(Boolean.TRUE, response(review).get("allowed"));
+            assertNull(response(review).get("patch"));
+        }
+    }
+
+    @Test
+    void aServiceAccountWithoutARoleArnOrThatDoesNotExistLeavesThePodUnchanged() throws Exception {
         noPodIdentity();
         serviceAccount("plain", Map.of("team", "payments"));
-        serviceAccounts.put("payments/broken", EksClusterManager.ServiceAccountRead.found("not json"));
-        serviceAccounts.put("payments/unreadable", EksClusterManager.ServiceAccountRead.failed());
 
-        for (String account : List.of("plain", "broken", "missing", "unreadable")) {
+        for (String account : List.of("plain", "missing")) {
             Map<String, Object> review = webhook.review(CLUSTER_NAME, ACCOUNT_ID,
                     admissionReview(pod(account, List.of(Map.of("name", "app")))));
 
@@ -553,34 +552,112 @@ class EksPodIdentityWebhookTest {
         return env.toString();
     }
 
-    /** A burst of pods, and the cluster's own pods of service accounts with no role, cost one read each. */
+    /** A burst of pods, and the cluster's own pods of service accounts with no role, cost no read at all. */
     @Test
-    void aServiceAccountIsReadOnceWhileItsReadIsFresh() throws Exception {
+    void podsOfServiceAccountsAlreadyReadAreAnsweredWithoutAskingTheCluster() throws Exception {
         noPodIdentity();
         serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+        serviceAccount("plain", Map.of());
 
-        reviewOf("checkout");
-        reviewOf("checkout");
-        reviewOf("missing");
-        reviewOf("missing");
-        assertEquals(List.of("payments/checkout", "payments/missing"), serviceAccountReads);
-
-        now.set(now.get().plus(EksPodIdentityWebhook.SERVICE_ACCOUNT_CACHE_TTL));
         assertTrue(response(reviewOf("checkout")).containsKey("patch"));
-        assertEquals(List.of("payments/checkout", "payments/missing", "payments/checkout"), serviceAccountReads);
+        assertTrue(response(reviewOf("checkout")).containsKey("patch"));
+        assertNull(response(reviewOf("plain")).get("patch"));
+        assertEquals(1, reads.get());
+    }
+
+    /** A node too busy to answer kubectl does not keep a pod from its role. */
+    @Test
+    void aServiceAccountAlreadyReadIsAnsweredWhileTheClusterDoesNotAnswer() throws Exception {
+        noPodIdentity();
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+        reviewOf("checkout");
+        readGate = new CountDownLatch(1);
+        webhook.readKnownAccounts();
+
+        assertTrue(response(reviewOf("checkout")).containsKey("patch"));
+
+        readGate.countDown();
     }
 
     @Test
-    void aFailedReadIsNotReused() throws Exception {
+    void aServiceAccountCreatedSinceTheLastReadIsReadFor() throws Exception {
         noPodIdentity();
-        serviceAccounts.put("payments/checkout", EksClusterManager.ServiceAccountRead.failed());
-        reviewOf("checkout");
-        await().atMost(Duration.ofSeconds(5)).until(() -> {
-            serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
-            return response(reviewOf("checkout")).containsKey("patch");
-        });
+        serviceAccount("plain", Map.of());
+        reviewOf("plain");
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
 
-        assertEquals("payments/checkout", serviceAccountReads.get(1));
+        assertTrue(response(reviewOf("checkout")).containsKey("patch"));
+        assertEquals(2, reads.get());
+    }
+
+    /**
+     * The read in flight listed the service accounts before this one existed, so its pods wait for the read that
+     * follows it, and they share that one read.
+     */
+    @Test
+    void podsArrivingWhileAReadRunsShareTheReadThatFollowsIt() throws Exception {
+        webhook = webhook(FLOCI_ENDPOINT, Duration.ofSeconds(10));
+        noPodIdentity();
+        serviceAccount("plain", Map.of());
+        reviewOf("plain");
+        readGate = new CountDownLatch(1);
+        webhook.readKnownAccounts();
+        await().atMost(Duration.ofSeconds(5)).until(() -> reads.get() == 2);
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+
+        List<FutureTask<Map<String, Object>>> pods = List.of(new FutureTask<>(() -> reviewOf("checkout")),
+                new FutureTask<>(() -> reviewOf("checkout")));
+        List<Thread> waiting = new ArrayList<>();
+        for (FutureTask<Map<String, Object>> pod : pods) {
+            Thread thread = new Thread(pod);
+            thread.start();
+            waiting.add(thread);
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> waiting.stream()
+                .allMatch(thread -> thread.getState() == Thread.State.TIMED_WAITING));
+        readGate.countDown();
+
+        for (FutureTask<Map<String, Object>> pod : pods) {
+            assertTrue(response(pod.get(5, TimeUnit.SECONDS)).containsKey("patch"));
+        }
+        assertEquals(3, reads.get());
+    }
+
+    @Test
+    void aChangedServiceAccountReachesPodsAfterTheNextBackgroundRead() throws Exception {
+        noPodIdentity();
+        serviceAccount("checkout", Map.of());
+        assertNull(response(reviewOf("checkout")).get("patch"));
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+        assertNull(response(reviewOf("checkout")).get("patch"));
+
+        webhook.readKnownAccounts().get(5, TimeUnit.SECONDS);
+
+        assertTrue(response(reviewOf("checkout")).containsKey("patch"));
+    }
+
+    @Test
+    void aFailedReadKeepsWhatTheLastOneHeld() throws Exception {
+        noPodIdentity();
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+        reviewOf("checkout");
+        unreadable = EksClusterManager.ServiceAccountRead.failed();
+
+        webhook.readKnownAccounts().get(5, TimeUnit.SECONDS);
+
+        assertTrue(response(reviewOf("checkout")).containsKey("patch"));
+    }
+
+    @Test
+    void aClusterThatIsGoneIsNoLongerRead() throws Exception {
+        noPodIdentity();
+        reviewOf("checkout");
+        when(eks.findPreRegionalCluster(ACCOUNT_ID, CLUSTER_NAME)).thenReturn(Optional.empty());
+
+        webhook.readKnownAccounts().get(5, TimeUnit.SECONDS);
+        webhook.readKnownAccounts().get(5, TimeUnit.SECONDS);
+
+        assertEquals(1, reads.get());
     }
 
     /** A read that hangs, in Docker before kubectl even starts, still leaves the webhook answering in time. */
@@ -596,9 +673,7 @@ class EksPodIdentityWebhookTest {
 
         readGate.countDown();
         await().atMost(Duration.ofSeconds(5)).until(() -> response(reviewOf("checkout")).containsKey("patch"));
-        assertEquals(List.of("payments/checkout"), serviceAccountReads);
     }
-
 
     @Test
     void aSkippedContainerIsLeftAsItIs() throws Exception {

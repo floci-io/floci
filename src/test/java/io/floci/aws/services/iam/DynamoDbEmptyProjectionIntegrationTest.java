@@ -67,9 +67,11 @@ class DynamoDbEmptyProjectionIntegrationTest {
             } else {
                 request.put("ProjectionExpression", "blank".equals(member) ? "   " : "");
             }
-            JsonNode full = response(send(root, action, protocol, request), protocol,
-                    "attributes".equals(member) ? 400 : 200);
-            if ("attributes".equals(member)) {
+            // DynamoDB refuses an empty AttributesToGet, and an empty ProjectionExpression as an empty
+            // expression; only a blank one reaches the read.
+            boolean refused = !"blank".equals(member);
+            JsonNode full = response(send(root, action, protocol, request), protocol, refused ? 400 : 200);
+            if (refused) {
                 assertTrue(full.path("__type").asString().contains("ValidationException"));
             } else {
                 assertEquals(1, full.path("Count").asInt());
@@ -168,6 +170,12 @@ class DynamoDbEmptyProjectionIntegrationTest {
                 }
                 if (expression != null) {
                     request.put("ProjectionExpression", expression);
+                }
+                if ("".equals(expression)) {
+                    // DynamoDB refuses an empty expression before it reads anything.
+                    JsonNode refused = response(send(user.signer("dynamodb"), action, protocol, request), protocol, 400);
+                    assertTrue(refused.path("__type").asString().contains("ValidationException"), refused.toString());
+                    continue;
                 }
                 JsonNode result = response(send(user.signer("dynamodb"), action, protocol, request), protocol, 200);
                 assertEquals(1, result.path("Count").asInt());

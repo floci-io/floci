@@ -74,6 +74,9 @@ final class DynamoDbWriteCapacity {
         List<GlobalSecondaryIndex> gsis = table.getGlobalSecondaryIndexes();
         if (gsis != null) {
             for (GlobalSecondaryIndex gsi : gsis) {
+                if (gsi.inAllocation()) {
+                    continue;
+                }
                 double units = indexUnits(table, gsi.getKeySchema(), gsi.getProjectionType(),
                         gsi.getNonKeyAttributes(), oldItem, newItem);
                 if (units > 0) {
@@ -207,10 +210,8 @@ final class DynamoDbWriteCapacity {
         if (item == null) {
             return null;
         }
-        for (KeySchemaElement element : keySchema) {
-            if (!item.has(element.getAttributeName())) {
-                return null;
-            }
+        if (!DynamoDbAccessPath.ofKeySchema(table, keySchema).contains(item)) {
+            return null;
         }
         if (projectionType == null || "ALL".equals(projectionType)) {
             return item;

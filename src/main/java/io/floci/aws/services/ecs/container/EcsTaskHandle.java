@@ -47,6 +47,8 @@ public class EcsTaskHandle {
      * removal still has to be retried while it holds the task's host ports and link-local address.
      */
     private boolean namespaceHelperPending;
+    /** Whether the task is a bridge one whose Service Connect proxy has a helper of its own to remove. */
+    private boolean serviceConnectHelper;
 
     public EcsTaskHandle(String taskArn, Map<String, String> containerIds,
                          Map<String, Closeable> logStreamsByContainerId) {
@@ -156,5 +158,13 @@ public class EcsTaskHandle {
 
     public void recordNamespaceHelperPending(boolean pending) {
         namespaceHelperPending = pending;
+    }
+
+    public boolean hasServiceConnectHelper() {
+        return serviceConnectHelper;
+    }
+
+    public void recordServiceConnectHelper(boolean helper) {
+        serviceConnectHelper = helper;
     }
 }

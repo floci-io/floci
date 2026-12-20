@@ -2,8 +2,6 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -15,15 +13,21 @@ import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
+import io.floci.aws.services.autoscaling.model.ScalingPolicy;
 import io.floci.aws.services.autoscaling.model.ScheduledAction;
 import io.floci.aws.services.autoscaling.model.WarmPoolConfiguration;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
+import io.floci.aws.services.ec2.model.Image;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackedMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,10 +44,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.anyList;
 import static org.mockito.Mockito.anyString;
@@ -116,6 +126,196 @@ class AutoScalingServiceTest {
         ScalingActivity activity = service.recordActivity(region, groupName, "Scaling activity", "Test", "Successful");
         activity.setStartTime(Instant.ofEpochSecond(seconds));
         return activity;
+    }
+
+    @Test
+    void aGroupCreatedFromAnInstanceTakesALaunchConfigurationNamedAfterTheGroupDerivedFromTheInstance() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        stubSourceInstance(ec2, sourceInstance());
+
+        AutoScalingGroup group = service.createAutoScalingGroup(REGION, "asg-from-instance", null, "i-source",
+                null, null, null, null, 0, 1, 0, 300, List.of("us-east-1a"), List.of(), List.of(), List.of(),
+                "EC2", 0, List.of(), Map.of(), Map.of(), AsgOptionalFields.none());
+
+        assertEquals("asg-from-instance", group.getLaunchConfigurationName());
+        LaunchConfiguration derived = service.describeLaunchConfigurations(REGION, List.of("asg-from-instance")).getFirst();
+        assertAll(
+                () -> assertEquals("ami-source", derived.getImageId()),
+                () -> assertEquals("t3.small", derived.getInstanceType()),
+                () -> assertEquals("source-key", derived.getKeyName()));
+    }
+
+    @Test
+    void aGroupFromAnInstanceLeavesNoLaunchConfigurationBehindWhenItIsRefused() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        when(ec2.describeInstances(REGION, List.of("i-missing"), Map.of()))
+                .thenThrow(new AwsException("InvalidInstanceID.NotFound", "The instance ID 'i-missing' does not exist", 400));
+        stubSourceInstance(ec2, sourceInstance());
+
+        AwsException unknown = assertThrows(AwsException.class, () -> service.createAutoScalingGroup(REGION, "from-missing",
+                null, "i-missing", null, null, null, null, 0, 1, 0, 300, List.of("us-east-1a"), List.of(), List.of(),
+                List.of(), "EC2", 0, List.of(), Map.of(), Map.of(), AsgOptionalFields.none()));
+        assertEquals("InvalidInstanceID.NotFound", unknown.getErrorCode());
+
+        AwsException invalid = assertThrows(AwsException.class, () -> service.createAutoScalingGroup(REGION,
+                "refused-from-instance", null, "i-source", null, null, null, null, 0, 1, 0, 300, List.of("us-east-1a"),
+                List.of(), List.of(), List.of(), "EC2", 0, List.of(), Map.of(), Map.of(),
+                new AsgOptionalFields("gpu", null, null, null)));
+        assertEquals(AutoScalingService.INVALID_DESIRED_CAPACITY_TYPE_MESSAGE, invalid.getMessage());
+
+        assertTrue(service.describeLaunchConfigurations(REGION,
+                List.of("from-missing", "refused-from-instance")).isEmpty());
+    }
+
+    @Test
+    void anInstanceIdIsRefusedAlongsideAnotherLaunchSource() {
+        AwsException withLaunchConfiguration = assertThrows(AwsException.class, () -> service.createAutoScalingGroup(
+                REGION, "both-lc", "lc-named", "i-source", null, null, null, null, 0, 1, 0, 300,
+                List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0, List.of(), Map.of(), Map.of(),
+                AsgOptionalFields.none()));
+        assertEquals("ValidationError", withLaunchConfiguration.getErrorCode());
+
+        AwsException withLaunchTemplate = assertThrows(AwsException.class, () -> service.createAutoScalingGroup(
+                REGION, "both-lt", null, "i-source", "lt-web", null, null, null, 0, 1, 0, 300,
+                List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0, List.of(), Map.of(), Map.of(),
+                AsgOptionalFields.none()));
+        assertEquals("ValidationError", withLaunchTemplate.getErrorCode());
+    }
+
+    @Test
+    void aGroupFromAnInstanceTakesTheSubnetAndZoneOfTheInstanceWhenTheRequestNamesNeither() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        Instance source = sourceInstance();
+        source.setSubnetId("subnet-source");
+        source.setPlacement(placementIn("us-east-1b"));
+        stubSourceInstance(ec2, source);
+
+        AutoScalingGroup group = service.createAutoScalingGroup(REGION, "placed-from-instance", null, "i-source",
+                null, null, null, null, 0, 1, 0, 300, List.of(), List.of(), List.of(), List.of(), "EC2", 0,
+                List.of(), Map.of(), Map.of(), AsgOptionalFields.none());
+
+        assertAll(
+                () -> assertEquals(List.of("subnet-source"), group.getSubnetIds()),
+                () -> assertEquals(List.of("us-east-1b"), group.getAvailabilityZones()));
+    }
+
+    @Test
+    void aGroupFromAnInstanceKeepsTheSubnetAndZoneTheRequestNames() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        Instance source = sourceInstance();
+        source.setSubnetId("subnet-source");
+        source.setPlacement(placementIn("us-east-1b"));
+        stubSourceInstance(ec2, source);
+
+        AutoScalingGroup group = service.createAutoScalingGroup(REGION, "placed-by-caller", null, "i-source",
+                null, null, null, null, 0, 1, 0, 300, List.of("us-east-1a"), List.of("subnet-caller"), List.of(),
+                List.of(), "EC2", 0, List.of(), Map.of(), Map.of(), AsgOptionalFields.none());
+
+        assertAll(
+                () -> assertEquals(List.of("subnet-caller"), group.getSubnetIds()),
+                () -> assertEquals(List.of("us-east-1a"), group.getAvailabilityZones()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theInstancePublicIpSettingIsCopiedToTheDerivedLaunchConfiguration(boolean publicIp) {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        Instance source = sourceInstance();
+        source.setAssociatePublicIp(publicIp);
+        stubSourceInstance(ec2, source);
+
+        service.createAutoScalingGroup(REGION, "public-from-instance", null, "i-source", null, null, null, null, 0,
+                1, 0, 300, List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0, List.of(), Map.of(),
+                Map.of(), AsgOptionalFields.none());
+
+        assertEquals(Boolean.valueOf(publicIp), service.describeLaunchConfigurations(REGION,
+                List.of("public-from-instance")).getFirst().getAssociatePublicIpAddress());
+    }
+
+    @Test
+    void aStoppedInstanceIsRefusedBeforeAnythingIsCreated() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        Instance source = sourceInstance();
+        source.setState(InstanceState.stopped());
+        stubSourceInstance(ec2, source);
+
+        assertRefusedWithoutCreating("stopped-from-instance", "i-source");
+    }
+
+    @Test
+    void anInstanceAlreadyInAGroupIsRefusedBeforeAnythingIsCreated() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        stubSourceInstance(ec2, sourceInstance());
+        service.createLaunchConfiguration(REGION, "owner-lc", null, "ami-12345678", "t3.micro", null, null, null,
+                null, null);
+        service.createAutoScalingGroup(REGION, "owner-group", "owner-lc", null, null, null, null, 0, 1, 0, 300,
+                List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0, List.of(), Map.of(), Map.of(),
+                AsgOptionalFields.none());
+        AsgInstance member = new AsgInstance();
+        member.setInstanceId("i-source");
+        member.setLifecycleState("InService");
+        member.setHealthStatus("Healthy");
+        service.describeAutoScalingGroups(REGION, List.of("owner-group")).getFirst().getInstances().add(member);
+
+        assertRefusedWithoutCreating("second-from-instance", "i-source");
+    }
+
+    @Test
+    void anInstanceWhoseImageIsGoneIsRefusedBeforeAnythingIsCreated() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        Instance source = sourceInstance();
+        when(ec2.describeInstances(REGION, List.of("i-source"), Map.of())).thenReturn(List.of(reservationOf(source)));
+        when(ec2.describeImages(REGION, List.of("ami-source"), null)).thenReturn(List.of());
+
+        assertRefusedWithoutCreating("image-gone-from-instance", "i-source");
+    }
+
+    private void assertRefusedWithoutCreating(String name, String instanceId) {
+        AwsException refused = assertThrows(AwsException.class, () -> service.createAutoScalingGroup(REGION, name,
+                null, instanceId, null, null, null, null, 0, 1, 0, 300, List.of("us-east-1a"), List.of(), List.of(),
+                List.of(), "EC2", 0, List.of(), Map.of(), Map.of(), AsgOptionalFields.none()));
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains(instanceId), refused.getMessage());
+        assertTrue(service.describeAutoScalingGroups(REGION, List.of(name)).isEmpty());
+        assertTrue(service.describeLaunchConfigurations(REGION, List.of(name)).isEmpty());
+    }
+
+    private static void stubSourceInstance(Ec2Service ec2, Instance source) {
+        when(ec2.describeInstances(REGION, List.of(source.getInstanceId()), Map.of()))
+                .thenReturn(List.of(reservationOf(source)));
+        Image image = new Image();
+        image.setImageId(source.getImageId());
+        when(ec2.describeImages(REGION, List.of(source.getImageId()), null)).thenReturn(List.of(image));
+    }
+
+    private static Placement placementIn(String zone) {
+        Placement placement = new Placement();
+        placement.setAvailabilityZone(zone);
+        return placement;
+    }
+
+    private static Instance sourceInstance() {
+        Instance source = new Instance();
+        source.setInstanceId("i-source");
+        source.setImageId("ami-source");
+        source.setInstanceType("t3.small");
+        source.setKeyName("source-key");
+        source.setState(InstanceState.running());
+        return source;
+    }
+
+    private static Reservation reservationOf(Instance instance) {
+        Reservation reservation = new Reservation();
+        reservation.setInstances(List.of(instance));
+        return reservation;
     }
 
     @Test
@@ -1329,12 +1529,12 @@ class AutoScalingServiceTest {
                 new AutoScalingService.TrafficSourceIdentifier("arn:aws:elasticloadbalancing:...:tg/ex", "elbv2")));
 
         assertEquals(Map.of("arn:aws:elasticloadbalancing:...:tg/ex", "elbv2"),
-                service.describeTrafficSources(REGION, "test-asg", null));
+                service.describeTrafficSources(REGION, "test-asg", null, null, null));
 
         service.detachTrafficSources(REGION, "test-asg", List.of(
                 new AutoScalingService.TrafficSourceIdentifier("arn:aws:elasticloadbalancing:...:tg/ex", null)));
 
-        assertEquals(Map.of(), service.describeTrafficSources(REGION, "test-asg", null));
+        assertEquals(Map.of(), service.describeTrafficSources(REGION, "test-asg", null, null, null));
     }
 
     @Test
@@ -1344,7 +1544,159 @@ class AutoScalingServiceTest {
                 new AutoScalingService.TrafficSourceIdentifier("arn:lattice-source", "vpc-lattice")));
 
         assertEquals(Map.of("arn:elbv2-source", "elbv2"),
-                service.describeTrafficSources(REGION, "test-asg", "elbv2"));
+                service.describeTrafficSources(REGION, "test-asg", "elbv2", null, null));
+    }
+
+    /**
+     * botocore's examples give a policy's ARN an id of its own before the group's name and its own:
+     * {@code scalingPolicy:2233f3d7-6290-403b-b632-93c553560106:autoScalingGroupName/my-auto-scaling-group:}
+     * {@code policyName/ScaleIn}, and a scheduled action's the same shape under {@code scheduledActionName}. An update
+     * keeps the ARN.
+     */
+    @Test
+    void aPolicyAndAScheduledActionCarryAnIdOfTheirOwnThatAnUpdateKeeps() {
+        String policyArn = service.putScalingPolicy(REGION, "test-asg", "scale-out", "SimpleScaling",
+                "ChangeInCapacity", 1, 0, null, null).getPolicyArn();
+        assertTrue(policyArn.matches("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:"
+                + UUID_PATTERN + ":autoScalingGroupName/test-asg:"
+                + "policyName/scale-out"), policyArn);
+        assertEquals(policyArn, service.putScalingPolicy(REGION, "test-asg", "scale-out", "SimpleScaling",
+                "ChangeInCapacity", 2, 0, null, null).getPolicyArn());
+
+        String actionArn = service.putScheduledUpdateGroupAction(REGION, "test-asg", "morning",
+                null, null, "0 7 * * 1-5", null, 0, 1, 1).getScheduledActionArn();
+        assertTrue(actionArn.matches("arn:aws:autoscaling:us-east-1:000000000000:scheduledUpdateGroupAction:"
+                + UUID_PATTERN + ":autoScalingGroupName/test-asg:"
+                + "scheduledActionName/morning"), actionArn);
+        assertEquals(actionArn, service.putScheduledUpdateGroupAction(REGION, "test-asg", "morning",
+                null, null, "0 8 * * 1-5", null, 0, 1, 1).getScheduledActionArn());
+    }
+
+    /** A policy or scheduled action stored with an ARN of the earlier format keeps that ARN when it is updated. */
+    @Test
+    void aPolicyAndAScheduledActionStoredBeforeKeepTheirArnWhenUpdated() {
+        String policyArn = "arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:test-asg:scale-out";
+        ScalingPolicy policy = new ScalingPolicy();
+        policy.setPolicyArn(policyArn);
+        policy.setPolicyName("scale-out");
+        policy.setAutoScalingGroupName("test-asg");
+        policy.setRegion(REGION);
+        InMemoryStorage<String, ScalingPolicy> policies = new InMemoryStorage<>();
+        policies.put(REGION + "::test-asg::scale-out", policy);
+        service.policies = new StorageBackedMap<>(policies);
+
+        String actionArn = "arn:aws:autoscaling:us-east-1:000000000000:scheduledUpdateGroupAction:test-asg:morning";
+        ScheduledAction action = new ScheduledAction();
+        action.setScheduledActionArn(actionArn);
+        action.setScheduledActionName("morning");
+        action.setAutoScalingGroupName("test-asg");
+        action.setRegion(REGION);
+        InMemoryStorage<String, ScheduledAction> actions = new InMemoryStorage<>();
+        actions.put(REGION + "::test-asg::morning", action);
+        service.scheduledActions = new StorageBackedMap<>(actions);
+
+        assertEquals(policyArn, service.putScalingPolicy(REGION, "test-asg", "scale-out", "SimpleScaling",
+                "ChangeInCapacity", 2, 0, null, null).getPolicyArn());
+        assertEquals(policyArn, policies.get(REGION + "::test-asg::scale-out").orElseThrow().getPolicyArn());
+        assertEquals(actionArn, service.putScheduledUpdateGroupAction(REGION, "test-asg", "morning",
+                null, null, "0 8 * * 1-5", null, 0, 1, 1).getScheduledActionArn());
+        assertEquals(actionArn, actions.get(REGION + "::test-asg::morning").orElseThrow().getScheduledActionArn());
+    }
+
+    /**
+     * A policy deleted and created again while an update of it is writing it back keeps its new ARN: the update
+     * finishes first, and is not written over the new policy with the deleted one's ARN.
+     */
+    @Test
+    void anUpdateWritingAPolicyBackNeverRestoresItOverOneCreatedInItsPlace() throws InterruptedException {
+        String deleted = service.putScalingPolicy(REGION, "test-asg", "scale-out", "SimpleScaling",
+                "ChangeInCapacity", 1, 0, null, null).getPolicyArn();
+        PausedWriteBack writeBack = new PausedWriteBack();
+        service.policies = writeBack.pausing(service.policies);
+
+        String created = writeBack.recreatedDuring(() -> service.putScalingPolicy(REGION, "test-asg", "scale-out",
+                "SimpleScaling", "ChangeInCapacity", 2, 0, null, null), () -> {
+            service.deletePolicy(REGION, "test-asg", "scale-out");
+            return service.putScalingPolicy(REGION, "test-asg", "scale-out", "SimpleScaling",
+                    "ChangeInCapacity", 3, 0, null, null).getPolicyArn();
+        });
+
+        assertNotEquals(deleted, created);
+        assertEquals(List.of(created), service.describePolicies(REGION, "test-asg", null).stream()
+                .map(ScalingPolicy::getPolicyArn).toList());
+    }
+
+    /** As {@link #anUpdateWritingAPolicyBackNeverRestoresItOverOneCreatedInItsPlace}, for a scheduled action. */
+    @Test
+    void anUpdateWritingAScheduledActionBackNeverRestoresItOverOneCreatedInItsPlace() throws InterruptedException {
+        String deleted = service.putScheduledUpdateGroupAction(REGION, "test-asg", "morning",
+                null, null, "0 7 * * 1-5", null, 0, 1, 1).getScheduledActionArn();
+        PausedWriteBack writeBack = new PausedWriteBack();
+        service.scheduledActions = writeBack.pausing(service.scheduledActions);
+
+        String created = writeBack.recreatedDuring(() -> service.putScheduledUpdateGroupAction(REGION, "test-asg",
+                "morning", null, null, "0 8 * * 1-5", null, 0, 1, 1), () -> {
+            service.deleteScheduledAction(REGION, "test-asg", "morning");
+            return service.putScheduledUpdateGroupAction(REGION, "test-asg", "morning",
+                    null, null, "0 9 * * 1-5", null, 0, 1, 1).getScheduledActionArn();
+        });
+
+        assertNotEquals(deleted, created);
+        assertEquals(List.of(created), service.describeScheduledActions(REGION, "test-asg", null).stream()
+                .map(ScheduledAction::getScheduledActionArn).toList());
+    }
+
+    /**
+     * Pauses one update where it writes its record back, runs a delete and a create of the same record meanwhile, and
+     * lets the update finish once the other has either finished or is blocked waiting for it.
+     */
+    private static final class PausedWriteBack {
+        private final CountDownLatch paused = new CountDownLatch(1);
+        private final CountDownLatch resume = new CountDownLatch(1);
+        private volatile Thread updater;
+
+        /** {@code map}'s records in a map whose write from the update's thread waits until it is let through. */
+        <V> Map<String, V> pausing(Map<String, V> map) {
+            return new ConcurrentHashMap<>(map) {
+                @Override
+                public V put(String key, V value) {
+                    if (Thread.currentThread() == updater) {
+                        paused.countDown();
+                        awaitOrFail(resume);
+                    }
+                    return super.put(key, value);
+                }
+            };
+        }
+
+        /** Runs {@code update}, paused at its write-back, and {@code recreate} meanwhile; gives what recreate gives. */
+        String recreatedDuring(Runnable update, Supplier<String> recreate) throws InterruptedException {
+            updater = new Thread(update);
+            updater.start();
+            awaitOrFail(paused);
+            AtomicReference<String> recreated = new AtomicReference<>();
+            Thread other = new Thread(() -> recreated.set(recreate.get()));
+            other.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (other.isAlive() && other.getState() != Thread.State.BLOCKED) {
+                assertTrue(System.nanoTime() < deadline, "the delete and create neither finished nor waited");
+                Thread.onSpinWait();
+            }
+            resume.countDown();
+            updater.join(TimeUnit.SECONDS.toMillis(10));
+            other.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(updater.isAlive() || other.isAlive(), "the update or the recreate never finished");
+            return recreated.get();
+        }
+
+        private static void awaitOrFail(CountDownLatch latch) {
+            try {
+                assertTrue(latch.await(10, TimeUnit.SECONDS), "never reached the write-back");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        }
     }
 
     @Test
@@ -1387,6 +1739,29 @@ class AutoScalingServiceTest {
 
         service.deleteWarmPool(REGION, "test-asg", false);
         assertNull(service.describeWarmPool(REGION, "test-asg"));
+    }
+
+    @Test
+    void deleteAutoScalingGroupPreservesHooksAndPoliciesInOtherRegions() {
+        String name = "test-asg";
+        String otherRegion = "us-west-2";
+        service.createAutoScalingGroup(otherRegion, name, null, "lt-original", null, "1", null,
+                0, 3, 0, 300, List.of("us-west-2a"), List.of(), List.of(), List.of(), "EC2", 0,
+                List.of("Default"), Map.of(), Map.of(), AsgOptionalFields.none());
+        for (String region : List.of(REGION, otherRegion)) {
+            service.putLifecycleHook(region, name, region, "autoscaling:EC2_INSTANCE_LAUNCHING",
+                    null, null, null, 300, "CONTINUE");
+            service.putScalingPolicy(region, name, region, "SimpleScaling", "ChangeInCapacity", 1, 0, null, null);
+        }
+        service.deleteAutoScalingGroup(REGION, name, true);
+
+        assertAll(
+                () -> assertEquals(List.of(otherRegion), service.describeLifecycleHooks(otherRegion, name, List.of())
+                        .stream().map(hook -> hook.getLifecycleHookName()).toList(),
+                        "Lifecycle hook for the group in us-west-2"),
+                () -> assertEquals(1, service.describePolicies(otherRegion, name, List.of()).size(),
+                        "Scaling policy for the group in us-west-2"),
+                () -> assertTrue(service.describePolicies(REGION, name, List.of()).isEmpty()));
     }
 
     @Test

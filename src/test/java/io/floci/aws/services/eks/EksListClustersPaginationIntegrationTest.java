@@ -72,7 +72,7 @@ class EksListClustersPaginationIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void deleteClusters() {
         for (String name : CLUSTERS) {
             given().when().delete("/clusters/" + name).then().statusCode(200);
@@ -130,6 +130,45 @@ class EksListClustersPaginationIntegrationTest {
     void listClustersRefusesAnUnreadableToken() {
         given()
                 .queryParam("nextToken", "not-a-token")
+                .when().get("/clusters")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", not(nullValue()));
+    }
+
+    @Test
+    @Order(7)
+    void listClustersAcceptsLowercaseAllAndBlankInclude() {
+        given()
+                .queryParam("include", "all")
+                .when().get("/clusters")
+                .then().statusCode(200)
+                .body("clusters", hasItems(CLUSTERS.toArray(new String[0])));
+
+        given()
+                .queryParam("include", "")
+                .when().get("/clusters")
+                .then().statusCode(200)
+                .body("clusters", hasItems(CLUSTERS.toArray(new String[0])));
+    }
+
+    @ParameterizedTest
+    @Order(8)
+    @ValueSource(strings = {"ALL", "All", "external", " "})
+    void listClustersRefusesInvalidIncludeValues(String include) {
+        given()
+                .queryParam("include", include)
+                .when().get("/clusters")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", not(nullValue()));
+    }
+
+    @Test
+    @Order(9)
+    void listClustersRefusesMixedValidAndInvalidIncludeValues() {
+        given()
+                .queryParam("include", "all", "external")
                 .when().get("/clusters")
                 .then().statusCode(400)
                 .body("__type", equalTo("InvalidParameterException"))

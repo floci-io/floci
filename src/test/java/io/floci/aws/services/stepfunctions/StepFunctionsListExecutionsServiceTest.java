@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.MapRun;
@@ -44,6 +45,7 @@ class StepFunctionsListExecutionsServiceTest {
     private static final String ARN = "arn:aws:states:us-east-1:" + ACCOUNT + ":stateMachine:pages";
     private static final Instant TOKEN_TIME = Instant.parse("2026-01-01T00:00:00Z");
 
+    private AccountAwareStorageBackend<StateMachine> stateMachineStore;
     private AccountAwareStorageBackend<Execution> executionStore;
     private MutableClock clock;
     private StepFunctionsService service;
@@ -51,17 +53,21 @@ class StepFunctionsListExecutionsServiceTest {
     @BeforeEach
     void setUp() {
         StorageFactory factory = mock(StorageFactory.class);
+        stateMachineStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
         executionStore = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
         clock = new MutableClock(TOKEN_TIME);
-        doReturn(AccountAwareStorageBackend.<StateMachine>inMemory(ACCOUNT))
+        doReturn(stateMachineStore)
                 .doReturn(executionStore)
                 .doReturn(AccountAwareStorageBackend.<Activity>inMemory(ACCOUNT))
                 .doReturn(AccountAwareStorageBackend.<MapRun>inMemory(ACCOUNT))
                 .doReturn(AccountAwareStorageBackend.<StateMachineAlias>inMemory(ACCOUNT))
                 .when(factory).create(anyString(), anyString(), any());
         service = new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
-                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), clock);
+                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class),
+                mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class), clock);
 
+        putStateMachine(ARN);
         put("new", 3.0, "SUCCEEDED");
         put("running", 2.0, "RUNNING");
         put("old", 1.0, "SUCCEEDED");
@@ -113,6 +119,7 @@ class StepFunctionsListExecutionsServiceTest {
     void longUnicodeNamesStillProduceAUsableTokenWithinTheAwsLengthLimit() {
         String stateMachineName = "界".repeat(80);
         String longArn = "arn:aws:states:us-east-1:" + ACCOUNT + ":stateMachine:" + stateMachineName;
+        putStateMachine(longArn);
         Execution later = execution(longArn, "a".repeat(80), 1.0, 2.0);
         Execution earlier = execution(longArn, "z".repeat(80), 1.0, 1.0);
         executionStore.put(later.getExecutionArn(), later);
@@ -151,6 +158,7 @@ class StepFunctionsListExecutionsServiceTest {
     void changingATokensScopeCannotAuthorizeAnotherStateMachine() {
         String token = service.listExecutions(ARN, null, 1, null).nextToken();
         String otherArn = ARN + "-other";
+        putStateMachine(otherArn);
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.listExecutions(otherArn, null, 1, token));
@@ -222,7 +230,8 @@ class StepFunctionsListExecutionsServiceTest {
         when(changing.getStartDate()).thenReturn(4.0);
         executionStore.put(ARN + ":changing", changing);
 
-        StepFunctionsJsonHandler handler = new StepFunctionsJsonHandler(service, JacksonConfig.jsonMapper(), Clock.systemUTC());
+        StepFunctionsJsonHandler handler = new StepFunctionsJsonHandler(service, JacksonConfig.jsonMapper(),
+                Clock.systemUTC(), mock(StepFunctionsKeyAuthorizer.class));
         ObjectNode request = JacksonConfig.jsonMapper().createObjectNode()
                 .put("stateMachineArn", ARN)
                 .put("statusFilter", "RUNNING");
@@ -236,6 +245,7 @@ class StepFunctionsListExecutionsServiceTest {
     @Test
     void ordersTerminalExecutionsByStopDateAndResumesStableCursors() {
         String orderedArn = "arn:aws:states:us-east-1:" + ACCOUNT + ":stateMachine:ordered";
+        putStateMachine(orderedArn);
         Execution terminalA = execution(orderedArn, "terminal-a", 3.0, 5.0);
         Execution terminalB = execution(orderedArn, "terminal-b", 1.0, 5.0);
         Execution terminalC = execution(orderedArn, "terminal-c", 9.0, 4.0);
@@ -269,6 +279,35 @@ class StepFunctionsListExecutionsServiceTest {
         execution.setStartDate(startDate);
         execution.setStopDate(stopDate);
         return execution;
+    }
+
+    private void putStateMachine(String arn) {
+        StateMachine stateMachine = new StateMachine();
+        stateMachine.setName(arn.substring(arn.lastIndexOf(':') + 1));
+        stateMachineStore.put(arn, stateMachine);
+    }
+
+    @Test
+    void refusesAStateMachineThatDoesNotExistBeforeListingAnything() {
+        String missing = "arn:aws:states:us-east-1:" + ACCOUNT + ":stateMachine:missing";
+
+        AwsException error = assertThrows(AwsException.class, () -> service.listExecutions(missing, null, null, null));
+        assertEquals("StateMachineDoesNotExist", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+    }
+
+    @Test
+    void refusesAMalformedStateMachineArn() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.listExecutions("not-an-arn", null, null, null));
+        assertEquals("InvalidArn", error.getErrorCode());
+    }
+
+    @Test
+    void refusesAMalformedAliasQualifierWithInvalidArn() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.listExecutions(ARN + ":bad!", null, null, null));
+        assertEquals("InvalidArn", error.getErrorCode());
     }
 
     private void put(String name, double startDate, String status) {

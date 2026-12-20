@@ -1,0 +1,101 @@
+{
+  "_source": {
+    "namespace": "servicecatalog",
+    "pages": [
+      "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_CreateServiceAction.html",
+      "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_UpdateServiceAction.html",
+      "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_UpdateProvisionedProductProperties.html",
+      "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_CreateConstraint.html",
+      "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_UpdateConstraint.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member holding a JSON document whose key, which its sentence names, names a role (document). A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists or a guide's table describes (when, whenSentence). The other member being the one of the resource another member of the request names, by that member's sentence (heldBy)."
+  },
+  "members": [
+    {
+      "operation": "CreateServiceAction",
+      "member": "Definition",
+      "key": "AssumeRole",
+      "page": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_CreateServiceAction.html",
+      "description": "The self-service action definition. Can be one of the following: Name The name of the AWS Systems Manager document (SSM document). For example, AWS-RestartEC2Instance . If you are using a shared SSM document, you must provide the ARN instead of the name. Version The AWS Systems Manager automation document version. For example, \"Version\": \"1\" AssumeRole The Amazon Resource Name (ARN) of the role that performs the self-service actions on your behalf. For example, \"AssumeRole\": \"arn:aws:iam::12345678910:role/ActionRole\" . To reuse the provisioned product launch role, set to \"AssumeRole\": \"LAUNCH_ROLE\" . Parameters The list of parameters in JSON format. For example: [ { \\\"Name\\\":\\\"InstanceId\\\",\\\"Type\\\":\\\"TARGET\\\"}] or [ { \\\"Name\\\":\\\"InstanceId\\\",\\\"Type\\\":\\\"TEXT_VALUE\\\"}] .",
+      "sentence": "AssumeRole The Amazon Resource Name (ARN) of the role that performs the self-service actions on your behalf.",
+      "namesRole": true
+    },
+    {
+      "operation": "UpdateServiceAction",
+      "member": "Definition",
+      "key": "AssumeRole",
+      "keysPage": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_UpdateServiceAction.html",
+      "page": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_CreateServiceAction.html",
+      "description": "The self-service action definition. Can be one of the following: Name The name of the AWS Systems Manager document (SSM document). For example, AWS-RestartEC2Instance . If you are using a shared SSM document, you must provide the ARN instead of the name. Version The AWS Systems Manager automation document version. For example, \"Version\": \"1\" AssumeRole The Amazon Resource Name (ARN) of the role that performs the self-service actions on your behalf. For example, \"AssumeRole\": \"arn:aws:iam::12345678910:role/ActionRole\" . To reuse the provisioned product launch role, set to \"AssumeRole\": \"LAUNCH_ROLE\" . Parameters The list of parameters in JSON format. For example: [ { \\\"Name\\\":\\\"InstanceId\\\",\\\"Type\\\":\\\"TARGET\\\"}] or [ { \\\"Name\\\":\\\"InstanceId\\\",\\\"Type\\\":\\\"TEXT_VALUE\\\"}] .",
+      "sentence": "AssumeRole The Amazon Resource Name (ARN) of the role that performs the self-service actions on your behalf.",
+      "namesRole": true
+    },
+    {
+      "operation": "UpdateProvisionedProductProperties",
+      "member": "ProvisionedProductProperties",
+      "key": "LAUNCH_ROLE",
+      "page": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_UpdateProvisionedProductProperties.html",
+      "description": "A map that contains the provisioned product properties to be updated. The LAUNCH_ROLE key accepts role ARNs. This key allows an administrator to call UpdateProvisionedProductProperties to update the launch role that is associated with a provisioned product. This role is used when an end user calls a provisioning operation such as UpdateProvisionedProduct , TerminateProvisionedProduct , or ExecuteProvisionedProductServiceAction . Only a role ARN is valid. A user ARN is invalid. The OWNER key accepts user ARNs, IAM role ARNs, and STS assumed-role ARNs. The owner is the user that has permission to see, update, terminate, and execute service actions in the provisioned product. The administrator can change the owner of a provisioned product to another IAM or STS entity within the same account. Both end user owners and administrators can see ownership history of the provisioned product using the ListRecordHistory API. The new owner can describe all past records for the provisioned product using the DescribeRecord API. The previous owner can no longer use DescribeRecord , but can still see the product's history from when he was an owner using ListRecordHistory . If a provisioned product ownership is assigned to an end user, they can see and perform any action through the API or AWS Service Catalog console such as update, terminate, and execute service actions. If an end user provisions a product and the owner is updated to someone else, they will no longer be able to see or perform any actions through API or the AWS Service Catalog console on that provisioned product.",
+      "sentence": "The LAUNCH_ROLE key accepts role ARNs.",
+      "namesRole": true
+    },
+    {
+      "operation": "CreateConstraint",
+      "member": "Parameters",
+      "when": {
+        "Type": "LAUNCH"
+      },
+      "document": "RoleArn",
+      "page": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_CreateConstraint.html",
+      "description": "The constraint parameters, in JSON format. The syntax depends on the constraint type as follows: LAUNCH You are required to specify either the RoleArn or the LocalRoleName but can't use both. Specify the RoleArn property as follows: { \"RoleArn\" : \"arn:aws:iam::123456789012:role/LaunchRole\"} Specify the LocalRoleName property as follows: { \"LocalRoleName\": \"SCBasicLaunchRole\"} If you specify the LocalRoleName property, when an account uses the launch constraint, the IAM role with that name in the account will be used. This allows launch-role constraints to be account-agnostic so the administrator can create fewer resources per shared account. Note The given role name must exist in the account used to create the launch constraint and the account of the user who launches a product with this launch constraint. You cannot have both a LAUNCH and a STACKSET constraint. You also cannot have more than one LAUNCH constraint on a product and portfolio. NOTIFICATION Specify the NotificationArns property as follows: { \"NotificationArns\" : [\"arn:aws:sns:us-east-1:123456789012:Topic\"]} RESOURCE_UPDATE Specify the TagUpdatesOnProvisionedProduct property as follows: { \"Version\":\"2.0\",\"Properties\": { \"TagUpdateOnProvisionedProduct\":\"String\"}} The TagUpdatesOnProvisionedProduct property accepts a string value of ALLOWED or NOT_ALLOWED . STACKSET Specify the Parameters property as follows: { \"Version\": \"String\", \"Properties\": { \"AccountList\": [ \"String\" ], \"RegionList\": [ \"String\" ], \"AdminRole\": \"String\", \"ExecutionRole\": \"String\"}} AccountList is either a list of 12-digit AWS account IDs or the single value self . self means the account of the user who provisions the product; AWS Service Catalog replaces it with that account ID when the product is provisioned, updated, or described. You cannot combine self with account IDs. AdminRole is the IAM role that AWS CloudFormation StackSets uses to administer the stack set. You can specify it either as a full role ARN or as a role name. If you specify a role name, the IAM role with that name in the account of the user who provisions the product will be used. This allows stack set constraints to be account-agnostic so the administrator can create fewer resources per shared account. ExecutionRole is the name of the IAM role in each target account that AWS CloudFormation StackSets assumes to deploy the stack set instances. Specify a role name, not an ARN. You cannot have both a LAUNCH and a STACKSET constraint. You also cannot have more than one STACKSET constraint on a product and portfolio. Products with a STACKSET constraint will launch an AWS CloudFormation stack set. TEMPLATE Specify the Rules property. For more information, see Template Constraint Rules .",
+      "sentence": "Specify the RoleArn property as follows: { \"RoleArn\" : \"arn:aws:iam::123456789012:role/LaunchRole\"}",
+      "namesRole": true
+    },
+    {
+      "operation": "CreateConstraint",
+      "member": "Parameters",
+      "when": {
+        "Type": "LAUNCH"
+      },
+      "document": "LocalRoleName",
+      "page": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_CreateConstraint.html",
+      "description": "The constraint parameters, in JSON format. The syntax depends on the constraint type as follows: LAUNCH You are required to specify either the RoleArn or the LocalRoleName but can't use both. Specify the RoleArn property as follows: { \"RoleArn\" : \"arn:aws:iam::123456789012:role/LaunchRole\"} Specify the LocalRoleName property as follows: { \"LocalRoleName\": \"SCBasicLaunchRole\"} If you specify the LocalRoleName property, when an account uses the launch constraint, the IAM role with that name in the account will be used. This allows launch-role constraints to be account-agnostic so the administrator can create fewer resources per shared account. Note The given role name must exist in the account used to create the launch constraint and the account of the user who launches a product with this launch constraint. You cannot have both a LAUNCH and a STACKSET constraint. You also cannot have more than one LAUNCH constraint on a product and portfolio. NOTIFICATION Specify the NotificationArns property as follows: { \"NotificationArns\" : [\"arn:aws:sns:us-east-1:123456789012:Topic\"]} RESOURCE_UPDATE Specify the TagUpdatesOnProvisionedProduct property as follows: { \"Version\":\"2.0\",\"Properties\": { \"TagUpdateOnProvisionedProduct\":\"String\"}} The TagUpdatesOnProvisionedProduct property accepts a string value of ALLOWED or NOT_ALLOWED . STACKSET Specify the Parameters property as follows: { \"Version\": \"String\", \"Properties\": { \"AccountList\": [ \"String\" ], \"RegionList\": [ \"String\" ], \"AdminRole\": \"String\", \"ExecutionRole\": \"String\"}} AccountList is either a list of 12-digit AWS account IDs or the single value self . self means the account of the user who provisions the product; AWS Service Catalog replaces it with that account ID when the product is provisioned, updated, or described. You cannot combine self with account IDs. AdminRole is the IAM role that AWS CloudFormation StackSets uses to administer the stack set. You can specify it either as a full role ARN or as a role name. If you specify a role name, the IAM role with that name in the account of the user who provisions the product will be used. This allows stack set constraints to be account-agnostic so the administrator can create fewer resources per shared account. ExecutionRole is the name of the IAM role in each target account that AWS CloudFormation StackSets assumes to deploy the stack set instances. Specify a role name, not an ARN. You cannot have both a LAUNCH and a STACKSET constraint. You also cannot have more than one STACKSET constraint on a product and portfolio. Products with a STACKSET constraint will launch an AWS CloudFormation stack set. TEMPLATE Specify the Rules property. For more information, see Template Constraint Rules .",
+      "sentence": "If you specify the LocalRoleName property, when an account uses the launch constraint, the IAM role with that name in the account will be used.",
+      "namesRole": true
+    },
+    {
+      "operation": "UpdateConstraint",
+      "member": "Parameters",
+      "when": {
+        "Type": "LAUNCH"
+      },
+      "whenPage": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_CreateConstraint.html",
+      "heldBy": "Id",
+      "heldByPage": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_UpdateConstraint.html",
+      "heldBySentence": "The identifier of the constraint.",
+      "document": "RoleArn",
+      "page": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_UpdateConstraint.html",
+      "description": "The constraint parameters, in JSON format. The syntax depends on the constraint type as follows: LAUNCH You are required to specify either the RoleArn or the LocalRoleName but can't use both. Specify the RoleArn property as follows: { \"RoleArn\" : \"arn:aws:iam::123456789012:role/LaunchRole\"} Specify the LocalRoleName property as follows: { \"LocalRoleName\": \"SCBasicLaunchRole\"} If you specify the LocalRoleName property, when an account uses the launch constraint, the IAM role with that name in the account will be used. This allows launch-role constraints to be account-agnostic so the administrator can create fewer resources per shared account. Note The given role name must exist in the account used to create the launch constraint and the account of the user who launches a product with this launch constraint. You cannot have both a LAUNCH and a STACKSET constraint. You also cannot have more than one LAUNCH constraint on a product and portfolio. NOTIFICATION Specify the NotificationArns property as follows: { \"NotificationArns\" : [\"arn:aws:sns:us-east-1:123456789012:Topic\"]} RESOURCE_UPDATE Specify the TagUpdatesOnProvisionedProduct property as follows: { \"Version\":\"2.0\",\"Properties\": { \"TagUpdateOnProvisionedProduct\":\"String\"}} The TagUpdatesOnProvisionedProduct property accepts a string value of ALLOWED or NOT_ALLOWED . STACKSET Specify the Parameters property as follows: { \"Version\": \"String\", \"Properties\": { \"AccountList\": [ \"String\" ], \"RegionList\": [ \"String\" ], \"AdminRole\": \"String\", \"ExecutionRole\": \"String\"}} AccountList is either a list of 12-digit AWS account IDs or the single value self . self means the account of the user who provisions the product; AWS Service Catalog replaces it with that account ID when the product is provisioned, updated, or described. You cannot combine self with account IDs. AdminRole is the IAM role that AWS CloudFormation StackSets uses to administer the stack set. You can specify it either as a full role ARN or as a role name. If you specify a role name, the IAM role with that name in the account of the user who provisions the product will be used. This allows stack set constraints to be account-agnostic so the administrator can create fewer resources per shared account. ExecutionRole is the name of the IAM role in each target account that AWS CloudFormation StackSets assumes to deploy the stack set instances. Specify a role name, not an ARN. You cannot have both a LAUNCH and a STACKSET constraint. You also cannot have more than one STACKSET constraint on a product and portfolio. Products with a STACKSET constraint will launch an AWS CloudFormation stack set. TEMPLATE Specify the Rules property. For more information, see Template Constraint Rules .",
+      "sentence": "Specify the RoleArn property as follows: { \"RoleArn\" : \"arn:aws:iam::123456789012:role/LaunchRole\"}",
+      "namesRole": true
+    },
+    {
+      "operation": "UpdateConstraint",
+      "member": "Parameters",
+      "when": {
+        "Type": "LAUNCH"
+      },
+      "whenPage": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_CreateConstraint.html",
+      "heldBy": "Id",
+      "heldByPage": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_UpdateConstraint.html",
+      "heldBySentence": "The identifier of the constraint.",
+      "document": "LocalRoleName",
+      "page": "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/API_UpdateConstraint.html",
+      "description": "The constraint parameters, in JSON format. The syntax depends on the constraint type as follows: LAUNCH You are required to specify either the RoleArn or the LocalRoleName but can't use both. Specify the RoleArn property as follows: { \"RoleArn\" : \"arn:aws:iam::123456789012:role/LaunchRole\"} Specify the LocalRoleName property as follows: { \"LocalRoleName\": \"SCBasicLaunchRole\"} If you specify the LocalRoleName property, when an account uses the launch constraint, the IAM role with that name in the account will be used. This allows launch-role constraints to be account-agnostic so the administrator can create fewer resources per shared account. Note The given role name must exist in the account used to create the launch constraint and the account of the user who launches a product with this launch constraint. You cannot have both a LAUNCH and a STACKSET constraint. You also cannot have more than one LAUNCH constraint on a product and portfolio. NOTIFICATION Specify the NotificationArns property as follows: { \"NotificationArns\" : [\"arn:aws:sns:us-east-1:123456789012:Topic\"]} RESOURCE_UPDATE Specify the TagUpdatesOnProvisionedProduct property as follows: { \"Version\":\"2.0\",\"Properties\": { \"TagUpdateOnProvisionedProduct\":\"String\"}} The TagUpdatesOnProvisionedProduct property accepts a string value of ALLOWED or NOT_ALLOWED . STACKSET Specify the Parameters property as follows: { \"Version\": \"String\", \"Properties\": { \"AccountList\": [ \"String\" ], \"RegionList\": [ \"String\" ], \"AdminRole\": \"String\", \"ExecutionRole\": \"String\"}} AccountList is either a list of 12-digit AWS account IDs or the single value self . self means the account of the user who provisions the product; AWS Service Catalog replaces it with that account ID when the product is provisioned, updated, or described. You cannot combine self with account IDs. AdminRole is the IAM role that AWS CloudFormation StackSets uses to administer the stack set. You can specify it either as a full role ARN or as a role name. If you specify a role name, the IAM role with that name in the account of the user who provisions the product will be used. This allows stack set constraints to be account-agnostic so the administrator can create fewer resources per shared account. ExecutionRole is the name of the IAM role in each target account that AWS CloudFormation StackSets assumes to deploy the stack set instances. Specify a role name, not an ARN. You cannot have both a LAUNCH and a STACKSET constraint. You also cannot have more than one STACKSET constraint on a product and portfolio. Products with a STACKSET constraint will launch an AWS CloudFormation stack set. TEMPLATE Specify the Rules property. For more information, see Template Constraint Rules .",
+      "sentence": "If you specify the LocalRoleName property, when an account uses the launch constraint, the IAM role with that name in the account will be used.",
+      "namesRole": true
+    }
+  ]
+}

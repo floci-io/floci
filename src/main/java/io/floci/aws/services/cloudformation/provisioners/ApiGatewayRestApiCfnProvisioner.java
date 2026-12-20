@@ -959,6 +959,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (props != null && props.has("RequestModels")) {
             req.put("requestModels", resolveStringMap(props, "RequestModels", engine));
         }
+        if (props != null && props.has("RequestParameters")) {
+            req.put("requestParameters", resolveBooleanMap(props, "RequestParameters", engine));
+        }
 
         apiGatewayService.putMethodReplacing(region, apiId, resourceId, httpMethod, req);
         // putMethod upper-cases the method, so a change of case alone names the same method. The
@@ -973,13 +976,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 for (JsonNode response : responses) {
                     String statusCode = ctx.resolveOptional(response, "StatusCode");
                     Map<String, Object> responseReq = new HashMap<>();
-                    Map<String, Boolean> responseParameters = new LinkedHashMap<>();
-                    JsonNode parameters = engine.resolveNode(response.path("ResponseParameters"));
-                    if (parameters != null && parameters.isObject()) {
-                        parameters.properties().iterator().forEachRemaining(entry -> responseParameters.put(
-                                entry.getKey(), Boolean.parseBoolean(engine.resolve(entry.getValue()))));
-                    }
-                    responseReq.put("responseParameters", responseParameters);
+                    responseReq.put("responseParameters",
+                            resolveBooleanMap(response, "ResponseParameters", engine));
                     apiGatewayService.putMethodResponse(region, apiId, resourceId, httpMethod,
                             statusCode, responseReq);
                 }
@@ -1028,6 +1026,13 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             node.properties().iterator().forEachRemaining(entry ->
                     result.put(entry.getKey(), engine.resolve(entry.getValue())));
         }
+        return result;
+    }
+
+    private Map<String, Boolean> resolveBooleanMap(JsonNode props, String name,
+                                                   CloudFormationTemplateEngine engine) {
+        Map<String, Boolean> result = new LinkedHashMap<>();
+        resolveStringMap(props, name, engine).forEach((key, value) -> result.put(key, Boolean.parseBoolean(value)));
         return result;
     }
 
@@ -1160,18 +1165,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         Map<String, ObjectNode> methods = new HashMap<>();
         methodSettingEntries(props, ctx.engine()).forEach((key, entry) ->
                 methods.put(key, methodSettingFields(entry, ctx.engine())));
-        methodSettingEntries(ctx.priorProperties(), ctx.priorEngine()).forEach((key, previous) -> {
-            ObjectNode fields = methods.get(key);
-            if (fields == null) {
-                methods.put(key, null);
-            } else {
-                METHOD_SETTING_FIELDS.forEach((property, field) -> {
-                    if (previous.hasNonNull(property) && !fields.has(field)) {
-                        fields.putNull(field);
-                    }
-                });
-            }
-        });
+        // A method setting the template no longer lists is removed. One that only drops a field keeps
+        // that field's value, as AWS does (measured, us-east-1, 2026-12-11): the update patches only the
+        // fields a setting names.
+        methodSettingEntries(ctx.priorProperties(), ctx.priorEngine()).keySet()
+                .forEach(key -> methods.putIfAbsent(key, null));
         apiGatewayService.updateStageForStack(ctx.region(), apiId, stageName, changes, methods).forEach(undo::put);
         r.getAttributes().put(STAGE_SNAPSHOT_ATTR, snapshot.toString());
     }

@@ -1,84 +1,36 @@
 package io.floci.aws.services.servicecatalog;
 
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.testing.RestAssuredJsonUtils;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.servicecatalog.ServiceCatalogClient;
 import software.amazon.awssdk.services.servicecatalog.model.ListPortfoliosResponse;
 import software.amazon.awssdk.services.servicecatalog.model.PortfolioDetail;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
-import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
-class ServiceCatalogPortfolioPaginationIntegrationTest {
-
-    private static final String ACCOUNT = "741660500001";
-    private static final String OTHER_ACCOUNT = "741660500002";
-    private static final Region REGION = Region.US_EAST_1;
-
-    @Inject
-    StorageFactory storageFactory;
+class ServiceCatalogPortfolioPaginationIntegrationTest extends ServiceCatalogPaginationTestSupport {
 
     @Inject
     ObjectMapper objectMapper;
 
-    @TestHTTPResource
-    URI endpoint;
-
-    private final List<AccountAwareStorageBackend<ObjectNode>> stores = new ArrayList<>();
-    private ServiceCatalogClient client;
-
-    @BeforeAll
-    static void configureRestAssured() {
-        RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    @BeforeEach
-    void setUp() {
-        for (String name : List.of("portfolios", "products", "associations")) {
-            stores.add(storageFactory.create("servicecatalog", "servicecatalog-" + name + ".json",
-                    new TypeReference<Map<String, ObjectNode>>() {}));
-        }
-        client = client(ACCOUNT, REGION);
-    }
-
-    @AfterEach
-    void cleanUp() {
-        client.close();
-        for (AccountAwareStorageBackend<ObjectNode> store : stores) {
-            for (String account : List.of(ACCOUNT, OTHER_ACCOUNT)) {
-                store.keysForAccount(account).forEach(key -> store.deleteForAccount(account, key));
-            }
-        }
+    @Override
+    protected List<String> storeNames() {
+        return List.of("portfolios", "products", "associations");
     }
 
     @Test
@@ -187,25 +139,7 @@ class ServiceCatalogPortfolioPaginationIntegrationTest {
         return response.portfolioDetails().stream().map(PortfolioDetail::id).toList();
     }
 
-    private void invalid(Runnable call) {
-        AwsServiceException error = assertThrows(AwsServiceException.class, call::run);
-        assertEquals(400, error.statusCode());
-        assertEquals("InvalidParametersException", error.awsErrorDetails().errorCode());
-    }
-
     private Map<String, Object> raw(String body, int status) {
-        Map<String, Object> response = given().contentType("application/x-amz-json-1.1")
-                .header("X-Amz-Target", "AWS242ServiceCatalogService.ListPortfolios")
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260101/us-east-1/servicecatalog/aws4_request")
-                .body(body).when().post("/").then().statusCode(status).extract().jsonPath().getMap("");
-        if (status == 400) {
-            assertEquals("InvalidParametersException", response.get("__type"));
-        }
-        return response;
-    }
-
-    private ServiceCatalogClient client(String account, Region region) {
-        return ServiceCatalogClient.builder().endpointOverride(endpoint).region(region)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test"))).build();
+        return raw("ListPortfolios", body, status);
     }
 }

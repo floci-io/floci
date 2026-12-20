@@ -229,8 +229,8 @@ public class CodeBuildJsonHandler {
     private Response startBuild(JsonNode req, String region, String account) throws Exception {
         String projectName = JsonNodes.asText(req.path("projectName"), null);
         String buildspecOverride = req.has("buildspecOverride") ? JsonNodes.asText(req.path("buildspecOverride"), null) : null;
-        ProjectEnvironment envOverride = req.has("environmentVariablesOverride")
-                ? buildEnvOverride(req) : null;
+        ProjectEnvironment envOverride = req.has("environmentVariablesOverride") || req.has("privilegedModeOverride")
+                || req.has("environmentTypeOverride") ? buildEnvOverride(req) : null;
         ProjectArtifacts artifactsOverride = req.has("artifactsOverride")
                 ? mapper.treeToValue(req.get("artifactsOverride"), ProjectArtifacts.class) : null;
         String sourceVersion = req.has("sourceVersion") ? JsonNodes.asText(req.path("sourceVersion"), null) : null;

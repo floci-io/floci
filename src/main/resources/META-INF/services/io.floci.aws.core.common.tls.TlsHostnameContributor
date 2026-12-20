@@ -1,0 +1,2 @@
+io.floci.aws.services.iot.IotTlsHostnameContributor
+io.floci.aws.config.AwsEndpointSpoofing

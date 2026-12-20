@@ -8,12 +8,10 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.identitystore.IdentityStoreService;
@@ -40,6 +38,8 @@ import io.floci.aws.services.ssoadmin.model.RegionMetadata;
 import io.floci.aws.services.ssoadmin.model.SsoApplication;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
+import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -399,6 +399,28 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             ensureBootstrapInstance(callerAccountId, defaultRegion);
         }
         return instances.get(callerAccountId).map(List::of).orElseGet(List::of);
+    }
+
+    /**
+     * The ARN of the identity store belonging to {@code instanceArn} in {@code accountId}, or empty
+     * when that account holds no matching IAM Identity Center instance.
+     */
+    public synchronized Optional<String> resolveIdentityStoreArn(String accountId, String instanceArn) {
+        if (accountId == null || accountId.isBlank() || instanceArn == null || instanceArn.isBlank()) {
+            return Optional.empty();
+        }
+        return listInstances(accountId).stream()
+                .filter(instance -> instanceArn.equals(instance.instanceArn()))
+                .map(instance -> identityStoreArn(instance, accountId))
+                .findFirst();
+    }
+
+    private static String identityStoreArn(SsoInstance instance, String accountId) {
+        String ownerAccountId = instance.ownerAccountId() == null ? accountId : instance.ownerAccountId();
+        String partition = AwsArnUtils.partitionOrDefault(
+                instance.instanceArn(), AwsRegions.partitionFor(instance.primaryRegion()));
+        return AwsArnUtils.Arn.global(partition, "identitystore", ownerAccountId,
+                "identitystore/" + instance.identityStoreId()).toString();
     }
 
     public List<RegionMetadata> listRegionsForInstance(SsoInstance instance) {
@@ -1526,8 +1548,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         String ownerAccountId = instance.ownerAccountId() == null ? callerAccountId : instance.ownerAccountId();
         String applicationArn = globalArn("sso", region, ownerAccountId,
                 "application/" + instanceId + "/apl-" + shortId());
-        String identityStoreArn = globalArn("identitystore", region, ownerAccountId,
-                "identitystore/" + instance.identityStoreId());
+        String identityStoreArn = identityStoreArn(instance, callerAccountId);
         SsoApplication application = new SsoApplication(ownerAccountId, applicationArn, providerArn,
                 System.currentTimeMillis(), region, description, identityStoreArn, instanceArn, name,
                 portalOptions, status, tags);

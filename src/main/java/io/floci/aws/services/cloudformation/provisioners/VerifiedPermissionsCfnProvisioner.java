@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -248,7 +249,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         PropertyChanges changes = ctx.changes(POLICY, props);
         ObjectNode request = MAPPER.createObjectNode();
         request.put("policyStoreId", policyStoreId);
-        request.set("definition", CfnApiShapeConverter.convert(definition, CfnApiShapeConverter.OMIT_NULL_PROPERTIES));
+        request.set("definition", ApiShapeConverter.convert(definition, ApiShapeConverter.OMIT_NULL_PROPERTIES));
         putOrClear(request, "name", name, changes.kindOf("Name"), "");
         Policy policy;
         if (updatesInPlace(ctx, changes, attributesBefore)) {

@@ -1,0 +1,24 @@
+{
+  "_source": {
+    "namespace": "redshift-serverless",
+    "pages": [
+      "https://docs.aws.amazon.com/redshift-serverless/latest/APIReference/API_SystemRolesFederationSetting.html",
+      "https://docs.aws.amazon.com/redshift/latest/dg/r_roles-default.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "SystemRolesFederationSetting",
+      "member": "roles",
+      "page": "https://docs.aws.amazon.com/redshift-serverless/latest/APIReference/API_SystemRolesFederationSetting.html",
+      "description": "The Amazon Redshift system-defined roles that an IdP group can grant to a TIP for IAM federated user with groups. An empty list means no system-defined roles. For the available roles, see System-defined roles in the Amazon Redshift Database Developer Guide.",
+      "sentence": "The Amazon Redshift system-defined roles that an IdP group can grant to a TIP for IAM federated user with groups.",
+      "guidePage": "https://docs.aws.amazon.com/redshift/latest/dg/r_roles-default.html",
+      "guideSentence": "System-specific roles start with a sys: prefix.",
+      "passesNone": true
+    }
+  ]
+}

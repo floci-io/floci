@@ -26,6 +26,7 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -462,8 +463,14 @@ class ApplicationAutoScalingIntegrationTest {
             .body("{ \"ServiceNamespace\": \"ecs\", \"MaxResults\": 10 }")
         .when().post("/").then().statusCode(200);
 
+        for (long size : List.of(11L, 50L, 1000L, 2147483647L)) {
+            call("DescribeScalingPolicies")
+                .body("{ \"ServiceNamespace\": \"ecs\", \"MaxResults\": %d }".formatted(size))
+            .when().post("/").then().statusCode(200);
+        }
+
         call("DescribeScalingPolicies")
-            .body("{ \"ServiceNamespace\": \"ecs\", \"MaxResults\": 11 }")
+            .body("{ \"ServiceNamespace\": \"ecs\", \"MaxResults\": 0 }")
         .when().post("/").then().statusCode(400)
             .body("__type", equalTo("ValidationException"));
     }
@@ -856,7 +863,7 @@ class ApplicationAutoScalingIntegrationTest {
                                 .scalableDimension(read).scheduledActionName("a")));
                 assertTrue(missing.awsErrorDetails().errorMessage().matches(
                         "No scheduled action found for service namespace: dynamodb, scalable target ID: "
-                                + "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}, scheduled action name: a"));
+                                + UUID_PATTERN + ", scheduled action name: a"));
                 assertEquals(1, client.describeScheduledActions(b -> b.serviceNamespace("dynamodb")
                         .resourceId(resource).scheduledActionNames("a")).scheduledActions().size());
 
@@ -935,4 +942,49 @@ class ApplicationAutoScalingIntegrationTest {
         }
     }
 
+    @Test
+    void aRoleTheRequestNamesIsIgnoredWhereTheNamespaceHasAServiceLinkedRole() {
+        String resource = "table/supplied-role";
+        String dimension = "dynamodb:table:ReadCapacityUnits";
+        try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
+                "000000000000", Region.US_EAST_1)) {
+            client.registerScalableTarget(b -> b.serviceNamespace("dynamodb").resourceId(resource)
+                    .scalableDimension(dimension).minCapacity(1).maxCapacity(10)
+                    .roleARN("arn:aws:iam::000000000000:role/MyScalingRole"));
+            try {
+                assertEquals("arn:aws:iam::000000000000:role/aws-service-role/"
+                                + "dynamodb.application-autoscaling.amazonaws.com/"
+                                + "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
+                        client.describeScalableTargets(b -> b.serviceNamespace("dynamodb")
+                                .resourceIds(resource)).scalableTargets().get(0).roleARN());
+            } finally {
+                client.deregisterScalableTarget(b -> b.serviceNamespace("dynamodb").resourceId(resource)
+                        .scalableDimension(dimension));
+            }
+        }
+    }
+
+    @Test
+    void anEmrTargetTakesTheRoleTheRequestNamesAndIsRefusedWithoutOne() {
+        String resource = "instancegroup/j-AASITROLE0001/ig-AASITROLE0001";
+        String dimension = "elasticmapreduce:instancegroup:InstanceCount";
+        String role = "arn:aws:iam::000000000000:role/EMR_AutoScaling_DefaultRole";
+        try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
+                "000000000000", Region.US_EAST_1)) {
+            ValidationException missing = assertThrows(ValidationException.class, () -> client.registerScalableTarget(
+                    b -> b.serviceNamespace("elasticmapreduce").resourceId(resource).scalableDimension(dimension)
+                            .minCapacity(1).maxCapacity(10)));
+            assertEquals("Role ARN must be specified", missing.awsErrorDetails().errorMessage());
+
+            client.registerScalableTarget(b -> b.serviceNamespace("elasticmapreduce").resourceId(resource)
+                    .scalableDimension(dimension).minCapacity(1).maxCapacity(10).roleARN(role));
+            try {
+                assertEquals(role, client.describeScalableTargets(b -> b.serviceNamespace("elasticmapreduce")
+                        .resourceIds(resource)).scalableTargets().get(0).roleARN());
+            } finally {
+                client.deregisterScalableTarget(b -> b.serviceNamespace("elasticmapreduce").resourceId(resource)
+                        .scalableDimension(dimension));
+            }
+        }
+    }
 }

@@ -1,0 +1,62 @@
+{
+  "_source": {
+    "namespace": "sagemaker",
+    "pages": [
+      "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_RedshiftDatasetDefinition.html",
+      "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_EmrSettings.html",
+      "https://docs.aws.amazon.com/sagemaker/latest/dg/studio-emr-serverless-permissions.html",
+      "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_RoleGroupAssignment.html",
+      "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_ModelRegisterSettings.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "RedshiftDatasetDefinition",
+      "member": "ClusterRoleArn",
+      "page": "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_RedshiftDatasetDefinition.html",
+      "description": "The IAM role attached to your Redshift cluster that Amazon SageMaker uses to generate datasets.",
+      "sentence": "The IAM role attached to your Redshift cluster that Amazon SageMaker uses to generate datasets.",
+      "passesNone": true
+    },
+    {
+      "type": "EmrSettings",
+      "member": "AssumableRoleArns",
+      "page": "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_EmrSettings.html",
+      "description": "An array of Amazon Resource Names (ARNs) of the IAM roles that the execution role of SageMaker can assume for performing operations or tasks related to Amazon EMR clusters or Amazon EMR Serverless applications. These roles define the permissions and access policies required when performing Amazon EMR-related operations, such as listing, connecting to, or terminating Amazon EMR clusters or Amazon EMR Serverless applications. They are typically used in cross-account access scenarios, where the Amazon EMR resources (clusters or serverless applications) are located in a different AWS account than the SageMaker domain.",
+      "sentence": "of the IAM roles that the execution role of SageMaker can assume",
+      "passesNone": true
+    },
+    {
+      "type": "EmrSettings",
+      "member": "ExecutionRoleArns",
+      "page": "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_EmrSettings.html",
+      "description": "An array of Amazon Resource Names (ARNs) of the IAM roles used by the Amazon EMR cluster instances or job execution environments to access other AWS services and resources needed during the runtime of your Amazon EMR or Amazon EMR Serverless workloads, such as Amazon S3 for data access, Amazon CloudWatch for logging, or other AWS services based on the particular workload requirements.",
+      "sentence": "of the IAM roles used by the Amazon EMR cluster instances or job execution environments",
+      "guidePage": "https://docs.aws.amazon.com/sagemaker/latest/dg/studio-emr-serverless-permissions.html",
+      "guideSentence": "These are the IAM roles used by the EMR Serverless job execution environments to access other AWS services and resources needed during runtime, such as Amazon S3 for data access, CloudWatch for logging, access to the AWS Glue Data Catalog or other services based on your workload requirements. We recommend creating these roles in the account where the EMR Serverless applications are running. To learn more about runtime roles, see Job runtime roles in the EMR Serverless User Guide . Note You can define several RBAC roles for your EMR Serverless application. These roles can be based on the responsibilities and access levels needed by different users or groups within your organization. For more information about RBAC permissions, see Security best practices for Amazon Amazon EMR Serverless . SageMaker AI execution role: The execution role allowing SageMaker AI to perform certain tasks like reading data from Amazon S3 buckets, writing logs to CloudWatch, and accessing other AWS services that your workflow might need. The SageMaker AI execution role also has the special permission called iam:PassRole which allows SageMaker AI to pass temporary runtime execution roles to the EMR Serverless applications.",
+      "passesNone": true
+    },
+    {
+      "type": "RoleGroupAssignment",
+      "member": "RoleName",
+      "page": "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_RoleGroupAssignment.html",
+      "description": "The name of the in-app role within the SageMaker Partner AI App. The specific roles available depend on the app type and version.",
+      "sentence": "The name of the in-app role within the SageMaker Partner AI App.",
+      "passesNone": true
+    },
+    {
+      "type": "ModelRegisterSettings",
+      "member": "CrossAccountModelRegisterRoleArn",
+      "page": "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_ModelRegisterSettings.html",
+      "description": "The Amazon Resource Name (ARN) of the SageMaker model registry account. Required only to register model versions created by a different SageMaker Canvas AWS account than the AWS account in which SageMaker model registry is set up.",
+      "sentence": "The Amazon Resource Name (ARN) of the SageMaker model registry account. Required only to register model versions created by a different SageMaker Canvas AWS account than the AWS account in which SageMaker model registry is set up.",
+      "guidePage": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html",
+      "guideSentence": "You can only use the PassRole permission to pass an IAM role to a service that shares the same AWS account.",
+      "passesNone": true
+    }
+  ]
+}

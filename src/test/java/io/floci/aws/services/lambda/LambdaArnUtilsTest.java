@@ -318,4 +318,22 @@ class LambdaArnUtilsTest {
                 () -> LambdaArnUtils.functionArn(reference, "aws", "us-east-1", "000000000000"));
         assertEquals("InvalidParameterValueException", ex.getErrorCode());
     }
+
+    @Test
+    void invokeReferenceKeepsTheQualifierOfAnArnAndLeavesANameAsItIs() {
+        assertEquals("fn", LambdaArnUtils.invokeReference("arn:aws:lambda:us-east-1:000000000000:function:fn"));
+        assertEquals("fn:prod",
+                LambdaArnUtils.invokeReference("arn:aws-cn:lambda:cn-north-1:000000000000:function:fn:prod"));
+        assertEquals("fn", LambdaArnUtils.invokeReference("000000000000:function:fn"));
+        assertEquals("fn:7", LambdaArnUtils.invokeReference("fn:7"));
+        assertNull(LambdaArnUtils.invokeReference(null));
+    }
+
+    @Test
+    void unqualifiedArnDropsAVersionOrAliasAndNothingElse() {
+        assertEquals("arn:aws:lambda:us-east-1:000000000000:function:fn",
+                LambdaArnUtils.unqualifiedArn("arn:aws:lambda:us-east-1:000000000000:function:fn:7"));
+        assertEquals("arn:aws-cn:lambda:cn-north-1:000000000000:function:fn",
+                LambdaArnUtils.unqualifiedArn("arn:aws-cn:lambda:cn-north-1:000000000000:function:fn"));
+    }
 }

@@ -163,8 +163,8 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         String authType = ctx.resolveOptional(props, "AuthType");
 
         Map<String, Object> request = new HashMap<>();
-        // AWS_IAM in the template stays AWS_IAM; the service's own default is NONE, which is also
-        // what the Lambda API defaults an omitted AuthType to.
+        // AuthType is required, by the resource and by CreateFunctionUrlConfig alike, so a template
+        // that leaves it out is refused by the call; an update that leaves it out keeps the URL's.
         if (authType != null && !authType.isBlank()) {
             request.put("AuthType", authType);
         }

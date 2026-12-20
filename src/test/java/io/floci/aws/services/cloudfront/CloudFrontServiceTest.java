@@ -21,7 +21,9 @@ import io.floci.aws.services.cloudfront.model.PublicKey;
 import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.cloudfront.model.StreamingDistribution;
 import io.floci.aws.testing.ParallelLocks;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -387,6 +389,33 @@ class CloudFrontServiceTest {
 
         assertEquals(Map.of(), service.listTagsForResource(arn));
         assertEquals(Map.of(), lookup.storedTags(arn));
+    }
+
+    @Test
+    void functionCreateReplacesStaleTagsAndDuplicateCreatePreservesThem() {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        String arn = service.functionArn("create-tags");
+        service.tagResource(arn, Map.of("stale", "old"));
+        Map<String, String> submitted = new LinkedHashMap<>(Map.of("team", "blue"));
+        CloudFrontFunction created = service.createFunction(function("create-tags"), submitted);
+        submitted.put("team", "mutated");
+        assertEquals(Map.of("team", "blue"), service.listTagsForResource(arn));
+        assertThrows(AwsException.class,
+                () -> service.createFunction(function("create-tags"), Map.of("team", "rejected")));
+        assertEquals(Map.of("team", "blue"), keyValueStoresOnTheSameFiles().storedTags(arn));
+        service.deleteFunction(created.getName(), created.getEtag());
+        assertEquals(Map.of(), service.listTagsForResource(arn));
+    }
+
+    @Test
+    void streamingCreateCopiesTagsAndDeletionRemovesThem() {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        Map<String, String> submitted = new LinkedHashMap<>(Map.of("team", "blue"));
+        StreamingDistribution created = service.createStreamingDistribution(new StreamingDistribution(), submitted);
+        submitted.put("team", "mutated");
+        assertEquals(Map.of("team", "blue"), keyValueStoresOnTheSameFiles().storedTags(created.getArn()));
+        service.deleteStreamingDistribution(created.getId(), created.getEtag());
+        assertEquals(Map.of(), service.listTagsForResource(created.getArn()));
     }
 
     /** A key value store service on the same per-file stores as the service {@link #serviceWithDomainSuffix} built. */
@@ -2015,7 +2044,7 @@ class CloudFrontServiceTest {
         CloudFrontController controller =
                 new CloudFrontController(serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX));
 
-        Response response = controller.createDistribution(null, DISTRIBUTION_CONFIG_XML);
+        Response response = controller.createDistribution(withoutQueryParameters(), DISTRIBUTION_CONFIG_XML);
         String xml = response.getEntity().toString();
         String distributionId = XmlParser.extractFirst(xml, ID_ELEMENT, null);
 
@@ -2034,7 +2063,7 @@ class CloudFrontServiceTest {
                 new CloudFrontController(serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX));
 
         Response response =
-                controller.createDistribution(null, GEO_RESTRICTED_DISTRIBUTION_CONFIG_XML);
+                controller.createDistribution(withoutQueryParameters(), GEO_RESTRICTED_DISTRIBUTION_CONFIG_XML);
         String xml = response.getEntity().toString();
         String distributionId = XmlParser.extractFirst(xml, ID_ELEMENT, null);
 
@@ -2045,6 +2074,12 @@ class CloudFrontServiceTest {
 
         Response listResponse = controller.listDistributions(null, LIST_MAX_ITEMS);
         assertIncludesGeoRestrictionLocations(listResponse.getEntity().toString());
+    }
+
+    private static UriInfo withoutQueryParameters() {
+        UriInfo uriInfo = Mockito.mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        return uriInfo;
     }
 
     private void assertIncludesTerraformRequiredDistributionConfig(String xml) {

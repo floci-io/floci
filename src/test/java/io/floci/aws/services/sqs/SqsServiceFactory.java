@@ -1,8 +1,8 @@
 package io.floci.aws.services.sqs;
 
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.core.storage.InMemoryStorage;
 
 /**
  * Test helper to create SqsService instances

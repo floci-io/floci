@@ -174,6 +174,28 @@ public final class CfnRollback {
     public static final String DASHBOARD_UPDATE_SNAPSHOT_ATTR = "__FlociDashboardUpdateSnapshot";
 
     /**
+     * The OTel enrichment filters an in-place update replaced, or the fact that it wrote none, so a failed stack
+     * update can put them back. Written and spent by {@code CloudWatchOTelEnrichmentCfnProvisioner}.
+     */
+    public static final String OTEL_ENRICHMENT_UPDATE_SNAPSHOT_ATTR = "__FlociOTelEnrichmentUpdateSnapshot";
+
+    /**
+     * The configuration an in-place update replaced the selections of, so a failed stack update can put them back; an
+     * update that wrote nothing keeps none. Written and spent by
+     * {@code CloudWatchResourceMetricsConfigurationCfnProvisioner}.
+     */
+    public static final String RESOURCE_METRICS_CONFIGURATION_UPDATE_SNAPSHOT_ATTR =
+            "__FlociResourceMetricsConfigurationUpdateSnapshot";
+
+    /**
+     * The default resource policy an in-place update replaced, or the fact that the bus had none, so a failed stack
+     * update can put it back; an update that wrote nothing keeps none. Written and spent by
+     * {@code EventsV2ResourcePolicyCfnProvisioner}.
+     */
+    public static final String EVENTS_V2_RESOURCE_POLICY_UPDATE_SNAPSHOT_ATTR =
+            "__FlociEventsV2ResourcePolicyUpdateSnapshot";
+
+    /**
      * The tags an EKS cluster carried before an in-place update changed them, so a failed stack
      * update can put them back. Written and spent by {@code EksCfnProvisioner}.
      */
@@ -240,12 +262,25 @@ public final class CfnRollback {
     public static final String ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRepositoryUpdateSnapshot";
 
     /**
+     * An ECR repository's {@code EmptyOnDelete}, kept for the stack delete, which no longer has the
+     * template's properties. It describes the live repository, so a revert puts the prior value back.
+     */
+    public static final String ECR_EMPTY_ON_DELETE_ATTR = "__FlociEcrEmptyOnDelete";
+
+    /**
      * Holds the description, event pattern and retention an EventBridge archive carried before an
      * in-place update changed them, so a failed stack update can put them back. Written by
      * {@code EventsArchiveCfnProvisioner} before its update call and spent by its
      * {@code rollbackUpdate}.
      */
     public static final String ARCHIVE_UPDATE_SNAPSHOT_ATTR = "__FlociArchiveUpdateSnapshot";
+
+    /**
+     * The physical id and the {@code Id} and {@code Data} attributes a wait condition or its handle had before an
+     * update gave it new ones, so a failed stack update can put them back. Written and spent by
+     * {@code WaitConditionCfnProvisioner}.
+     */
+    public static final String WAIT_CONDITION_UPDATE_SNAPSHOT_ATTR = "__FlociWaitConditionUpdateSnapshot";
 
     /**
      * Holds the connection, endpoint, method, description and rate limit an EventBridge API
@@ -446,6 +481,12 @@ public final class CfnRollback {
      * so a failed stack update can restore them.
      */
     public static final String SQS_UPDATE_SNAPSHOT_ATTR = "__FlociSqsUpdateSnapshot";
+
+    /**
+     * Holds the policy each queue carried and the queue list a queue policy had before an in-place
+     * update changed them, so a failed stack update can restore them.
+     */
+    public static final String SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociSqsQueuePolicyUpdateSnapshot";
 
     /**
      * Holds the value, settings and managed tags an SSM parameter carried before an in-place

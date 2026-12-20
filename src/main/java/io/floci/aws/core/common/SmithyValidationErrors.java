@@ -122,6 +122,19 @@ public final class SmithyValidationErrors {
         return null;
     }
 
+    /**
+     * The violation for a list holding a string member outside its length bounds, or {@code null} when
+     * every member is inside. The whole list is quoted and the member rules are nested, as AWS words
+     * it: "Value '[a, ]' at 'names' failed to satisfy constraint: Member must satisfy constraint:
+     * [Member must have length less than or equal to 255, Member must have length greater than or equal to 1]".
+     */
+    public static String memberLengthOutOfRange(String path, List<String> values, int min, int max) {
+        boolean broken = values.stream().mapToInt(v -> v.codePointCount(0, v.length()))
+                .anyMatch(length -> length < min || length > max);
+        return broken ? Violations.QUOTED.constraint(path, values.toString(),
+                "Member must satisfy constraint: " + constraintSet(min, max, null, null)) : null;
+    }
+
     /** Also used by services that reject whitespace-only input as an empty member. */
     public static String lengthTooShort(String path, String value, int min) {
         return Violations.QUOTED.lengthTooShort(path, value, min);
@@ -253,6 +266,21 @@ public final class SmithyValidationErrors {
             return length < min
                     ? lengthTooShort(path, value, min)
                     : constraint(path, value, "Member must have length less than or equal to " + max);
+        }
+
+        /**
+         * The violation for a list of {@code size} members outside {@code min}..{@code max}, or null for one inside.
+         * {@code value} is the list as the service writes it, which a form that quotes its values carries:
+         * "Value '[a, b]' at 'names' failed to satisfy constraint: Member must have length less than or equal to 1".
+         */
+        public String sizeOutOfRange(String path, String value, int size, int min, int max) {
+            if (size < min) {
+                return constraint(path, value, "Member must have length greater than or equal to " + min);
+            }
+            if (size > max) {
+                return constraint(path, value, "Member must have length less than or equal to " + max);
+            }
+            return null;
         }
 
         /** The violation for a string under {@code min} characters, an empty one included. */

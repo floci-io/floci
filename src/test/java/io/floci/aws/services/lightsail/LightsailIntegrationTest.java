@@ -10,9 +10,9 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
-import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
 class LightsailIntegrationTest {
@@ -68,7 +68,8 @@ class LightsailIntegrationTest {
         .then()
                 .statusCode(200)
                 .body("instance.name", equalTo("web-a"))
-                .body("instance.arn", startsWith("arn:aws:lightsail:"))
+                // An id Lightsail mints, not the instance's name, as AWS's ARNs carry.
+                .body("instance.arn", matchesPattern("arn:aws:lightsail:[a-z0-9-]+:\\d{12}:Instance/[0-9a-f-]{36}"))
                 .body("instance.state.name", equalTo("running"))
                 .body("instance.tags[0].key", equalTo("component"));
 

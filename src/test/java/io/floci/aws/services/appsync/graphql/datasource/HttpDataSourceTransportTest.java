@@ -7,8 +7,8 @@ import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TlsTrust;
@@ -267,7 +267,7 @@ class HttpDataSourceTransportTest {
     void httpsPreservesCertificateAndHostnameVerification(@TempDir Path tlsDirectory) throws Exception {
         FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(tlsDirectory);
         CertificateGenerator.GeneratedCertificate leaf = ca.issueServerCertificate(
-                "public.example", List.of("public.example"), KeyAlgorithm.RSA_2048, null);
+                "public.example", List.of("public.example"), TlsKeyAlgorithm.RSA_2048, null);
         SSLContext serverContext = ca.serverSslContext(Pem.parseCertificate(leaf.certificatePem()),
                 Pem.parsePrivateKey(leaf.privateKeyPem()));
         HttpsServer https = HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);

@@ -119,6 +119,21 @@ class S3VectorsCfnProvisionerTest {
         verifyNoInteractions(service);
     }
 
+    @Test
+    void aBucketKmsEncryptionNamesItsKeyWhileAnIndexMayLeaveItOut() throws Exception {
+        ObjectNode configuration = MAPPER.createObjectNode().put("SseType", "aws:kms");
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("VectorBucket"),
+                encryptionProps("VectorBucket", configuration), context(null)));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("KmsKeyArn is required"));
+        verifyNoInteractions(service);
+
+        stubCreates();
+        provisioner.provision(resource("Index"), encryptionProps("Index", configuration), context(null));
+        verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
+                List.of(), Map.of("sseType", "aws:kms"), Map.of(), REGION);
+    }
+
     static Stream<String> invalidKmsKeyArns() {
         return Stream.of("key", "1234abcd-12ab-34cd-56ef-1234567890ab", "alias/my-key", "", " ",
                 KMS_KEY_ARN.replace(":kms:", ":s3:"), KMS_KEY_ARN.replace(":key/", ":alias/"),
@@ -285,9 +300,10 @@ class S3VectorsCfnProvisionerTest {
     @ValueSource(booleans = {false, true})
     void legacyBucketsBecomeRealResourcesAndCanRollBack(boolean named) throws Exception {
         stubCreates();
-        StackResource resource = legacyStub("VectorBucket");
+        StackResource previous = legacyStub("VectorBucket");
         ObjectNode props = named ? props("{\"VectorBucketName\":\"my-bucket\"}") : props("{}");
-        provisioner.provision(resource, props, context(resource.getPhysicalId()));
+        StackResource resource = ProvisionContexts.provisionUpdate(provisioner, previous, props,
+                context(previous.getPhysicalId()));
         String name = resource.getPhysicalId().substring(resource.getPhysicalId().lastIndexOf('/') + 1);
         assertEquals(BUCKET_ARN.replace("my-bucket", name), resource.getPhysicalId());
         assertEquals(resource.getPhysicalId(), resource.getAttributes().get("VectorBucketArn"));
@@ -305,8 +321,9 @@ class S3VectorsCfnProvisionerTest {
     @Test
     void legacyIndexMigrationDoesNotTryToDeleteThePlaceholder() throws Exception {
         stubCreates();
-        StackResource resource = legacyStub("Index");
-        provisioner.provision(resource, indexProps(), context(resource.getPhysicalId()));
+        StackResource previous = legacyStub("Index");
+        StackResource resource = ProvisionContexts.provisionUpdate(provisioner, previous, indexProps(),
+                context(previous.getPhysicalId()));
         assertEquals(INDEX_ARN, resource.getPhysicalId());
         assertEquals(INDEX_ARN, resource.getAttributes().get("IndexArn"));
         assertNotNull(resource.getAttributes().get("CreationTime"));
@@ -378,7 +395,8 @@ class S3VectorsCfnProvisionerTest {
         props.remove("IndexName");
         provisioner.provision(resource, props, context(null));
         String oldArn = resource.getPhysicalId();
-        provisioner.provision(resource, props.deepCopy().put("Dimension", 4), context(oldArn));
+        resource = ProvisionContexts.provisionUpdate(provisioner, resource,
+                props.deepCopy().put("Dimension", 4), context(oldArn));
 
         assertNotEquals(oldArn, resource.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(resource));
@@ -400,7 +418,7 @@ class S3VectorsCfnProvisionerTest {
         provisioner.provision(resource, original, context(null));
         String originalArn = resource.getPhysicalId();
         ObjectNode replacement = original.deepCopy().put(index ? "IndexName" : "VectorBucketName", "replacement");
-        provisioner.provision(resource, replacement, context(originalArn));
+        resource = ProvisionContexts.provisionUpdate(provisioner, resource, replacement, context(originalArn));
 
         assertTrue(provisioner.rollbackUpdate(resource));
         assertEquals(originalArn, resource.getPhysicalId());
@@ -416,7 +434,7 @@ class S3VectorsCfnProvisionerTest {
         ObjectNode tagged = original.deepCopy();
         tagged.set("Tags", MAPPER.readTree("[{\"Key\":\"version\",\"Value\":\"second\"}]"));
 
-        provisioner.provision(resource, tagged, context(originalArn));
+        resource = ProvisionContexts.provisionUpdate(provisioner, resource, tagged, context(originalArn));
 
         assertEquals(originalArn, resource.getPhysicalId());
         assertEquals(CREATION_TIME.toString(), resource.getAttributes().get("CreationTime"));
@@ -434,9 +452,10 @@ class S3VectorsCfnProvisionerTest {
     @Test
     void replacementRollbackRetainsPropertySnapshotUntilDeletionSucceeds() throws Exception {
         stubCreates();
-        StackResource resource = resource("Index");
-        provisioner.provision(resource, indexProps(), context(null));
-        provisioner.provision(resource, indexProps().put("IndexName", "replacement"), context(INDEX_ARN));
+        StackResource previous = resource("Index");
+        provisioner.provision(previous, indexProps(), context(null));
+        StackResource resource = ProvisionContexts.provisionUpdate(provisioner, previous,
+                indexProps().put("IndexName", "replacement"), context(INDEX_ARN));
         doThrow(new AwsException("ConflictException", "retry deletion", 409)).doNothing()
                 .when(service).deleteIndex("my-bucket", "replacement", REGION);
 
@@ -452,11 +471,12 @@ class S3VectorsCfnProvisionerTest {
     @Test
     void namedReplacementRequiresANewNameAndCanBeRolledBack() throws Exception {
         stubCreates();
-        StackResource resource = resource("Index");
-        provisioner.provision(resource, indexProps(), context(null));
+        StackResource previous = resource("Index");
+        provisioner.provision(previous, indexProps(), context(null));
         ObjectNode replacement = indexProps().put("Dimension", 4);
-        assertThrows(AwsException.class, () -> provisioner.provision(resource, replacement, context(INDEX_ARN)));
-        provisioner.provision(resource, replacement.put("IndexName", "replacement"), context(INDEX_ARN));
+        assertThrows(AwsException.class, () -> provisioner.provision(previous, replacement, context(INDEX_ARN)));
+        StackResource resource = ProvisionContexts.provisionUpdate(provisioner, previous,
+                replacement.put("IndexName", "replacement"), context(INDEX_ARN));
         assertTrue(provisioner.rollbackUpdate(resource));
         assertEquals(INDEX_ARN, resource.getPhysicalId());
         verify(service).deleteIndex("my-bucket", "replacement", REGION);

@@ -1,6 +1,6 @@
 {
   "source": "https://servicereference.us-east-1.amazonaws.com/v1/dynamodb/dynamodb.json",
-  "botocore": "botocore 1.44.14 (local/aws/botocore)",
+  "botocore": "botocore 1.44.22 (local/aws/botocore)",
   "actions": {
     "dynamodb:AssociateTableReplica": [
       "aws:ResourceTag/${TagKey}"
@@ -274,6 +274,252 @@
     ],
     "dynamodb:WriteDataForReplication": [
       "aws:ResourceTag/${TagKey}"
+    ]
+  },
+  "resourceTypes": {
+    "dynamodb:AssociateTableReplica": [
+      "table"
+    ],
+    "dynamodb:BatchGetItem": [
+      "table"
+    ],
+    "dynamodb:BatchWriteItem": [
+      "table"
+    ],
+    "dynamodb:BulkPutItems": [
+      "table"
+    ],
+    "dynamodb:CancelBulkOperation": [
+      "bulk-operation"
+    ],
+    "dynamodb:ConditionCheckItem": [
+      "table"
+    ],
+    "dynamodb:CreateBackup": [
+      "table"
+    ],
+    "dynamodb:CreateGlobalTable": [
+      "global-table",
+      "table"
+    ],
+    "dynamodb:CreateGlobalTableWitness": [
+      "table"
+    ],
+    "dynamodb:CreateTable": [
+      "table"
+    ],
+    "dynamodb:CreateTableReplica": [
+      "table"
+    ],
+    "dynamodb:DeleteBackup": [
+      "backup"
+    ],
+    "dynamodb:DeleteGlobalTableWitness": [
+      "table"
+    ],
+    "dynamodb:DeleteItem": [
+      "table"
+    ],
+    "dynamodb:DeleteResourcePolicy": [
+      "stream",
+      "table"
+    ],
+    "dynamodb:DeleteTable": [
+      "table"
+    ],
+    "dynamodb:DeleteTableReplica": [
+      "table"
+    ],
+    "dynamodb:DescribeBackup": [
+      "backup"
+    ],
+    "dynamodb:DescribeBulkOperation": [
+      "bulk-operation"
+    ],
+    "dynamodb:DescribeContinuousBackups": [
+      "table"
+    ],
+    "dynamodb:DescribeContributorInsights": [
+      "index",
+      "table"
+    ],
+    "dynamodb:DescribeEndpoints": [],
+    "dynamodb:DescribeExport": [
+      "export"
+    ],
+    "dynamodb:DescribeGlobalTable": [
+      "global-table"
+    ],
+    "dynamodb:DescribeGlobalTableSettings": [
+      "global-table"
+    ],
+    "dynamodb:DescribeImport": [
+      "import"
+    ],
+    "dynamodb:DescribeKinesisStreamingDestination": [
+      "table"
+    ],
+    "dynamodb:DescribeLimits": [],
+    "dynamodb:DescribeReservedCapacity": [],
+    "dynamodb:DescribeReservedCapacityOfferings": [],
+    "dynamodb:DescribeStream": [
+      "stream"
+    ],
+    "dynamodb:DescribeTable": [
+      "table"
+    ],
+    "dynamodb:DescribeTableReplicaAutoScaling": [
+      "table"
+    ],
+    "dynamodb:DescribeTimeToLive": [
+      "table"
+    ],
+    "dynamodb:DisableKinesisStreamingDestination": [
+      "table"
+    ],
+    "dynamodb:DisassociateTableReplica": [
+      "table"
+    ],
+    "dynamodb:EnableKinesisStreamingDestination": [
+      "table"
+    ],
+    "dynamodb:ExportTableToPointInTime": [
+      "table"
+    ],
+    "dynamodb:GetAbacStatus": [],
+    "dynamodb:GetItem": [
+      "table"
+    ],
+    "dynamodb:GetRecords": [
+      "stream"
+    ],
+    "dynamodb:GetResourcePolicy": [
+      "stream",
+      "table"
+    ],
+    "dynamodb:GetShardIterator": [
+      "stream"
+    ],
+    "dynamodb:ImportTable": [
+      "table"
+    ],
+    "dynamodb:InjectError": [],
+    "dynamodb:ListBackups": [],
+    "dynamodb:ListBulkOperations": [],
+    "dynamodb:ListContributorInsights": [],
+    "dynamodb:ListExports": [
+      "table"
+    ],
+    "dynamodb:ListGlobalTables": [],
+    "dynamodb:ListImports": [
+      "table"
+    ],
+    "dynamodb:ListStreams": [],
+    "dynamodb:ListTables": [],
+    "dynamodb:ListTagsOfResource": [
+      "stream",
+      "table"
+    ],
+    "dynamodb:PartiQLDelete": [
+      "table"
+    ],
+    "dynamodb:PartiQLInsert": [
+      "table"
+    ],
+    "dynamodb:PartiQLSelect": [
+      "index",
+      "table"
+    ],
+    "dynamodb:PartiQLUpdate": [
+      "table"
+    ],
+    "dynamodb:PurchaseReservedCapacityOfferings": [],
+    "dynamodb:PutItem": [
+      "table"
+    ],
+    "dynamodb:PutResourcePolicy": [
+      "stream",
+      "table"
+    ],
+    "dynamodb:Query": [
+      "index",
+      "table"
+    ],
+    "dynamodb:ReadDataForReplication": [
+      "table"
+    ],
+    "dynamodb:ReplicateSettings": [
+      "table"
+    ],
+    "dynamodb:RestoreTableFromAwsBackup": [
+      "table"
+    ],
+    "dynamodb:RestoreTableFromBackup": [
+      "backup",
+      "table"
+    ],
+    "dynamodb:RestoreTableToPointInTime": [
+      "table"
+    ],
+    "dynamodb:Scan": [
+      "index",
+      "table"
+    ],
+    "dynamodb:SearchVectors": [
+      "index",
+      "table"
+    ],
+    "dynamodb:StartAwsBackupJob": [
+      "table"
+    ],
+    "dynamodb:StartBulkOperation": [
+      "bulk-operation"
+    ],
+    "dynamodb:TagResource": [
+      "stream",
+      "table"
+    ],
+    "dynamodb:UntagResource": [
+      "stream",
+      "table"
+    ],
+    "dynamodb:UpdateAbacStatus": [],
+    "dynamodb:UpdateContinuousBackups": [
+      "table"
+    ],
+    "dynamodb:UpdateContributorInsights": [
+      "index",
+      "table"
+    ],
+    "dynamodb:UpdateGlobalTable": [
+      "global-table",
+      "table"
+    ],
+    "dynamodb:UpdateGlobalTableSettings": [
+      "global-table",
+      "table"
+    ],
+    "dynamodb:UpdateGlobalTableVersion": [
+      "global-table",
+      "table"
+    ],
+    "dynamodb:UpdateItem": [
+      "table"
+    ],
+    "dynamodb:UpdateKinesisStreamingDestination": [
+      "table"
+    ],
+    "dynamodb:UpdateTable": [
+      "table"
+    ],
+    "dynamodb:UpdateTableReplicaAutoScaling": [
+      "table"
+    ],
+    "dynamodb:UpdateTimeToLive": [
+      "table"
+    ],
+    "dynamodb:WriteDataForReplication": [
+      "table"
     ]
   },
   "members": {

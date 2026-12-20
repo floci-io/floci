@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.core.docker.DockerHostResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -29,6 +30,8 @@ import java.util.Optional;
  *       {@link #baseUrl(boolean)} without the embedded DNS server, which a pod does not always resolve through</li>
  *   <li>{@code EksClusterManager}, for the URL the k3s API server calls the Pod Identity admission webhook
  *       on, through {@link #httpsBaseUrl(boolean)}</li>
+ *   <li>{@code ContainerLauncher}, for the https {@code AWS_ENDPOINT_URL} of a Lambda function on a managed
+ *       runtime, through {@link #httpsBaseUrl(boolean)}</li>
  * </ul>
  *
  * <p>Lambda pods on Kubernetes do not use it: {@code KubernetesFlociAddressResolver} builds their
@@ -112,6 +115,9 @@ public class ContainerReachableEndpoint {
      * name a user-provided certificate was not issued for.
      */
     public Optional<String> httpsBaseUrl(boolean useEmbeddedDns) {
+        if (!config.tls().enabled()) {
+            return Optional.empty();
+        }
         String host = host(useEmbeddedDns);
         return tlsCertificates.serves(host) ? Optional.of("https://" + host + ":" + port()) : Optional.empty();
     }

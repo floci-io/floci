@@ -1,15 +1,20 @@
 package io.floci.aws.services.elasticbeanstalk;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -19,6 +24,8 @@ class ElasticBeanstalkIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260615/us-east-1/elasticbeanstalk/aws4_request";
     private static final String APP = "floci-eb-app";
     private static final String ENV = "floci-eb-env";
+    private static final String VERSION_LABELS = "DescribeApplicationVersionsResponse"
+            + ".DescribeApplicationVersionsResult.ApplicationVersions.member.VersionLabel";
 
     @Test
     @Order(1)
@@ -268,5 +275,41 @@ class ElasticBeanstalkIntegrationTest {
             .then()
                 .statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("MissingParameter"));
+    }
+
+    @Test
+    @Order(11)
+    void aVersionIsItsOwnWhateverItsNamesHold() {
+        String outer = "floci-eb-keys::shared";
+        String inner = "floci-eb-keys";
+        versionCall("CreateApplication", outer, null).statusCode(200);
+        versionCall("CreateApplicationVersion", outer, "v1").statusCode(200);
+        versionCall("CreateApplication", inner, null).statusCode(200);
+        versionCall("CreateApplicationVersion", inner, "shared::v1").statusCode(200);
+
+        assertEquals(List.of("v1"), versionLabels(outer));
+        assertEquals(List.of("shared::v1"), versionLabels(inner));
+
+        versionCall("DeleteApplication", inner, null).statusCode(200);
+        assertEquals(List.of("v1"), versionLabels(outer));
+        versionCall("DeleteApplicationVersion", outer, "v1").statusCode(200);
+        assertEquals(List.of(), versionLabels(outer));
+        versionCall("DeleteApplication", outer, null).statusCode(200);
+    }
+
+    private static List<String> versionLabels(String applicationName) {
+        return versionCall("DescribeApplicationVersions", applicationName, null).statusCode(200)
+                .extract().xmlPath().getList(VERSION_LABELS, String.class);
+    }
+
+    private static ValidatableResponse versionCall(String action, String applicationName, String versionLabel) {
+        RequestSpecification request = given()
+                .formParam("Action", action)
+                .formParam("ApplicationName", applicationName)
+                .header("Authorization", AUTH);
+        if (versionLabel != null) {
+            request.formParam("VersionLabel", versionLabel);
+        }
+        return request.when().post("/").then();
     }
 }

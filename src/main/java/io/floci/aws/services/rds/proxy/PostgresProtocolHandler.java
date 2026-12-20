@@ -36,12 +36,11 @@ import java.util.function.BiConsumer;
  *   <li>Challenge client with AuthenticationCleartextPassword
  *   <li>Read client password
  *   <li>Validate (IAM SigV4 or plain password)
+ *   <li>For an IAM login as a role other than the master, check the role on a session of the instance's
+ *       superuser and lend it a login there, so the backend logs in as the role itself
  *   <li>Connect to backend with cleartext, MD5 or SCRAM-SHA-256 auth, checking SCRAM's server signature
  *   <li>Buffer backend messages until ReadyForQuery
- *   <li>For IAM logins, hand the session over to the role named in the token, then apply the
- *       client's startup parameters as that role
- *   <li>Send AuthOK + buffered messages to client, then bridge, guarding an IAM
- *       session against being handed back to the role the proxy connected as
+ *   <li>Send AuthOK + buffered messages to client, then bridge
  * </ol>
  */
 public class PostgresProtocolHandler {
@@ -52,7 +51,7 @@ public class PostgresProtocolHandler {
 
     /**
      * An authenticated client connection ready to be bridged. {@code iamRole} is the role an IAM
-     * token named and the session was handed over to, or {@code null} for every other login.
+     * token or a role handover named and the backend logged in as, or {@code null} for every other login.
      */
     public record AuthenticatedSession(Socket client, Socket backend, String iamRole,
                                        Map<String, String> startupParameters) {
@@ -96,6 +95,34 @@ public class PostgresProtocolHandler {
         public String toString() {
             return "BackendLogin[user=" + user + "]";
         }
+    }
+
+    /**
+     * Lends an IAM token's role a login for the one backend login the proxy makes as it, so PostgreSQL
+     * authenticates the session as the role and refuses it any other session user. {@code oid} is the role the
+     * proxy admitted, which what is lent stays bound to; {@code replication} asks for what a logical replication
+     * connection of the role needs to start as well.
+     */
+    @FunctionalInterface
+    public interface RoleLogins {
+        RoleLogin lend(String role, String oid, boolean replication, SuperuserSql superuser) throws SQLException;
+    }
+
+    /**
+     * The password a lent login logs in with, and {@code release}, which puts back what the role had once the
+     * backend has started, or refused, that login. A second release does nothing.
+     */
+    public record RoleLogin(String password, Runnable release) {
+        @Override
+        public String toString() {
+            return "RoleLogin";
+        }
+    }
+
+    /** Runs one statement on the superuser session a role was checked on, returning its rows; null is SQL NULL. */
+    @FunctionalInterface
+    public interface SuperuserSql {
+        List<String[]> run(String sql) throws SQLException;
     }
 
     /**
@@ -249,18 +276,36 @@ public class PostgresProtocolHandler {
                 handoverLogin, null);
     }
 
+    public static AuthenticatedSession authenticate(Socket client, BackendConnector backendConnector,
+                                      String masterUsername, String masterPassword, String dbName,
+                                      boolean iamEnabled, RdsSigV4Validator sigV4,
+                                      RdsProxyBinding binding, RdsProxyTlsCertificates tlsCertificates,
+                                      PasswordValidator passwordValidator, int handshakeTimeoutMillis,
+                                      boolean forwardStartupParameters, boolean databaseIamAuthentication,
+                                      StartupObserver startupObserver,
+                                      SessionRoleHandover roleHandover,
+                                      boolean requireSsl, BackendLogin handoverLogin,
+                                      String databaseFunctionsSql) throws IOException {
+        return authenticate(client, backendConnector, masterUsername, masterPassword, dbName,
+                iamEnabled, sigV4, binding, tlsCertificates, passwordValidator, handshakeTimeoutMillis,
+                forwardStartupParameters, databaseIamAuthentication, startupObserver, roleHandover, requireSsl,
+                handoverLogin, databaseFunctionsSql, null);
+    }
+
     /**
-     * {@code handoverLogin} is the superuser an IAM session for a role other than the master is opened as and
-     * handed over from, {@code rdsadmin} in an instance initialized as RDS initializes one, since only a
-     * superuser may {@code SET SESSION AUTHORIZATION}; null when the master user is that superuser. No client
-     * may log in as it.
+     * {@code handoverLogin} is the instance's superuser, {@code rdsadmin} in an instance initialized as RDS
+     * initializes one; null when the master user is that superuser. An IAM login for a role other than the master
+     * is checked on a session of it, and {@code roleLogins} lends the role a login there, so the backend logs in
+     * as the role itself; without {@code roleLogins} such a login is refused. No client may log in as that
+     * superuser.
      *
-     * <p>{@code slotFunctionsSql}, when not null, is run in the session's database before the session is handed
-     * to the client, over a connection of its own as that superuser, wherever the built-in
-     * {@code pg_create_logical_replication_slot} is still in place: in a database created from {@code template0}
-     * after the instance started, for one. A replication connection skips the check. A failure of the check or of
-     * the install, whether PostgreSQL reports it or the connection fails or times out, is logged and the session
-     * goes ahead.
+     * <p>{@code databaseFunctionsSql}, when not null, is run in the session's database before the session is
+     * handed to the client, over a connection of its own as that superuser, wherever the built-in
+     * {@code pg_create_logical_replication_slot} is still in place or the extension privilege trigger is missing:
+     * in a database created from {@code template0} after the instance started, for one. A physical replication
+     * connection skips the check; a logical one ({@code replication=database}) accepts SQL and runs it. A failure
+     * of the check or of the install, whether PostgreSQL reports it or the connection fails or times out, refuses
+     * the login with FATAL 42501.
      */
     public static AuthenticatedSession authenticate(Socket client, BackendConnector backendConnector,
                                       String masterUsername, String masterPassword, String dbName,
@@ -271,7 +316,7 @@ public class PostgresProtocolHandler {
                                       StartupObserver startupObserver,
                                       SessionRoleHandover roleHandover,
                                       boolean requireSsl, BackendLogin handoverLogin,
-                                      String slotFunctionsSql) throws IOException {
+                                      String databaseFunctionsSql, RoleLogins roleLogins) throws IOException {
 
         client.setSoTimeout(handshakeTimeoutMillis);
 
@@ -312,7 +357,7 @@ public class PostgresProtocolHandler {
         boolean isIam = iamEnabled && clientPassword.contains("X-Amz-Signature");
         boolean isMaster = masterUsername.equals(clientUsername);
 
-        // The superuser IAM sessions are handed over from is RDS's own role, which no client logs in as.
+        // The instance's superuser is RDS's own role, which no client logs in as.
         if (handoverLogin != null && !isMaster && handoverLogin.user().equals(clientUsername)) {
             LOG.infov("RDS login refused for the internal superuser {0}",
                     SigV4RequestValidator.sanitizeForLog(clientUsername));
@@ -346,10 +391,16 @@ public class PostgresProtocolHandler {
         // Phase 4b: A client the proxy vouched for through a role handover runs as the role the
         // handover names, which the backend authenticates directly. Prepared before any backend
         // session opens so a refused role never costs a connection.
-        boolean iamHandover = isIam && !isMaster;
-        boolean customHandover = !iamHandover && roleHandover != null
+        boolean iamRoleLogin = isIam && !isMaster;
+        boolean customHandover = !iamRoleLogin && roleHandover != null
                 && authResult == PasswordValidator.AuthResult.MASTER_EQUIVALENT && !isMaster;
         String effectiveDbName = resolveEffectiveDbName(startup.database(), dbName);
+        BackendLogin superuser = handoverLogin != null ? handoverLogin : new BackendLogin(masterUsername, masterPassword);
+        if (iamRoleLogin) {
+            return authenticateIamRole(client, clientOut, backendConnector, superuser, roleLogins, startup,
+                    effectiveDbName, forwardStartupParameters, databaseIamAuthentication, databaseFunctionsSql,
+                    handshakeTimeoutMillis);
+        }
         HandoverOutcome handoverOutcome = null;
         if (customHandover) {
             try {
@@ -378,10 +429,10 @@ public class PostgresProtocolHandler {
                 ? () -> { } : handoverOutcome.onClose();
 
         // Phase 5: Connect to backend PostgreSQL, now that the client's startup message and
-        // credentials have been validated. IAM and master: use master credentials. The backend
-        // has the original container password and is never updated directly, so the proxy always
-        // authenticates as master. Non-master: forward the client's own credentials so the backend
-        // enforces its own ACLs, unless the proxy vouched for the client (MASTER_EQUIVALENT).
+        // credentials have been validated. IAM (the master's own) and master: use master credentials.
+        // The backend has the original container password and is never updated directly, so the proxy
+        // always authenticates as master. Non-master: forward the client's own credentials so the
+        // backend enforces its own ACLs, unless the proxy vouched for the client (MASTER_EQUIVALENT).
         Socket backend;
         try {
             backend = backendConnector.connect();
@@ -410,26 +461,8 @@ public class PostgresProtocolHandler {
                 backendUser = handoverOutcome.databaseRole();
                 backendPass = handoverOutcome.backendPassword() != null
                         ? handoverOutcome.backendPassword() : masterPassword;
-            } else if (iamHandover && handoverLogin != null) {
-                backendUser = handoverLogin.user();
-                backendPass = handoverLogin.password();
             }
-            // An IAM login for any role but the master runs on a session opened as a superuser
-            // (rdsadmin, or the master where it is the bootstrap superuser) and handed over below, so
-            // PostgreSQL would apply the client's parameters with that superuser's privileges: a
-            // "-c role=<superuser>" would outlive the handover and RESET ROLE would regain it.
-            // Those logins open with only "replication", which cannot be
-            // chosen later, and their other parameters are applied once the session belongs to the
-            // role (Phase 5c). The proxy reads that session's results and sends it SQL of its own,
-            // so it fixes the encoding to UTF-8.
-            Map<String, String> backendParameters;
-            if (!forwardStartupParameters) {
-                backendParameters = Map.of();
-            } else if (iamHandover) {
-                backendParameters = handoverStartupParameters(startup.parameters(), Map.of());
-            } else {
-                backendParameters = startup.parameters();
-            }
+            Map<String, String> backendParameters = forwardStartupParameters ? startup.parameters() : Map.of();
             byte[] backendRejection;
             try {
                 backendRejection = loginToBackend(backendIn, backendOut, backendUser, backendPass,
@@ -454,10 +487,9 @@ public class PostgresProtocolHandler {
             // Native IAM-enabled PostgreSQL roles opt in through actual rds_iam membership. A
             // superuser is not implicitly a member, and an opted-in role uses IAM rather
             // than its password. Standard DB Proxy checks LOGIN without database IAM opt-in.
-            // Check before trying defaults or handing over the session.
-            DatabaseRole admittedRole = null;
             if (iamEnabled && !endsWithErrorResponse(bufferedMessages)) {
-                admittedRole = readDatabaseRole(backendIn, backendOut, clientUsername, isIam, false, databaseIamAuthentication);
+                DatabaseRole admittedRole = readDatabaseRole(backendIn, backendOut, clientUsername, isIam, false,
+                        databaseIamAuthentication);
                 if (admittedRole == null || !admittedRole.allowed()) {
                     refuseDatabaseRole(clientOut, client, backend, clientUsername,
                             admittedRole != null && admittedRole.pamRequired(),
@@ -469,227 +501,241 @@ public class PostgresProtocolHandler {
                 }
             }
 
-            String iamRole = null;
-            List<SessionSetting> roleDefaultsAfterHandover = List.of();
-            List<byte[]> notices = new ArrayList<>();
+            return handToClient(client, clientOut, backend, bufferedMessages,
+                    handoverOutcome != null ? handoverOutcome.databaseRole() : null, startup, backendConnector,
+                    superuser, effectiveDbName, databaseFunctionsSql, handshakeTimeoutMillis, handoverClose);
+        } catch (IOException | RuntimeException e) {
+            closeQuietly(backend);
+            throw e;
+        }
+    }
 
-            // Phase 5a: A login as the role would load the role's own ALTER ROLE ... SET defaults,
-            // which SET SESSION AUTHORIZATION does not. PostgreSQL makes them the values RESET
-            // returns to and applies them with the authority of whoever stored them, so a
-            // superuser-only default set by an administrator binds a role that could not set it
-            // itself. Only startup parameters get both properties, so when the role has defaults
-            // the proxy opens the backend session again with them as -c options. Each is tried
-            // first, so one PostgreSQL refuses is skipped with a WARNING, as at login, instead of
-            // failing the startup. "role" and client_encoding wait for the handover (Phase 5b).
-            if (iamHandover && forwardStartupParameters && !endsWithErrorResponse(bufferedMessages)) {
-                RoleDefaults defaults = readRoleDefaults(backendIn, backendOut, clientUsername);
-                if (defaults.failure() != null) {
-                    sendErrorResponse(clientOut, "FATAL", errorField(defaults.failure(), 'C', "XX000"),
-                            errorField(defaults.failure(), 'M', "could not load the role's defaults"));
-                    clientOut.flush();
-                    closeQuietly(client);
-                    closeQuietly(backend);
-                    return null;
-                }
-                notices.addAll(defaults.warnings());
-                roleDefaultsAfterHandover = defaults.afterHandover();
-                if (!defaults.atStartup().isEmpty()) {
-                    PostgresWire.write(backendOut, 'X');
-                    backendOut.flush();
-                    closeQuietly(backend);
-                    try {
-                        backend = backendConnector.connect();
-                    } catch (IOException e) {
-                        sendErrorResponse(clientOut, "FATAL", "08006", "could not connect to backend database");
-                        clientOut.flush();
-                        closeQuietly(client);
-                        return null;
-                    }
-                    backend.setSoTimeout(handshakeTimeoutMillis);
-                    backendIn = backend.getInputStream();
-                    backendOut = backend.getOutputStream();
-                    backendRejection = loginToBackend(backendIn, backendOut, backendUser, backendPass,
-                            effectiveDbName, handoverStartupParameters(startup.parameters(),
-                                    Map.of("options", startupOptions(defaults.atStartup()))));
-                    if (backendRejection != null) {
-                        clientOut.write(backendRejection);
-                        clientOut.flush();
-                        closeQuietly(client);
-                        closeQuietly(backend);
-                        return null;
-                    }
+    /**
+     * Logs an IAM session for a role other than the master in as that role, as RDS does, so PostgreSQL itself
+     * refuses the session any other session user. The role is checked on a session of the instance's superuser,
+     * which lends it a login for the moment the backend logs in as it: a temporary password, and the REPLICATION
+     * attribute a logical replication connection of a member of {@code rds_replication} needs to start. The
+     * client's startup parameters, and the role's own defaults, then apply as at any login of the role.
+     */
+    private static AuthenticatedSession authenticateIamRole(Socket client, OutputStream clientOut,
+                                                            BackendConnector backendConnector, BackendLogin superuser,
+                                                            RoleLogins roleLogins, StartupMessage startup,
+                                                            String database, boolean forwardStartupParameters,
+                                                            boolean databaseIamAuthentication,
+                                                            String databaseFunctionsSql, int handshakeTimeoutMillis)
+            throws IOException {
+        String role = startup.username();
+        if (roleLogins == null) {
+            LOG.warnv("RDS IAM login refused for role {0}: the proxy cannot log the backend in as the role",
+                    SigV4RequestValidator.sanitizeForLog(role));
+            sendErrorResponse(clientOut, "FATAL", "28P01", "password authentication failed for user \"" + role + "\"");
+            clientOut.flush();
+            closeQuietly(client);
+            return null;
+        }
+        Socket admin;
+        try {
+            admin = backendConnector.connect();
+        } catch (IOException e) {
+            sendErrorResponse(clientOut, "FATAL", "08006", "could not connect to backend database");
+            clientOut.flush();
+            closeQuietly(client);
+            return null;
+        }
+        Socket backend = null;
+        RoleLogin lent = null;
+        try {
+            admin.setSoTimeout(handshakeTimeoutMillis);
+            InputStream adminIn = admin.getInputStream();
+            OutputStream adminOut = admin.getOutputStream();
+            // The proxy reads this session's results and sends it SQL of its own, so it fixes the encoding.
+            byte[] adminRejection = loginToBackend(adminIn, adminOut, superuser.user(), superuser.password(),
+                    database, Map.of("client_encoding", "UTF8"));
+            List<byte[]> adminMessages = adminRejection != null ? List.of(adminRejection)
+                    : readUntilReadyForQuery(adminIn);
+            if (endsWithErrorResponse(adminMessages)) {
+                clientOut.write(adminMessages.getLast());
+                clientOut.flush();
+                closeQuietly(client);
+                closeQuietly(admin);
+                return null;
+            }
+
+            DatabaseRole admitted = readDatabaseRole(adminIn, adminOut, role, true, false, databaseIamAuthentication);
+            if (admitted == null || !admitted.allowed()) {
+                refuseDatabaseRole(clientOut, client, admin, role, false, admitted == null ? "catalog lookup failed"
+                        : databaseIamAuthentication ? "LOGIN and rds_iam membership required" : "LOGIN required");
+                return null;
+            }
+            // A physical replication connection is left to the instance, which refuses it as it does a password
+            // login's; only a logical one gets what it needs to start from the proxy.
+            boolean logicalReplication = requestsReplication(startup.parameters())
+                    && !requestsPhysicalReplication(startup.parameters());
+            if (logicalReplication && !mayReplicate(adminIn, adminOut, role)) {
+                LOG.infov("RDS IAM replication connection refused for role {0}: replication privilege required",
+                        SigV4RequestValidator.sanitizeForLog(role));
+                sendErrorResponse(clientOut, "FATAL", "42501", "permission denied to start WAL sender");
+                clientOut.flush();
+                closeQuietly(client);
+                closeQuietly(admin);
+                return null;
+            }
+
+            try {
+                lent = roleLogins.lend(role, admitted.oid(), logicalReplication,
+                        sql -> superuserRows(adminIn, adminOut, sql));
+            } catch (SQLException e) {
+                LOG.warnv("RDS IAM login refused for role {0}: could not lend it a login: {1}",
+                        SigV4RequestValidator.sanitizeForLog(role), e.getMessage());
+                sendErrorResponse(clientOut, "FATAL", "28P01",
+                        "password authentication failed for user \"" + role + "\"");
+                clientOut.flush();
+                closeQuietly(client);
+                closeQuietly(admin);
+                return null;
+            }
+
+            try {
+                backend = backendConnector.connect();
+            } catch (IOException e) {
+                lent.release().run();
+                terminate(admin);
+                sendErrorResponse(clientOut, "FATAL", "08006", "could not connect to backend database");
+                clientOut.flush();
+                closeQuietly(client);
+                return null;
+            }
+            InputStream backendIn = backend.getInputStream();
+            OutputStream backendOut = backend.getOutputStream();
+            byte[] rejection;
+            List<byte[]> bufferedMessages = null;
+            try {
+                backend.setSoTimeout(handshakeTimeoutMillis);
+                rejection = loginToBackend(backendIn, backendOut, role, lent.password(),
+                        database, forwardStartupParameters ? startup.parameters() : Map.of());
+                if (rejection == null) {
+                    // PostgreSQL checks REPLICATION for a WAL sender after AuthenticationOk, so what was lent stays
+                    // until the backend has started.
                     bufferedMessages = readUntilReadyForQuery(backendIn);
                 }
-            }
-
-            // Phase 5b: An IAM token is issued for one specific database role, so the session must
-            // run as that role even though the backend connection was opened as a superuser. Handing it
-            // over gives the session the role's own privileges and object ownership, and refuses a
-            // token naming a role the database does not have instead of silently granting a master
-            // session.
-            if (iamHandover && !endsWithErrorResponse(bufferedMessages)) {
-                List<byte[]> roleSwitch = assumeSessionRole(backendIn, backendOut, clientUsername);
-                if (endsWithErrorResponse(roleSwitch)) {
-                    sendErrorResponse(clientOut, "FATAL", "28000",
-                            errorMessage(roleSwitch.get(roleSwitch.size() - 1),
-                                    "role \"" + clientUsername + "\" does not exist"));
-                    clientOut.flush();
-                    closeQuietly(client);
-                    closeQuietly(backend);
-                    return null;
-                }
-                bufferedMessages = applyParameterStatusUpdates(bufferedMessages, roleSwitch);
-                iamRole = clientUsername;
-
-                // A "role" default is a membership claim, checked against the role as at login.
-                SessionSetting roleEncoding = null;
-                for (SessionSetting setting : roleDefaultsAfterHandover) {
-                    if ("client_encoding".equalsIgnoreCase(setting.name())) {
-                        roleEncoding = setting;
-                        continue;
-                    }
-                    DefaultOutcome outcome = applyDefault(backendIn, backendOut, setting, clientUsername);
-                    if (outcome.failure() != null) {
-                        sendErrorResponse(clientOut, "FATAL", errorField(outcome.failure(), 'C', "XX000"),
-                                errorField(outcome.failure(), 'M', "could not apply the role's defaults"));
-                        clientOut.flush();
-                        closeQuietly(client);
-                        closeQuietly(backend);
-                        return null;
-                    }
-                    notices.addAll(outcome.warnings());
-                    bufferedMessages = applyParameterStatusUpdates(bufferedMessages, outcome.statuses());
-                }
-
-                // Phase 5c: Apply the client's startup parameters now that the session belongs to
-                // the role, so PostgreSQL checks each one against the role's privileges, as it
-                // does when the role logs in directly. A parameter PostgreSQL refuses fails the
-                // login with PostgreSQL's own reason, as it would at startup. One check cannot be
-                // left to PostgreSQL: it authorizes session_authorization against the user the
-                // backend connection authenticated as, a superuser, so a change of it is
-                // refused here before anything is applied, and the outcome is checked again below.
-                if (forwardStartupParameters) {
-                    List<SessionSetting> settings;
-                    try {
-                        settings = sessionSettings(startup.parameters());
-                        refuseSessionAuthorizationChange(settings, clientUsername);
-                    } catch (StartupParameterException e) {
-                        sendErrorResponse(clientOut, "FATAL", e.sqlState(), e.getMessage());
-                        clientOut.flush();
-                        closeQuietly(client);
-                        closeQuietly(backend);
-                        return null;
-                    }
-                    if (!settings.isEmpty()) {
-                        List<byte[]> applied = applySessionSettings(backendIn, backendOut, settings);
-                        if (endsWithErrorResponse(applied)) {
-                            byte[] refusal = applied.get(applied.size() - 1);
-                            sendErrorResponse(clientOut, "FATAL", errorField(refusal, 'C', "42601"),
-                                    errorField(refusal, 'M', "invalid startup parameter"));
-                            clientOut.flush();
-                            closeQuietly(client);
-                            closeQuietly(backend);
-                            return null;
-                        }
-                        if (reportsAnotherSessionAuthorization(applied, iamRole)) {
-                            LOG.warnv("RDS IAM session for role {0} changed its session authorization "
-                                    + "through startup parameters; refusing the login", iamRole);
-                            sendErrorResponse(clientOut, "FATAL", "42501",
-                                    "permission denied to set session authorization");
-                            clientOut.flush();
-                            closeQuietly(client);
-                            closeQuietly(backend);
-                            return null;
-                        }
-                        bufferedMessages = applyParameterStatusUpdates(bufferedMessages, applied);
-                    }
-                }
-
-                // Apply the role's encoding only if the client did not choose one. The
-                // remaining role identity query is ASCII under either encoding.
-                if (roleEncoding != null && !clientChoseEncoding(startup.parameters())) {
-                    DefaultOutcome outcome = applyDefault(backendIn, backendOut, roleEncoding, clientUsername);
-                    if (outcome.failure() != null) {
-                        sendErrorResponse(clientOut, "FATAL", errorField(outcome.failure(), 'C', "XX000"),
-                                errorField(outcome.failure(), 'M', "could not apply the role's defaults"));
-                        clientOut.flush();
-                        closeQuietly(client);
-                        closeQuietly(backend);
-                        return null;
-                    }
-                    notices.addAll(outcome.warnings());
-                    bufferedMessages = applyParameterStatusUpdates(bufferedMessages, outcome.statuses());
+            } finally {
+                // The role's own password, and the attribute it had, are back as soon as the backend has started.
+                try {
+                    lent.release().run();
+                } finally {
+                    terminate(admin);
                 }
             }
-
-            if (!notices.isEmpty() && !endsWithErrorResponse(bufferedMessages)) {
-                bufferedMessages = insertBeforeStartupTrailer(bufferedMessages, notices);
-            }
-
-            // Defaults can reopen the backend and handover resolves the role name again.
-            // Bind the final session to the admitted role OID, so dropping/recreating the
-            // name during login cannot hand a token to a different database role.
-            if (iamHandover && !endsWithErrorResponse(bufferedMessages)) {
-                DatabaseRole selectedRole = readDatabaseRole(backendIn, backendOut, clientUsername, true, true, databaseIamAuthentication);
-                if (selectedRole == null || !selectedRole.allowed() || admittedRole == null
-                        || !selectedRole.oid().equals(admittedRole.oid())) {
-                    refuseDatabaseRole(clientOut, client, backend, clientUsername, false,
-                            selectedRole == null ? "final catalog lookup failed"
-                                    : !selectedRole.allowed() ? (databaseIamAuthentication
-                                            ? "final LOGIN and rds_iam membership required" : "final LOGIN required")
-                                    : "role identity changed during handover");
-                    return null;
-                }
-                // PostgreSQL checks the replication privilege only when the WAL sender starts,
-                // which it did as the superuser, and never again for replication commands.
-                if (requestsReplication(startup.parameters()) && !hasReplicationPrivilege(backendIn, backendOut)) {
-                    LOG.infov("RDS IAM replication connection refused for role {0}: replication privilege required",
-                            SigV4RequestValidator.sanitizeForLog(clientUsername));
-                    sendErrorResponse(clientOut, "FATAL", "42501", "permission denied to start WAL sender");
-                    clientOut.flush();
-                    closeQuietly(client);
-                    closeQuietly(backend);
-                    return null;
-                }
-            }
-
-            if (slotFunctionsSql != null && !endsWithErrorResponse(bufferedMessages)
-                    && !requestsReplication(startup.parameters())
-                    && lacksSlotFunctions(backendIn, backendOut, effectiveDbName)) {
-                installSlotFunctions(backendConnector, handoverLogin != null ? handoverLogin
-                                : new BackendLogin(masterUsername, masterPassword),
-                        effectiveDbName, slotFunctionsSql, handshakeTimeoutMillis);
-            }
-
-            if (handoverOutcome != null) {
-                iamRole = handoverOutcome.databaseRole();
-            }
-
-            // Phase 6: Send AuthenticationOK to client, forward buffered messages, then bridge
-            if (endsWithErrorResponse(bufferedMessages)) {
-                handoverClose.run();
-                for (byte[] msg : bufferedMessages) {
-                    clientOut.write(msg);
-                }
+            if (rejection != null) {
+                clientOut.write(rejection);
                 clientOut.flush();
                 closeQuietly(client);
                 closeQuietly(backend);
                 return null;
             }
 
-            PostgresWire.write(clientOut, 'R', PostgresWire.int32(0)); // AuthenticationOK
+            // The lent password is the role's only while the login lasts, but a role dropped and created again
+            // under its name in the meantime, or one that lost LOGIN or rds_iam, must not get the session.
+            if (!endsWithErrorResponse(bufferedMessages)) {
+                DatabaseRole sessionRole = readDatabaseRole(backendIn, backendOut, role, true, true,
+                        databaseIamAuthentication);
+                if (sessionRole == null || !sessionRole.allowed() || !sessionRole.oid().equals(admitted.oid())) {
+                    refuseDatabaseRole(clientOut, client, backend, role, false,
+                            sessionRole == null ? "final catalog lookup failed"
+                                    : !sessionRole.allowed() ? (databaseIamAuthentication
+                                            ? "final LOGIN and rds_iam membership required" : "final LOGIN required")
+                                    : "role identity changed during login");
+                    return null;
+                }
+            }
+            return handToClient(client, clientOut, backend, bufferedMessages, role, startup, backendConnector,
+                    superuser, database, databaseFunctionsSql, handshakeTimeoutMillis, () -> { });
+        } catch (IOException | RuntimeException e) {
+            if (lent != null) {
+                lent.release().run();
+            }
+            closeQuietly(admin);
+            closeQuietly(backend);
+            throw e;
+        }
+    }
+
+    /**
+     * Prepares the database for the session and hands it to the client: AuthenticationOK and the buffered startup
+     * messages, or PostgreSQL's own error if the login ended in one. {@code iamRole} is the role an IAM token or a
+     * role handover named, which the bridge guards.
+     */
+    private static AuthenticatedSession handToClient(Socket client, OutputStream clientOut, Socket backend,
+                                                     List<byte[]> bufferedMessages, String iamRole,
+                                                     StartupMessage startup, BackendConnector backendConnector,
+                                                     BackendLogin superuser, String database,
+                                                     String databaseFunctionsSql, int handshakeTimeoutMillis,
+                                                     Runnable handoverClose) throws IOException {
+        InputStream backendIn = backend.getInputStream();
+        OutputStream backendOut = backend.getOutputStream();
+        if (databaseFunctionsSql != null && !endsWithErrorResponse(bufferedMessages)
+                && !requestsPhysicalReplication(startup.parameters())
+                && !ensureDatabaseFunctions(backendIn, backendOut, backendConnector, superuser, database,
+                        databaseFunctionsSql, handshakeTimeoutMillis)) {
+            // The extension guard is one of the functions: a session without it could install an extension
+            // the server treats as trusted, so the login fails instead of going ahead.
+            handoverClose.run();
+            sendErrorResponse(clientOut, "FATAL", "42501", "could not prepare the database for the session");
+            clientOut.flush();
+            closeQuietly(client);
+            closeQuietly(backend);
+            return null;
+        }
+
+        // Phase 6: Send AuthenticationOK to client, forward buffered messages, then bridge
+        if (endsWithErrorResponse(bufferedMessages)) {
+            handoverClose.run();
             for (byte[] msg : bufferedMessages) {
                 clientOut.write(msg);
             }
             clientOut.flush();
-
-            client.setSoTimeout(0);
-            backend.setSoTimeout(0);
-            return new AuthenticatedSession(client, backend, iamRole, startup.parameters());
-        } catch (IOException | RuntimeException e) {
+            closeQuietly(client);
             closeQuietly(backend);
-            throw e;
+            return null;
         }
+
+        PostgresWire.write(clientOut, 'R', PostgresWire.int32(0)); // AuthenticationOK
+        for (byte[] msg : bufferedMessages) {
+            clientOut.write(msg);
+        }
+        clientOut.flush();
+
+        client.setSoTimeout(0);
+        backend.setSoTimeout(0);
+        return new AuthenticatedSession(client, backend, iamRole, startup.parameters());
+    }
+
+    /** Ends a session of the proxy's own with a Terminate, as a client should; it is closed either way. */
+    private static void terminate(Socket session) {
+        try {
+            OutputStream out = session.getOutputStream();
+            PostgresWire.write(out, 'X');
+            out.flush();
+        } catch (IOException e) {
+            LOG.debugv("Backend session ended before its Terminate: {0}", e.getMessage());
+        } finally {
+            closeQuietly(session);
+        }
+    }
+
+    /** Runs {@code sql} on the superuser session as a {@link SuperuserSql}: its rows, or PostgreSQL's error. */
+    private static List<String[]> superuserRows(InputStream in, OutputStream out, String sql) throws SQLException {
+        List<byte[]> messages;
+        try {
+            messages = runQuery(in, out, sql);
+        } catch (IOException e) {
+            throw new SQLException("the superuser session failed: " + e.getMessage(), "08006", e);
+        }
+        byte[] error = firstErrorResponse(messages);
+        if (error != null) {
+            throw new SQLException(errorMessage(error, "unknown error"), errorField(error, 'C', "XX000"));
+        }
+        return dataRows(messages);
     }
 
     // ── Startup ───────────────────────────────────────────────────────────────
@@ -948,21 +994,6 @@ public class PostgresProtocolHandler {
 
     // ── IAM session role ──────────────────────────────────────────────────────
 
-    /**
-     * Hands the backend session over to {@code role} so {@code current_user} and
-     * {@code session_user} both report the role named in the IAM token and the session carries
-     * only that role's privileges.
-     *
-     * @return the backend messages the statement produced, up to ReadyForQuery or ErrorResponse
-     */
-    private static List<byte[]> assumeSessionRole(InputStream in, OutputStream out, String role)
-            throws IOException {
-        String sql = "SET SESSION AUTHORIZATION " + quoteIdentifier(role);
-        PostgresWire.write(out, 'Q', sql.getBytes(StandardCharsets.UTF_8), new byte[]{0});
-        out.flush();
-        return readUntilReadyForQuery(in);
-    }
-
     /** A real PostgreSQL role identity and its choice of authentication method. */
     private record DatabaseRole(String oid, boolean allowed, boolean pamRequired) {}
 
@@ -991,8 +1022,7 @@ public class PostgresProtocolHandler {
 
     static String databaseRoleQuery(String role, boolean iam, boolean sessionRole,
                                     boolean databaseIamAuthentication) {
-        String name = sessionRole ? "SESSION_USER" : "pg_catalog.convert_from(pg_catalog.decode('"
-                + HexFormat.of().formatHex(role.getBytes(StandardCharsets.UTF_8)) + "', 'hex'), 'UTF8')";
+        String name = sessionRole ? "SESSION_USER" : roleName(role);
         if (!databaseIamAuthentication) {
             return "SELECT r.oid::pg_catalog.text, r.rolcanlogin FROM pg_catalog.pg_roles r "
                     + "WHERE r.rolname OPERATOR(pg_catalog.=) " + name;
@@ -1021,24 +1051,26 @@ public class PostgresProtocolHandler {
             logDatabaseRoleRefusal(role, "catalog query returned an error");
             return null;
         }
-        List<SessionSetting> rows = settingsFromDataRows(messages);
+        List<String[]> rows = dataRows(messages);
         if (rows.size() != 1) {
             logDatabaseRoleRefusal(role, rows.isEmpty() ? "database role not found" : "unexpected catalog row count");
             return null;
         }
-        SessionSetting row = rows.getFirst();
-        boolean pamRequired = databaseIamAuthentication && !iam && row.value().equals("pam");
-        if (!row.name().matches("[0-9]{1,10}")
-                || !(row.value().equals("t") || row.value().equals("f") || pamRequired)) {
+        String[] row = rows.getFirst();
+        String oidText = row.length == 2 ? row[0] : null;
+        String admission = row.length == 2 ? row[1] : null;
+        boolean pamRequired = databaseIamAuthentication && !iam && "pam".equals(admission);
+        if (oidText == null || !oidText.matches("[0-9]{1,10}")
+                || !("t".equals(admission) || "f".equals(admission) || pamRequired)) {
             logDatabaseRoleRefusal(role, "invalid catalog row format");
             return null;
         }
-        long oid = Long.parseLong(row.name());
+        long oid = Long.parseLong(oidText);
         if (oid == 0 || oid > 4_294_967_295L) {
             logDatabaseRoleRefusal(role, "invalid database role OID");
             return null;
         }
-        return new DatabaseRole(row.name(), row.value().equals("t"), pamRequired);
+        return new DatabaseRole(oidText, "t".equals(admission), pamRequired);
     }
 
     private static void refuseDatabaseRole(OutputStream out, Socket client, Socket backend, String user,
@@ -1060,32 +1092,18 @@ public class PostgresProtocolHandler {
                 SigV4RequestValidator.sanitizeForLog(user), reason);
     }
 
-    static String quoteIdentifier(String identifier) {
-        return "\"" + identifier.replace("\"", "\"\"") + "\"";
-    }
-
-    /** One run-time parameter a client asked for at startup, by name. */
-    record SessionSetting(String name, String value) {}
-
     /**
-     * The {@code ALTER ROLE ... SET} defaults a login as {@code role} to the current database
-     * loads, one row per setting: the role's own, then the ones for this database, so that, applied
-     * in order, a database-specific value wins as it does at login.
+     * The name {@code role} as a SQL expression that is ASCII whatever the session's encoding: its UTF-8 bytes,
+     * hex encoded and decoded on the server.
      */
-    static String roleDefaultsQuery(String role) {
-        return "SELECT pg_catalog.split_part(c.cfg, '=', 1), "
-                + "pg_catalog.substr(c.cfg, pg_catalog.strpos(c.cfg, '=') + 1) "
-                + "FROM pg_catalog.pg_db_role_setting s "
-                + "JOIN pg_catalog.pg_roles r ON r.oid = s.setrole "
-                + "CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) WITH ORDINALITY AS c(cfg, n) "
-                + "WHERE r.rolname = " + PostgresWire.quoteLiteral(role) + " AND s.setdatabase IN (0, "
-                + "(SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database())) "
-                + "ORDER BY s.setdatabase = 0 DESC, c.n";
+    static String roleName(String role) {
+        return "pg_catalog.convert_from(pg_catalog.decode('"
+                + HexFormat.of().formatHex(role.getBytes(StandardCharsets.UTF_8)) + "', 'hex'), 'UTF8')";
     }
 
-    /** The two-column {@code name}/{@code value} rows among {@code messages}, in order. */
-    static List<SessionSetting> settingsFromDataRows(List<byte[]> messages) {
-        List<SessionSetting> settings = new ArrayList<>();
+    /** The DataRow messages among {@code messages}, in order, each a value per column, null for SQL NULL. */
+    static List<String[]> dataRows(List<byte[]> messages) {
+        List<String[]> rows = new ArrayList<>();
         for (byte[] message : messages) {
             if (message[0] != 'D') {
                 continue;
@@ -1103,86 +1121,9 @@ public class PostgresProtocolHandler {
                     offset += length;
                 }
             }
-            if (columns == 2 && values[0] != null && values[1] != null) {
-                settings.add(new SessionSetting(values[0], values[1]));
-            }
+            rows.add(values);
         }
-        return settings;
-    }
-
-    /**
-     * The SQLSTATEs PostgreSQL raises when it refuses to set a parameter: unknown, an invalid
-     * value, or not permitted. At login these are WARNINGs and the default is skipped; anything
-     * else is a real failure.
-     */
-    private static final Set<String> REFUSED_SETTING_STATES = Set.of("42704", "22023", "22P02", "42501");
-
-    /** A parameter that can be set only at connection start. */
-    private static final String STARTUP_ONLY_STATE = "55P02";
-
-    /**
-     * The token role's defaults, sorted: those for the backend StartupMessage, those that must
-     * wait for the handover, the WARNINGs for any PostgreSQL refused, or the ErrorResponse that
-     * stopped the lookup.
-     */
-    record RoleDefaults(List<SessionSetting> atStartup, List<SessionSetting> afterHandover,
-                        List<byte[]> warnings, byte[] failure) {}
-
-    /** What applying one default produced: ParameterStatus messages, WARNINGs, or a failure. */
-    record DefaultOutcome(List<byte[]> statuses, List<byte[]> warnings, byte[] failure) {}
-
-    /**
-     * Reads the token role's defaults on the master session and tries each one there, so that
-     * only those PostgreSQL accepts go into the backend StartupMessage. The session is replaced
-     * whenever any was accepted, so trying them leaves nothing behind that is used.
-     */
-    private static RoleDefaults readRoleDefaults(InputStream in, OutputStream out, String role) throws IOException {
-        List<byte[]> lookup = runQuery(in, out, roleDefaultsQuery(role));
-        if (endsWithErrorResponse(lookup)) {
-            return new RoleDefaults(List.of(), List.of(), List.of(), lookup.get(lookup.size() - 1));
-        }
-        List<SessionSetting> atStartup = new ArrayList<>();
-        List<SessionSetting> afterHandover = new ArrayList<>();
-        List<byte[]> warnings = new ArrayList<>();
-        for (SessionSetting setting : settingsFromDataRows(lookup)) {
-            if ("session_authorization".equalsIgnoreCase(setting.name())) {
-                continue;
-            }
-            if ("role".equalsIgnoreCase(setting.name()) || "client_encoding".equalsIgnoreCase(setting.name())) {
-                afterHandover.add(setting);
-                continue;
-            }
-            byte[] refusal = firstErrorResponse(runQuery(in, out, setConfigStatement(List.of(setting))));
-            if (refusal == null || STARTUP_ONLY_STATE.equals(errorField(refusal, 'C', ""))) {
-                atStartup.add(setting);
-            } else if (REFUSED_SETTING_STATES.contains(errorField(refusal, 'C', ""))) {
-                warnings.add(skippedDefaultWarning(refusal, role, setting));
-            } else {
-                return new RoleDefaults(List.of(), List.of(), List.of(), refusal);
-            }
-        }
-        return new RoleDefaults(atStartup, afterHandover, warnings, null);
-    }
-
-    /** Applies one default to the session as it stands, skipping it with a WARNING if refused. */
-    private static DefaultOutcome applyDefault(InputStream in, OutputStream out, SessionSetting setting,
-                                               String role) throws IOException {
-        List<byte[]> result = runQuery(in, out, setConfigStatement(List.of(setting)));
-        byte[] refusal = firstErrorResponse(result);
-        if (refusal == null) {
-            return new DefaultOutcome(result, List.of(), null);
-        }
-        if (REFUSED_SETTING_STATES.contains(errorField(refusal, 'C', ""))) {
-            return new DefaultOutcome(List.of(), List.of(skippedDefaultWarning(refusal, role, setting)), null);
-        }
-        return new DefaultOutcome(List.of(), List.of(), refusal);
-    }
-
-    /** The NoticeResponse a login sends for a default PostgreSQL refused, logged here too. */
-    private static byte[] skippedDefaultWarning(byte[] refusal, String role, SessionSetting setting) {
-        String message = errorField(refusal, 'M', "invalid value for parameter \"" + setting.name() + "\"");
-        LOG.warnv("Skipping role {0}''s default {1}: {2}", role, setting.name(), message);
-        return responseMessage('N', "WARNING", errorField(refusal, 'C', "22023"), message);
+        return rows;
     }
 
     private static byte[] firstErrorResponse(List<byte[]> messages) {
@@ -1192,64 +1133,6 @@ public class PostgresProtocolHandler {
             }
         }
         return null;
-    }
-
-    /**
-     * An {@code options} value carrying {@code settings} as {@code -c name=value} switches,
-     * escaped for {@code pg_split_opts}: a backslash before every backslash and whitespace.
-     */
-    static String startupOptions(List<SessionSetting> settings) {
-        StringBuilder options = new StringBuilder();
-        for (SessionSetting setting : settings) {
-            if (options.length() > 0) {
-                options.append(' ');
-            }
-            options.append("-c ").append(escapeOption(setting.name())).append('=')
-                    .append(escapeOption(setting.value()));
-        }
-        return options.toString();
-    }
-
-    private static String escapeOption(String text) {
-        StringBuilder escaped = new StringBuilder();
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '\\' || isAsciiSpace(c)) {
-                escaped.append('\\');
-            }
-            escaped.append(c);
-        }
-        return escaped.toString();
-    }
-
-    /** Whether the client's StartupMessage chose a client_encoding, directly or in options. */
-    static boolean clientChoseEncoding(Map<String, String> startupParameters) {
-        for (String name : startupParameters.keySet()) {
-            if ("client_encoding".equalsIgnoreCase(name)) {
-                return true;
-            }
-        }
-        String options = startupParameters.get("options");
-        if (options == null) {
-            return false;
-        }
-        try {
-            for (SessionSetting setting : parseOptions(options)) {
-                if ("client_encoding".equalsIgnoreCase(setting.name())) {
-                    return true;
-                }
-            }
-        } catch (StartupParameterException ignored) {
-            // Phase 5c refuses the same options with PostgreSQL's error before this is asked.
-        }
-        return false;
-    }
-
-    /** Inserts {@code messages} where ParameterStatus messages end, ahead of BackendKeyData. */
-    static List<byte[]> insertBeforeStartupTrailer(List<byte[]> buffered, List<byte[]> messages) {
-        List<byte[]> merged = new ArrayList<>(buffered);
-        merged.addAll(startupTrailerIndex(merged), messages);
-        return merged;
     }
 
     /** Runs {@code sql} as a simple query and returns every message up to ReadyForQuery. */
@@ -1270,96 +1153,63 @@ public class PostgresProtocolHandler {
         }
     }
 
-    /**
-     * A startup parameter PostgreSQL would refuse while parsing the StartupMessage, before any
-     * setting is applied.
-     */
-    static final class StartupParameterException extends IOException {
-        private final String sqlState;
-
-        StartupParameterException(String sqlState, String message) {
-            super(message);
-            this.sqlState = sqlState;
-        }
-
-        String sqlState() {
-            return sqlState;
-        }
-    }
-
-    /**
-     * The run-time parameters a StartupMessage asks for, in the order PostgreSQL applies them:
-     * the {@code -c} switches in {@code options} first, then every other parameter as sent.
-     * {@code user}, {@code database}, {@code replication} and {@code _pq_.} protocol extensions
-     * are not run-time parameters.
-     */
-    static List<SessionSetting> sessionSettings(Map<String, String> startupParameters)
-            throws StartupParameterException {
-        List<SessionSetting> settings = new ArrayList<>();
-        String options = startupParameters.get("options");
-        if (options != null) {
-            settings.addAll(parseOptions(options));
-        }
-        for (Map.Entry<String, String> parameter : startupParameters.entrySet()) {
-            String name = parameter.getKey();
-            if ("user".equals(name) || "database".equals(name) || "options".equals(name)
-                    || "replication".equals(name) || name.startsWith("_pq_.")) {
-                continue;
-            }
-            settings.add(new SessionSetting(name, parameter.getValue()));
-        }
-        return settings;
-    }
-
-    /**
-     * The StartupMessage parameters of a backend session opened as a superuser for a handover:
-     * {@code base}, UTF-8 for the proxy's own queries, and the client's {@code replication},
-     * which can only be chosen at connection start.
-     */
-    static Map<String, String> handoverStartupParameters(Map<String, String> clientParameters,
-                                                         Map<String, String> base) {
-        Map<String, String> parameters = new LinkedHashMap<>(base);
-        parameters.put("client_encoding", "UTF8");
-        String replication = clientParameters.get("replication");
-        if (replication != null) {
-            parameters.put("replication", replication);
-        }
-        return parameters;
-    }
-
     static boolean requestsReplication(Map<String, String> startupParameters) {
         String value = startupParameters.get("replication");
         return value != null && ("database".equals(value) || Boolean.TRUE.equals(parseBool(value)));
     }
 
-    static String replicationPrivilegeQuery() {
+    static boolean requestsPhysicalReplication(Map<String, String> startupParameters) {
+        return requestsReplication(startupParameters) && !"database".equals(startupParameters.get("replication"));
+    }
+
+    /**
+     * Whether {@code role} may start a logical replication connection on RDS: it is a superuser, has
+     * {@code REPLICATION}, or is a member of {@code rds_replication}, directly or through another role.
+     */
+    static String replicationPrivilegeQuery(String role) {
         return "SELECT r.oid::pg_catalog.text, r.rolsuper OR r.rolreplication OR EXISTS ("
                 + "SELECT 1 FROM pg_catalog.pg_roles g WHERE g.rolname OPERATOR(pg_catalog.=) 'rds_replication' "
                 + "AND pg_catalog.pg_has_role(r.oid, g.oid, 'MEMBER')) "
-                + "FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) SESSION_USER";
+                + "FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) " + roleName(role);
     }
 
-    private static boolean hasReplicationPrivilege(InputStream in, OutputStream out) throws IOException {
-        List<SessionSetting> rows = settingsFromDataRows(runQuery(in, out, replicationPrivilegeQuery()));
-        return rows.size() == 1 && "t".equals(rows.getFirst().value());
+    private static boolean mayReplicate(InputStream in, OutputStream out, String role) throws IOException {
+        List<String[]> rows = dataRows(runQuery(in, out, replicationPrivilegeQuery(role)));
+        return rows.size() == 1 && rows.getFirst().length == 2 && "t".equals(rows.getFirst()[1]);
     }
 
-    static final String UNWRAPPED_SLOT_FUNCTIONS_QUERY = "SELECT 1 FROM pg_catalog.pg_proc WHERE proname "
-            + "OPERATOR(pg_catalog.=) 'pg_create_logical_replication_slot' AND pronamespace OPERATOR(pg_catalog.=) "
-            + "'pg_catalog'::pg_catalog.regnamespace AND prolang OPERATOR(pg_catalog.=) 12";
+    static final String MISSING_DATABASE_FUNCTIONS_QUERY = "SELECT 1 WHERE EXISTS (SELECT FROM pg_catalog.pg_proc "
+            + "WHERE proname OPERATOR(pg_catalog.=) 'pg_create_logical_replication_slot' AND pronamespace "
+            + "OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace AND prolang OPERATOR(pg_catalog.=) 12) "
+            + "OR (SELECT pg_catalog.count(*) FROM pg_catalog.pg_event_trigger t, pg_catalog.pg_proc p "
+            + "WHERE p.oid OPERATOR(pg_catalog.=) t.evtfoid AND p.proname OPERATOR(pg_catalog.=) t.evtname "
+            + "AND p.pronamespace OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace "
+            + "AND t.evtname OPERATOR(pg_catalog.=) ANY ('{floci_extension_privilege_grant,"
+            + "floci_extension_privilege_revoke,floci_extension_guard}'::pg_catalog.name[])) "
+            + "OPERATOR(pg_catalog.<) 3";
 
-    private static boolean lacksSlotFunctions(InputStream in, OutputStream out, String database) throws IOException {
-        List<byte[]> messages = runQuery(in, out, UNWRAPPED_SLOT_FUNCTIONS_QUERY);
+    /**
+     * Whether the database has the Floci functions when the session goes ahead: they were there, or this
+     * installed them. A check or an install that fails answers false.
+     */
+    private static boolean ensureDatabaseFunctions(InputStream in, OutputStream out,
+                                                   BackendConnector backendConnector, BackendLogin superuser,
+                                                   String database, String sql, int timeoutMillis)
+            throws IOException {
+        List<byte[]> messages = runQuery(in, out, MISSING_DATABASE_FUNCTIONS_QUERY);
         if (endsWithErrorResponse(messages)) {
-            LOG.warnv("Could not check for the replication slot functions in database {0}: {1}",
+            LOG.warnv("Could not check for the Floci database functions in database {0}: {1}",
                     SigV4RequestValidator.sanitizeForLog(database), errorMessage(messages.getLast(), "unknown error"));
             return false;
         }
-        return messages.stream().anyMatch(message -> message[0] == 'D');
+        if (messages.stream().noneMatch(message -> message[0] == 'D')) {
+            return true;
+        }
+        return installDatabaseFunctions(backendConnector, superuser, database, sql, timeoutMillis);
     }
 
-    private static void installSlotFunctions(BackendConnector backendConnector, BackendLogin superuser,
-                                             String database, String sql, int timeoutMillis) {
+    private static boolean installDatabaseFunctions(BackendConnector backendConnector, BackendLogin superuser,
+                                                    String database, String sql, int timeoutMillis) {
         try (Socket backend = backendConnector.connect()) {
             backend.setSoTimeout(timeoutMillis);
             InputStream in = backend.getInputStream();
@@ -1372,13 +1222,16 @@ public class PostgresProtocolHandler {
                 out.flush();
             }
             if (endsWithErrorResponse(messages)) {
-                LOG.warnv("Could not install the replication slot functions in database {0}: {1}",
+                LOG.warnv("Could not install the Floci database functions in database {0}: {1}",
                         SigV4RequestValidator.sanitizeForLog(database),
                         errorMessage(messages.getLast(), "unknown error"));
+                return false;
             }
+            return true;
         } catch (IOException e) {
-            LOG.warnv(e, "Could not install the replication slot functions in database {0}",
+            LOG.warnv(e, "Could not install the Floci database functions in database {0}",
                     SigV4RequestValidator.sanitizeForLog(database));
+            return false;
         }
     }
 
@@ -1412,188 +1265,6 @@ public class PostgresProtocolHandler {
             return Boolean.FALSE;
         }
         return null;
-    }
-
-    /**
-     * Refuses a {@code session_authorization} setting naming anyone but {@code role}. PostgreSQL
-     * would authorize it against the superuser the backend connection authenticated as, not the
-     * token's role, so it would hand the session back to that superuser.
-     */
-    static void refuseSessionAuthorizationChange(List<SessionSetting> settings, String role)
-            throws StartupParameterException {
-        for (SessionSetting setting : settings) {
-            if ("session_authorization".equalsIgnoreCase(setting.name()) && !role.equals(setting.value())) {
-                throw new StartupParameterException("42501", "permission denied to set session authorization");
-            }
-        }
-    }
-
-    /** Whether {@code messages} report a {@code session_authorization} other than {@code role}. */
-    private static boolean reportsAnotherSessionAuthorization(List<byte[]> messages, String role) {
-        for (byte[] message : messages) {
-            if (!"session_authorization".equals(parameterStatusName(message))) {
-                continue;
-            }
-            String[] status = parameterStatus(message, 5);
-            if (status != null && !role.equals(status[1])) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * The settings an {@code options} startup parameter carries: {@code -c name=value},
-     * {@code -cname=value} or {@code --name=value}, with arguments split on unescaped ASCII
-     * whitespace and a backslash taking the next character literally, as PostgreSQL's
-     * {@code pg_split_opts} does; a backslash that ends the string is dropped. A dash in a name stands for an underscore. The proxy cannot apply PostgreSQL's other
-     * server switches to a session that has already started, so it refuses them.
-     */
-    static List<SessionSetting> parseOptions(String options) throws StartupParameterException {
-        List<String> arguments = splitOptions(options);
-        List<SessionSetting> settings = new ArrayList<>();
-        for (int i = 0; i < arguments.size(); i++) {
-            String argument = arguments.get(i);
-            String assignment;
-            String switchName;
-            if (argument.startsWith("--")) {
-                assignment = argument.substring(2);
-                switchName = "--";
-            } else if ("-c".equals(argument)) {
-                if (i + 1 >= arguments.size()) {
-                    throw new StartupParameterException("42601",
-                            "invalid command-line argument for server process: -c");
-                }
-                assignment = arguments.get(++i);
-                switchName = "-c ";
-            } else if (argument.startsWith("-c")) {
-                assignment = argument.substring(2);
-                switchName = "-c ";
-            } else {
-                throw new StartupParameterException("42601",
-                        "invalid command-line argument for server process: " + argument);
-            }
-            int equals = assignment.indexOf('=');
-            if (equals <= 0) {
-                throw new StartupParameterException("42601",
-                        switchName + assignment + " requires a value");
-            }
-            settings.add(new SessionSetting(assignment.substring(0, equals).replace('-', '_'),
-                    assignment.substring(equals + 1)));
-        }
-        return settings;
-    }
-
-    private static List<String> splitOptions(String options) {
-        List<String> arguments = new ArrayList<>();
-        int i = 0;
-        while (i < options.length()) {
-            while (i < options.length() && isAsciiSpace(options.charAt(i))) {
-                i++;
-            }
-            if (i >= options.length()) {
-                break;
-            }
-            StringBuilder argument = new StringBuilder();
-            while (i < options.length() && !isAsciiSpace(options.charAt(i))) {
-                if (options.charAt(i) == '\\') {
-                    i++;
-                    if (i >= options.length()) {
-                        break;
-                    }
-                }
-                argument.append(options.charAt(i));
-                i++;
-            }
-            arguments.add(argument.toString());
-        }
-        return arguments;
-    }
-
-    /** The characters C's {@code isspace} accepts in the C locale. */
-    private static boolean isAsciiSpace(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
-    }
-
-    /**
-     * Applies {@code settings} to the session in one statement, in order, with
-     * {@code set_config(name, value, false)}: what a startup parameter does, checked against the
-     * privileges of the role the session now belongs to.
-     *
-     * @return the backend messages the statement produced, up to ReadyForQuery or ErrorResponse
-     */
-    private static List<byte[]> applySessionSettings(InputStream in, OutputStream out,
-                                                     List<SessionSetting> settings) throws IOException {
-        PostgresWire.write(out, 'Q', setConfigStatement(settings).getBytes(StandardCharsets.UTF_8), new byte[]{0});
-        out.flush();
-        return readUntilReadyForQuery(in);
-    }
-
-    static String setConfigStatement(List<SessionSetting> settings) {
-        StringBuilder sql = new StringBuilder("SELECT ");
-        for (int i = 0; i < settings.size(); i++) {
-            if (i > 0) {
-                sql.append(", ");
-            }
-            sql.append("pg_catalog.set_config(")
-                    .append(PostgresWire.quoteLiteral(settings.get(i).name()))
-                    .append(", ")
-                    .append(PostgresWire.quoteLiteral(settings.get(i).value()))
-                    .append(", false)");
-        }
-        return sql.toString();
-    }
-
-    /**
-     * Folds the ParameterStatus messages a statement produced into the buffered startup messages,
-     * so the client's view of parameters such as {@code session_authorization} and
-     * {@code is_superuser} matches the session it is handed. Same-named entries are replaced;
-     * new ones are inserted ahead of BackendKeyData/ReadyForQuery.
-     */
-    static List<byte[]> applyParameterStatusUpdates(List<byte[]> buffered, List<byte[]> updates) {
-        List<byte[]> merged = new ArrayList<>(buffered);
-        for (byte[] update : updates) {
-            String name = parameterStatusName(update);
-            if (name == null) {
-                continue;
-            }
-            int existing = indexOfParameterStatus(merged, name);
-            if (existing >= 0) {
-                merged.set(existing, update);
-            } else {
-                merged.add(startupTrailerIndex(merged), update);
-            }
-        }
-        return merged;
-    }
-
-    private static int indexOfParameterStatus(List<byte[]> messages, String name) {
-        for (int i = 0; i < messages.size(); i++) {
-            if (name.equals(parameterStatusName(messages.get(i)))) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    /** Index of the first BackendKeyData/ReadyForQuery: where ParameterStatus messages end. */
-    private static int startupTrailerIndex(List<byte[]> messages) {
-        for (int i = 0; i < messages.size(); i++) {
-            char type = (char) messages.get(i)[0];
-            if (type == 'K' || type == 'Z') {
-                return i;
-            }
-        }
-        return messages.size();
-    }
-
-    /** Name carried by a ParameterStatus message, or {@code null} for any other message. */
-    private static String parameterStatusName(byte[] message) {
-        if (message.length < 6 || message[0] != 'S') {
-            return null;
-        }
-        String[] status = parameterStatus(message, 5);
-        return status == null ? null : status[0];
     }
 
     /**
@@ -1633,12 +1304,9 @@ public class PostgresProtocolHandler {
      * Relays the authenticated session until either side closes.
      *
      * <p>An IAM session gets its backend→client direction read message by message so the proxy
-     * sees PostgreSQL report the session's identity. The backend connection underneath is a
-     * superuser's, so a client that talks the session back to that role, via {@code RESET
-     * SESSION AUTHORIZATION} and its variants, would otherwise regain superuser, which the
-     * token never granted. Watching the server's own {@code session_authorization} report catches
-     * that whatever SQL produced it; the session is then terminated, since a handover that already
-     * happened cannot be taken back.
+     * sees PostgreSQL report the session's identity. The backend logged in as the token's role, so
+     * PostgreSQL itself refuses the session any other session user; should it ever report another
+     * {@code session_authorization}, whatever SQL produced it, the session is terminated.
      */
     public static void bridge(AuthenticatedSession session) {
         Socket client = session.client();

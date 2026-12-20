@@ -13,18 +13,19 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
-import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
+import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -50,6 +51,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -61,6 +63,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -71,15 +74,17 @@ public class SqsService implements Resettable, ResourceProvider {
     private static final int DEDUP_LOCK_STRIPES = 256;
     private static final int MAX_RECEIVE_WAIT_TIME_SECONDS = 20;
     private static final int MAX_DELAY_SECONDS = 900;
+    private static final int MAX_VISIBILITY_TIMEOUT_SECONDS = 43_200;
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
     private static final String LIST_QUEUES_TOKEN_NAMESPACE = "sqs-list-queues";
+    private static final String LIST_DEAD_LETTER_SOURCES_TOKEN_NAMESPACE = "sqs-list-dead-letter-sources";
     private static final int MAX_TERMINAL_MOVE_TASKS = 10;
     private static final Duration TERMINAL_MOVE_TASK_TTL = Duration.ofHours(1);
     /** AWS accepts MaximumMessageSize between 1 KiB and 1 MiB; 1 MiB is also the default.
      * Both the maximum and the default were raised from 256 KiB in August 2025. */
     private static final int MIN_MAXIMUM_MESSAGE_SIZE = 1024;
-    private static final int AWS_MAXIMUM_MESSAGE_SIZE = 1048576;
+    public static final int AWS_MAXIMUM_MESSAGE_SIZE = 1048576;
     private static final int DEFAULT_MESSAGE_RETENTION_PERIOD_SECONDS = 345600;
     private static final int MIN_MESSAGE_RETENTION_PERIOD_SECONDS = 60;
     private static final int MAX_MESSAGE_RETENTION_PERIOD_SECONDS = 1209600;
@@ -751,7 +756,8 @@ public class SqsService implements Resettable, ResourceProvider {
 
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
-        validateDelaySeconds(attributes);
+        validateTimeoutAttributes(attributes);
+        validatePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
 
         String accountId = regionResolver.getAccountId();
@@ -882,14 +888,27 @@ public class SqsService implements Resettable, ResourceProvider {
      */
     public PaginatedResult<Queue> listQueues(String namePrefix, Integer maxResults, String nextToken,
                                              String region) {
-        if (maxResults != null && (maxResults < 1 || maxResults > MAX_LIST_QUEUES_RESULTS)) {
-            throw new AwsException("InvalidParameterValue",
-                    "Value for parameter MaxResults is invalid. Reason: MaxResults must be an integer between 1 and "
-                            + MAX_LIST_QUEUES_RESULTS + ".", 400);
-        }
-        int limit = maxResults != null ? maxResults : MAX_LIST_QUEUES_RESULTS;
-        PaginatedResult<Queue> page = Pagination.paginate(listQueues(namePrefix, region), Queue::getQueueName,
-                limit, nextToken, LIST_QUEUES_TOKEN_NAMESPACE,
+        int limit = listLimit(maxResults);
+        return pageByName(listQueues(namePrefix, region), Queue::getQueueName, limit, maxResults, nextToken,
+                LIST_QUEUES_TOKEN_NAMESPACE);
+    }
+
+    /**
+     * ListDeadLetterSourceQueues with the same paging as ListQueues: without {@code maxResults} the response
+     * holds at most 1,000 source queues and never a token. Queues are ordered by name, and a token belongs to
+     * the dead-letter queue it was issued for.
+     */
+    public PaginatedResult<String> listDeadLetterSourceQueues(String queueUrl, Integer maxResults,
+                                                              String nextToken, String region) {
+        int limit = listLimit(maxResults);
+        List<String> sources = listDeadLetterSourceQueues(queueUrl, region);
+        return pageByName(sources, url -> url.substring(url.lastIndexOf('/') + 1), limit, maxResults, nextToken,
+                LIST_DEAD_LETTER_SOURCES_TOKEN_NAMESPACE + ":" + queueUrl);
+    }
+
+    private static <T> PaginatedResult<T> pageByName(List<T> items, Function<T, String> name, int limit,
+                                                     Integer maxResults, String nextToken, String namespace) {
+        PaginatedResult<T> page = Pagination.paginate(items, name, limit, nextToken, namespace,
                 token -> new AwsException("InvalidParameterValue", "Invalid NextToken value.", 400));
         if (maxResults == null) {
             return new PaginatedResult<>(page.items(), null);
@@ -897,15 +916,62 @@ public class SqsService implements Resettable, ResourceProvider {
         return page;
     }
 
+    private static int listLimit(Integer maxResults) {
+        if (maxResults != null && (maxResults < 1 || maxResults > MAX_LIST_QUEUES_RESULTS)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value for parameter MaxResults is invalid. Reason: MaxResults must be an integer between 1 and "
+                            + MAX_LIST_QUEUES_RESULTS + ".", 400);
+        }
+        return maxResults != null ? maxResults : MAX_LIST_QUEUES_RESULTS;
+    }
+
     public String getQueueUrl(String queueName, String region) {
-        String accountId = regionResolver.getAccountId();
+        return getQueueUrl(queueName, region, null);
+    }
+
+    /**
+     * The URL of the named queue in the caller's account, or in {@code ownerAccountId}'s when GetQueueUrl names one
+     * (QueueOwnerAWSAccountId). Whether the caller may see another account's queue is authorized before this, against
+     * that queue's ARN; an owner that is not an account id has no such queue.
+     */
+    public String getQueueUrl(String queueName, String region, String ownerAccountId) {
+        boolean named = ownerAccountId != null && !ownerAccountId.isEmpty();
+        if (queueName == null || queueName.length() > 80
+                || !queueName.matches("[a-zA-Z0-9_-]+(?:\\.fifo)?")
+                || named && !ownerAccountId.matches("\\d{12}")) {
+            throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                    "The specified queue does not exist for this wsdl version.", 400);
+        }
+        String accountId = named ? ownerAccountId : regionResolver.getAccountId();
         String queueUrl = buildQueueUrl(region, accountId, queueName);
         String storageKey = regionKey(region, queueUrl);
-        if (queueStore.get(storageKey).isEmpty()) {
+        if (AccountAwareStorageBackend.readInAccount(queueStore, accountId, storageKey).isEmpty()) {
             throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                     "The specified queue does not exist for this wsdl version.", 400);
         }
         return queueUrl;
+    }
+
+    public void requireQueue(String queueUrl, String region) {
+        if (!queueExists(queueUrl, region)) {
+            throw nonExistentQueue();
+        }
+    }
+
+    public static void requireMessageBody(String body) {
+        if (body == null || body.isEmpty()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter MessageBody.", 400);
+        }
+    }
+
+    public static void requireBatchEntryBody(String body, int position) {
+        String parameter = "SendMessageBatchRequestEntry." + position + ".MessageBody";
+        if (body == null) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter " + parameter + ".", 400);
+        }
+        if (body.isEmpty()) {
+            throw new AwsException("EmptyValue", "No Value Found for " + parameter + ".", 400);
+        }
     }
 
     public boolean queueExists(String queueUrl, String region) {
@@ -1021,16 +1087,16 @@ public class SqsService implements Resettable, ResourceProvider {
     public Message sendMessage(String queueUrl, String body, Integer delaySeconds,
                                String messageGroupId, String messageDeduplicationId,
                                Map<String, MessageAttributeValue> messageAttributes,
-                               String awsTraceHeader,
+                               List<SqsSystemAttributes.Attribute> systemAttributes,
                                String region) {
         return sendMessage(queueUrl, body, delaySeconds, messageGroupId, messageDeduplicationId,
-                messageAttributes, awsTraceHeader, null, region);
+                messageAttributes, systemAttributes, null, region);
     }
 
     public Message sendMessage(String queueUrl, String body, Integer delaySeconds,
                                String messageGroupId, String messageDeduplicationId,
                                Map<String, MessageAttributeValue> messageAttributes,
-                               String awsTraceHeader,
+                               List<SqsSystemAttributes.Attribute> systemAttributes,
                                String senderId,
                                String region) {
         String storageKey = regionKey(region, queueUrl);
@@ -1045,6 +1111,8 @@ public class SqsService implements Resettable, ResourceProvider {
                     "One or more parameters are invalid. " +
                             "Reason: Message must be shorter than " + queueMaxMessageSize + " bytes.", 400);
         }
+        SqsSystemAttributes.checkSize(systemAttributes);
+        checkBodyCharacters(body);
 
         if (delaySeconds != null && (delaySeconds < 0 || delaySeconds > MAX_DELAY_SECONDS)) {
             throw new AwsException("InvalidParameterValue",
@@ -1053,7 +1121,9 @@ public class SqsService implements Resettable, ResourceProvider {
         }
 
         rejectFifoMessageDelay(queue, delaySeconds);
+        SqsSystemAttributes.validate(systemAttributes);
 
+        String awsTraceHeader = SqsSystemAttributes.traceHeader(systemAttributes);
         int queueDelaySeconds = parseNonNegativeSecondsAttribute(queue.getAttributes().get("DelaySeconds"));
         String effectiveSenderId = senderId != null ? senderId : senderIdFor(queueUrl);
 
@@ -1271,7 +1341,7 @@ public class SqsService implements Resettable, ResourceProvider {
         return normalized;
     }
 
-    private static final ObjectMapper REDRIVE_POLICY_MAPPER = JacksonConfig.jsonMapperBuilder()
+    private static final ObjectMapper STRICT_JSON_MAPPER = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
@@ -1292,11 +1362,11 @@ public class SqsService implements Resettable, ResourceProvider {
             }
             String compact;
             try {
-                JsonNode document = REDRIVE_POLICY_MAPPER.readTree(value);
+                JsonNode document = STRICT_JSON_MAPPER.readTree(value);
                 if (document == null || !document.isObject()) {
                     continue;
                 }
-                compact = REDRIVE_POLICY_MAPPER.writeValueAsString(document);
+                compact = STRICT_JSON_MAPPER.writeValueAsString(document);
             } catch (JacksonException ignored) {
                 continue;
             }
@@ -1310,8 +1380,14 @@ public class SqsService implements Resettable, ResourceProvider {
         return compacted;
     }
 
-    private static void validateDelaySeconds(Map<String, String> attributes) {
-        String value = attributes == null ? null : attributes.get("DelaySeconds");
+    private static void validateTimeoutAttributes(Map<String, String> attributes) {
+        validateSecondsAttribute(attributes, "DelaySeconds", MAX_DELAY_SECONDS);
+        validateSecondsAttribute(attributes, "VisibilityTimeout", MAX_VISIBILITY_TIMEOUT_SECONDS);
+        validateSecondsAttribute(attributes, "ReceiveMessageWaitTimeSeconds", MAX_RECEIVE_WAIT_TIME_SECONDS);
+    }
+
+    private static void validateSecondsAttribute(Map<String, String> attributes, String name, int max) {
+        String value = attributes == null ? null : attributes.get(name);
         // An empty value is how a CloudFormation update resets the attribute.
         if (value == null || value.isEmpty()) {
             return;
@@ -1322,10 +1398,30 @@ public class SqsService implements Resettable, ResourceProvider {
         } catch (NumberFormatException ignored) {
             parsed = -1;
         }
-        if (parsed < 0 || MAX_DELAY_SECONDS < parsed) {
+        if (parsed < 0 || max < parsed) {
             throw new AwsException("InvalidAttributeValue",
-                    "Invalid value for the parameter DelaySeconds.", 400);
+                    "Invalid value for the parameter " + name + ".", 400);
         }
+    }
+
+    private static void validatePolicy(Map<String, String> attributes) {
+        String value = attributes == null ? null : attributes.get("Policy");
+        // An empty value removes the policy.
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        try {
+            if (!STRICT_JSON_MAPPER.readTree(value).isObject()) {
+                throw invalidPolicy();
+            }
+        } catch (JacksonException ignored) {
+            throw invalidPolicy();
+        }
+    }
+
+    private static AwsException invalidPolicy() {
+        return new AwsException("InvalidAttributeValue",
+                "Invalid value for the parameter Policy.", 400);
     }
 
     private static AwsException invalidMessageRetentionPeriod() {
@@ -1373,7 +1469,7 @@ public class SqsService implements Resettable, ResourceProvider {
                 .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400));
         if (totalBytes > maxAllowedMessageSize) {
-            throw new AwsException("BatchRequestTooLong",
+            throw new AwsException("AWS.SimpleQueueService.BatchRequestTooLong",
                     "Batch requests cannot be longer than " + maxAllowedMessageSize + " bytes. "
                             + "You have sent " + totalBytes + " bytes.", 400);
         }
@@ -1390,6 +1486,18 @@ public class SqsService implements Resettable, ResourceProvider {
                         "The specified queue does not exist.", 400));
         for (Integer delaySeconds : entryDelays) {
             rejectFifoMessageDelay(queue, delaySeconds);
+        }
+    }
+
+    static void checkBodyCharacters(String body) {
+        if (body == null) {
+            return;
+        }
+        int c = XmlCharacters.firstDisallowed(body);
+        if (c >= 0) {
+            throw new AwsException("InvalidMessageContents", "Invalid binary character '#x"
+                    + Integer.toHexString(c).toUpperCase(Locale.ROOT) + "' was found in the message body, "
+                    + "the set of allowed characters is " + XmlCharacters.ALLOWED + ".", 400);
         }
     }
 
@@ -1857,7 +1965,8 @@ public class SqsService implements Resettable, ResourceProvider {
                         "The specified queue does not exist.", 400));
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
-        validateDelaySeconds(attributes);
+        validateTimeoutAttributes(attributes);
+        validatePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
         if (attributes != null) {
             for (Map.Entry<String, String> entry : attributes.entrySet()) {
@@ -2320,12 +2429,10 @@ public class SqsService implements Resettable, ResourceProvider {
         try {
             parsed = POLICY_MAPPER.readTree(raw);
         } catch (Exception e) {
-            throw new AwsException("InvalidAttributeValue",
-                    "Invalid value for the parameter Policy.", 400);
+            throw invalidPolicy();
         }
         if (!(parsed instanceof ObjectNode obj)) {
-            throw new AwsException("InvalidAttributeValue",
-                    "Invalid value for the parameter Policy.", 400);
+            throw invalidPolicy();
         }
         if (!obj.has("Version")) {
             obj.put("Version", "2012-10-17");
@@ -2437,7 +2544,7 @@ public class SqsService implements Resettable, ResourceProvider {
      * Extracts the path portion from a queue URL so that lookups work regardless
      * of which hostname the client used (e.g. localhost vs localhost.localstack.cloud).
      */
-    private static String extractQueuePath(String queueUrl) {
+    public static String extractQueuePath(String queueUrl) {
         if (queueUrl == null) {
             return "";
         }
@@ -2489,9 +2596,18 @@ public class SqsService implements Resettable, ResourceProvider {
         }
     }
 
-    /** One active queue's AWS/SQS metrics for one publication. */
+    /**
+     * One active queue's AWS/SQS metrics for one publication, with the queue's tags, a map TagQueue and UntagQueue
+     * replace rather than change.
+     */
     record QueueMetrics(String accountId, String region, String queueName, boolean fifo,
-                        GuardedMessageQueue.Gauges gauges, SqsQueueActivity.Snapshot activity) {
+                        GuardedMessageQueue.Gauges gauges, SqsQueueActivity.Snapshot activity,
+                        Map<String, String> tags) {
+
+        /** The queue's ARN. */
+        String queueArn() {
+            return AwsArnUtils.Arn.of("sqs", region, accountId, queueName).toString();
+        }
     }
 
     /**
@@ -2518,7 +2634,7 @@ public class SqsService implements Resettable, ResourceProvider {
                 return;
             }
             metrics.add(new QueueMetrics(accountFromQueueUrl(queueUrl), storageKey.substring(0, separator),
-                    queue.getQueueName(), queue.isFifo(), gauges, activity));
+                    queue.getQueueName(), queue.isFifo(), gauges, activity, queue.getTags()));
         });
         return metrics;
     }
@@ -2563,6 +2679,14 @@ public class SqsService implements Resettable, ResourceProvider {
             }
         }
         return queueStore.get(storageKey);
+    }
+
+    /**
+     * The account a queue URL names, read the way this service keys a queue: the first of the last two
+     * path segments, when it is a twelve-digit account id. Null when the URL names none.
+     */
+    public static String queueAccount(String queueUrl) {
+        return accountFromQueueUrl(queueUrl);
     }
 
     private static String accountFromQueueUrl(String queueUrl) {

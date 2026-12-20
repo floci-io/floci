@@ -46,8 +46,8 @@ public class MemoryDbAuthProxy extends AbstractRedisAuthProxy {
     }
 
     @Override
-    protected boolean authenticate(String username, String password) {
-        return authValidator.authenticate(username, password);
+    protected boolean authenticate(String username, String password, String sourceIp) {
+        return authValidator.authenticate(username, password, sourceIp);
     }
 
     @Override
@@ -96,6 +96,11 @@ public class MemoryDbAuthProxy extends AbstractRedisAuthProxy {
     @FunctionalInterface
     public interface AuthValidator {
         boolean authenticate(String username, String secret);
+
+        /** As above, for a client connected from {@code sourceIp}, or null where its connection names none. */
+        default boolean authenticate(String username, String secret, String sourceIp) {
+            return authenticate(username, secret);
+        }
 
         /** Whether sessions run with their user's access string, false for the open-access ACL. */
         default boolean enforcesAccessStrings() {

@@ -936,9 +936,11 @@ public class RedshiftQueryHandler {
             return describeScheduledActionsResponse(params);
         }
         case "CreateSnapshotSchedule" -> {
+            Map<String, String> tags = parseTags(params);
+            boolean dryRun = Boolean.TRUE.equals(booleanParam(params, "DryRun"));
             SnapshotSchedule schedule = service.createSnapshotSchedule(params.getFirst("ScheduleIdentifier"),
                     params.getFirst("ScheduleDescription"), memberList(params, "ScheduleDefinitions"),
-                    parseTags(params));
+                    tags, dryRun);
             return snapshotScheduleResponse(action, schedule);
         }
         case "ModifySnapshotSchedule" -> {

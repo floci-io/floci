@@ -158,6 +158,7 @@ class ApiGatewayBasePathMappingsPaginationIntegrationTest {
             this.region = region;
             client = AwsTestClients.create(ApiGatewayClient.builder(), account, region);
             apiId = client.createRestApi(r -> r.name("basepath-page-" + UUID.randomUUID())).id();
+            client.createDeployment(r -> r.restApiId(apiId).stageName("prod"));
             client.createDomainName(r -> r.domainName(domain)
                     .endpointConfiguration(c -> c.types(EndpointType.REGIONAL)));
             for (int i = 0; i < count; i++) {

@@ -13,6 +13,8 @@ public class ArchivedEvent {
     private String detailType;
     private String detail;
     private String eventBusArn;
+    /** The time field the event was delivered with; null for events archived before it was kept. */
+    private Instant envelopeTime;
 
     public ArchivedEvent() {}
 
@@ -43,4 +45,7 @@ public class ArchivedEvent {
 
     public String getEventBusArn() { return eventBusArn; }
     public void setEventBusArn(String eventBusArn) { this.eventBusArn = eventBusArn; }
+
+    public Instant getEnvelopeTime() { return envelopeTime; }
+    public void setEnvelopeTime(Instant envelopeTime) { this.envelopeTime = envelopeTime; }
 }

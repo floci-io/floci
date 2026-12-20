@@ -3,6 +3,9 @@ package io.floci.aws.services.eks;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -879,7 +882,7 @@ final class EksAutoModeNodes {
                     JsonNodes.asText(t.path("value"), ""), JsonNodes.asText(t.path("effect")))));
             JsonNode disruption = item.path("spec").path("disruption");
             pools.add(new NodePool(JsonNodes.asText(item.path("metadata").path("name")),
-                    JsonNodes.asText(template.path("spec").path("nodeClassRef").path("name"), "default"),
+                    nodeClassName(item),
                     requirements(template.path("spec").path("requirements")), List.copyOf(taints), labels,
                     JsonNodes.asInt(item.path("spec").path("weight"), 0), consolidateAfter(JsonNodes.asText(disruption.path("consolidateAfter"), "0s")),
                     budgets(disruption, "Empty"), limits(item.path("spec").path("limits")),
@@ -1117,12 +1120,39 @@ final class EksAutoModeNodes {
      * {@code Unknown} when it says none, or {@code null} when it has no such condition.
      */
     static String conditionStatus(JsonNode object, String type) {
+        JsonNode condition = condition(object, type);
+        return condition.isMissingNode() ? null : JsonNodes.asText(condition.path("status"), "Unknown");
+    }
+
+    /** An object's condition {@code type} of its {@code status.conditions}, a missing node when it has none. */
+    static JsonNode condition(JsonNode object, String type) {
         for (JsonNode condition : object.path("status").path("conditions")) {
             if (type.equals(JsonNodes.asText(condition.path("type")))) {
-                return JsonNodes.asText(condition.path("status"), "Unknown");
+                return condition;
             }
         }
-        return null;
+        return MissingNode.getInstance();
+    }
+
+    /**
+     * Adds a status condition to {@code conditions} with the fields Karpenter's conditions have, as a NodeClaim's and
+     * a NodePool's {@code status.conditions} hold them.
+     */
+    static ObjectNode addCondition(ArrayNode conditions, String type, String status, String reason, String message,
+                                   String lastTransitionTime) {
+        ObjectNode condition = conditions.addObject();
+        condition.put("type", type);
+        condition.put("status", status);
+        condition.put("reason", reason);
+        condition.put("message", message);
+        condition.put("lastTransitionTime", lastTransitionTime);
+        return condition;
+    }
+
+    /** A NodePool's {@code spec.template.spec.nodeClassRef.name}, {@code default} when it names none. */
+    static String nodeClassName(JsonNode pool) {
+        return JsonNodes.asText(pool.path("spec").path("template").path("spec").path("nodeClassRef").path("name"),
+                "default");
     }
 
     /**

@@ -1,0 +1,22 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups-prereqs.html#dg-prereq-iam"
+    ],
+    "fetcher": "tools/aws/fetch_rds_tag_actions.py",
+    "retrieved": "2026-12-04",
+    "note": "The Aurora User Guide's sentences granting each create's own action and the tagging actions the tags it carries need, all of them, and the resource it grants those on, copied as they stand."
+  },
+  "operations": [
+    {
+      "operation": "CreateDataGroup",
+      "tagging": [
+        "rds:AddTagsToResource",
+        "rds:AddTagsToDataGroup"
+      ],
+      "grantedOn": "*",
+      "sentence": "To add tags when you create a data group, grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *.",
+      "operationSentence": "To create, view, modify, and delete data groups, grant rds:CreateDataGroup, rds:DescribeDataGroups, rds:ModifyDataGroup, and rds:DeleteDataGroup on the DB cluster that contains the data groups."
+    }
+  ]
+}

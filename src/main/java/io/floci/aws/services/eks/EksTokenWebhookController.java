@@ -23,7 +23,7 @@ import java.util.Optional;
  * {@code TokenReview} here whenever it receives a bearer token it does not recognise, notably the
  * {@code k8s-aws-v1.<presigned-sts-url>} token produced by {@code aws eks get-token}. Floci validates
  * the request signature, expiration, and signed cluster ID before resolving worker access entries.
- * Non-worker credentials retain the legacy cluster-admin compatibility behavior.
+ * Non-worker credentials retain the legacy cluster-admin compatibility behavior on clusters of the account they act in.
  *
  * <p>New clusters use {@code token-webhook/scope/{accountId}/{region}/{createdAt}}, keeping
  * scope in the path because Kubernetes client-go replaces URL query parameters. The base

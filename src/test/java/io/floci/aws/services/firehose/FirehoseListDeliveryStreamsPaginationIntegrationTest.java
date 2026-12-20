@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -106,7 +107,10 @@ class FirehoseListDeliveryStreamsPaginationIntegrationTest {
                     .contentType(CONTENT_TYPE)
                     .body(Map.of("Limit", limit))
                     .post("/")
-                    .then().statusCode(400).body("__type", equalTo("ValidationException"));
+                    .then().statusCode(400).body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("1 validation error detected: Value at 'limit' failed to satisfy "
+                            + "constraint: Member must have value " + (limit < 1
+                            ? "greater than or equal to 1" : "less than or equal to 10000")));
         }
     }
 
@@ -119,6 +123,113 @@ class FirehoseListDeliveryStreamsPaginationIntegrationTest {
                     .body(Map.of("ExclusiveStartDeliveryStreamName", name))
                     .post("/")
                     .then().statusCode(400).body("__type", equalTo("ValidationException"));
+        }
+    }
+
+    @Test
+    void deliveryStreamTypeFiltersTheListing() {
+        String prefix = "type-" + UUID.randomUUID() + "-";
+        String directPut = prefix + "direct";
+        String msk = prefix + "msk";
+        try {
+            given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "CreateDeliveryStream")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamName", directPut))
+                    .post("/")
+                    .then().statusCode(200);
+            given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "CreateDeliveryStream")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamName", msk, "DeliveryStreamType", "MSKAsSource"))
+                    .post("/")
+                    .then().statusCode(200);
+
+            List<String> mskNames = given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "ListDeliveryStreams")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamType", "MSKAsSource", "ExclusiveStartDeliveryStreamName", prefix))
+                    .post("/")
+                    .then().statusCode(200).extract().jsonPath().getList("DeliveryStreamNames");
+            assertEquals(List.of(msk), mskNames.stream().filter(n -> n.startsWith(prefix)).toList());
+
+            List<String> directNames = given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "ListDeliveryStreams")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamType", "DirectPut", "ExclusiveStartDeliveryStreamName", prefix))
+                    .post("/")
+                    .then().statusCode(200).extract().jsonPath().getList("DeliveryStreamNames");
+            assertEquals(List.of(directPut), directNames.stream().filter(n -> n.startsWith(prefix)).toList());
+        } finally {
+            for (String name : List.of(directPut, msk)) {
+                given()
+                        .header("X-Amz-Target", TARGET_PREFIX + "DeleteDeliveryStream")
+                        .contentType(CONTENT_TYPE)
+                        .body(Map.of("DeliveryStreamName", name))
+                        .post("/")
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
+    void rejectsAnUnknownDeliveryStreamTypeFilter() {
+        given()
+                .header("X-Amz-Target", TARGET_PREFIX + "ListDeliveryStreams")
+                .contentType(CONTENT_TYPE)
+                .body(Map.of("DeliveryStreamType", "Bogus"))
+                .post("/")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", containsString("Member must satisfy enum value set: "
+                        + "[DirectPut, KinesisStreamAsSource, MSKAsSource, DatabaseAsSource]"));
+    }
+
+    @Test
+    void deliveryStreamTypeFilterAppliesBeforeThePageLimit() {
+        String prefix = "typepage-" + UUID.randomUUID() + "-";
+        List<String> names = List.of(prefix + "a-msk", prefix + "b-direct", prefix + "c-msk");
+        try {
+            for (String name : names) {
+                Map<String, Object> body = name.endsWith("-msk")
+                        ? Map.of("DeliveryStreamName", name, "DeliveryStreamType", "MSKAsSource")
+                        : Map.of("DeliveryStreamName", name);
+                given()
+                        .header("X-Amz-Target", TARGET_PREFIX + "CreateDeliveryStream")
+                        .contentType(CONTENT_TYPE)
+                        .body(body)
+                        .post("/")
+                        .then().statusCode(200);
+            }
+
+            Response first = given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "ListDeliveryStreams")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamType", "MSKAsSource", "Limit", 1,
+                            "ExclusiveStartDeliveryStreamName", prefix))
+                    .post("/")
+                    .then().statusCode(200).extract().response();
+            assertEquals(List.of(prefix + "a-msk"), first.jsonPath().getList("DeliveryStreamNames"));
+            assertTrue(first.jsonPath().getBoolean("HasMoreDeliveryStreams"));
+
+            Response second = given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "ListDeliveryStreams")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamType", "MSKAsSource", "Limit", 1,
+                            "ExclusiveStartDeliveryStreamName", prefix + "a-msk"))
+                    .post("/")
+                    .then().statusCode(200).extract().response();
+            assertEquals(List.of(prefix + "c-msk"), second.jsonPath().getList("DeliveryStreamNames"));
+            assertFalse(second.jsonPath().getBoolean("HasMoreDeliveryStreams"));
+        } finally {
+            for (String name : names) {
+                given()
+                        .header("X-Amz-Target", TARGET_PREFIX + "DeleteDeliveryStream")
+                        .contentType(CONTENT_TYPE)
+                        .body(Map.of("DeliveryStreamName", name))
+                        .post("/")
+                        .then().statusCode(200);
+            }
         }
     }
 }

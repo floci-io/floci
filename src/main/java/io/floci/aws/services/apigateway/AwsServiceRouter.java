@@ -12,6 +12,7 @@ import io.floci.aws.services.kinesis.KinesisJsonHandler;
 import io.floci.aws.services.kms.KmsJsonHandler;
 import io.floci.aws.services.secretsmanager.SecretsManagerJsonHandler;
 import io.floci.aws.services.sns.SnsJsonHandler;
+import io.floci.aws.services.sns.SnsQueryHandler;
 import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsQueryHandler;
 import io.floci.aws.services.ssm.SsmJsonHandler;
@@ -46,6 +47,7 @@ public class AwsServiceRouter {
     private final SqsJsonHandler sqsHandler;
     private final SqsQueryHandler sqsQueryHandler;
     private final SnsJsonHandler snsHandler;
+    private final SnsQueryHandler snsQueryHandler;
     private final EventBridgeHandler eventBridgeHandler;
     private final SsmJsonHandler ssmHandler;
     private final KinesisJsonHandler kinesisHandler;
@@ -62,6 +64,7 @@ public class AwsServiceRouter {
                             SqsJsonHandler sqsHandler,
                             SqsQueryHandler sqsQueryHandler,
                             SnsJsonHandler snsHandler,
+                            SnsQueryHandler snsQueryHandler,
                             EventBridgeHandler eventBridgeHandler,
                             SsmJsonHandler ssmHandler,
                             KinesisJsonHandler kinesisHandler,
@@ -76,6 +79,7 @@ public class AwsServiceRouter {
         this.sqsHandler = sqsHandler;
         this.sqsQueryHandler = sqsQueryHandler;
         this.snsHandler = snsHandler;
+        this.snsQueryHandler = snsQueryHandler;
         this.eventBridgeHandler = eventBridgeHandler;
         this.ssmHandler = ssmHandler;
         this.kinesisHandler = kinesisHandler;
@@ -144,19 +148,27 @@ public class AwsServiceRouter {
      * @param action      the action name (e.g., "StartExecution", "PutItem")
      * @param requestBody the JSON request body
      * @param region      the AWS region
+     * @param caller      who the integration calls the service as, which Step Functions checks on the customer
+     *                    managed key of the data it reads or writes, and Parameter Store on the key a SecureString
+     *                    value it decrypts is encrypted under and the secret a reference names
      * @return the service response
      */
-    public Response invoke(String service, String action, JsonNode requestBody, String region) {
+    public Response invoke(String service, String action, JsonNode requestBody, String region,
+                           IntegrationCaller caller) {
         LOG.debugv("AWS integration dispatch: {0}:{1} in {2}", service, action, region);
 
         try {
             return switch (service) {
-                case "states" -> stepFunctionsHandler.handle(action, requestBody, region);
+                case "states" -> caller.roleArn() == null
+                        ? stepFunctionsHandler.handle(action, requestBody, region, caller.authorization())
+                        : stepFunctionsHandler.handleAsRole(action, requestBody, region, caller.roleArn());
                 case "dynamodb" -> dynamoDbHandler.handle(action, requestBody, region);
                 case "sqs" -> sqsHandler.handle(action, requestBody, region);
                 case "sns" -> snsHandler.handle(action, requestBody, region);
                 case "events" -> eventBridgeHandler.handle(action, requestBody, region);
-                case "ssm" -> ssmHandler.handle(action, requestBody, region, null, null);
+                case "ssm" -> caller.roleArn() == null
+                        ? ssmHandler.handle(action, requestBody, region, caller.authorization(), null)
+                        : ssmHandler.handleAsRole(action, requestBody, region, caller.roleArn());
                 case "kinesis" -> kinesisHandler.handle(action, requestBody, region);
                 case "logs" -> logsHandler.handle(action, requestBody, region);
                 case "monitoring" -> metricsHandler.handle(action, requestBody, region);
@@ -175,6 +187,11 @@ public class AwsServiceRouter {
         }
     }
 
+    /** Whether {@link #invokeQuery} can send {@code service} a query-protocol (form) request. */
+    public static boolean speaksQuery(String service) {
+        return "sqs".equals(service) || "sns".equals(service);
+    }
+
     /**
      * Dispatches an AWS query-protocol (form-encoded) integration request.
      *
@@ -183,7 +200,7 @@ public class AwsServiceRouter {
      * {@code Action=SendMessage&QueueUrl=...&MessageBody=...}. The {@code Action} parameter
      * selects the operation, mirroring {@link io.floci.aws.core.common.AwsQueryController}.
      *
-     * @param service the AWS service name from the URI (e.g., "sqs")
+     * @param service the AWS service name from the URI, one {@link #speaksQuery} accepts (e.g., "sqs", "sns")
      * @param params  the parsed form parameters, including {@code Action}
      * @param region  the AWS region
      * @return the service response (query-protocol XML)
@@ -200,6 +217,7 @@ public class AwsServiceRouter {
         try {
             return switch (service) {
                 case "sqs" -> sqsQueryHandler.handle(action, params, region);
+                case "sns" -> snsQueryHandler.handle(action, params, region);
                 default -> throw new AwsException("UnknownService",
                         "Unsupported AWS query-protocol service integration: " + service, 400);
             };

@@ -981,14 +981,14 @@ class RedshiftQueryHandlerTest {
         params.putSingle("ScheduleIdentifier", "sched");
         params.putSingle("ScheduleDefinitions.ScheduleDefinition.10", "cron(0 1 * * ? *)");
         params.putSingle("ScheduleDefinitions.ScheduleDefinition.2", "rate(12 hours)");
-        when(service.createSnapshotSchedule(any(), any(), any(), any()))
+        when(service.createSnapshotSchedule(any(), any(), any(), any(), anyBoolean()))
                 .thenAnswer(inv -> new SnapshotSchedule(inv.getArgument(0), null, inv.getArgument(2)));
 
         Response response = handler.handle("CreateSnapshotSchedule", params);
 
         assertEquals(200, response.getStatus());
         verify(service).createSnapshotSchedule(eq("sched"), isNull(),
-                eq(List.of("rate(12 hours)", "cron(0 1 * * ? *)")), eq(Map.of()));
+                eq(List.of("rate(12 hours)", "cron(0 1 * * ? *)")), eq(Map.of()), eq(false));
         String xml = (String) response.getEntity();
         assertTrue(xml.contains("<CreateSnapshotScheduleResult><ScheduleDefinitions>"
                 + "<ScheduleDefinition>rate(12 hours)</ScheduleDefinition>"), xml);

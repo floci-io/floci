@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /**
  * TCP auth proxy for a single Redshift cluster's backing PostgreSQL container.
@@ -299,7 +300,8 @@ public class RedshiftAuthProxy {
             // token binding is needed.
             session = PostgresProtocolHandler.authenticate(
                             client, connector, masterUsername, masterPassword, dbName,
-                            false, sigV4, null, tlsCertificates, passwordValidator,
+                            false, sigV4, null, tlsCertificates,
+                            forLogin(passwordValidator, masterUsername, () -> login.dataApi),
                             handshakeTimeoutMillis, false, true, (user, database, params) -> {
                                 login.username = user;
                                 login.database = database;
@@ -385,6 +387,23 @@ public class RedshiftAuthProxy {
         source.setSocketTimeout(10);
         source.setSslMode("disable");
         return source.getConnection();
+    }
+
+    /**
+     * The password check of one login. A Data API session logs in as its database role with the temporary
+     * password Floci set on the role, which the backend checks, so a broker credential live under the same name,
+     * which knows only its own password, does not refuse it. Only a login carrying the Data API's single-use
+     * token counts as one, and the master keeps its own check.
+     */
+    static PasswordValidator forLogin(PasswordValidator validator, String masterUsername, BooleanSupplier dataApi) {
+        return (user, password) -> {
+            PasswordValidator.AuthResult result = validator.validate(user, password);
+            if (result == PasswordValidator.AuthResult.REJECT && dataApi.getAsBoolean()
+                    && !user.equals(masterUsername)) {
+                return PasswordValidator.AuthResult.PASSTHROUGH;
+            }
+            return result;
+        };
     }
 
     private static final class LoginAttempt {

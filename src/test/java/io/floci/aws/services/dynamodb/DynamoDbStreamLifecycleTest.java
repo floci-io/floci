@@ -3,7 +3,6 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService.Settings;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService.ShardDescription;
 import io.floci.aws.services.dynamodb.backend.DynamoDbApiStreamReader;
@@ -13,6 +12,7 @@ import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -307,6 +307,35 @@ class DynamoDbStreamLifecycleTest {
     }
 
     @Test
+    void aDisabledStreamGoesTwentyFourHoursAfterItIsDisabledWhenRetentionIsOn() {
+        DynamoDbStreamService streams = streams(RETENTION);
+        String streamArn = enable(streams);
+        put(streams, "a");
+        String iterator = streams.getShardIterator(streamArn, DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null);
+        streams.disableStream(table.getTableArn());
+
+        clock.advance(Duration.ofHours(24));
+        assertEquals("DISABLED", streams.describeStream(streamArn).getStreamStatus());
+        clock.advance(Duration.ofMillis(1));
+
+        assertThrows(AwsException.class, () -> streams.describeStream(streamArn));
+        assertTrue(streams.listStreams(null, ACCOUNT, REGION).isEmpty());
+        AwsException gone = assertThrows(AwsException.class, () -> streams.getRecords(iterator, 10));
+        assertEquals("Requested resource not found: Shard does not exist", gone.getMessage());
+    }
+
+    @Test
+    void aDisabledStreamStaysWhenRetentionIsOff() {
+        DynamoDbStreamService streams = streams(Settings.DEFAULTS);
+        String streamArn = enable(streams);
+        streams.disableStream(table.getTableArn());
+
+        clock.advance(Duration.ofDays(2));
+
+        assertEquals("DISABLED", streams.describeStream(streamArn).getStreamStatus());
+    }
+
+    @Test
     void anIdleStreamThatRollsOverKeepsTwoGenerationsOfShards() {
         DynamoDbStreamService streams = streams(new Settings(1, Duration.ofHours(1), false, false));
         String streamArn = enable(streams);
@@ -488,7 +517,7 @@ class DynamoDbStreamLifecycleTest {
     }
 
     private String enable(DynamoDbStreamService streams) {
-        return streams.enableStream(table.getTableName(), table.getTableArn(), "KEYS_ONLY", REGION).getStreamArn();
+        return streams.enableStream(table, "KEYS_ONLY", REGION).getStreamArn();
     }
 
     private void put(DynamoDbStreamService streams, String key) {

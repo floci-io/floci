@@ -70,11 +70,13 @@ public class LambdaWebPolicyPrincipals {
             throw invalid();
         }
         if ("iam".equals(arn.service())) {
-            String held = iamService.heldPrincipalArn(value).orElseThrow(LambdaWebPolicyPrincipals::invalid);
-            if (!AwsArnUtils.parse(held).resource().equals(arn.resource())) {
-                throw new AwsException("ValidationException", OTHER_ARN, 400);
+            switch (iamService.matchHeldPrincipalArn(value)) {
+                case MISSING -> throw invalid();
+                case DIFFERENT_RESOURCE -> throw new AwsException("ValidationException", OTHER_ARN, 400);
+                case EXACT -> {
+                    return;
+                }
             }
-            return;
         }
         if ("sts".equals(arn.service()) && arn.resource().startsWith("federated-user/")) {
             return;

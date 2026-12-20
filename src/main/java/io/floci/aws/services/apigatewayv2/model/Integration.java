@@ -12,6 +12,8 @@ public class Integration {
     private String description;
     private String integrationType; // AWS_PROXY, HTTP_PROXY
     private String integrationSubtype;
+    private String passthroughBehavior;
+    private String contentHandlingStrategy;
     private String connectionType; // INTERNET, VPC_LINK
     private String integrationUri;
     private String payloadFormatVersion; // 1.0, 2.0
@@ -54,6 +56,8 @@ public class Integration {
         this.description = src.description;
         this.integrationType = src.integrationType;
         this.integrationSubtype = src.integrationSubtype;
+        this.passthroughBehavior = src.passthroughBehavior;
+        this.contentHandlingStrategy = src.contentHandlingStrategy;
         this.connectionType = src.connectionType;
         this.integrationUri = src.integrationUri;
         this.payloadFormatVersion = src.payloadFormatVersion;
@@ -79,6 +83,12 @@ public class Integration {
 
     public String getIntegrationSubtype() { return integrationSubtype; }
     public void setIntegrationSubtype(String integrationSubtype) { this.integrationSubtype = integrationSubtype; }
+
+    public String getPassthroughBehavior() { return passthroughBehavior; }
+    public void setPassthroughBehavior(String passthroughBehavior) { this.passthroughBehavior = passthroughBehavior; }
+
+    public String getContentHandlingStrategy() { return contentHandlingStrategy; }
+    public void setContentHandlingStrategy(String contentHandlingStrategy) { this.contentHandlingStrategy = contentHandlingStrategy; }
 
     public String getConnectionType() { return connectionType; }
     public void setConnectionType(String connectionType) { this.connectionType = connectionType; }

@@ -1,0 +1,22 @@
+version=3
+subject=CN=ec.example.test
+issuer=CN=ec.example.test
+signatureAlgorithm=SHA512withECDSA 1.2.840.10045.4.3.4
+key=EC 1.2.840.10045.3.1.7
+validity=PT8760H
+extension=2.5.29.14
+extension=2.5.29.35
+extension=2.5.29.17
+extension=2.5.29.15 critical
+extension=2.5.29.19 critical
+keyUsage=0 5 6
+basicConstraints=2147483647
+extendedKeyUsage=null
+aki.keyIdentifier=true issuer=false serial=false
+san=2:ec.example.test
+san=2:www.ec.example.test
+meta.subject=CN=ec.example.test
+meta.issuer=CN=ec.example.test
+meta.signatureAlgorithm=SHA512WITHECDSA
+meta.serialFormat=true
+meta.privateKeyPem=-----BEGIN PRIVATE KEY-----

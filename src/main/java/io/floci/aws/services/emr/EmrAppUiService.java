@@ -477,6 +477,10 @@ public class EmrAppUiService implements AppUiRoutes {
         for (int other : grant.ports()) {
             rewrites.put("http://" + grant.primaryHost() + ":" + other, host.origin(scheme, other));
         }
+        // A live interface in use keeps its cluster busy for an AutoTerminationPolicy.
+        if (!grant.history()) {
+            clusters.interfaceUsed(grant.accountId(), grant.clusterId());
+        }
         Found routed = found;
         return new AppUiRoute(found.endpoint().host(), found.endpoint().port(), rewrites,
                 () -> grant.endpoints().remove(port, routed), 0, null);

@@ -204,8 +204,9 @@ class AssumeRoleTrustConditionsIntegrationTest {
      * session tags page has it: with {@code aws:RequestTag} "you can allow the principal to pass the specified
      * session tags, but only with the specified values", and with {@code aws:TagKeys} "pass only session tags with
      * the specified tag keys". A request passing none carries neither, so a statement requiring a tag does not allow
-     * it. The tags are read as STS reads the list, so one it takes from the bare {@code Tags.N} form, or past a gap in
-     * the numbering, satisfies the statement as it does the session.
+     * it. The tags are read as an SDK sends them, under {@code Tags.member.N} from 1, so one under the bare
+     * {@code Tags.N} form, or past a gap in the numbering, leaves the request checked with no tags as well, and the
+     * statement requiring the tag does not allow it.
      */
     @Test
     void aTrustConditionReadsTheTagsTheRequestPasses() {
@@ -216,8 +217,8 @@ class AssumeRoleTrustConditionsIntegrationTest {
                     "ForAllValues:StringEquals":{"aws:TagKeys":["Project"]}}}]}""".formatted(TRUSTED_ACCOUNT));
 
         assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue")).then().statusCode(200);
-        assumeRoleWithTags(TRUSTED_ACCOUNT, role, "&Tags.1.Key=Project&Tags.1.Value=blue").then().statusCode(200);
-        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(2, "Project", "blue")).then().statusCode(200);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, "&Tags.1.Key=Project&Tags.1.Value=blue"), role);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(2, "Project", "blue")), role);
         assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, ""), role);
         assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "red")), role);
         assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue") + tag(2, "Team", "a")),
@@ -258,6 +259,57 @@ class AssumeRoleTrustConditionsIntegrationTest {
         assumeRoleWithTags(accessKeyId, role, gap).then().statusCode(403)
                 .body(containsString("<Code>AccessDenied</Code>"))
                 .body(containsString("is not authorized to perform: sts:TagSession"));
+    }
+
+    /**
+     * The trust policy reads the transitive tag keys the request names as {@code sts:TransitiveTagKeys}, "the
+     * transitive session tag keys in the request", from the generated request condition key table: each member of
+     * the list, as STS reads it, in the bare {@code TransitiveTagKeys.N} form too, and none for a request naming none,
+     * which a {@code Null} condition tells apart, as the session tags page's policy example does.
+     */
+    @Test
+    void aTrustConditionReadsTheTransitiveTagKeysTheRequestNames() {
+        String role = createRole("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":["sts:AssumeRole","sts:TagSession"],
+                  "Condition":{"ForAllValues:StringEquals":{"sts:TransitiveTagKeys":["Project","Team"]},
+                    "Null":{"sts:TransitiveTagKeys":"false"}}}]}""".formatted(TRUSTED_ACCOUNT));
+        String tags = tag(1, "Project", "blue") + tag(2, "Team", "a") + tag(3, "Cost", "c");
+
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tags + "&TransitiveTagKeys.member.1=Project").then().statusCode(200);
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tags + "&TransitiveTagKeys.member.1=Project"
+                + "&TransitiveTagKeys.member.2=Team").then().statusCode(200);
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tags + "&TransitiveTagKeys.1=Team").then().statusCode(200);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tags), role);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tags + "&TransitiveTagKeys.member.1=Project"
+                + "&TransitiveTagKeys.member.3=Cost"), role);
+    }
+
+    /**
+     * The caller's own policies read {@code sts:TransitiveTagKeys} too, as the Service Reference lists it on
+     * {@code sts:AssumeRole}: a Deny on a request naming any is refused, one naming none is not.
+     */
+    @Test
+    void theCallersOwnPolicyReadsTheTransitiveTagKeysTheRequestNames() {
+        String role = createRole("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":["sts:AssumeRole","sts:TagSession"]}]}"""
+                .formatted(OTHER_ACCOUNT));
+        String user = "trust-transitive-" + UUID.randomUUID().toString().substring(0, 8);
+        String accessKeyId = createCallerUser(user);
+        given().formParam("Action", "PutUserPolicy").formParam("UserName", user).formParam("PolicyName", "transitive")
+                .formParam("PolicyDocument", """
+                        {"Version":"2012-10-17","Statement":[
+                          {"Effect":"Allow","Action":"sts:TagSession","Resource":"*"},
+                          {"Effect":"Deny","Action":"sts:AssumeRole","Resource":"*",
+                           "Condition":{"Null":{"sts:TransitiveTagKeys":"false"}}}]}""")
+                .header("Authorization", auth(OTHER_ACCOUNT, "iam")).when().post("/").then().statusCode(200);
+        String tags = tag(1, "Project", "blue");
+
+        assumeRoleWithTags(accessKeyId, role, tags).then().statusCode(200);
+        assumeRoleWithTags(accessKeyId, role, tags + "&TransitiveTagKeys.member.1=Project").then().statusCode(403)
+                .body(containsString("<Code>AccessDenied</Code>"))
+                .body(containsString("is not authorized to perform: sts:AssumeRole"));
     }
 
     /**

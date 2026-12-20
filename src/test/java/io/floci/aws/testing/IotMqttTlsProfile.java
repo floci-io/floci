@@ -1,10 +1,10 @@
 package io.floci.aws.testing;
 
-import io.floci.aws.config.CertificateMetadata;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.core.tls.CertificateMetadata;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import tools.jackson.core.JacksonException;
 
@@ -37,7 +37,7 @@ import java.util.Map;
  *   <li>{@code floci.tls.*} and the two {@code quarkus.tls.key-store} entries serve that leaf on
  *   HTTPS and open the MQTT TLS listener, which Floci opens only while TLS is on. The TLS, mutual
  *   TLS, {@code wss://} and custom authorizer tests connect through them.
- *   {@code aws-https-port=0} keeps the TLS proxy from also binding 443, which an unprivileged test
+ *   {@code https-port=0} keeps the TLS proxy from also binding 443, which an unprivileged test
  *   JVM cannot do and no class here uses.</li>
  *   <li>{@code floci.storage.persistent-path} is where the server keeps its TLS directory, so the CA
  *   it signs with is the one the tests trust from {@link #TLS_DIR}.</li>
@@ -85,7 +85,7 @@ public class IotMqttTlsProfile implements QuarkusTestProfile {
             FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(tlsDir);
             List<String> sans = List.of("localhost", "127.0.0.1", "localhost.floci.io", "*.localhost.floci.io");
             CertificateGenerator.GeneratedCertificate leaf =
-                    ca.issueServerCertificate("localhost", sans, KeyAlgorithm.RSA_2048, null);
+                    ca.issueServerCertificate("localhost", sans, TlsKeyAlgorithm.RSA_2048, null);
             Files.writeString(tlsDir.resolve("floci-server.crt"), leaf.certificatePem());
             Files.writeString(tlsDir.resolve("floci-server.key"), leaf.privateKeyPem());
             Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
@@ -101,7 +101,7 @@ public class IotMqttTlsProfile implements QuarkusTestProfile {
         return Map.ofEntries(
                 Map.entry("floci.tls.enabled", "true"),
                 Map.entry("floci.tls.self-signed", "true"),
-                Map.entry("floci.tls.aws-https-port", "0"),
+                Map.entry("floci.tls.https-port", "0"),
                 Map.entry("floci.storage.persistent-path", Path.of(DATA_DIR).toAbsolutePath().toString()),
                 Map.entry("quarkus.tls.key-store.pem.0.cert", tlsDir.resolve("floci-server.crt").toString()),
                 Map.entry("quarkus.tls.key-store.pem.0.key", tlsDir.resolve("floci-server.key").toString()),

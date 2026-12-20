@@ -2,7 +2,13 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CsvParser;
-import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.s3.S3SelectInterpreter.Absent;
+import io.floci.aws.services.s3.S3SelectInterpreter.Record;
+import io.floci.aws.services.s3.S3SelectSql.AllOf;
+import io.floci.aws.services.s3.S3SelectSql.Index;
+import io.floci.aws.services.s3.S3SelectSql.Item;
+import io.floci.aws.services.s3.S3SelectSql.Name;
+import io.floci.aws.services.s3.S3SelectSql.Step;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
@@ -15,11 +21,20 @@ import java.io.BufferedReader;
 import java.io.FilterReader;
 import java.io.IOException;
 import java.io.Reader;
-import java.util.*;
+import java.io.Writer;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+/**
+ * Runs S3 Select over a CSV or JSON object Floci reads itself, a record at a time: the statement is parsed by
+ * {@link S3SelectSql}, as for floci-duck, and run by {@link S3SelectInterpreter}.
+ */
 class S3SelectEvaluator {
 
     private static final Logger LOG = Logger.getLogger(S3SelectEvaluator.class);
@@ -29,229 +44,24 @@ class S3SelectEvaluator {
     // A JSON parser reads ahead of the element it is on; past the record limit by this much, the
     // element is too long whatever the read-ahead holds.
     private static final int PARSER_READ_AHEAD = 64 * 1024;
-
-    private static final Pattern SELECT_PATTERN = Pattern.compile(
-            "SELECT\\s+(.+?)\\s+FROM\\s+S3OBJECT(?:\\s+(\\w+))?\\s*(?:WHERE\\s+(.+?))?\\s*(?:LIMIT\\s+(\\d+))?\\s*$",
-            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-
-    // ── AST node types ─────────────────────────────────────────────────────
-
-    private sealed interface WhereNode
-            permits AndNode, OrNode, NotNode, CompNode, IsNullNode, BetweenNode, InNode, LikeNode {}
-
-    private record AndNode(WhereNode left, WhereNode right) implements WhereNode {}
-    private record OrNode(WhereNode left, WhereNode right) implements WhereNode {}
-    private record NotNode(WhereNode child) implements WhereNode {}
-    private record CompNode(String col, String op, String val) implements WhereNode {}
-    private record IsNullNode(String col, boolean negate) implements WhereNode {}
-    private record BetweenNode(String col, String lo, String hi) implements WhereNode {}
-    private record InNode(String col, List<String> vals) implements WhereNode {}
-    private record LikeNode(String col, String pattern) implements WhereNode {}
-
-    // ── Lexer ──────────────────────────────────────────────────────────────
-
-    private enum TokenType { IDENT, STRING, NUMBER, OP, KEYWORD, LPAREN, RPAREN, COMMA }
-
-    private record Token(TokenType type, String value) {}
-
-    private static final Set<String> KEYWORDS = Set.of(
-            "AND", "OR", "NOT", "LIKE", "BETWEEN", "IN", "IS", "NULL", "TRUE", "FALSE"
-    );
-
-    private static List<Token> tokenize(String input) {
-        List<Token> tokens = new ArrayList<>();
-        int i = 0;
-        while (i < input.length()) {
-            char c = input.charAt(i);
-            if (Character.isWhitespace(c)) { i++; continue; }
-            if (c == '(') { tokens.add(new Token(TokenType.LPAREN, "(")); i++; continue; }
-            if (c == ')') { tokens.add(new Token(TokenType.RPAREN, ")")); i++; continue; }
-            if (c == ',') { tokens.add(new Token(TokenType.COMMA, ",")); i++; continue; }
-
-            if (c == '\'') {
-                StringBuilder sb = new StringBuilder();
-                i++;
-                while (i < input.length()) {
-                    char ch = input.charAt(i);
-                    if (ch == '\'' && i + 1 < input.length() && input.charAt(i + 1) == '\'') {
-                        sb.append('\''); i += 2;
-                    } else if (ch == '\'') {
-                        i++; break;
-                    } else {
-                        sb.append(ch); i++;
-                    }
-                }
-                tokens.add(new Token(TokenType.STRING, sb.toString()));
-                continue;
-            }
-
-            if (Character.isDigit(c) || (c == '-' && i + 1 < input.length() && Character.isDigit(input.charAt(i + 1)))) {
-                int start = i++;
-                while (i < input.length() && (Character.isDigit(input.charAt(i)) || input.charAt(i) == '.')) i++;
-                tokens.add(new Token(TokenType.NUMBER, input.substring(start, i)));
-                continue;
-            }
-
-            if (i + 1 < input.length()) {
-                String two = input.substring(i, i + 2);
-                if (">=".equals(two) || "<=".equals(two) || "<>".equals(two) || "!=".equals(two)) {
-                    tokens.add(new Token(TokenType.OP, two)); i += 2; continue;
-                }
-            }
-            if (c == '>' || c == '<' || c == '=') {
-                tokens.add(new Token(TokenType.OP, String.valueOf(c))); i++; continue;
-            }
-
-            if (Character.isLetter(c) || c == '_') {
-                int start = i++;
-                while (i < input.length() && (Character.isLetterOrDigit(input.charAt(i))
-                        || input.charAt(i) == '_' || input.charAt(i) == '.')) i++;
-                String word = input.substring(start, i);
-                String upper = word.toUpperCase();
-                if (KEYWORDS.contains(upper)) {
-                    tokens.add(new Token(TokenType.KEYWORD, upper));
-                } else {
-                    tokens.add(new Token(TokenType.IDENT, word));
-                }
-                continue;
-            }
-            i++;
-        }
-        return tokens;
-    }
-
-    // ── Recursive descent parser ───────────────────────────────────────────
-
-    private static final class Parser {
-        private final List<Token> tokens;
-        private int pos;
-
-        Parser(List<Token> tokens) { this.tokens = tokens; }
-
-        WhereNode parse() { return orExpr(); }
-
-        private WhereNode orExpr() {
-            WhereNode left = andExpr();
-            while (peekKeyword("OR")) { advance(); left = new OrNode(left, andExpr()); }
-            return left;
-        }
-
-        private WhereNode andExpr() {
-            WhereNode left = notExpr();
-            while (peekKeyword("AND")) { advance(); left = new AndNode(left, notExpr()); }
-            return left;
-        }
-
-        private WhereNode notExpr() {
-            if (peekKeyword("NOT")) { advance(); return new NotNode(notExpr()); }
-            return atom();
-        }
-
-        private WhereNode atom() {
-            if (pos < tokens.size() && tokens.get(pos).type() == TokenType.LPAREN) {
-                advance();
-                WhereNode inner = orExpr();
-                if (pos < tokens.size() && tokens.get(pos).type() == TokenType.RPAREN) advance();
-                return inner;
-            }
-            String col = consumeOperand();
-            if (pos >= tokens.size()) {
-                throw unsupportedWhereExpression("Missing predicate operator after: " + col);
-            }
-            Token next = tokens.get(pos);
-            if (next.type() == TokenType.KEYWORD) {
-                return switch (next.value()) {
-                    case "IS" -> {
-                        advance();
-                        boolean negate = peekKeyword("NOT");
-                        if (negate) advance();
-                        if (peekKeyword("NULL")) advance();
-                        yield new IsNullNode(col, negate);
-                    }
-                    case "BETWEEN" -> {
-                        advance();
-                        String lo = consumeOperand();
-                        if (peekKeyword("AND")) advance();
-                        yield new BetweenNode(col, lo, consumeOperand());
-                    }
-                    case "IN" -> {
-                        advance();
-                        if (pos < tokens.size() && tokens.get(pos).type() == TokenType.LPAREN) advance();
-                        List<String> vals = new ArrayList<>();
-                        while (pos < tokens.size() && tokens.get(pos).type() != TokenType.RPAREN) {
-                            vals.add(consumeOperand());
-                            if (pos < tokens.size() && tokens.get(pos).type() == TokenType.COMMA) advance();
-                        }
-                        if (pos < tokens.size() && tokens.get(pos).type() == TokenType.RPAREN) advance();
-                        yield new InNode(col, vals);
-                    }
-                    case "LIKE" -> {
-                        advance();
-                        yield new LikeNode(col, consumeOperand());
-                    }
-                    default -> throw unsupportedWhereExpression("Unsupported predicate keyword: " + next.value());
-                };
-            }
-            if (next.type() == TokenType.OP) {
-                String op = next.value(); advance();
-                return new CompNode(col, op, consumeOperand());
-            }
-            throw unsupportedWhereExpression("Unsupported predicate near: " + next.value());
-        }
-
-        private String consumeOperand() {
-            if (pos >= tokens.size()) {
-                throw unsupportedWhereExpression("Missing predicate operand");
-            }
-            Token token = tokens.get(pos++);
-            if (token.type() == TokenType.LPAREN || token.type() == TokenType.RPAREN || token.type() == TokenType.COMMA) {
-                throw unsupportedWhereExpression("Unsupported predicate operand: " + token.value());
-            }
-            return token.value();
-        }
-
-        private boolean peekKeyword(String kw) {
-            return pos < tokens.size()
-                    && tokens.get(pos).type() == TokenType.KEYWORD
-                    && kw.equals(tokens.get(pos).value());
-        }
-
-        private void advance() { if (pos < tokens.size()) pos++; }
-    }
+    // A CSV field named by its position, counted from 1; leading zeroes are allowed.
+    private static final Pattern POSITION = Pattern.compile("_0*(\\d+)");
 
     static AwsException overMaxRecordSize() {
         return new AwsException("OverMaxRecordSize",
                 "The length of a record in the input or result is greater than the maxCharsPerRecord limit of 1 MB.", 400);
     }
 
-    private static AwsException unsupportedWhereExpression(String expression) {
-        return new AwsException(
-                "ExternalEvalException",
-                "Unsupported S3 Select WHERE expression: " + expression,
-                400
-        );
-    }
-
-    private static WhereNode parseWhere(String where) {
-        return new Parser(tokenize(where)).parse();
-    }
-
-    // ── Query ──────────────────────────────────────────────────────────────
-
     /** A parsed {@code SELECT ... FROM S3Object} statement, checked before any of the object is read. */
     static final class Query {
-        private final String[] columns;
-        private final WhereNode where;
-        private final Integer limit;
+        private final S3SelectSql.Query statement;
 
-        private Query(String[] columns, WhereNode where, Integer limit) {
-            this.columns = columns;
-            this.where = where;
-            this.limit = limit;
+        private Query(S3SelectSql.Query statement) {
+            this.statement = statement;
         }
 
         private boolean limitReached(int selected) {
-            return limit != null && selected >= limit;
+            return statement.limit() != null && selected >= statement.limit();
         }
     }
 
@@ -262,38 +72,13 @@ class S3SelectEvaluator {
     }
 
     /**
-     * Parses {@code expression}, or returns {@code null} for one this evaluator does not read, whose
-     * object is then returned as it is. A WHERE clause it cannot evaluate fails here.
+     * Parses {@code expression}: one outside S3 Select's grammar fails with the error S3 gives it, and one this
+     * evaluator does not run with {@code NotImplemented}.
      */
     static Query parse(String expression) {
-        Matcher matcher = SELECT_PATTERN.matcher(expression.trim());
-        if (!matcher.find()) {
-            LOG.debugv("SQL pattern did not match: {0}", expression);
-            return null;
-        }
-        String projection = matcher.group(1).trim();
-        String alias = matcher.group(2);
-        String whereClause = matcher.group(3);
-        String limitStr = matcher.group(4);
-
-        WhereNode where = null;
-        if (whereClause != null) {
-            String processed = whereClause;
-            if (alias != null) {
-                processed = processed.replaceAll("(?i)" + Pattern.quote(alias) + "\\.", "");
-            }
-            try {
-                where = parseWhere(processed);
-            } catch (AwsException e) {
-                throw e;
-            } catch (Exception e) {
-                LOG.warnv("WHERE parse error: {0}", e.getMessage());
-                throw unsupportedWhereExpression(processed);
-            }
-        }
-        String[] columns = "*".equals(projection) ? null
-                : Arrays.stream(projection.split(",")).map(String::trim).toArray(String[]::new);
-        return new Query(columns, where, limitStr != null ? Integer.parseInt(limitStr) : null);
+        S3SelectSql.Query statement = S3SelectSql.parse(expression);
+        S3SelectInterpreter.check(statement);
+        return new Query(statement);
     }
 
     // ── CSV evaluation ─────────────────────────────────────────────────────
@@ -302,85 +87,80 @@ class S3SelectEvaluator {
      * Evaluates {@code query} over CSV read from {@code in} one line at a time, handing each selected
      * record to {@code out}, and stops reading once the LIMIT is reached.
      */
-    static void evaluateCsv(BufferedReader reader, Query query, String fileHeaderInfo, String outputFormat,
-                            RecordSink out) throws IOException {
+    static void evaluateCsv(BufferedReader reader, Query query, String fileHeaderInfo, ObjectMapper mapper,
+                            String outputFormat, RecordSink out) throws IOException {
         LineReader in = new LineReader(reader);
-        List<String> headers = new ArrayList<>();
+        List<String> headers = List.of();
         if ("USE".equalsIgnoreCase(fileHeaderInfo) || "IGNORE".equalsIgnoreCase(fileHeaderInfo)) {
             String header = in.readLine();
-            if (header == null) {
-                return;
-            }
-            if ("USE".equalsIgnoreCase(fileHeaderInfo)) {
-                headers = CsvParser.parseLine(header);
+            if (header != null && "USE".equalsIgnoreCase(fileHeaderInfo)) {
+                headers = CsvParser.parseLine(header).stream().map(String::trim).toList();
             }
         }
-        boolean toJson = "JSON".equalsIgnoreCase(outputFormat);
-        int selected = 0;
+        Selection selection = new Selection(query, mapper, "JSON".equalsIgnoreCase(outputFormat), out);
         String line;
-        while (!query.limitReached(selected) && (line = in.readLine()) != null) {
-            if (line.trim().isEmpty()) {
-                continue;
+        while (!selection.done() && (line = in.readLine()) != null) {
+            if (!line.trim().isEmpty()) {
+                selection.read(new CsvRecord(CsvParser.parseLine(line), headers));
             }
-            String[] row = CsvParser.parseLine(line).toArray(String[]::new);
-            if (query.where != null && !evalCsv(query.where, row, headers)) {
-                continue;
-            }
-            out.accept(projectCsvRow(row, headers, query.columns, toJson));
-            selected++;
         }
+        selection.finish();
     }
 
-    private static boolean evalCsv(WhereNode node, String[] row, List<String> headers) {
-        return switch (node) {
-            case AndNode(var l, var r) -> evalCsv(l, row, headers) && evalCsv(r, row, headers);
-            case OrNode(var l, var r) -> evalCsv(l, row, headers) || evalCsv(r, row, headers);
-            case NotNode(var child) -> !evalCsv(child, row, headers);
-            case IsNullNode(var col, var negate) -> {
-                String v = getCellValue(row, headers, col);
-                yield negate ? v != null : v == null;
-            }
-            case BetweenNode(var col, var lo, var hi) -> {
-                String v = getCellValue(row, headers, col);
-                yield v != null && cmp(v, lo) >= 0 && cmp(v, hi) <= 0;
-            }
-            case InNode(var col, var vals) -> {
-                String v = getCellValue(row, headers, col);
-                yield v != null && vals.stream().anyMatch(v::equals);
-            }
-            case LikeNode(var col, var pattern) -> {
-                String v = getCellValue(row, headers, col);
-                yield v != null && matchLike(v, pattern);
-            }
-            case CompNode(var col, var op, var val) -> {
-                String v = getCellValue(row, headers, col);
-                yield v != null && compareOp(v, op, val);
-            }
-        };
-    }
+    /**
+     * A CSV record: fields named by the header row, where there is one, and by position, {@code _1} for the first.
+     * A field the record is too short to hold is null.
+     */
+    private record CsvRecord(List<String> row, List<String> headers) implements Record {
 
-    private static String projectCsvRow(String[] row, List<String> headers, String[] columns, boolean toJson) {
-        if (columns == null) {
-            return toJson ? rowToJson(row, headers) : String.join(",", row);
-        }
-        List<String> vals = Arrays.stream(columns)
-                .map(col -> {
-                    String v = getCellValue(row, headers, col);
-                    return v != null ? v : "";
-                })
-                .toList();
-        if (toJson) {
-            StringBuilder json = new StringBuilder("{");
-            for (int i = 0; i < columns.length; i++) {
-                if (i > 0) {
-                    json.append(",");
+        @Override
+        public Object at(List<Step> path) {
+            if (path.isEmpty()) {
+                throw S3SelectSql.notImplemented("a whole CSV record as a value");
+            }
+            if (path.size() > 1 || !(path.get(0) instanceof Name(var text, var quoted))) {
+                return Absent.MISSING;
+            }
+            Matcher position = POSITION.matcher(text);
+            if (position.matches()) {
+                String digits = position.group(1);
+                return field(digits.length() > 9 ? Integer.MAX_VALUE : Integer.parseInt(digits) - 1);
+            }
+            int found = -1;
+            for (int i = 0; i < headers.size(); i++) {
+                if (S3SelectSql.names(text, quoted, headers.get(i))) {
+                    if (found >= 0) {
+                        throw S3SelectSql.error("AmbiguousFieldName");
+                    }
+                    found = i;
                 }
-                json.append('"').append(jsonEscape(columns[i])).append("\":\"")
-                        .append(jsonEscape(vals.get(i))).append('"');
             }
-            return json.append("}").toString();
+            return found < 0 ? Absent.MISSING : field(found);
         }
-        return String.join(",", vals);
+
+        private String field(int index) {
+            return index >= 0 && index < row.size() ? row.get(index) : null;
+        }
+
+        @Override
+        public List<Object> values() {
+            return new ArrayList<>(row);
+        }
+
+        @Override
+        public Map<String, Object> fields() {
+            Map<String, Object> fields = new LinkedHashMap<>();
+            if (headers.isEmpty()) {
+                for (int i = 0; i < row.size(); i++) {
+                    fields.put("_" + (i + 1), row.get(i));
+                }
+            } else {
+                for (int i = 0; i < headers.size(); i++) {
+                    fields.put(headers.get(i), field(i));
+                }
+            }
+            return fields;
+        }
     }
 
     // ── Duck rows formatting ───────────────────────────────────────────────
@@ -415,14 +195,13 @@ class S3SelectEvaluator {
      */
     static void evaluateJson(BufferedReader in, Query query, ObjectMapper mapper, String outputFormat,
                              RecordSink out) throws IOException {
-        boolean toCsv = "CSV".equalsIgnoreCase(outputFormat);
-        int selected = 0;
+        Selection selection = new Selection(query, mapper, !"CSV".equalsIgnoreCase(outputFormat), out);
         if (startsWithArray(in)) {
             ElementLimitedReader limited = new ElementLimitedReader(in);
             JsonParser parser = mapper.createParser(limited);
             try {
                 parser.nextToken();
-                while (!query.limitReached(selected)) {
+                while (!selection.done()) {
                     JsonToken token = parser.nextToken();
                     if (token == null || token == JsonToken.END_ARRAY) {
                         break;
@@ -434,10 +213,7 @@ class S3SelectEvaluator {
                     if (parser.currentLocation().getCharOffset() - start > MAX_RECORD_CHARS) {
                         throw overMaxRecordSize();
                     }
-                    if (query.where == null || evalJson(query.where, row)) {
-                        out.accept(projectJsonRow(row, query.columns, toCsv, mapper));
-                        selected++;
-                    }
+                    selection.read(new JsonRecord(row));
                 }
             } catch (JacksonException e) {
                 // An element the parser gave up on past the record limit is over it, whatever stopped
@@ -445,14 +221,19 @@ class S3SelectEvaluator {
                 if (limited.overRecordLimit()) {
                     throw overMaxRecordSize();
                 }
-                // The records before the malformed part have been returned; the rest cannot be read.
+                // The records before the malformed part have been returned; the rest cannot be read. A total
+                // over the records before it would be wrong, so an aggregate statement fails instead.
+                if (selection.aggregates()) {
+                    throw S3SelectSql.error("JSONParsingError");
+                }
                 LOG.debugv("Stopped reading a malformed JSON array for S3 Select: {0}", e.getOriginalMessage());
             }
+            selection.finish();
             return;
         }
         LineReader lines = new LineReader(in);
         String line;
-        while (!query.limitReached(selected) && (line = lines.readLine()) != null) {
+        while (!selection.done() && (line = lines.readLine()) != null) {
             if (line.trim().isEmpty()) {
                 continue;
             }
@@ -463,11 +244,9 @@ class S3SelectEvaluator {
                 // A line that is not JSON is not a record; it is skipped, as it always has been.
                 continue;
             }
-            if (query.where == null || evalJson(query.where, row)) {
-                out.accept(projectJsonRow(row, query.columns, toCsv, mapper));
-                selected++;
-            }
+            selection.read(new JsonRecord(row));
         }
+        selection.finish();
     }
 
     /** Whether the first character after any leading whitespace opens an array; nothing is consumed. */
@@ -485,57 +264,228 @@ class S3SelectEvaluator {
         }
     }
 
-    private static boolean evalJson(WhereNode node, JsonNode row) {
-        return switch (node) {
-            case AndNode(var l, var r) -> evalJson(l, row) && evalJson(r, row);
-            case OrNode(var l, var r) -> evalJson(l, row) || evalJson(r, row);
-            case NotNode(var child) -> !evalJson(child, row);
-            case IsNullNode(var col, var negate) -> {
-                JsonNode v = row.path(col);
-                boolean isNull = v.isMissingNode() || v.isNull();
-                yield negate ? !isNull : isNull;
+    /**
+     * A JSON record: a path names its fields, in any case unless quoted, and indexes its lists from 0. A name that
+     * matches more than one field is refused, as S3 refuses it.
+     */
+    private record JsonRecord(JsonNode row) implements Record {
+
+        @Override
+        public Object at(List<Step> path) {
+            JsonNode node = row;
+            for (Step step : path) {
+                node = switch (step) {
+                    case Name(var text, var quoted) -> field(node, text, quoted);
+                    case Index(var index) -> node.isArray() ? node.get((int) index) : null;
+                };
+                if (node == null) {
+                    return Absent.MISSING;
+                }
             }
-            case BetweenNode(var col, var lo, var hi) -> {
-                String v = JsonNodes.asText(row.path(col), null);
-                yield v != null && cmp(v, lo) >= 0 && cmp(v, hi) <= 0;
+            return S3SelectInterpreter.fromJson(node);
+        }
+
+        private static JsonNode field(JsonNode node, String name, boolean quoted) {
+            if (!node.isObject()) {
+                return null;
             }
-            case InNode(var col, var vals) -> {
-                String v = JsonNodes.asText(row.path(col), null);
-                yield v != null && vals.stream().anyMatch(v::equals);
+            if (quoted) {
+                return node.get(name);
             }
-            case LikeNode(var col, var pattern) -> {
-                String v = JsonNodes.asText(row.path(col), null);
-                yield v != null && matchLike(v, pattern);
+            JsonNode found = null;
+            for (Map.Entry<String, JsonNode> field : node.properties()) {
+                if (S3SelectSql.names(name, false, field.getKey())) {
+                    if (found != null) {
+                        throw S3SelectSql.error("AmbiguousFieldName");
+                    }
+                    found = field.getValue();
+                }
             }
-            case CompNode(var col, var op, var val) -> {
-                String v = JsonNodes.asText(row.path(col), null);
-                yield v != null && compareOp(v, op, val);
+            return found;
+        }
+
+        @Override
+        public List<Object> values() {
+            List<Object> values = new ArrayList<>();
+            if (row.isObject()) {
+                for (Map.Entry<String, JsonNode> field : row.properties()) {
+                    values.add(S3SelectInterpreter.fromJson(field.getValue()));
+                }
+            } else {
+                values.add(S3SelectInterpreter.fromJson(row));
             }
-        };
+            return values;
+        }
+
+        @Override
+        public Map<String, Object> fields() {
+            Map<String, Object> fields = new LinkedHashMap<>();
+            if (row.isObject()) {
+                for (Map.Entry<String, JsonNode> field : row.properties()) {
+                    fields.put(field.getKey(), S3SelectInterpreter.fromJson(field.getValue()));
+                }
+            } else {
+                fields.put("_1", S3SelectInterpreter.fromJson(row));
+            }
+            return fields;
+        }
     }
 
-    private static String projectJsonRow(JsonNode row, String[] columns, boolean toCsv, ObjectMapper mapper) {
-        if (columns == null) {
-            if (toCsv) {
-                List<String> vals = new ArrayList<>();
-                row.properties().iterator().forEachRemaining(e -> vals.add(csvEscape(JsonNodes.asText(e.getValue(), ""))));
-                return String.join(",", vals);
+    // ── Selection ──────────────────────────────────────────────────────────
+
+    /**
+     * What a query does with each record read: a record the WHERE clause selects is written as the SELECT list
+     * makes it, until the LIMIT is reached, or, for an aggregate statement, counted towards the one record
+     * written once the object is read.
+     */
+    private static final class Selection {
+
+        private final Query query;
+        private final S3SelectInterpreter interpreter;
+        private final ObjectMapper mapper;
+        private final boolean toJson;
+        private final RecordSink out;
+        private int selected;
+
+        Selection(Query query, ObjectMapper mapper, boolean toJson, RecordSink out) {
+            this.query = query;
+            this.interpreter = new S3SelectInterpreter(query.statement);
+            this.mapper = mapper;
+            this.toJson = toJson;
+            this.out = out;
+        }
+
+        boolean aggregates() {
+            return interpreter.aggregates();
+        }
+
+        /** Whether no further record can change the result. */
+        boolean done() {
+            return query.limitReached(interpreter.aggregates() ? 0 : selected);
+        }
+
+        void read(Record record) throws IOException {
+            if (!interpreter.selects(record)) {
+                return;
             }
-            return mapper.writeValueAsString(row);
+            if (interpreter.aggregates()) {
+                interpreter.accumulate(record);
+                return;
+            }
+            out.accept(write(record));
+            selected++;
         }
-        if (toCsv) {
-            return Arrays.stream(columns)
-                    .map(col -> csvEscape(JsonNodes.asText(row.path(col), "")))
-                    .collect(Collectors.joining(","));
-        }
-        ObjectNode projected = mapper.createObjectNode();
-        for (String col : columns) {
-            JsonNode v = row.path(col);
-            if (!v.isMissingNode()) {
-                projected.set(col, v);
+
+        void finish() throws IOException {
+            if (interpreter.aggregates() && !query.limitReached(0)) {
+                out.accept(write(S3SelectInterpreter.NO_RECORD));
             }
         }
-        return mapper.writeValueAsString(projected);
+
+        /**
+         * The record the SELECT list makes of {@code record}, refused as soon as it is past the record limit: a
+         * list can name one long field many times, and the record is never built whole to be measured.
+         */
+        private String write(Record record) {
+            List<Item> items = query.statement.items();
+            if (toJson) {
+                if (items == null && record instanceof JsonRecord(JsonNode row)) {
+                    return mapper.writeValueAsString(row);
+                }
+                JsonRecordWriter json = new JsonRecordWriter(mapper.createObjectNode());
+                if (items == null) {
+                    record.fields().forEach(json::put);
+                }
+                for (int i = 0; items != null && i < items.size(); i++) {
+                    Item item = items.get(i);
+                    if (item.expr() instanceof AllOf) {
+                        record.fields().forEach(json::put);
+                    } else {
+                        json.put(S3SelectSql.columnName(query.statement.alias(), item, i + 1),
+                                interpreter.evaluate(item.expr(), record));
+                    }
+                }
+                return json.write(mapper);
+            }
+            CsvRecordWriter csv = new CsvRecordWriter();
+            if (items == null) {
+                record.values().forEach(csv::add);
+            }
+            for (int i = 0; items != null && i < items.size(); i++) {
+                Item item = items.get(i);
+                if (item.expr() instanceof AllOf) {
+                    record.values().forEach(csv::add);
+                } else {
+                    csv.add(interpreter.evaluate(item.expr(), record));
+                }
+            }
+            return csv.toString();
+        }
+    }
+
+    /** A CSV record, refused once its fields are past the record limit. */
+    private static final class CsvRecordWriter {
+
+        private final StringBuilder line = new StringBuilder();
+        private boolean empty = true;
+
+        void add(Object value) {
+            String field = csvEscape(S3SelectInterpreter.text(value));
+            if (line.length() + field.length() + (empty ? 0 : 1) > MAX_RECORD_CHARS) {
+                throw overMaxRecordSize();
+            }
+            if (!empty) {
+                line.append(',');
+            }
+            line.append(field);
+            empty = false;
+        }
+
+        @Override
+        public String toString() {
+            return line.toString();
+        }
+    }
+
+    /**
+     * A JSON record, refused once the text put in it is past the record limit, and again if its JSON is: a value
+     * taken from the input is shared rather than copied, so only its JSON shows its length.
+     */
+    private static final class JsonRecordWriter {
+
+        private final ObjectNode json;
+        private long length;
+
+        JsonRecordWriter(ObjectNode json) {
+            this.json = json;
+        }
+
+        String write(ObjectMapper mapper) {
+            LimitedWriter out = new LimitedWriter();
+            mapper.writeValue(out, json);
+            return out.toString();
+        }
+
+        // A missing value is left out of a JSON record.
+        void put(String name, Object value) {
+            length += name.length() + (value instanceof String text ? text.length() : 0);
+            if (length > MAX_RECORD_CHARS) {
+                throw overMaxRecordSize();
+            }
+            switch (value) {
+                case null -> json.putNull(name);
+                case Absent absent -> {
+                    // Left out.
+                }
+                case String text -> json.put(name, text);
+                case Boolean truth -> json.put(name, truth);
+                case Long integer -> json.put(name, integer);
+                case BigDecimal decimal -> json.put(name, decimal);
+                case Double number -> json.put(name, number);
+                case JsonNode node -> json.set(name, node);
+                default -> json.put(name, value.toString());
+            }
+        }
     }
 
     // ── Bounded reading ────────────────────────────────────────────────────
@@ -655,76 +605,41 @@ class S3SelectEvaluator {
         }
     }
 
+    /** Text written up to the record limit; writing past it is refused. */
+    private static final class LimitedWriter extends Writer {
+
+        private final StringBuilder text = new StringBuilder();
+
+        @Override
+        public void write(char[] buffer, int offset, int length) {
+            if (text.length() + length > MAX_RECORD_CHARS) {
+                throw overMaxRecordSize();
+            }
+            text.append(buffer, offset, length);
+        }
+
+        @Override
+        public void flush() {
+            // Nothing is buffered.
+        }
+
+        @Override
+        public void close() {
+            // Nothing to release.
+        }
+
+        @Override
+        public String toString() {
+            return text.toString();
+        }
+    }
+
     // ── Shared helpers ─────────────────────────────────────────────────────
 
-    private static boolean compareOp(String cell, String op, String val) {
-        int c = cmp(cell, val);
-        return switch (op) {
-            case "="       -> c == 0;
-            case "<>", "!=" -> c != 0;
-            case ">"       -> c > 0;
-            case "<"       -> c < 0;
-            case ">="      -> c >= 0;
-            case "<="      -> c <= 0;
-            default -> false;
-        };
-    }
-
-    private static int cmp(String a, String b) {
-        try {
-            return Double.compare(Double.parseDouble(a), Double.parseDouble(b));
-        } catch (NumberFormatException e) {
-            return a.compareTo(b);
-        }
-    }
-
-    private static boolean matchLike(String value, String pattern) {
-        StringBuilder regex = new StringBuilder("^");
-        for (int i = 0; i < pattern.length(); i++) {
-            char c = pattern.charAt(i);
-            if (c == '%') regex.append(".*");
-            else if (c == '_') regex.append(".");
-            else regex.append(Pattern.quote(String.valueOf(c)));
-        }
-        return Pattern.compile(regex.append("$").toString(), Pattern.DOTALL).matcher(value).matches();
-    }
-
-    private static String rowToJson(String[] row, List<String> headers) {
-        StringBuilder json = new StringBuilder("{");
-        for (int i = 0; i < headers.size(); i++) {
-            if (i > 0) json.append(",");
-            String val = i < row.length ? row[i] : "";
-            json.append('"').append(jsonEscape(headers.get(i).trim())).append("\":\"")
-                    .append(jsonEscape(val)).append('"');
-        }
-        return json.append("}").toString();
-    }
-
-    private static String jsonEscape(String s) {
-        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r");
-    }
-
     private static String csvEscape(String s) {
-        if (s.contains(",") || s.contains("\"") || s.contains("\n")) {
+        if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
             return "\"" + s.replace("\"", "\"\"") + "\"";
         }
         return s;
-    }
-
-    private static String getCellValue(String[] row, List<String> headers, String colName) {
-        if (colName.startsWith("_")) {
-            try {
-                int idx = Integer.parseInt(colName.substring(1)) - 1;
-                return idx >= 0 && idx < row.length ? row[idx] : null;
-            } catch (NumberFormatException e) {
-                return null;
-            }
-        }
-        for (int i = 0; i < headers.size(); i++) {
-            if (headers.get(i).trim().equalsIgnoreCase(colName)) {
-                return i < row.length ? row[i] : null;
-            }
-        }
-        return null;
     }
 }

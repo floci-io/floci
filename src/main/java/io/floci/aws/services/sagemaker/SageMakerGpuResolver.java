@@ -1,12 +1,11 @@
 package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.SageMakerServiceConfig.GpuRequestMode;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.GpuDeviceSelection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.util.List;
 import java.util.Optional;
 
 /**
@@ -29,6 +28,8 @@ import java.util.Optional;
  */
 @ApplicationScoped
 public class SageMakerGpuResolver {
+
+    private static final String SETTINGS_PREFIX = "floci.services.sagemaker.gpu";
 
     private final EmulatorConfig config;
     private final SageMakerInstanceTypeCatalog catalog;
@@ -59,7 +60,7 @@ public class SageMakerGpuResolver {
      * @throws UnsupportedResourceException when the request cannot be honoured
      */
     public void applyTo(ContainerBuilder.Builder builder, String instanceType, int instanceCount) {
-        EmulatorConfig.SageMakerServiceConfig.GpuConfig gpu = config.services().sagemaker().gpu();
+        EmulatorConfig.GpuConfig gpu = config.services().sagemaker().gpu();
         if (!gpu.enabled()) {
             // Feature off: behave exactly as before, including for GPU instance types.
             // Turning it on is what opts a deployment into the stricter rules below.
@@ -90,41 +91,10 @@ public class SageMakerGpuResolver {
                             + "InstanceCount 1.");
         }
 
-        List<String> devices = gpu.devices().orElse(List.of());
-        GpuRequestMode mode = gpu.mode();
-        if (mode != GpuRequestMode.COUNT && !devices.isEmpty() && devices.size() < requested) {
-            throw new UnsupportedResourceException(
-                    "Instance type " + instanceType + " needs " + requested + " GPUs but only "
-                            + devices.size() + " device(s) are allowed by "
-                            + "floci.services.sagemaker.gpu.devices.");
-        }
-
-        switch (mode) {
-            case CDI -> {
-                requireDevicesConfigured(devices, "cdi", instanceType);
-                builder.withCdiDevices(devices.subList(0, requested));
-            }
-            case DEVICE_IDS -> {
-                requireDevicesConfigured(devices, "device-ids", instanceType);
-                builder.withGpuDeviceIds(devices.subList(0, requested));
-            }
-            // The daemon picks the devices, so no allowlist applies.
-            case COUNT -> builder.withGpuCount(requested);
-        }
-    }
-
-    /**
-     * Both explicit-device modes need to be told which devices exist. Defaulting to "all
-     * of them" would quietly hand Floci every GPU on a machine that is usually sharing
-     * them with something else.
-     */
-    private static void requireDevicesConfigured(List<String> devices, String mode, String instanceType) {
-        if (devices.isEmpty()) {
-            throw new UnsupportedResourceException(
-                    "GPU support is enabled in " + mode + " mode but "
-                            + "floci.services.sagemaker.gpu.devices is empty, so there is no device to "
-                            + "give " + instanceType + ". List the devices Floci may use, or switch to "
-                            + "count mode to let the daemon choose.");
+        try {
+            GpuDeviceSelection.select(gpu, requested, instanceType, SETTINGS_PREFIX).applyTo(builder);
+        } catch (GpuDeviceSelection.UnavailableException e) {
+            throw new UnsupportedResourceException(e.getMessage());
         }
     }
 }

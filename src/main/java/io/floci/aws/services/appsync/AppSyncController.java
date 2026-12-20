@@ -2,9 +2,27 @@ package io.floci.aws.services.appsync;
 
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.appsync.model.*;
+import io.floci.aws.services.appsync.model.ApiAssociation;
+import io.floci.aws.services.appsync.model.ApiKey;
+import io.floci.aws.services.appsync.model.AppSyncType;
+import io.floci.aws.services.appsync.model.ChannelNamespace;
+import io.floci.aws.services.appsync.model.DataSource;
+import io.floci.aws.services.appsync.model.DomainName;
+import io.floci.aws.services.appsync.model.FunctionConfiguration;
+import io.floci.aws.services.appsync.model.GraphqlApi;
+import io.floci.aws.services.appsync.model.Resolver;
+import io.floci.aws.services.appsync.model.SourceApiAssociation;
+import io.floci.aws.services.appsync.model.SourceApiAssociationSummary;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -122,8 +140,13 @@ public class AppSyncController {
 
     @GET
     @Path("/v1/apis/{apiId}/schema")
-    public Response getIntrospectionSchema(@PathParam("apiId") String apiId) {
+    public Response getIntrospectionSchema(@PathParam("apiId") String apiId,
+                                           @QueryParam("format") String format) {
         String schema = service.getIntrospectionSchema(apiId);
+        // The schema is the HTTP payload of GetIntrospectionSchema, not a member of a JSON document.
+        if ("SDL".equals(format)) {
+            return Response.ok(schema.getBytes(StandardCharsets.UTF_8), MediaType.APPLICATION_OCTET_STREAM).build();
+        }
         ObjectNode root = objectMapper.createObjectNode();
         ObjectNode schemaNode = objectMapper.createObjectNode();
         schemaNode.put("definition", schema);

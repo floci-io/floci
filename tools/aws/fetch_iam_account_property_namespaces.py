@@ -53,7 +53,7 @@ OPERATION_RE = re.compile(r'<h1 class="topictitle" id="API_(?P<operation>[A-Za-z
 REQUEST_PARAMETERS_RE = re.compile(r'<h2 id="API_[A-Za-z]+_RequestParameters">(?P<section>.*?)(?:<h2|$)', re.S)
 # A parameter of the section: its name in bold in the first term, its other terms naming its wire form, then its
 # description.
-PARAMETER_RE = re.compile(r'<dt><span class="term">\s*<b>(?P<member>[A-Za-z0-9]+)</b>\s*</span></dt>'
+PARAMETER_RE = re.compile(r'<dt><span class="term">\s*<b>\s*(?P<member>[A-Za-z0-9]+)\s*</b>\s*</span></dt>'
                           r'(?:\s*<dt>(?:(?!<dd>).)*?</dt>)*\s*<dd>(?P<description>.*?)</dd>', re.S)
 FORMAT_RE = re.compile(r"\bEach key uses the format (?P<format>(?P<namespace>[A-Za-z]+)(?P<separator>\S)[A-Za-z]+)\. "
                        r"The key must contain exactly one (?P=separator) separating the namespace from the property "

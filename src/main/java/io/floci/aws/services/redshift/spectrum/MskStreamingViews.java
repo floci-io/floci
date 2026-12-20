@@ -128,6 +128,23 @@ public class MskStreamingViews {
         registry.removeCluster(accountId, clusterKey);
     }
 
+    public boolean hasViewsInDatabase(String accountId, String clusterKey, String databaseName) {
+        return support.hasViewsInDatabase(accountId, clusterKey, databaseName);
+    }
+
+    public List<MskViewBinding> viewsInDatabase(String accountId, String clusterKey, String databaseName) {
+        return support.viewsInDatabase(accountId, clusterKey, databaseName);
+    }
+
+    public void renameDatabase(String accountId, String clusterKey, String from, String to) {
+        support.renameDatabase(accountId, clusterKey, from, to);
+    }
+
+    public void renameDatabase(String accountId, String clusterKey, String from, String to,
+                               List<MskViewBinding> staleAtTarget) {
+        support.renameDatabase(accountId, clusterKey, from, to, staleAtTarget);
+    }
+
     public void unbind(MskViewBinding view) {
         support.unbind(view);
     }
@@ -216,6 +233,9 @@ public class MskStreamingViews {
 
     /** The consumer group a view reads through: its own, and never one of Pipes or Lambda. */
     static String groupOf(MskViewBinding view) {
+        if (view.groupName() != null) {
+            return view.groupName();
+        }
         return GROUP_PREFIX + Digests.sha256Hex(String.join("\u001f", view.accountId(), view.clusterKey(),
                 view.databaseName(), view.viewSchema(), view.viewName())).substring(0, 16);
     }

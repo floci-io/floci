@@ -36,6 +36,7 @@ public class PricingJsonHandler {
 
     public Response handle(String action, JsonNode request, String region) {
         LOG.debugv("Pricing action: {0}", action);
+        PricingRequestShapes.check(action, request);
         return switch (action) {
             case "DescribeServices" -> handleDescribeServices(request);
             case "GetAttributeValues" -> handleGetAttributeValues(request);
@@ -95,26 +96,18 @@ public class PricingJsonHandler {
         return Response.ok(response).build();
     }
 
+    /**
+     * The request's filters. The request was held to the generated shapes first, so each filter has a {@code Type}
+     * of the modeled set, and a {@code Field} and {@code Value} of 1 to 1024 characters.
+     */
     private static List<PricingService.FilterSpec> parseFilters(JsonNode node) {
         List<PricingService.FilterSpec> out = new ArrayList<>();
         if (node == null || !node.isArray()) {
             return out;
         }
         for (JsonNode entry : node) {
-            String field = nonBlankOrNull(entry, "Field");
-            String value = nonBlankOrNull(entry, "Value");
-            if (field == null) {
-                throw new AwsException("InvalidParameterException",
-                        "Filter entries must include a non-empty 'Field'.", 400);
-            }
-            if (value == null) {
-                throw new AwsException("InvalidParameterException",
-                        "Filter entries must include a non-empty 'Value'.", 400);
-            }
-            out.add(new PricingService.FilterSpec(
-                    JsonNodes.asText(entry.path("Type"), "TERM_MATCH"),
-                    field,
-                    value));
+            out.add(new PricingService.FilterSpec(stringOrNull(entry, "Type"), stringOrNull(entry, "Field"),
+                    stringOrNull(entry, "Value")));
         }
         return out;
     }
@@ -122,15 +115,6 @@ public class PricingJsonHandler {
     private static String stringOrNull(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
         return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
-    }
-
-    private static String nonBlankOrNull(JsonNode node, String field) {
-        JsonNode value = node == null ? null : node.get(field);
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        String text = JsonNodes.asText(value);
-        return (text == null || text.isEmpty()) ? null : text;
     }
 
     private static Integer integerOrNull(JsonNode node, String field) {

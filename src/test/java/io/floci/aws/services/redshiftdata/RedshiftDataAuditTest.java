@@ -312,7 +312,7 @@ class RedshiftDataAuditTest {
             cluster.setLoggingDestinationType("cloudwatch");
             cluster.setUserActivityLoggingEnabled(true);
             RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-            when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+            when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                     "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse", "localhost", 5439,
                     "analytics", "admin", "password", null, cluster, "analyst"));
             CloudWatchLogsService logs = mock(CloudWatchLogsService.class);

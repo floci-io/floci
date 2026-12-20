@@ -47,17 +47,22 @@ public class PassedRoleLookups {
             }
 
             @Override
-            public List<String> taskDefinitionRoles(String reference) {
+            public List<String> taskDefinitionRoles(String kind, String reference) {
                 List<String> roles = new ArrayList<>();
                 for (PassedRoleLookup lookup : services()) {
-                    roles.addAll(lookup.taskDefinitionRoles(reference, region));
+                    roles.addAll(lookup.taskDefinitionRoles(kind, reference, region));
                 }
                 return roles;
             }
 
             @Override
-            public Optional<String> stackSetPermissionModel(String stackSetName) {
-                return firstFound(lookup -> lookup.stackSetPermissionModel(stackSetName));
+            public Optional<String> runbook(String name, String version) {
+                return firstFound(lookup -> lookup.runbook(name, version, region));
+            }
+
+            @Override
+            public Optional<String> held(String operation, String resource, String member) {
+                return firstFound(lookup -> lookup.held(operation, resource, member, region));
             }
 
             @Override
@@ -86,6 +91,16 @@ public class PassedRoleLookups {
             }
 
             @Override
+            public String accountId() {
+                return accountId;
+            }
+
+            @Override
+            public String partition() {
+                return partition;
+            }
+
+            @Override
             public Optional<String> heldRoleArn(String roleName) {
                 if (iamService == null) {
                     return Optional.empty();
@@ -106,11 +121,6 @@ public class PassedRoleLookups {
                     }
                 }
                 return List.of();
-            }
-
-            @Override
-            public Optional<String> serviceCatalogConstraintType(String constraintId) {
-                return firstFound(lookup -> lookup.serviceCatalogConstraintType(constraintId));
             }
         };
     }

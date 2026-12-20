@@ -13,19 +13,20 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.CertificateType;
 import io.floci.aws.services.acm.model.DomainValidation;
+import io.floci.aws.services.acm.model.HttpRedirect;
 import io.floci.aws.services.acm.model.IdempotencyTokenEntry;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ListResult;
 import io.floci.aws.services.acm.model.ResourceRecord;
 import io.floci.aws.services.acm.model.RevocationReason;
 import io.floci.aws.services.acm.model.ValidationMethod;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -54,7 +55,9 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -74,6 +77,12 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     private static final int MAX_TAG_VALUE_LENGTH = 256;
     private static final int MAX_SANS = 100;
     private static final int MAX_DOMAIN_LENGTH = 253;
+    /** DomainNameString in the ACM model: an optional leading wildcard label, then at least two labels. */
+    private static final Pattern DOMAIN_NAME = Pattern.compile(
+        "(\\*\\.)?(((?!-)[A-Za-z0-9-]{0,62}[A-Za-z0-9])\\.)+((?!-)[A-Za-z0-9-]{1,62}[A-Za-z0-9])");
+    /** The Arn shape of the ACM model, which every operation taking a CertificateArn is held to. */
+    private static final Pattern CERTIFICATE_ARN = Pattern.compile(
+        "arn:[\\w+=/,.@-]+:acm:[\\w+=/,.@-]*:[0-9]+:[\\w+=,.@-]+(/[\\w+=,.@-]+)*"); // partition-literal[arn-regex]: ACM model Arn pattern
     /** Key algorithms real ACM accepts for RequestCertificate; the wider enum stays valid for ImportCertificate. */
     private static final Set<KeyAlgorithm> REQUESTABLE_KEY_ALGORITHMS =
         EnumSet.of(KeyAlgorithm.RSA_2048, KeyAlgorithm.EC_prime256v1, KeyAlgorithm.EC_secp384r1);
@@ -153,6 +162,28 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                                           String certAuthorityArn, CertificateOptions options,
                                           Map<String, String> tags, Map<String, String> validationDomains,
                                           String region) {
+        return requestCertificate(domainName, sans, validationMethod, idempotencyToken, keyAlgorithm,
+            certAuthorityArn, options, tags, validationDomains, region, null);
+    }
+
+    /**
+     * The certificate CloudFront requests for a distribution tenant's domains: Amazon-issued, validated over HTTP
+     * and managed by CloudFront ({@code ManagedBy: CLOUDFRONT}), with the private key not exportable. It is issued
+     * as any Amazon-issued certificate is, at once or after the configured validation wait.
+     *
+     * @param transparencyLogging {@code ENABLED} or {@code DISABLED}
+     */
+    public Certificate requestCloudFrontManagedCertificate(String domainName, List<String> sans,
+                                                           String transparencyLogging, String region) {
+        return requestCertificate(domainName, sans, ValidationMethod.HTTP, null, null, null,
+            new CertificateOptions(transparencyLogging, "DISABLED"), Map.of(), Map.of(), region, "CLOUDFRONT");
+    }
+
+    private Certificate requestCertificate(String domainName, List<String> sans, ValidationMethod validationMethod,
+                                           String idempotencyToken, KeyAlgorithm keyAlgorithm,
+                                           String certAuthorityArn, CertificateOptions options,
+                                           Map<String, String> tags, Map<String, String> validationDomains,
+                                           String region, String managedBy) {
         logSecurityWarningOnce();
         validateDomainName(domainName);
         validateSans(sans);
@@ -184,15 +215,12 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             status = CertificateStatus.ISSUED;
         } else {
             type = CertificateType.AMAZON_ISSUED;
-            status = validationWaitSeconds > 0 ? CertificateStatus.PENDING_VALIDATION : CertificateStatus.ISSUED;
+            // AWS leaves a public certificate PENDING_VALIDATION until its domains are validated. Only
+            // an explicit wait of 0 issues at once; a negative wait never issues without a validation.
+            status = validationWaitSeconds == 0 ? CertificateStatus.ISSUED : CertificateStatus.PENDING_VALIDATION;
         }
 
         ValidationMethod method = validationMethod != null ? validationMethod : ValidationMethod.DNS;
-
-        // A server leaf signed by the local CA, so Certificate plus CertificateChain from
-        // GetCertificate validate the way an ACM certificate and its chain do on AWS.
-        CertificateGenerator.GeneratedCertificate generated = certificateAuthority.issueServerCertificate(
-            domainName, sans, alg, null);
 
         Instant now = Instant.now();
 
@@ -211,9 +239,17 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         cert.setStatus(status);
         cert.setType(type);
         cert.setValidationMethod(method);
+        cert.setManagedBy(managedBy);
         cert.setCreatedAt(now);
         cert.setIssuedAt(status == CertificateStatus.ISSUED ? now : null);
-        applyIssuedMaterial(cert, alg, generated);
+        cert.setKeyAlgorithm(alg);
+        if (status == CertificateStatus.ISSUED) {
+            // A server leaf signed by the local CA, so Certificate plus CertificateChain from
+            // GetCertificate validate the way an ACM certificate and its chain do on AWS. A pending
+            // certificate has signed nothing yet: it is issued when it leaves PENDING_VALIDATION.
+            applyIssuedMaterial(cert, alg,
+                certificateAuthority.issueServerCertificate(domainName, sans, alg.toCore(), null));
+        }
         cert.setCertOptions(options != null ? options : CertificateOptions.defaultOptions());
         cert.setCertAuthorityArn(certAuthorityArn);
         cert.setIdempotencyToken(idempotencyToken);
@@ -222,7 +258,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         List<DomainValidation> validations = new ArrayList<>();
         for (String san : allSans) {
             validations.add(generateDomainValidation(san, requestedValidationDomains.get(san.toLowerCase(Locale.ROOT)),
-                method, status));
+                method, status, region));
         }
         cert.setDomainValidationOptions(validations);
 
@@ -275,65 +311,88 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     public ListResult listCertificates(List<CertificateStatus> statuses, List<KeyAlgorithm> keyTypes,
                                        String region, int maxItems, String nextToken) {
         int limit = maxItems > 0 ? Math.min(maxItems, 1000) : 100;
-        String lastArn = decodeToken(nextToken);
+        return searchCertificates(c -> (statuses == null || statuses.isEmpty() || statuses.contains(c.getStatus()))
+            && (keyTypes == null || keyTypes.isEmpty() || keyTypes.contains(c.getKeyAlgorithm())),
+            region, limit, nextToken, false, false);
+    }
+
+    /**
+     * One cursor-paginated page of matching certificates, in ARN order or, when {@code byCreatedAt},
+     * in creation order (ARN breaking ties), reversed when {@code descending}.
+     */
+    public ListResult searchCertificates(Predicate<Certificate> filter, String region, int limit,
+                                         String nextToken, boolean descending, boolean byCreatedAt) {
+        Cursor cursor = decodeToken(nextToken);
+        Comparator<Certificate> order = byCreatedAt
+            ? Comparator.comparing(Certificate::getCreatedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(Certificate::getArn)
+            : Comparator.comparing(Certificate::getArn);
+        if (descending) {
+            order = order.reversed();
+        }
 
         List<Certificate> allCerts = store.scan(k -> true).stream()
             .filter(c -> c.getArn().contains(":acm:" + region + ":"))
             .map(c -> settleValidation(c, region))
-            .filter(c -> statuses == null || statuses.isEmpty() || statuses.contains(c.getStatus()))
-            .filter(c -> keyTypes == null || keyTypes.isEmpty() || keyTypes.contains(c.getKeyAlgorithm()))
-            .sorted(Comparator.comparing(Certificate::getArn))
+            .filter(filter)
+            .sorted(order)
             .collect(Collectors.toList());
 
-        // Find starting position based on cursor
-        int startIndex = 0;
-        if (lastArn != null) {
+        // The page starts at the first certificate that sorts after the cursor, so a certificate
+        // deleted between pages does not break the resume.
+        int startIndex = allCerts.size();
+        if (cursor == null) {
+            startIndex = 0;
+        } else {
+            Certificate last = new Certificate();
+            last.setArn(cursor.arn());
+            last.setCreatedAt(cursor.createdAt());
             for (int i = 0; i < allCerts.size(); i++) {
-                if (allCerts.get(i).getArn().compareTo(lastArn) > 0) {
+                if (order.compare(allCerts.get(i), last) > 0) {
                     startIndex = i;
                     break;
-                }
-                if (i == allCerts.size() - 1) {
-                    startIndex = allCerts.size(); // All items before cursor
                 }
             }
         }
 
-        // Get page
         List<Certificate> page = allCerts.stream()
             .skip(startIndex)
             .limit(limit)
             .collect(Collectors.toList());
 
-        // Determine if there are more items
         String newNextToken = null;
         if (startIndex + limit < allCerts.size() && !page.isEmpty()) {
-            newNextToken = encodeToken(page.get(page.size() - 1).getArn());
+            newNextToken = encodeToken(page.get(page.size() - 1));
         }
 
         return new ListResult(page, newNextToken);
     }
 
-    /**
-     * Encodes a pagination cursor as Base64 JSON.
-     */
-    private String encodeToken(String lastArn) {
-        if (lastArn == null) return null;
-        String json = "{\"lastArn\":\"" + lastArn + "\"}";
-        return Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
+    private record Cursor(String arn, Instant createdAt) {}
+
+    /** Encodes a pagination cursor as Base64 JSON. */
+    private String encodeToken(Certificate last) {
+        String json = "{\"lastArn\":\"" + last.getArn() + "\"";
+        if (last.getCreatedAt() != null) {
+            json += ",\"lastCreatedAt\":\"" + last.getCreatedAt() + "\"";
+        }
+        return Base64.getEncoder().encodeToString((json + "}").getBytes(StandardCharsets.UTF_8));
     }
 
-    /**
-     * Decodes a pagination cursor from Base64 JSON.
-     */
-    private String decodeToken(String token) {
+    /** Decodes a pagination cursor from Base64 JSON. */
+    private Cursor decodeToken(String token) {
         if (token == null || token.isEmpty()) return null;
         try {
             String json = new String(Base64.getDecoder().decode(token), StandardCharsets.UTF_8);
-            // Simple JSON parsing without Jackson dependency in this method
             int start = json.indexOf("\"lastArn\":\"") + 11;
-            int end = json.indexOf("\"", start);
-            return json.substring(start, end);
+            String arn = json.substring(start, json.indexOf("\"", start));
+            int at = json.indexOf("\"lastCreatedAt\":");
+            Instant createdAt = null;
+            if (at >= 0) {
+                int from = at + 17;
+                createdAt = Instant.parse(json.substring(from, json.indexOf("\"", from)));
+            }
+            return new Cursor(arn, createdAt);
         } catch (Exception e) {
             throw new AwsException("InvalidNextTokenException", "Invalid pagination token", 400);
         }
@@ -500,6 +559,11 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     public Certificate exportCertificate(String certificateArn, String passphraseBase64, String region) {
         Certificate cert = getCertificateByArn(certificateArn, region);
 
+        // An ACM certificate that is not issued has no key pair to export yet.
+        if (cert.getStatus() != CertificateStatus.ISSUED) {
+            throw new AwsException("ResourceNotFoundException",
+                "Could not find an issued certificate " + certificateArn, 400);
+        }
         if (!cert.canExport()) {
             throw new AwsException("ValidationException",
                 "Certificate is not PRIVATE type and Export is not ENABLED", 400);
@@ -647,10 +711,19 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
     public synchronized Certificate revokeCertificate(String certificateArn, RevocationReason reason, String region) {
         Certificate cert = getCertificateByArn(certificateArn, region);
+        if (cert.getType() == CertificateType.IMPORTED) {
+            throw new AwsException("ValidationException",
+                "Certificate " + certificateArn + " is not a public certificate.", 400);
+        }
         boolean exportEnabled = cert.getCertOptions() != null && "ENABLED".equals(cert.getCertOptions().export());
         if (!exportEnabled) {
             throw new AwsException("ValidationException",
-                "Certificate " + certificateArn + " cannot be revoked because it is not export-enabled.", 400);
+                "Export not allowed for certificate " + certificateArn, 400);
+        }
+        if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION) {
+            // Only a certificate that has been exported can be revoked, and a pending one has no key to export.
+            throw new AwsException("ValidationException", "Certificate " + certificateArn
+                + " has not been exported; only a certificate that has been exported can be revoked", 400);
         }
         if (!certificateInUseBy(cert).isEmpty()) {
             throw new AwsException("ResourceInUseException",
@@ -665,10 +738,11 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         Certificate renewed;
         synchronized (this) {
             Certificate cert = getCertificateByArn(certificateArn, region);
-            if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION) {
-                throw new AwsException("RequestInProgressException", "Certificate is pending validation", 400);
+            if (cert.getStatus() != CertificateStatus.ISSUED) {
+                throw new AwsException("ResourceNotFoundException",
+                    "Could not find an issued certificate " + certificateArn, 400);
             }
-            if (cert.getType() != CertificateType.PRIVATE || cert.getStatus() != CertificateStatus.ISSUED) {
+            if (cert.getType() != CertificateType.PRIVATE) {
                 throw new AwsException("InvalidArnException", "Certificate is not a private issued certificate", 400);
             }
             // A renewed private certificate is new material under the same ARN: a fresh key pair of the
@@ -683,7 +757,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 }
             }
             CertificateGenerator.GeneratedCertificate generated = certificateAuthority.issueServerCertificate(
-                cert.getDomainName(), sans, alg, null);
+                cert.getDomainName(), sans, alg.toCore(), null);
 
             renewed = new Certificate();
             renewed.setArn(cert.getArn());
@@ -740,10 +814,34 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    public synchronized void updateCertificateOptions(String certificateArn, CertificateOptions options, String region) {
+    public void updateCertificateOptions(String certificateArn, CertificateOptions options, String region) {
+        updateCertificateOptions(certificateArn, options, false, region);
+    }
+
+    /**
+     * @param validationMethodRequested whether the request carried {@code Options.ValidationMethod}, which
+     *                                  this emulator does not apply but AWS refuses before issuance
+     */
+    public synchronized void updateCertificateOptions(String certificateArn, CertificateOptions options,
+                                                      boolean validationMethodRequested, String region) {
         Certificate cert = getCertificateByArn(certificateArn, region);
         CertificateOptions current = cert.getCertOptions() != null
             ? cert.getCertOptions() : CertificateOptions.defaultOptions();
+        if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION) {
+            // Export is fixed when the certificate is requested, so a different value is refused first.
+            if (options.export() != null && !options.export().equals(current.export())) {
+                throw new AwsException("ValidationException", "Export option for certificates cannot be updated", 400);
+            }
+            if (validationMethodRequested) {
+                throw new AwsException("ValidationException", "Certificate is not issued", 400);
+            }
+            throw new AwsException("InvalidStateException", "The selected certificate is not Issued and/or Valid.", 400);
+        }
+        // "You cannot update the value of Export after the certificate is created" (CertificateOptions in the
+        // model), which also keeps a CloudFront-managed certificate's private key where CloudFront holds it.
+        if (options.export() != null && !options.export().equals(current.export())) {
+            throw new AwsException("ValidationException", "Export option for certificates cannot be updated", 400);
+        }
         cert.setCertOptions(new CertificateOptions(
             options.certificateTransparencyLoggingPreference() != null
                 ? options.certificateTransparencyLoggingPreference()
@@ -755,12 +853,14 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     // ============ Helper Methods ============
 
     private synchronized Certificate getCertificateByArn(String arn, String region) {
+        if (arn == null || arn.length() < 20 || arn.length() > 2048 || !CERTIFICATE_ARN.matcher(arn).matches()) {
+            throw patternViolation("certificateArn", CERTIFICATE_ARN);
+        }
         String certId = Certificate.idFromArn(arn);
         String storageKey = regionKey(region, certId);
 
         Certificate cert = store.get(storageKey).orElseThrow(() ->
-            new AwsException("ResourceNotFoundException",
-                "The certificate " + arn + " does not exist.", 404));
+            new AwsException("ResourceNotFoundException", "Could not find certificate " + arn + ".", 400));
         return settleValidation(cert, region);
     }
 
@@ -780,11 +880,17 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         }
         cert = current;
         boolean changed = false;
-        if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION && cert.getCreatedAt() != null
+        if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION && validationWaitSeconds >= 0
+                && cert.getCreatedAt() != null
                 && !Instant.now().isBefore(cert.getCreatedAt().plusSeconds(validationWaitSeconds))) {
-            cert.setStatus(CertificateStatus.ISSUED);
-            cert.setIssuedAt(Instant.now());
+            issuePending(cert);
             LOG.debugv("Certificate {0} issued after the validation wait", cert.getArn());
+            changed = true;
+        } else if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION && cert.getSerial() != null) {
+            // Repairs a record an earlier release signed immediately regardless of status.
+            cert.setSerial(null);
+            cert.setNotBefore(null);
+            cert.setNotAfter(null);
             changed = true;
         }
         boolean issued = cert.getStatus() == CertificateStatus.ISSUED || cert.getIssuedAt() != null;
@@ -792,7 +898,8 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 .allMatch(validation -> "SUCCESS".equals(validation.validationStatus()))) {
             cert.setDomainValidationOptions(cert.getDomainValidationOptions().stream()
                 .map(validation -> new DomainValidation(validation.domainName(), validation.validationDomain(),
-                    "SUCCESS", validation.validationMethod(), validation.resourceRecord(), validation.validationEmails()))
+                    "SUCCESS", validation.validationMethod(), validation.resourceRecord(),
+                    validation.validationEmails(), validation.httpRedirect()))
                 .toList());
             changed = true;
         }
@@ -800,6 +907,29 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             store.put(regionKey(region, cert.extractCertificateId()), cert);
         }
         return cert;
+    }
+
+    /** Signs the leaf a pending certificate has not had yet and marks it ISSUED. */
+    private void issuePending(Certificate cert) {
+        List<String> sans = new ArrayList<>(cert.getSubjectAlternativeNames());
+        sans.remove(cert.getDomainName());
+        applyIssuedMaterial(cert, cert.getKeyAlgorithm(),
+            certificateAuthority.issueServerCertificate(cert.getDomainName(), sans, cert.getKeyAlgorithm().toCore(), null));
+        cert.setStatus(CertificateStatus.ISSUED);
+        cert.setIssuedAt(Instant.now());
+    }
+
+    /**
+     * Completes validation of a pending certificate on behalf of a caller that stands in for the
+     * wait AWS makes (a CloudFormation stack holds its certificate resource until it is issued).
+     * A certificate that is not pending is left as it is.
+     */
+    public synchronized void completeValidation(String certificateArn, String region) {
+        Certificate cert = getCertificateByArn(certificateArn, region);
+        if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION) {
+            issuePending(cert);
+            store.put(regionKey(region, cert.extractCertificateId()), cert);
+        }
     }
 
     /**
@@ -860,6 +990,19 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("ValidationException",
                 "Domain name cannot exceed " + MAX_DOMAIN_LENGTH + " characters", 400);
         }
+        requireDomainNamePattern(domainName, "domainName");
+    }
+
+    private static void requireDomainNamePattern(String name, String path) {
+        if (!DOMAIN_NAME.matcher(name).matches()) {
+            throw patternViolation(path, DOMAIN_NAME);
+        }
+    }
+
+    private static AwsException patternViolation(String path, Pattern pattern) {
+        return new AwsException("ValidationException", "1 validation error detected: Value of the input at '"
+            + path + "' failed to satisfy constraint: Member must satisfy regular expression pattern: "
+            + pattern.pattern(), 400);
     }
 
     private void validateRequestableKeyAlgorithm(KeyAlgorithm alg, String region) {
@@ -876,6 +1019,9 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         if (sans != null && sans.size() > MAX_SANS) {
             throw new AwsException("ValidationException",
                 "Cannot have more than " + MAX_SANS + " subject alternative names", 400);
+        }
+        if (sans != null) {
+            sans.forEach(san -> requireDomainNamePattern(san, "subjectAlternativeNames"));
         }
     }
 
@@ -959,13 +1105,18 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
      *                                  domain for EMAIL, since there is no mailbox at {@code *.})
      */
     private DomainValidation generateDomainValidation(String domain, String requestedValidationDomain,
-                                                      ValidationMethod method, CertificateStatus status) {
+                                                      ValidationMethod method, CertificateStatus status,
+                                                      String region) {
         String validationStatus = status == CertificateStatus.ISSUED ? "SUCCESS" : "PENDING_VALIDATION";
 
         if (method == ValidationMethod.EMAIL) {
             String validationDomain = requestedValidationDomain != null ? requestedValidationDomain : baseDomain(domain);
             return new DomainValidation(domain, validationDomain, validationStatus, method.name(), null,
-                validationEmails(validationDomain));
+                validationEmails(validationDomain), null);
+        }
+        if (method == ValidationMethod.HTTP) {
+            return new DomainValidation(domain, domain, validationStatus, method.name(), null, null,
+                httpRedirect(domain, region));
         }
 
         String validationToken = generateValidationToken(domain);
@@ -973,7 +1124,8 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         ResourceRecord resourceRecord = new ResourceRecord(
             "_" + validationToken.substring(0, 32) + "." + recordBase + ".",
             "CNAME",
-            "_" + validationToken.substring(32) + ".acm-validations.aws."
+            "_" + validationToken.substring(32) + "." + Digests.sha256Hex(validationToken).substring(0, 10)
+                + ".acm-validations.aws."
         );
         return new DomainValidation(
             domain,
@@ -981,8 +1133,20 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             validationStatus,
             method.name(),
             resourceRecord,
+            null,
             null
         );
+    }
+
+    /**
+     * The HTTP validation redirect the ACM User Guide shows: a file under {@code /.well-known/pki-validation/} on
+     * the domain, redirected to the same file under an ACM-controlled host and a 12-hex identifier ACM generates.
+     */
+    private HttpRedirect httpRedirect(String domain, String region) {
+        String token = generateValidationToken(domain);
+        String file = "/.well-known/pki-validation/" + token.substring(0, 32) + ".txt";
+        return new HttpRedirect("http://" + domain.toLowerCase(Locale.ROOT) + file,
+            "https://validation." + region + ".acm-validations.aws/" + token.substring(32, 44) + file);
     }
 
     /** The mailboxes ACM always sends the approval mail to, in the order the console lists them. */

@@ -1,15 +1,19 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
 
 import java.nio.charset.StandardCharsets;
@@ -19,8 +23,11 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ApsServiceTest {
 
     private static final String US_EAST_1 = "us-east-1";
@@ -28,13 +35,17 @@ class ApsServiceTest {
     private static final String RULES = Base64.getEncoder().encodeToString(
             "groups:\n- name: alerts\n  rules: []\n".getBytes(StandardCharsets.UTF_8));
 
+    private final TlsCertificateManager certificates = Mockito.mock(TlsCertificateManager.class);
+    /** No Cortex starts: what is written is stored, as without Docker. */
+    private final CortexAdminClient cortex = Mockito.mock(CortexAdminClient.class);
+    private StorageFactory storageFactory;
     private ApsService service;
     private final Map<String, StorageBackend<String, ?>> backendsByFile = new HashMap<>();
 
     @BeforeEach
     void setUp() {
         backendsByFile.clear();
-        StorageFactory storageFactory = Mockito.mock(StorageFactory.class);
+        storageFactory = Mockito.mock(StorageFactory.class);
         when(storageFactory.create(Mockito.anyString(), Mockito.anyString(), Mockito.any()))
                 .thenAnswer(invocation -> {
                     StorageBackend<String, ?> backend = AccountAwareStorageBackend.inMemory("000000000000");
@@ -42,7 +53,9 @@ class ApsServiceTest {
                     return backend;
                 });
 
-        service = new ApsService(storageFactory, new RegionResolver(US_EAST_1, "000000000000"));
+        service = new ApsService(storageFactory, new RegionResolver(US_EAST_1, "000000000000"),
+                new ApsEndpointFormatter(false, null, "http://localhost:4566"), certificates, cortex,
+                () -> "http://floci.test:4566");
     }
 
     @Test
@@ -54,10 +67,32 @@ class ApsServiceTest {
         assertEquals("ACTIVE", workspace.getStatus());
         assertEquals("arn:aws:aps:us-east-1:000000000000:workspace/" + workspace.getWorkspaceId(),
                 workspace.getArn());
-        assertEquals("https://aps-workspaces.us-east-1.amazonaws.com/workspaces/"
+        assertEquals("http://aps-workspaces.us-east-1.localhost.floci.io:4566/workspaces/"
                 + workspace.getWorkspaceId() + "/", workspace.getPrometheusEndpoint());
         assertNotNull(workspace.getCreatedAt());
         assertEquals("devops", workspace.getTags().get("team"));
+    }
+
+    @Test
+    void theCertificateNamesTheEndpointHostOfEachRegionAWorkspaceIsCreatedIn() {
+        service.createWorkspace(US_EAST_1, null, null, null);
+        service.createWorkspace(EU_WEST_1, null, null, null);
+
+        verify(certificates).ensureHost("aps-workspaces.us-east-1.localhost.floci.io");
+        verify(certificates).ensureHost("aps-workspaces.eu-west-1.localhost.floci.io");
+    }
+
+    @Test
+    void awsFormEndpointsLeaveTheCertificateToDnsSpoofing() {
+        ApsService awsForm = new ApsService(storageFactory, new RegionResolver(US_EAST_1, "000000000000"),
+                new ApsEndpointFormatter(true, null, "http://localhost:4566"), certificates, cortex,
+                () -> "http://floci.test:4566");
+
+        PrometheusWorkspace workspace = awsForm.createWorkspace(US_EAST_1, null, null, null);
+
+        assertEquals("https://aps-workspaces.us-east-1.amazonaws.com/workspaces/" + workspace.getWorkspaceId() + "/",
+                workspace.getPrometheusEndpoint());
+        verify(certificates, never()).ensureHost(Mockito.anyString());
     }
 
     @Test

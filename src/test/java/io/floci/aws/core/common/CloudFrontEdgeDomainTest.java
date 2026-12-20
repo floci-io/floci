@@ -31,6 +31,18 @@ class CloudFrontEdgeDomainTest {
     }
 
     @Test
+    void aCommercialFallbackHasNoSovereignAliasZone() {
+        CloudFrontEdgeDomain fallback = CloudFrontEdgeDomain.create("aws-eusc", null);
+        assertTrue(fallback.domainName().endsWith(".cloudfront.net"));
+        assertNull(fallback.hostedZoneId());
+        assertNull(CloudFrontEdgeDomain.create("aws-eusc", " ").hostedZoneId());
+
+        CloudFrontEdgeDomain configured = CloudFrontEdgeDomain.create("aws-eusc", "cloudfront.local");
+        assertTrue(configured.domainName().endsWith(".cloudfront.local"));
+        assertEquals("Z02010231DDS20FNRTLEC", configured.hostedZoneId());
+    }
+
+    @Test
     void aConfiguredSuffixWinsInEveryPartition() {
         assertEquals("cloudfront.local", CloudFrontEdgeDomain.domainSuffix("cloudfront.local", "aws-cn"));
         assertTrue(CloudFrontEdgeDomain.create("aws-cn", "cloudfront.net").domainName().endsWith(".cloudfront.net"));

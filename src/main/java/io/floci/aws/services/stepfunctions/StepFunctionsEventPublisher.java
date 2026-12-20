@@ -49,12 +49,17 @@ public class StepFunctionsEventPublisher {
     /**
      * Emits one status change event carrying the execution's current fields. Never throws: a
      * failure to publish is logged and the execution carries on.
+     *
+     * @param customerManagedKey whether the execution's data is encrypted with a customer managed key, whose event
+     *                           leaves its data out: "Execution Input, Output, Error, and Cause will not be included
+     *                           for execution status change events for workflows that are encrypted using your
+     *                           customer managed AWS KMS key."
      */
-    public void emitStatusChange(Execution exec) {
+    public void emitStatusChange(Execution exec, boolean customerManagedKey) {
         String executionArn = exec.getExecutionArn();
         try {
             Map<String, Object> entry = EventBridgeService.serviceEventEntry(SOURCE, DETAIL_TYPE,
-                    objectMapper.writeValueAsString(buildDetail(exec)), executionArn);
+                    objectMapper.writeValueAsString(buildDetail(exec, customerManagedKey)), executionArn);
             EventBridgeService.PutEventsResult result = eventBridgeService.putEvents(List.of(entry),
                     regionResolver.regionOf(executionArn));
             if (result != null && result.failedCount() > 0) {
@@ -81,8 +86,9 @@ public class StepFunctionsEventPublisher {
 
     // The fields are read under the Execution's monitor, the one the worker and StopExecution take
     // for their terminal writes, so the event never pairs one status with another's stopDate.
-    // Every key of the documented event is always present, null when it does not apply.
-    private ObjectNode buildDetail(Execution exec) {
+    // Every key of the documented event is always present, null when it does not apply or is left out, and
+    // inputDetails/outputDetails.included say whether the input and output went in.
+    private ObjectNode buildDetail(Execution exec, boolean customerManagedKey) {
         ObjectNode detail = objectMapper.createObjectNode();
         synchronized (exec) {
             String status = exec.getStatus();
@@ -100,8 +106,9 @@ public class StepFunctionsEventPublisher {
 
             String output = succeeded ? exec.getOutput() : null;
             long outputSize = escapedSize(output);
-            boolean outputIncluded = outputSize <= MAX_PAYLOAD_BYTES;
-            boolean inputIncluded = escapedSize(exec.getInput()) + outputSize <= MAX_PAYLOAD_BYTES;
+            boolean outputIncluded = !customerManagedKey && outputSize <= MAX_PAYLOAD_BYTES;
+            boolean inputIncluded = !customerManagedKey
+                    && escapedSize(exec.getInput()) + outputSize <= MAX_PAYLOAD_BYTES;
             detail.put("input", inputIncluded ? exec.getInput() : null);
             detail.putObject("inputDetails").put("included", inputIncluded);
             detail.put("output", outputIncluded ? output : null);
@@ -117,9 +124,14 @@ public class StepFunctionsEventPublisher {
             detail.putNull("redriveDate");
             detail.put("redriveStatus", redriveStatus(status));
             detail.put("redriveStatusReason", redriveStatusReason(status));
-            detail.put("error", "TIMED_OUT".equals(status) && exec.getError() == null
-                    ? "States.Timeout" : exec.getError());
-            detail.put("cause", exec.getCause());
+            if (customerManagedKey) {
+                detail.putNull("error");
+                detail.putNull("cause");
+            } else {
+                detail.put("error", "TIMED_OUT".equals(status) && exec.getError() == null
+                        ? "States.Timeout" : exec.getError());
+                detail.put("cause", exec.getCause());
+            }
         }
         return detail;
     }

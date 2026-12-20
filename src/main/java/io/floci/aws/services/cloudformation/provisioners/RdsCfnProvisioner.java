@@ -74,6 +74,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             "SourceDBClusterIdentifier", "SourceDbClusterResourceId", "SourceRegion",
             "UseLatestRestorableTime");
     /**
+     * {@code AvailabilityZones}, which the schema makes create-only under conditions: Floci replaces
+     * the cluster on any change to the list, its order included, as a change set reports it. It is
+     * recorded as the JSON array the template resolves to, or an empty value when the template leaves
+     * it out, so an empty list and none differ as they do to a change set. A record without it
+     * predates it, and the prior template's list stands in.
+     */
+    private static final String DB_CLUSTER_AVAILABILITY_ZONES = "AvailabilityZones";
+    /**
      * The booleans among {@link #DB_CLUSTER_RECORDED_CREATE_ONLY}, recorded as {@code true}/
      * {@code false} however the template spelled them. {@code UseLatestRestorableTime} defaults to
      * false, so an absent one is recorded as false. {@code PubliclyAccessible} has no fixed default
@@ -788,10 +796,20 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String engineMode = resolveOptional(props, "EngineMode", engine);
         boolean storageEncrypted = parseBoolProp(props, "StorageEncrypted", engine);
         String databaseName = resolveOptional(props, "DatabaseName", engine);
+        List<String> availabilityZones = resolveStringList(props, "AvailabilityZones", engine);
         Map<String, String> createOnly = dbClusterRecordedCreateOnly(props, engine);
+        createOnly.put(DB_CLUSTER_AVAILABILITY_ZONES, availabilityZonesRecord(props, engine));
+        Map<String, String> recorded = readDbClusterCreateOnly(DB_CLUSTER_CREATE_ONLY.read(attributesBefore));
+        String recordedZones;
+        if (recorded != null && recorded.containsKey(DB_CLUSTER_AVAILABILITY_ZONES)) {
+            recordedZones = recorded.get(DB_CLUSTER_AVAILABILITY_ZONES);
+        } else if (ctx.priorProperties() != null) {
+            recordedZones = availabilityZonesRecord(ctx.priorProperties(), ctx.priorEngine());
+        } else {
+            recordedZones = null;
+        }
         String replacementReason = cluster == null ? null : dbClusterReplacementReason(cluster,
-                engineMode, storageEncrypted, databaseName,
-                readDbClusterCreateOnly(DB_CLUSTER_CREATE_ONLY.read(attributesBefore)), createOnly);
+                engineMode, storageEncrypted, databaseName, recorded, recordedZones, createOnly);
         if (replacementReason != null) {
             if (customNamed) {
                 throw CfnExceptions.customNamedReplacement(id);
@@ -854,10 +872,17 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 boolean iamEnabled = parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
                 String parameterGroup = resolveOptional(props, "DBClusterParameterGroupName", engine);
                 String subnetGroup = resolveOptional(props, "DBSubnetGroupName", engine);
+                // checked before the cluster exists, so a zone outside the subnet group leaves none behind
+                List<String> zones = rdsService.requireClusterAvailabilityZones(region, subnetGroup, null,
+                        availabilityZones);
                 cluster = rdsService.createDbCluster(id, engineName, engineVersion, masterUsername,
-                        masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup, null, false, region,
+                        masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
+                        RdsService.clusterWriterZone(null, false, zones), false, region,
                         serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                         false, null, engineMode, storageEncrypted, null, deletionProtection);
+                if (!zones.isEmpty()) {
+                    cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
+                }
             }
             r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
             if (securityGroupIds.isEmpty()) {
@@ -1218,10 +1243,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * reports no mode at all, which is the same default. The rest are read from the record the last
      * provision left ({@link #DB_CLUSTER_RECORDED_CREATE_ONLY}); a resource without one predates
      * the record, and nothing on file can say what it was created with, so it is kept.
+     * {@code recordedZones} is the {@link #DB_CLUSTER_AVAILABILITY_ZONES} record, or the prior
+     * template's when the record has none, and null when neither says.
      */
     private static String dbClusterReplacementReason(DbCluster existing, String engineMode,
                                                      boolean storageEncrypted, String databaseName,
-                                                     Map<String, String> recorded,
+                                                     Map<String, String> recorded, String recordedZones,
                                                      Map<String, String> desired) {
         List<String> changed = new ArrayList<>();
         String desiredMode = firstNonBlank(engineMode, "provisioned");
@@ -1243,6 +1270,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     changed.add(property + " " + recorded.get(property) + " -> " + desired.get(property));
                 }
             }
+        }
+        String desiredZones = desired.get(DB_CLUSTER_AVAILABILITY_ZONES);
+        if (recordedZones != null && !recordedZones.equals(desiredZones)) {
+            changed.add("AvailabilityZones " + recordedZones + " -> " + desiredZones);
         }
         return changed.isEmpty() ? null : String.join(", ", changed);
     }
@@ -1269,6 +1300,17 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return values;
+    }
+
+    /** The {@link #DB_CLUSTER_AVAILABILITY_ZONES} record of {@code props}. */
+    private String availabilityZonesRecord(JsonNode props, CloudFormationTemplateEngine engine) {
+        JsonNode declared = props.get("AvailabilityZones");
+        if (declared == null || declared.isNull()) {
+            return "";
+        }
+        ArrayNode zones = MAPPER.createArrayNode();
+        resolveStringList(props, "AvailabilityZones", engine).forEach(zones::add);
+        return zones.toString();
     }
 
     /**

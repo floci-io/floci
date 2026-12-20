@@ -1,0 +1,1110 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_amp_shapes.py",
+    "botocore": "botocore 1.44.22 (installed package)"
+  },
+  "operations": {
+    "CreateAlertManagerDefinition": "CreateAlertManagerDefinitionRequest",
+    "CreateAnomalyDetector": "CreateAnomalyDetectorRequest",
+    "CreateLoggingConfiguration": "CreateLoggingConfigurationRequest",
+    "CreateQueryLoggingConfiguration": "CreateQueryLoggingConfigurationRequest",
+    "CreateRuleGroupsNamespace": "CreateRuleGroupsNamespaceRequest",
+    "CreateScraper": "CreateScraperRequest",
+    "CreateWorkspace": "CreateWorkspaceRequest",
+    "DeleteAlertManagerDefinition": "DeleteAlertManagerDefinitionRequest",
+    "DeleteAnomalyDetector": "DeleteAnomalyDetectorRequest",
+    "DeleteLoggingConfiguration": "DeleteLoggingConfigurationRequest",
+    "DeleteQueryLoggingConfiguration": "DeleteQueryLoggingConfigurationRequest",
+    "DeleteResourcePolicy": "DeleteResourcePolicyRequest",
+    "DeleteRuleGroupsNamespace": "DeleteRuleGroupsNamespaceRequest",
+    "DeleteScraper": "DeleteScraperRequest",
+    "DeleteScraperLoggingConfiguration": "DeleteScraperLoggingConfigurationRequest",
+    "DeleteWorkspace": "DeleteWorkspaceRequest",
+    "DescribeAlertManagerDefinition": "DescribeAlertManagerDefinitionRequest",
+    "DescribeAnomalyDetector": "DescribeAnomalyDetectorRequest",
+    "DescribeLoggingConfiguration": "DescribeLoggingConfigurationRequest",
+    "DescribeQueryLoggingConfiguration": "DescribeQueryLoggingConfigurationRequest",
+    "DescribeResourcePolicy": "DescribeResourcePolicyRequest",
+    "DescribeRuleGroupsNamespace": "DescribeRuleGroupsNamespaceRequest",
+    "DescribeScraper": "DescribeScraperRequest",
+    "DescribeScraperLoggingConfiguration": "DescribeScraperLoggingConfigurationRequest",
+    "DescribeWorkspace": "DescribeWorkspaceRequest",
+    "DescribeWorkspaceConfiguration": "DescribeWorkspaceConfigurationRequest",
+    "GetDefaultScraperConfiguration": "GetDefaultScraperConfigurationRequest",
+    "ListAnomalyDetectors": "ListAnomalyDetectorsRequest",
+    "ListRuleGroupsNamespaces": "ListRuleGroupsNamespacesRequest",
+    "ListScrapers": "ListScrapersRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "ListWorkspaces": "ListWorkspacesRequest",
+    "PutAlertManagerDefinition": "PutAlertManagerDefinitionRequest",
+    "PutAnomalyDetector": "PutAnomalyDetectorRequest",
+    "PutResourcePolicy": "PutResourcePolicyRequest",
+    "PutRuleGroupsNamespace": "PutRuleGroupsNamespaceRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest",
+    "UpdateLoggingConfiguration": "UpdateLoggingConfigurationRequest",
+    "UpdateQueryLoggingConfiguration": "UpdateQueryLoggingConfigurationRequest",
+    "UpdateScraper": "UpdateScraperRequest",
+    "UpdateScraperLoggingConfiguration": "UpdateScraperLoggingConfigurationRequest",
+    "UpdateWorkspaceAlias": "UpdateWorkspaceAliasRequest",
+    "UpdateWorkspaceConfiguration": "UpdateWorkspaceConfigurationRequest"
+  },
+  "query": {
+    "DeleteAlertManagerDefinition": [
+      "clientToken"
+    ],
+    "DeleteAnomalyDetector": [
+      "clientToken"
+    ],
+    "DeleteLoggingConfiguration": [
+      "clientToken"
+    ],
+    "DeleteQueryLoggingConfiguration": [
+      "clientToken"
+    ],
+    "DeleteResourcePolicy": [
+      "clientToken",
+      "revisionId"
+    ],
+    "DeleteRuleGroupsNamespace": [
+      "clientToken"
+    ],
+    "DeleteScraper": [
+      "clientToken"
+    ],
+    "DeleteScraperLoggingConfiguration": [
+      "clientToken"
+    ],
+    "DeleteWorkspace": [
+      "clientToken"
+    ],
+    "ListAnomalyDetectors": [
+      "alias",
+      "maxResults",
+      "nextToken"
+    ],
+    "ListRuleGroupsNamespaces": [
+      "name",
+      "nextToken",
+      "maxResults"
+    ],
+    "ListScrapers": [
+      "filters",
+      "nextToken",
+      "maxResults"
+    ],
+    "ListWorkspaces": [
+      "nextToken",
+      "alias",
+      "maxResults"
+    ],
+    "UntagResource": [
+      "tagKeys"
+    ]
+  },
+  "shapes": {
+    "AlertManagerDefinitionData": {
+      "type": "blob"
+    },
+    "AmpConfiguration": {
+      "type": "structure",
+      "required": [
+        "workspaceArn"
+      ],
+      "members": {
+        "workspaceArn": "WorkspaceArn"
+      }
+    },
+    "AnomalyDetectorAlias": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[0-9A-Za-z][-.0-9A-Z_a-z]*"
+    },
+    "AnomalyDetectorConfiguration": {
+      "type": "structure",
+      "members": {
+        "randomCutForest": "RandomCutForestConfiguration"
+      }
+    },
+    "AnomalyDetectorEvaluationInterval": {
+      "type": "integer",
+      "min": 30,
+      "max": 86400
+    },
+    "AnomalyDetectorId": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "ad-[0-9A-Za-z][-.0-9A-Z_a-z]*"
+    },
+    "AnomalyDetectorMissingDataAction": {
+      "type": "structure",
+      "members": {
+        "markAsAnomaly": "Boolean",
+        "skip": "Boolean"
+      }
+    },
+    "Blob": {
+      "type": "blob"
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CloudWatchConfiguration": {
+      "type": "structure",
+      "required": [
+        "datasetArn"
+      ],
+      "members": {
+        "datasetArn": "CloudWatchDatasetArn"
+      }
+    },
+    "CloudWatchDatasetArn": {
+      "type": "string",
+      "pattern": "arn:aws[-a-z]*:cloudwatch:[-a-z0-9]+:[0-9]{12}:dataset\\/.+"
+    },
+    "CloudWatchLogDestination": {
+      "type": "structure",
+      "required": [
+        "logGroupArn"
+      ],
+      "members": {
+        "logGroupArn": "LogGroupArn"
+      }
+    },
+    "ClusterArn": {
+      "type": "string",
+      "pattern": "arn:aws[-a-z]*:eks:[-a-z0-9]+:[0-9]{12}:cluster/.+"
+    },
+    "ComponentConfig": {
+      "type": "structure",
+      "members": {
+        "options": "StringMap"
+      }
+    },
+    "CreateAlertManagerDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "data"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "data": "AlertManagerDefinitionData",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "CreateAnomalyDetectorRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "alias",
+        "configuration"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "alias": "AnomalyDetectorAlias",
+        "evaluationIntervalInSeconds": "AnomalyDetectorEvaluationInterval",
+        "missingDataAction": "AnomalyDetectorMissingDataAction",
+        "configuration": "AnomalyDetectorConfiguration",
+        "labels": "CreateAnomalyDetectorRequestLabelsMap",
+        "clientToken": "IdempotencyToken",
+        "tags": "TagMap"
+      }
+    },
+    "CreateAnomalyDetectorRequestLabelsMap": {
+      "type": "map",
+      "min": 0,
+      "max": 140,
+      "key": "PrometheusMetricLabelKey",
+      "value": "PrometheusMetricLabelValue"
+    },
+    "CreateLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "logGroupArn"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "logGroupArn": "LogGroupArn",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "CreateQueryLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "destinations"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "destinations": "LoggingDestinations",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "CreateRuleGroupsNamespaceRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "name",
+        "data"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "name": "RuleGroupsNamespaceName",
+        "data": "RuleGroupsNamespaceData",
+        "clientToken": "IdempotencyToken",
+        "tags": "TagMap"
+      }
+    },
+    "CreateScraperRequest": {
+      "type": "structure",
+      "required": [
+        "scrapeConfiguration",
+        "source",
+        "destination"
+      ],
+      "members": {
+        "alias": "ScraperAlias",
+        "scrapeConfiguration": "ScrapeConfiguration",
+        "source": "Source",
+        "destination": "Destination",
+        "roleConfiguration": "RoleConfiguration",
+        "clientToken": "IdempotencyToken",
+        "tags": "TagMap",
+        "exporters": "ExporterList"
+      }
+    },
+    "CreateWorkspaceRequest": {
+      "type": "structure",
+      "members": {
+        "alias": "WorkspaceAlias",
+        "clientToken": "IdempotencyToken",
+        "tags": "TagMap",
+        "kmsKeyArn": "KmsKeyArn"
+      }
+    },
+    "DeleteAlertManagerDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "DeleteAnomalyDetectorRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "anomalyDetectorId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "anomalyDetectorId": "AnomalyDetectorId",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "DeleteLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "DeleteQueryLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "DeleteResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "clientToken": "IdempotencyToken",
+        "revisionId": "String"
+      }
+    },
+    "DeleteRuleGroupsNamespaceRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "name"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "name": "RuleGroupsNamespaceName",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "DeleteScraperLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "scraperId"
+      ],
+      "members": {
+        "scraperId": "ScraperId",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "DeleteScraperRequest": {
+      "type": "structure",
+      "required": [
+        "scraperId"
+      ],
+      "members": {
+        "scraperId": "ScraperId",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "DeleteWorkspaceRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "DescribeAlertManagerDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId"
+      }
+    },
+    "DescribeAnomalyDetectorRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "anomalyDetectorId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "anomalyDetectorId": "AnomalyDetectorId"
+      }
+    },
+    "DescribeLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId"
+      }
+    },
+    "DescribeQueryLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId"
+      }
+    },
+    "DescribeResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId"
+      }
+    },
+    "DescribeRuleGroupsNamespaceRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "name"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "name": "RuleGroupsNamespaceName"
+      }
+    },
+    "DescribeScraperLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "scraperId"
+      ],
+      "members": {
+        "scraperId": "ScraperId"
+      }
+    },
+    "DescribeScraperRequest": {
+      "type": "structure",
+      "required": [
+        "scraperId"
+      ],
+      "members": {
+        "scraperId": "ScraperId"
+      }
+    },
+    "DescribeWorkspaceConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId"
+      }
+    },
+    "DescribeWorkspaceRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId"
+      }
+    },
+    "Destination": {
+      "type": "structure",
+      "members": {
+        "ampConfiguration": "AmpConfiguration",
+        "cloudWatchConfiguration": "CloudWatchConfiguration"
+      }
+    },
+    "EksConfiguration": {
+      "type": "structure",
+      "required": [
+        "clusterArn",
+        "subnetIds"
+      ],
+      "members": {
+        "clusterArn": "ClusterArn",
+        "securityGroupIds": "SecurityGroupIds",
+        "subnetIds": "SubnetIds"
+      }
+    },
+    "ExporterConfiguration": {
+      "type": "structure",
+      "members": {
+        "openSearchConfiguration": "OpenSearchExporterConfiguration",
+        "kafkaConfiguration": "KafkaExporterConfiguration"
+      }
+    },
+    "ExporterList": {
+      "type": "list",
+      "min": 0,
+      "max": 1,
+      "member": "ExporterConfiguration"
+    },
+    "FilterKey": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "FilterValue": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "FilterValues": {
+      "type": "list",
+      "min": 1,
+      "max": 20,
+      "member": "FilterValue"
+    },
+    "GetDefaultScraperConfigurationRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "IamRoleArn": {
+      "type": "string",
+      "pattern": "arn:aws[-a-z]*:iam::[0-9]{12}:role/.+"
+    },
+    "IdempotencyToken": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[!-~]+"
+    },
+    "IgnoreNearExpected": {
+      "type": "structure",
+      "members": {
+        "amount": "IgnoreNearExpectedAmountDouble",
+        "ratio": "IgnoreNearExpectedRatioDouble"
+      }
+    },
+    "IgnoreNearExpectedAmountDouble": {
+      "type": "double",
+      "min": 0
+    },
+    "IgnoreNearExpectedRatioDouble": {
+      "type": "double",
+      "min": 0
+    },
+    "KafkaExporterConfiguration": {
+      "type": "structure",
+      "required": [
+        "clusterArn"
+      ],
+      "members": {
+        "clusterArn": "MskClusterArn",
+        "topicFilter": "KafkaExporterFilter",
+        "consumerGroupFilter": "KafkaExporterFilter"
+      }
+    },
+    "KafkaExporterFilter": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "KmsKeyArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:aws[-a-z]*:kms:[-a-z0-9]+:[0-9]{12}:key/[-a-f0-9]+"
+    },
+    "LabelName": {
+      "type": "string",
+      "min": 1,
+      "pattern": "[a-zA-Z_][a-zA-Z0-9_]*"
+    },
+    "LabelSet": {
+      "type": "map",
+      "key": "LabelName",
+      "value": "LabelValue"
+    },
+    "LabelValue": {
+      "type": "string",
+      "min": 1
+    },
+    "LimitsPerLabelSet": {
+      "type": "structure",
+      "required": [
+        "limits",
+        "labelSet"
+      ],
+      "members": {
+        "limits": "LimitsPerLabelSetEntry",
+        "labelSet": "LabelSet"
+      }
+    },
+    "LimitsPerLabelSetEntry": {
+      "type": "structure",
+      "members": {
+        "maxSeries": "LimitsPerLabelSetEntryMaxSeriesLong"
+      }
+    },
+    "LimitsPerLabelSetEntryMaxSeriesLong": {
+      "type": "long",
+      "min": 0
+    },
+    "LimitsPerLabelSetList": {
+      "type": "list",
+      "member": "LimitsPerLabelSet"
+    },
+    "ListAnomalyDetectorsRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "alias": "AnomalyDetectorAlias",
+        "maxResults": "ListAnomalyDetectorsRequestMaxResultsInteger",
+        "nextToken": "PaginationToken"
+      }
+    },
+    "ListAnomalyDetectorsRequestMaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "ListRuleGroupsNamespacesRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "name": "RuleGroupsNamespaceName",
+        "nextToken": "PaginationToken",
+        "maxResults": "ListRuleGroupsNamespacesRequestMaxResultsInteger"
+      }
+    },
+    "ListRuleGroupsNamespacesRequestMaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "ListScrapersRequest": {
+      "type": "structure",
+      "members": {
+        "filters": "ScraperFilters",
+        "nextToken": "PaginationToken",
+        "maxResults": "ListScrapersRequestMaxResultsInteger"
+      }
+    },
+    "ListScrapersRequestMaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "required": [
+        "resourceArn"
+      ],
+      "members": {
+        "resourceArn": "String"
+      }
+    },
+    "ListWorkspacesRequest": {
+      "type": "structure",
+      "members": {
+        "nextToken": "PaginationToken",
+        "alias": "WorkspaceAlias",
+        "maxResults": "ListWorkspacesRequestMaxResultsInteger"
+      }
+    },
+    "ListWorkspacesRequestMaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "LogGroupArn": {
+      "type": "string",
+      "pattern": "arn:aws[a-z0-9-]*:logs:[a-z0-9-]+:[0-9]{12}:log-group:[A-Za-z0-9\\.\\-\\_\\#/]{1,512}\\:\\*"
+    },
+    "LoggingDestination": {
+      "type": "structure",
+      "required": [
+        "cloudWatchLogs",
+        "filters"
+      ],
+      "members": {
+        "cloudWatchLogs": "CloudWatchLogDestination",
+        "filters": "LoggingFilter"
+      }
+    },
+    "LoggingDestinations": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "LoggingDestination"
+    },
+    "LoggingFilter": {
+      "type": "structure",
+      "required": [
+        "qspThreshold"
+      ],
+      "members": {
+        "qspThreshold": "LoggingFilterQspThresholdLong"
+      }
+    },
+    "LoggingFilterQspThresholdLong": {
+      "type": "long",
+      "min": 0
+    },
+    "MskClusterArn": {
+      "type": "string",
+      "pattern": "arn:aws[-a-z]*:kafka:[-a-z0-9]+:[0-9]{12}:cluster\\/.+"
+    },
+    "OpenSearchDomainArn": {
+      "type": "string",
+      "pattern": "arn:aws[-a-z]*:es:[-a-z0-9]+:[0-9]{12}:domain\\/.+"
+    },
+    "OpenSearchExporterConfiguration": {
+      "type": "structure",
+      "required": [
+        "domainArn"
+      ],
+      "members": {
+        "domainArn": "OpenSearchDomainArn"
+      }
+    },
+    "PaginationToken": {
+      "type": "string",
+      "min": 0,
+      "max": 1000
+    },
+    "PrometheusMetricLabelKey": {
+      "type": "string",
+      "min": 1,
+      "max": 7168,
+      "pattern": "(?!__)[a-zA-Z_][a-zA-Z0-9_]*"
+    },
+    "PrometheusMetricLabelMap": {
+      "type": "map",
+      "key": "PrometheusMetricLabelKey",
+      "value": "PrometheusMetricLabelValue"
+    },
+    "PrometheusMetricLabelValue": {
+      "type": "string",
+      "min": 1,
+      "max": 7168
+    },
+    "PutAlertManagerDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "data"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "data": "AlertManagerDefinitionData",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "PutAnomalyDetectorRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "anomalyDetectorId",
+        "configuration"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "anomalyDetectorId": "AnomalyDetectorId",
+        "evaluationIntervalInSeconds": "AnomalyDetectorEvaluationInterval",
+        "missingDataAction": "AnomalyDetectorMissingDataAction",
+        "configuration": "AnomalyDetectorConfiguration",
+        "labels": "PrometheusMetricLabelMap",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "PutResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "policyDocument"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "policyDocument": "String",
+        "clientToken": "IdempotencyToken",
+        "revisionId": "String"
+      }
+    },
+    "PutRuleGroupsNamespaceRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "name",
+        "data"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "name": "RuleGroupsNamespaceName",
+        "data": "RuleGroupsNamespaceData",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "RandomCutForestConfiguration": {
+      "type": "structure",
+      "required": [
+        "query"
+      ],
+      "members": {
+        "query": "RandomCutForestQuery",
+        "shingleSize": "RandomCutForestConfigurationShingleSizeInteger",
+        "sampleSize": "RandomCutForestConfigurationSampleSizeInteger",
+        "ignoreNearExpectedFromAbove": "IgnoreNearExpected",
+        "ignoreNearExpectedFromBelow": "IgnoreNearExpected"
+      }
+    },
+    "RandomCutForestConfigurationSampleSizeInteger": {
+      "type": "integer",
+      "min": 256,
+      "max": 1024
+    },
+    "RandomCutForestConfigurationShingleSizeInteger": {
+      "type": "integer",
+      "min": 2,
+      "max": 1024
+    },
+    "RandomCutForestQuery": {
+      "type": "string",
+      "min": 1,
+      "max": 8192
+    },
+    "RoleConfiguration": {
+      "type": "structure",
+      "members": {
+        "sourceRoleArn": "IamRoleArn",
+        "targetRoleArn": "IamRoleArn"
+      }
+    },
+    "RuleGroupsNamespaceData": {
+      "type": "blob"
+    },
+    "RuleGroupsNamespaceName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": ".*[0-9A-Za-z][-.0-9A-Z_a-z]*.*"
+    },
+    "ScrapeConfiguration": {
+      "type": "structure",
+      "members": {
+        "configurationBlob": "Blob"
+      }
+    },
+    "ScraperAlias": {
+      "type": "string",
+      "min": 1,
+      "max": 100,
+      "pattern": "[0-9A-Za-z][-.0-9A-Z_a-z]*"
+    },
+    "ScraperComponent": {
+      "type": "structure",
+      "required": [
+        "type"
+      ],
+      "members": {
+        "type": "ScraperComponentType",
+        "config": "ComponentConfig"
+      }
+    },
+    "ScraperComponentType": {
+      "type": "string",
+      "enum": [
+        "SERVICE_DISCOVERY",
+        "COLLECTOR",
+        "EXPORTER"
+      ]
+    },
+    "ScraperComponents": {
+      "type": "list",
+      "min": 1,
+      "member": "ScraperComponent"
+    },
+    "ScraperFilters": {
+      "type": "map",
+      "min": 1,
+      "max": 4,
+      "key": "FilterKey",
+      "value": "FilterValues"
+    },
+    "ScraperId": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[0-9A-Za-z][-.0-9A-Z_a-z]*"
+    },
+    "ScraperLoggingDestination": {
+      "type": "structure",
+      "members": {
+        "cloudWatchLogs": "CloudWatchLogDestination"
+      }
+    },
+    "SecurityGroupId": {
+      "type": "string",
+      "min": 0,
+      "max": 255,
+      "pattern": "sg-[0-9a-z]+"
+    },
+    "SecurityGroupIds": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "SecurityGroupId"
+    },
+    "Source": {
+      "type": "structure",
+      "members": {
+        "eksConfiguration": "EksConfiguration",
+        "vpcConfiguration": "VpcConfiguration"
+      }
+    },
+    "String": {
+      "type": "string"
+    },
+    "StringMap": {
+      "type": "map",
+      "key": "String",
+      "value": "String"
+    },
+    "SubnetId": {
+      "type": "string",
+      "min": 0,
+      "max": 255,
+      "pattern": "subnet-[0-9a-z]+"
+    },
+    "SubnetIds": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "SubnetId"
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagKeys": {
+      "type": "list",
+      "member": "TagKey"
+    },
+    "TagMap": {
+      "type": "map",
+      "min": 0,
+      "max": 50,
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "resourceArn",
+        "tags"
+      ],
+      "members": {
+        "resourceArn": "String",
+        "tags": "TagMap"
+      }
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "resourceArn",
+        "tagKeys"
+      ],
+      "members": {
+        "resourceArn": "String",
+        "tagKeys": "TagKeys"
+      }
+    },
+    "UpdateLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "logGroupArn"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "logGroupArn": "LogGroupArn",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "UpdateQueryLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId",
+        "destinations"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "destinations": "LoggingDestinations",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "UpdateScraperLoggingConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "scraperId",
+        "loggingDestination"
+      ],
+      "members": {
+        "scraperId": "ScraperId",
+        "loggingDestination": "ScraperLoggingDestination",
+        "scraperComponents": "ScraperComponents"
+      }
+    },
+    "UpdateScraperRequest": {
+      "type": "structure",
+      "required": [
+        "scraperId"
+      ],
+      "members": {
+        "scraperId": "ScraperId",
+        "alias": "ScraperAlias",
+        "scrapeConfiguration": "ScrapeConfiguration",
+        "destination": "Destination",
+        "roleConfiguration": "RoleConfiguration",
+        "clientToken": "IdempotencyToken",
+        "exporters": "ExporterList"
+      }
+    },
+    "UpdateWorkspaceAliasRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "alias": "WorkspaceAlias",
+        "clientToken": "IdempotencyToken"
+      }
+    },
+    "UpdateWorkspaceConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "workspaceId"
+      ],
+      "members": {
+        "workspaceId": "WorkspaceId",
+        "clientToken": "IdempotencyToken",
+        "limitsPerLabelSet": "LimitsPerLabelSetList",
+        "retentionPeriodInDays": "UpdateWorkspaceConfigurationRequestRetentionPeriodInDaysInteger",
+        "outOfOrderTimeWindowInSeconds": "UpdateWorkspaceConfigurationRequestOutOfOrderTimeWindowInSecondsInteger",
+        "ruleQueryOffsetInSeconds": "UpdateWorkspaceConfigurationRequestRuleQueryOffsetInSecondsInteger"
+      }
+    },
+    "UpdateWorkspaceConfigurationRequestOutOfOrderTimeWindowInSecondsInteger": {
+      "type": "integer",
+      "min": 0
+    },
+    "UpdateWorkspaceConfigurationRequestRetentionPeriodInDaysInteger": {
+      "type": "integer",
+      "min": 1
+    },
+    "UpdateWorkspaceConfigurationRequestRuleQueryOffsetInSecondsInteger": {
+      "type": "integer",
+      "min": 0
+    },
+    "VpcConfiguration": {
+      "type": "structure",
+      "required": [
+        "securityGroupIds",
+        "subnetIds"
+      ],
+      "members": {
+        "securityGroupIds": "SecurityGroupIds",
+        "subnetIds": "SubnetIds"
+      }
+    },
+    "WorkspaceAlias": {
+      "type": "string",
+      "min": 1,
+      "max": 100
+    },
+    "WorkspaceArn": {
+      "type": "string",
+      "pattern": "arn:aws[-a-z]*:aps:[-a-z0-9]+:[0-9]{12}:workspace/.+"
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": ".*[0-9A-Za-z][-.0-9A-Z_a-z]*.*"
+    }
+  }
+}

@@ -385,9 +385,9 @@ class EmrServerlessCfnProvisionerTest {
     @Test
     void changingTheNameReplacesTheApplicationAndLeavesTheOldOneForTheCleanup() {
         when(applications.createApplication(any())).thenReturn(app("00fnewapp02", Map.of()));
-        StackResource r = provisioned();
 
-        provisioner.provision(r, json("{\"Name\": \"b\", \"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"),
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, provisioned(),
+                json("{\"Name\": \"b\", \"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"),
                 ctx(ID, "{\"Name\": \"a\", \"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"));
 
         assertEquals("00fnewapp02", r.getPhysicalId());
@@ -402,7 +402,7 @@ class EmrServerlessCfnProvisionerTest {
         when(applications.createApplication(any())).thenReturn(app(ID, Map.of()));
         StackResource r = resource();
         r.setPhysicalId("App-0a1b2c3d");
-        r.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "App");
+        r.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "App"));
 
         provisioner.provision(r, json("{\"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"),
                 ctx("App-0a1b2c3d", "{\"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"));

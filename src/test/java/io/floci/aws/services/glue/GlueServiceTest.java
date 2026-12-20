@@ -4,10 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.AuthenticationConfiguration;
 import io.floci.aws.services.glue.model.Classifier;
@@ -44,6 +41,9 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -56,6 +56,7 @@ import tools.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -363,6 +364,100 @@ class GlueServiceTest {
         assertEquals("alpha", first.items().getFirst().getName());
         assertEquals("id", first.items().getFirst().getStorageDescriptor().getColumns().getFirst().getName());
         verify(schemaRegistryService, times(1)).getSchemaVersion(any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void getTablesWithExpressionFiltersBeforePaginating() {
+        for (String name : List.of("alpha", "beta", "bravo")) {
+            glueService.createTable("db1", paginationTable(name));
+        }
+
+        GlueService.Page<Table> first = glueService.getTables("db1", "b.*", 1, null);
+        assertEquals(List.of("beta"), first.items().stream().map(Table::getName).toList());
+        assertNotNull(first.nextToken());
+
+        GlueService.Page<Table> second = glueService.getTables("db1", "b.*", 1, first.nextToken());
+        assertEquals(List.of("bravo"), second.items().stream().map(Table::getName).toList());
+        assertNull(second.nextToken());
+
+        GlueService.Page<Table> none = glueService.getTables("db1", "z.*", 10, null);
+        assertTrue(none.items().isEmpty());
+        assertNull(none.nextToken());
+
+        GlueService.Page<Table> exact = glueService.getTables("db1", "beta", 10, null);
+        assertEquals(List.of("beta"), exact.items().stream().map(Table::getName).toList());
+
+        assertEquals(List.of("alpha", "beta", "bravo"),
+                glueService.getTables("db1", "", 10, null).items().stream().map(Table::getName).toList());
+        assertEquals(List.of("alpha", "beta", "bravo"),
+                glueService.getTables("db1", null, 10, null).items().stream().map(Table::getName).toList());
+    }
+
+    @Test
+    void getTablesWithExpressionResolvesOnlyReturnedSchemas() {
+        schemaRegistryService.createRegistry("r1", null, null, REGION);
+        schemaRegistryService.createSchema(new RegistryId("r1", null),
+                "users", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION);
+        for (String name : List.of("alpha", "beta", "bravo")) {
+            Table table = tableReferencing("r1", "users", null, null);
+            table.setName(name);
+            glueService.createTable("db1", table);
+        }
+        clearInvocations(schemaRegistryService);
+
+        GlueService.Page<Table> first = glueService.getTables("db1", "b.*", 1, null);
+        assertEquals(List.of("beta"), first.items().stream().map(Table::getName).toList());
+        verify(schemaRegistryService, times(1)).getSchemaVersion(any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void getTablesWithInvalidExpressionThrowsInvalidInput() {
+        for (String invalid : List.of("[unclosed", "a".repeat(2049), "((a{100}){100}){100}")) {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> glueService.getTables("db1", invalid, 10, null));
+            assertEquals("InvalidInputException", ex.getErrorCode());
+            assertEquals(400, ex.getHttpStatus());
+        }
+    }
+
+    @Test
+    void getTablesWithHexEscapeRepeatMatchesTable() {
+        String longName = "a".repeat(200);
+        glueService.createTable("db1", paginationTable(longName));
+
+        assertEquals(List.of(longName),
+                glueService.getTables("db1", "\\x{61}{200}", 10, null)
+                        .items().stream().map(Table::getName).toList());
+        assertEquals(List.of(longName),
+                glueService.getTables("db1", "\\x61{200}", 10, null)
+                        .items().stream().map(Table::getName).toList());
+    }
+
+    @Test
+    void getTablesRejectsNextTokenWhenExpressionChanges() {
+        for (String name : List.of("alpha", "beta", "bravo")) {
+            glueService.createTable("db1", paginationTable(name));
+        }
+        GlueService.Page<Table> filteredFirst = glueService.getTables("db1", "b.*", 1, null);
+        assertNotNull(filteredFirst.nextToken());
+
+        AwsException changedFilter = assertThrows(AwsException.class,
+                () -> glueService.getTables("db1", "a.*", 1, filteredFirst.nextToken()));
+        assertEquals("InvalidInputException", changedFilter.getErrorCode());
+        assertEquals(400, changedFilter.getHttpStatus());
+
+        AwsException clearedFilter = assertThrows(AwsException.class,
+                () -> glueService.getTables("db1", null, 1, filteredFirst.nextToken()));
+        assertEquals("InvalidInputException", clearedFilter.getErrorCode());
+        assertEquals(400, clearedFilter.getHttpStatus());
+
+        GlueService.Page<Table> unfilteredFirst = glueService.getTables("db1", null, 1, null);
+        assertNotNull(unfilteredFirst.nextToken());
+
+        AwsException addedFilter = assertThrows(AwsException.class,
+                () -> glueService.getTables("db1", "b.*", 1, unfilteredFirst.nextToken()));
+        assertEquals("InvalidInputException", addedFilter.getErrorCode());
+        assertEquals(400, addedFilter.getHttpStatus());
     }
 
     @Test
@@ -889,7 +984,7 @@ class GlueServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> glueService.updatePartition("db1", "plain", List.of("missing"), missing));
         assertEquals("EntityNotFoundException", ex.getErrorCode());
-        assertEquals("Partition not found.", ex.getMessage());
+        assertEquals("Partition [missing] not found", ex.getMessage());
     }
 
     @Test
@@ -1047,12 +1142,24 @@ class GlueServiceTest {
     }
 
     @Test
+    void internalTableLookupNamesTheMissingTableButTheApiAndVersionReadsKeepTheConstant() {
+        AwsException internal = assertThrows(AwsException.class, () -> glueService.getTable("db1", "ghost"));
+        assertEquals("EntityNotFoundException", internal.getErrorCode());
+        assertEquals("Table ghost not found.", internal.getMessage());
+
+        assertEquals("Entity Not Found", assertThrows(AwsException.class,
+                () -> glueService.getTableEntity("db1", "ghost")).getMessage());
+        assertEquals("Entity Not Found", assertThrows(AwsException.class,
+                () -> glueService.getTableVersions("db1", "ghost")).getMessage());
+    }
+
+    @Test
     void deleteTableForMissingTableThrows() {
         AwsException ex = assertThrows(AwsException.class,
                 () -> glueService.deleteTable("db1", "missing_table"));
 
         assertEquals("EntityNotFoundException", ex.getErrorCode());
-        assertTrue(ex.getMessage().contains("db1.missing_table"));
+        assertEquals("Table missing_table not found.", ex.getMessage());
     }
 
     @Test
@@ -1942,6 +2049,24 @@ class GlueServiceTest {
     }
 
     @Test
+    void aTableWithNoVersionIdYetReportsAMissInsteadOfCrashingOnAVersionLookup() {
+        // VersionId is set on create/update (see updateTableIncrementsMissingVersionId); a table
+        // restored from an older on-disk format with no such field would still have none.
+        Table noVersionYet = namedTable("plain");
+        noVersionYet.setDatabaseName("db1");
+        tableStore.put("db1:plain", noVersionYet);
+
+        AwsException missing = assertThrows(AwsException.class,
+                () -> glueService.getTableVersion("db1", "plain", "9"));
+        assertEquals("EntityNotFoundException", missing.getErrorCode());
+        assertEquals("Version not found.", missing.getMessage());
+
+        List<GlueService.TableVersionError> errors =
+                glueService.batchDeleteTableVersions("db1", "plain", List.of("9"));
+        assertEquals("EntityNotFoundException", errors.get(0).errorDetail().errorCode());
+    }
+
+    @Test
     void batchDeletePartitionDeletesWhatExistsAndReportsTheRest() {
         Table table = namedTable("events");
         table.setPartitionKeys(List.of(new Column("dt", "string")));
@@ -2213,23 +2338,51 @@ class GlueServiceTest {
         assertNull(second.nextToken());
     }
 
+    /** Creates one connection per name, then runs BatchDeleteConnection with namesToDelete. */
+    private GlueService.BatchDeleteConnectionResult batchDeleteAfterCreating(
+            List<String> toCreate, List<String> namesToDelete) {
+        toCreate.forEach(name -> glueService.createConnection(jdbcConnection(name), null, REGION));
+        return glueService.batchDeleteConnections(namesToDelete, REGION);
+    }
+
     @Test
     void batchDeleteConnectionReportsTheMissingNamesAndDeletesTheRest() {
-        glueService.createConnection(jdbcConnection("keep-a"), null, REGION);
-        glueService.createConnection(jdbcConnection("keep-b"), null, REGION);
-
-        GlueService.BatchDeleteConnectionResult result =
-                glueService.batchDeleteConnections(List.of("keep-a", "absent", "keep-b"), REGION);
+        GlueService.BatchDeleteConnectionResult result = batchDeleteAfterCreating(
+                List.of("keep-a", "keep-b"), List.of("keep-a", "absent", "keep-b"));
 
         assertEquals(List.of("keep-a", "keep-b"), result.succeeded());
         assertEquals(1, result.errors().size());
-        assertEquals("EntityNotFoundException", result.errors().get("absent").errorCode());
+        assertEquals("InternalException", result.errors().get("absent").errorCode());
         assertTrue(glueService.getConnections(null, null, null, false, null, null).items().isEmpty());
 
         // The reference caps ConnectionNameList at 25 entries.
         List<String> twentySix = IntStream.rangeClosed(1, 26).mapToObj(i -> "c" + i).toList();
         assertEquals("InvalidInputException",
                 assertThrows(AwsException.class, () -> glueService.batchDeleteConnections(twentySix, REGION)).getErrorCode());
+    }
+
+    @Test
+    void batchDeleteConnectionTreatsABlankNameAsAnOrdinaryMissRatherThanAbortingTheBatch() {
+        GlueService.BatchDeleteConnectionResult result = batchDeleteAfterCreating(
+                List.of("keep-a", "keep-b"), List.of("keep-a", "", "keep-b"));
+
+        assertEquals(List.of("keep-a", "keep-b"), result.succeeded());
+        assertEquals(1, result.errors().size());
+        assertEquals("InternalException", result.errors().get("").errorCode());
+        assertTrue(glueService.getConnections(null, null, null, false, null, null).items().isEmpty());
+    }
+
+    @Test
+    void batchDeleteConnectionRejectsANullMemberBeforeDeletingAnything() {
+        glueService.createConnection(jdbcConnection("keep-a"), null, REGION);
+        glueService.createConnection(jdbcConnection("null"), null, REGION);
+
+        AwsException rejected = assertThrows(AwsException.class, () -> glueService.batchDeleteConnections(
+                Arrays.asList("keep-a", null, "absent"), REGION));
+
+        assertEquals("SerializationException", rejected.getErrorCode());
+        assertNotNull(glueService.getConnection("keep-a", false), "nothing is deleted once any member is null");
+        assertNotNull(glueService.getConnection("null", false), "the connection named 'null' must survive");
     }
 
     @Test

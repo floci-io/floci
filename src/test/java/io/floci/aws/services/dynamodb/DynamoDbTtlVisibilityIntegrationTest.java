@@ -113,12 +113,12 @@ class DynamoDbTtlVisibilityIntegrationTest {
                 .statusCode(200).body("Count", equalTo(1)).body("ScannedCount", equalTo(2))
                 .body("Items[0].pk.S", equalTo("future"));
         call("Scan", "{\"TableName\":\"%s\",\"Limit\":1}".formatted(tableName))
-                .statusCode(200).body("Count", equalTo(1)).body("Items[0].pk.S", equalTo("expired"))
-                .body("LastEvaluatedKey.pk.S", equalTo("expired"));
+                .statusCode(200).body("Count", equalTo(1)).body("Items[0].pk.S", equalTo("future"))
+                .body("LastEvaluatedKey.pk.S", equalTo("future"));
         call("Scan", """
-                {"TableName":"%s","ExclusiveStartKey":{"pk":{"S":"expired"}}}
+                {"TableName":"%s","ExclusiveStartKey":{"pk":{"S":"future"}}}
                 """.formatted(tableName))
-                .statusCode(200).body("Count", equalTo(1)).body("Items[0].pk.S", equalTo("future"));
+                .statusCode(200).body("Count", equalTo(1)).body("Items[0].pk.S", equalTo("expired"));
     }
 
     @Test

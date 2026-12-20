@@ -1,11 +1,14 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.testing.LogsRequests;
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -16,10 +19,15 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
 class ApsControllerIntegrationTest {
+
+    /** No Cortex starts: namespaces and definitions are stored as without Docker. */
+    @InjectMock
+    CortexAdminClient cortex;
 
     // Region comes from the SigV4 credential scope; requests without the header use the default us-east-1.
     private static String auth(String region) {
@@ -56,8 +64,9 @@ class ApsControllerIntegrationTest {
             .body("workspace.workspaceId", equalTo(workspaceId))
             .body("workspace.alias", equalTo("lifecycle-test"))
             .body("workspace.status.statusCode", equalTo("ACTIVE"))
-            .body("workspace.prometheusEndpoint",
-                    equalTo("https://aps-workspaces.us-east-1.amazonaws.com/workspaces/" + workspaceId + "/"))
+            // The default endpoint strategy names Floci's own aps-workspaces host, on the base URL's port.
+            .body("workspace.prometheusEndpoint", equalTo("http://aps-workspaces.us-east-1.localhost.floci.io:4566"
+                    + "/workspaces/" + workspaceId + "/"))
             // Epoch-seconds number, not an ISO string: restJson1 timestamps with no
             // timestampFormat trait fail SDK deserialization as strings.
             .body("workspace.createdAt", notNullValue())
@@ -379,6 +388,145 @@ class ApsControllerIntegrationTest {
             .body("tags.env", equalTo("test"));
     }
 
+    private static final String DEFINITION = Base64.getEncoder().encodeToString("""
+            alertmanager_config: |
+              route:
+                receiver: default
+              receivers:
+                - name: default
+                  sns_configs:
+                    - topic_arn: arn:aws:sns:us-east-1:000000000000:alerts
+                      sigv4:
+                        region: us-east-1
+            """.getBytes(StandardCharsets.UTF_8));
+
+    @Test
+    void alertManagerDefinitionLifecycleRoundTrip() {
+        String workspaceId = createWorkspace("definition-lifecycle");
+        String path = "/workspaces/{workspaceId}/alertmanager/definition";
+
+        given().contentType("application/json").body("{\"data\": \"%s\"}".formatted(DEFINITION))
+        .when().post(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("ACTIVE"));
+
+        given().contentType("application/json").body("{\"data\": \"%s\"}".formatted(DEFINITION))
+        .when().post(path, workspaceId)
+        .then()
+            .statusCode(409)
+            .header("X-Amzn-Errortype", equalTo("ConflictException"));
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(200)
+            .body("alertManagerDefinition.status.statusCode", equalTo("ACTIVE"))
+            .body("alertManagerDefinition.data", equalTo(DEFINITION))
+            .body("alertManagerDefinition.createdAt", notNullValue())
+            .body("alertManagerDefinition.modifiedAt", notNullValue());
+
+        given().contentType("application/json").body("{\"data\": \"%s\"}".formatted(DEFINITION))
+        .when().put(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("ACTIVE"));
+
+        given()
+        .when().delete(path + "?clientToken=delete-1", workspaceId)
+        .then()
+            .statusCode(202)
+            .body(emptyString());
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(404)
+            .header("X-Amzn-Errortype", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void anAlertManagerDefinitionWithAReceiverAmpDoesNotSupportIsRefused() {
+        String workspaceId = createWorkspace("definition-webhook");
+        String webhook = Base64.getEncoder().encodeToString("""
+                alertmanager_config: |
+                  route:
+                    receiver: hook
+                  receivers:
+                    - name: hook
+                      webhook_configs:
+                        - url: http://example.com
+                """.getBytes(StandardCharsets.UTF_8));
+
+        given().contentType("application/json").body("{\"data\": \"%s\"}".formatted(webhook))
+        .when().post("/workspaces/{workspaceId}/alertmanager/definition", workspaceId)
+        .then()
+            .statusCode(400)
+            .header("X-Amzn-Errortype", equalTo("ValidationException"));
+    }
+
+    @Test
+    void workspaceConfigurationHasAmpsDefaultsAndIsUpdatedMemberByMember() {
+        String workspaceId = createWorkspace("configuration");
+        String path = "/workspaces/{workspaceId}/configuration";
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(200)
+            .body("workspaceConfiguration.status.statusCode", equalTo("ACTIVE"))
+            .body("workspaceConfiguration.retentionPeriodInDays", equalTo(150))
+            .body("workspaceConfiguration.outOfOrderTimeWindowInSeconds", equalTo(60))
+            .body("workspaceConfiguration.ruleQueryOffsetInSeconds", equalTo(60))
+            .body("workspaceConfiguration.limitsPerLabelSet", Matchers.empty());
+
+        given().contentType("application/json")
+            .body("""
+                {"limitsPerLabelSet": [{"limits": {"maxSeries": 1000}, "labelSet": {"team": "metrics"}},
+                                       {"limits": {}, "labelSet": {}}],
+                 "retentionPeriodInDays": 30, "clientToken": "update-1"}
+                """)
+        .when().patch(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("ACTIVE"));
+
+        given().contentType("application/json").body("{\"outOfOrderTimeWindowInSeconds\": 300}")
+        .when().patch(path, workspaceId)
+        .then().statusCode(202);
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(200)
+            .body("workspaceConfiguration.retentionPeriodInDays", equalTo(30))
+            .body("workspaceConfiguration.outOfOrderTimeWindowInSeconds", equalTo(300))
+            .body("workspaceConfiguration.ruleQueryOffsetInSeconds", equalTo(60))
+            .body("workspaceConfiguration.limitsPerLabelSet[0].limits.maxSeries", equalTo(1000))
+            .body("workspaceConfiguration.limitsPerLabelSet[0].labelSet.team", equalTo("metrics"))
+            .body("workspaceConfiguration.limitsPerLabelSet[1].labelSet", equalTo(Map.of()));
+    }
+
+    @Test
+    void aWorkspaceConfigurationPastAQuotaIsRefusedWithItsCode() {
+        String workspaceId = createWorkspace("configuration-quota");
+
+        given().contentType("application/json").body("{\"outOfOrderTimeWindowInSeconds\": 601}")
+        .when().patch("/workspaces/{workspaceId}/configuration", workspaceId)
+        .then()
+            .statusCode(402)
+            .header("X-Amzn-Errortype", equalTo("ServiceQuotaExceededException"))
+            .body("quotaCode", equalTo("L-719BEE64"))
+            .body("serviceCode", equalTo("aps"))
+            .body("resourceId", equalTo(workspaceId));
+
+        given().contentType("application/json").body("{}")
+        .when().patch("/workspaces/{workspaceId}/configuration", workspaceId)
+        .then()
+            .statusCode(400)
+            .header("X-Amzn-Errortype", equalTo("ValidationException"));
+    }
+
     @Test
     void tagResourceRejectsReservedAwsKeyPrefix() {
         String workspaceId = createWorkspace("aws-prefix-test");
@@ -398,5 +546,211 @@ class ApsControllerIntegrationTest {
         .then()
             .statusCode(400)
             .header("X-Amzn-Errortype", equalTo("ValidationException"));
+    }
+
+    private static String createLogGroup(String name) {
+        LogsRequests.logs("CreateLogGroup", "{\"logGroupName\":\"" + name + "\"}").then().statusCode(200);
+        return "arn:aws:logs:us-east-1:000000000000:log-group:" + name + ":*";
+    }
+
+    @Test
+    void loggingConfigurationLifecycleRoundTrip() {
+        String workspaceId = createWorkspace("logging-lifecycle");
+        String logGroupArn = createLogGroup("/aws/vendedlogs/amp-" + workspaceId);
+        String path = "/workspaces/{workspaceId}/logging";
+
+        given().contentType("application/json")
+            .body("{\"logGroupArn\": \"%s\", \"clientToken\": \"create-1\"}".formatted(logGroupArn))
+        .when().post(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("ACTIVE"))
+            .body("status.statusReason", nullValue());
+
+        given().contentType("application/json")
+            .body("{\"logGroupArn\": \"%s\", \"clientToken\": \"create-2\"}".formatted(logGroupArn))
+        .when().post(path, workspaceId)
+        .then()
+            .statusCode(400)
+            .header("X-Amzn-Errortype", equalTo("ValidationException"));
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(200)
+            .body("loggingConfiguration.status.statusCode", equalTo("ACTIVE"))
+            .body("loggingConfiguration.workspace", equalTo(workspaceId))
+            .body("loggingConfiguration.logGroupArn", equalTo(logGroupArn))
+            .body("loggingConfiguration.createdAt", notNullValue())
+            .body("loggingConfiguration.modifiedAt", notNullValue());
+
+        String missingUpdate = ("{\"logGroupArn\": \"arn:aws:logs:us-east-1:000000000000:log-group:missing-%s:*\","
+                + " \"clientToken\": \"update-1\"}").formatted(workspaceId);
+        given().contentType("application/json")
+            .body(missingUpdate)
+        .when().put(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("UPDATE_FAILED"))
+            .body("status.statusReason", equalTo("Destination log group missing-" + workspaceId
+                    + " does not exist."));
+
+        given().contentType("application/json")
+            .body("{\"logGroupArn\": \"%s\", \"clientToken\": \"update-2\"}".formatted(logGroupArn))
+        .when().put(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("ACTIVE"));
+
+        // A late retry of the first update answers as it did and leaves the second one's destination.
+        given().contentType("application/json")
+            .body(missingUpdate)
+        .when().put(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("UPDATE_FAILED"));
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(200)
+            .body("loggingConfiguration.status.statusCode", equalTo("ACTIVE"))
+            .body("loggingConfiguration.logGroupArn", equalTo(logGroupArn));
+
+        given()
+        .when().delete(path + "?clientToken=delete-1", workspaceId)
+        .then()
+            .statusCode(202)
+            .body(emptyString());
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(404)
+            .header("X-Amzn-Errortype", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void aLogGroupArnThatDoesNotNameTheGroupsStreamsIsRefusedAsTheModelSays() {
+        String workspaceId = createWorkspace("logging-arn");
+
+        given().contentType("application/json")
+            .body("{\"logGroupArn\": \"arn:aws:logs:us-east-1:000000000000:log-group:amp\"}")
+        .when().post("/workspaces/{workspaceId}/logging", workspaceId)
+        .then()
+            .statusCode(400)
+            .header("X-Amzn-Errortype", equalTo("ValidationException"))
+            .body("reason", equalTo("FIELD_VALIDATION_FAILED"));
+    }
+
+    @Test
+    void queryLoggingConfigurationLifecycleRoundTrip() {
+        String workspaceId = createWorkspace("query-logging-lifecycle");
+        String logGroupArn = createLogGroup("/aws/vendedlogs/amp-queries-" + workspaceId);
+        String path = "/workspaces/{workspaceId}/logging/query";
+        String destinations = """
+                {"destinations": [{"cloudWatchLogs": {"logGroupArn": "%s"}, "filters": {"qspThreshold": %d}}]}
+                """;
+
+        given().contentType("application/json").body(destinations.formatted(logGroupArn, 1000))
+        .when().post(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("ACTIVE"));
+
+        given().contentType("application/json").body(destinations.formatted(logGroupArn, 5))
+        .when().put(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("status.statusCode", equalTo("ACTIVE"));
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(200)
+            .body("queryLoggingConfiguration.status.statusCode", equalTo("ACTIVE"))
+            .body("queryLoggingConfiguration.workspace", equalTo(workspaceId))
+            .body("queryLoggingConfiguration.destinations[0].cloudWatchLogs.logGroupArn", equalTo(logGroupArn))
+            .body("queryLoggingConfiguration.destinations[0].filters.qspThreshold", equalTo(5))
+            .body("queryLoggingConfiguration.createdAt", notNullValue());
+
+        given().contentType("application/json").body("{\"destinations\": []}")
+        .when().put(path, workspaceId)
+        .then()
+            .statusCode(400)
+            .header("X-Amzn-Errortype", equalTo("ValidationException"));
+
+        given()
+        .when().delete(path, workspaceId)
+        .then()
+            .statusCode(202);
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(404)
+            .header("X-Amzn-Errortype", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void resourcePolicyRevisionsRoundTrip() {
+        String workspaceId = createWorkspace("resource-policy");
+        String path = "/workspaces/{workspaceId}/policy";
+        String policy = "{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[]}";
+
+        String first = given().contentType("application/json")
+            .body("{\"policyDocument\": \"%s\", \"revisionId\": \"NO_POLICY\"}".formatted(policy))
+        .when().put(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .body("policyStatus", equalTo("ACTIVE"))
+            .body("revisionId", notNullValue())
+            .extract().path("revisionId");
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(200)
+            .body("policyDocument", equalTo("{\"Version\":\"2012-10-17\",\"Statement\":[]}"))
+            .body("policyStatus", equalTo("ACTIVE"))
+            .body("revisionId", equalTo(first));
+
+        String second = given().contentType("application/json")
+            .body("{\"policyDocument\": \"%s\", \"revisionId\": \"%s\"}".formatted(policy, first))
+        .when().put(path, workspaceId)
+        .then()
+            .statusCode(202)
+            .extract().path("revisionId");
+
+        given()
+        .when().delete(path + "?revisionId=" + first, workspaceId)
+        .then()
+            .statusCode(409)
+            .header("X-Amzn-Errortype", equalTo("ConflictException"));
+
+        given()
+        .when().delete(path + "?clientToken=delete-1&revisionId=" + second, workspaceId)
+        .then()
+            .statusCode(202);
+
+        // A retry of the delete answers as the delete did.
+        given()
+        .when().delete(path + "?clientToken=delete-1&revisionId=" + second, workspaceId)
+        .then()
+            .statusCode(202);
+
+        given().contentType("application/json")
+            .body("{\"policyDocument\": \"not-json\"}")
+        .when().put(path, workspaceId)
+        .then()
+            .statusCode(400)
+            .header("X-Amzn-Errortype", equalTo("ValidationException"))
+            .body("reason", equalTo("FIELD_VALIDATION_FAILED"));
+
+        given()
+        .when().get(path, workspaceId)
+        .then()
+            .statusCode(404)
+            .header("X-Amzn-Errortype", equalTo("ResourceNotFoundException"));
     }
 }

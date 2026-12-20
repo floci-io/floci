@@ -9,7 +9,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.ram.model.PrincipalAssociation;
 import io.floci.aws.services.ram.model.ResourceShare;
@@ -80,11 +79,8 @@ public class RamController {
     public Response enableSharingWithAwsOrganization() {
         String callerAccountId = regionResolver.getAccountId();
         organizationsService.enableAWSServiceAccess(callerAccountId, ServicePrincipals.of("ram"));
-        String ramRoleName = ServiceLinkedRoles.roleName(ServicePrincipals.of("ram")).orElseThrow();
-        if (iamService.findRole(callerAccountId, ramRoleName).isEmpty()) {
-            iamService.createServiceLinkedRole(ServicePrincipals.of("ram"), null,
-                    "Allows AWS Resource Access Manager to access AWS Organizations on your behalf.");
-        }
+        iamService.ensureServiceLinkedRole(ServicePrincipals.of("ram"), null,
+                "Allows AWS Resource Access Manager to access AWS Organizations on your behalf.");
         ObjectNode response = objectMapper.createObjectNode();
         response.put("returnValue", service.enableSharingWithAwsOrganization(regionResolver.getAccountId()));
         return Response.ok(response).build();

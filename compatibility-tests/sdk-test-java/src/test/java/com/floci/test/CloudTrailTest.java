@@ -2,6 +2,7 @@ package com.floci.test;
 
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.parallel.Isolated;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
 import software.amazon.awssdk.services.cloudtrail.model.CreateTrailResponse;
 import software.amazon.awssdk.services.cloudtrail.model.DescribeTrailsResponse;
@@ -72,6 +73,17 @@ class CloudTrailTest {
 
     @Test
     @Order(3)
+    void getTrailByNameAndArn() {
+        Trail byName = cloudTrail.getTrail(r -> r.name(trailName)).trail();
+
+        assertThat(byName.name()).isEqualTo(trailName);
+        assertThat(byName.s3BucketName()).isEqualTo(bucketName);
+        assertThat(byName.isMultiRegionTrail()).isTrue();
+        assertThat(cloudTrail.getTrail(r -> r.name(byName.trailARN())).trail()).isEqualTo(byName);
+    }
+
+    @Test
+    @Order(4)
     void updateTrail() {
         UpdateTrailResponse response = cloudTrail.updateTrail(r -> r
                 .name(trailName)
@@ -84,7 +96,7 @@ class CloudTrailTest {
     }
 
     @Test
-    @Order(4)
+    @Order(5)
     void startAndStopLogging() {
         cloudTrail.startLogging(r -> r.name(trailName));
 
@@ -99,22 +111,24 @@ class CloudTrailTest {
     }
 
     @Test
-    @Order(5)
+    @Order(6)
     void putEventSelectorsAcceptsTrailName() {
         cloudTrail.putEventSelectors(r -> r.trailName(trailName));
     }
 
     @Test
-    @Order(6)
+    @Order(7)
     void deleteTrail() {
         cloudTrail.deleteTrail(r -> r.name(trailName));
 
         assertThatThrownBy(() -> cloudTrail.getTrailStatus(r -> r.name(trailName)))
                 .isInstanceOf(TrailNotFoundException.class);
+        assertThatThrownBy(() -> cloudTrail.getTrail(r -> r.name(trailName)))
+                .isInstanceOf(TrailNotFoundException.class);
     }
 
     @Test
-    @Order(7)
+    @Order(8)
     void encryptionAndCloudWatchLogsRoundTrip() {
         assumeFalse(TestFixtures.isRealAws(), "Uses placeholder KMS key, log group and role ARNs");
         String key = "arn:aws:kms:us-east-1:000000000000:key/0f1e2d3c-4b5a-6978-8091-a2b3c4d5e6f7";
@@ -139,6 +153,32 @@ class CloudTrailTest {
             assertThat(cloudTrail.describeTrails(r -> r.trailNameList(name)).trailList().get(0).kmsKeyId()).isNull();
         } finally {
             cloudTrail.deleteTrail(r -> r.name(name));
+        }
+    }
+
+    @Test
+    @Order(9)
+    void describeTrailsWithoutShadowTrailsLeavesOutAnotherRegionsMultiRegionTrail() {
+        Region otherRegion = Region.EU_WEST_1.equals(TestFixtures.region()) ? Region.US_WEST_2 : Region.EU_WEST_1;
+        String shadowed = TestFixtures.uniqueName("ct-shadow");
+        String local = TestFixtures.uniqueName("ct-local");
+        try (CloudTrailClient elsewhere = TestFixtures.cloudTrailClient(otherRegion)) {
+            elsewhere.createTrail(r -> r.name(shadowed).s3BucketName(bucketName).isMultiRegionTrail(true));
+            try {
+                cloudTrail.createTrail(r -> r.name(local).s3BucketName(bucketName));
+                try {
+                    assertThat(cloudTrail.describeTrails(r -> r.includeShadowTrails(false)).trailList())
+                            .extracting(Trail::name).contains(local).doesNotContain(shadowed);
+                    assertThat(cloudTrail.describeTrails(r -> r.includeShadowTrails(true)).trailList())
+                            .extracting(Trail::name).contains(local, shadowed);
+                    assertThat(cloudTrail.describeTrails(r -> { }).trailList())
+                            .extracting(Trail::name).contains(local, shadowed);
+                } finally {
+                    cloudTrail.deleteTrail(r -> r.name(local));
+                }
+            } finally {
+                elsewhere.deleteTrail(r -> r.name(shadowed));
+            }
         }
     }
 }

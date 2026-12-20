@@ -1,0 +1,56 @@
+package io.floci.aws.services.kms;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.PolicyDocument;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
+import java.util.function.Predicate;
+
+final class KmsPolicyPrincipals {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    private KmsPolicyPrincipals() {
+    }
+
+    static void requireExisting(String policy, Predicate<String> exists) {
+        if (policy == null) {
+            return;
+        }
+        JsonNode document;
+        try {
+            document = MAPPER.readTree(policy);
+        } catch (JacksonException exception) {
+            throw new AwsException("MalformedPolicyDocumentException", "", 400);
+        }
+        if (document == null) {
+            throw invalid();
+        }
+        for (JsonNode statement : PolicyDocument.statementsOf(document)) {
+            JsonNode aws = statement.path("Principal").path("AWS");
+            Iterable<JsonNode> principals = aws.isArray() ? aws : List.of(aws);
+            for (JsonNode principal : principals) {
+                String value = principal.stringValue(null);
+                if (!AwsArnUtils.isArn(value) || value.contains("*") || value.contains("?")) {
+                    continue;
+                }
+                AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
+                if ("iam".equals(arn.service())
+                        && (arn.resource().startsWith("role/") || arn.resource().startsWith("user/"))
+                        && !exists.test(value)) {
+                    throw invalid();
+                }
+            }
+        }
+    }
+
+    private static AwsException invalid() {
+        return new AwsException("MalformedPolicyDocumentException",
+                "Policy contains a statement with one or more invalid principals.", 400);
+    }
+}

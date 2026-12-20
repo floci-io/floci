@@ -3,9 +3,9 @@ package io.floci.aws.services.bedrock;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -69,6 +69,61 @@ class BedrockApplicationInferenceProfileServiceTest {
         assertEquals(Map.of(), service.listTags(created.getInferenceProfileArn(), REGION));
         assertTrue(service.getResources().stream()
                 .anyMatch(resource -> created.getInferenceProfileArn().equals(resource.arn())));
+    }
+
+    @Test
+    void theInferenceTargetAModelIdNamesIsTheModelOrTheProfile() {
+        assertEquals(List.of(MODEL_ARN), service.inferenceTargetArns("amazon.nova-micro-v1:0", REGION));
+        assertEquals(List.of(MODEL_ARN), service.inferenceTargetArns(MODEL_ARN, REGION));
+        // What else a request naming a profile is checked on, IAM reads from the profile's record.
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:" + ACCOUNT + ":inference-profile/us.amazon.nova-micro-v1:0"),
+                service.inferenceTargetArns("us.amazon.nova-micro-v1:0", REGION));
+        ApplicationInferenceProfile application = service.createApplicationInferenceProfile(
+                "target", null, MODEL_ARN, Map.of(), REGION);
+        assertEquals(List.of(application.getInferenceProfileArn()),
+                service.inferenceTargetArns(application.getInferenceProfileArn(), REGION));
+        // The runtime invokes any identifier, so one the catalog does not list still names that model, and an ARN
+        // naming no profile Floci holds names the resource it is.
+        assertEquals(List.of("arn:aws:bedrock:us-east-1::foundation-model/example.unlisted-v1:0"),
+                service.inferenceTargetArns("example.unlisted-v1:0", REGION));
+        String foreign = "arn:aws:bedrock:us-east-1:111122223333:inference-profile/us.amazon.nova-micro-v1:0";
+        assertEquals(List.of(foreign), service.inferenceTargetArns(foreign, REGION));
+    }
+
+    @Test
+    void iamReadsTheModelsAProfileListsFromItsRecordAsGetInferenceProfileAnswersIt() {
+        BedrockStoredResourceArns stored = new BedrockStoredResourceArns(service, new RegionResolver(REGION, ACCOUNT));
+        String profile = "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":inference-profile/us.amazon.nova-micro-v1:0";
+
+        assertEquals(Map.of("models.modelArn", List.of(MODEL_ARN,
+                        "arn:aws:bedrock:us-east-2::foundation-model/amazon.nova-micro-v1:0",
+                        "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-micro-v1:0")),
+                stored.recordedValues(profile, List.of("models.modelArn", "models.unknown")));
+        ApplicationInferenceProfile application = service.createApplicationInferenceProfile(
+                "record", null, MODEL_ARN, Map.of(), REGION);
+        assertEquals(Map.of("models.modelArn", List.of(MODEL_ARN)),
+                stored.recordedValues(application.getInferenceProfileArn(), List.of("models.modelArn")));
+        // A model, and a profile of a Region it is not offered from, record nothing.
+        assertEquals(Map.of(), stored.recordedValues(MODEL_ARN, List.of("models.modelArn")));
+        assertEquals(Map.of(), stored.recordedValues(profile.replace("us-east-1", "eu-west-1"),
+                List.of("models.modelArn")));
+    }
+
+    @Test
+    void theRuntimeFindsAProfileOnlyWhereIamExpandsIt() {
+        ApplicationInferenceProfile created = service.createApplicationInferenceProfile(
+                "runtime", null, MODEL_ARN, Map.of(), REGION);
+        String arn = created.getInferenceProfileArn();
+        BedrockService otherAccount = serviceFor("000000000001");
+
+        assertEquals(List.of(MODEL_ARN),
+                service.findApplicationInferenceProfile(arn, REGION).orElseThrow().getModels());
+        assertEquals(List.of(arn), service.inferenceTargetArns(arn, REGION));
+        assertTrue(service.findApplicationInferenceProfile(arn, "us-west-2").isEmpty());
+        assertEquals(List.of(arn), service.inferenceTargetArns(arn, "us-west-2"));
+        assertTrue(otherAccount.findApplicationInferenceProfile(arn, REGION).isEmpty());
+        assertEquals(List.of(arn), otherAccount.inferenceTargetArns(arn, REGION));
+        assertTrue(service.findApplicationInferenceProfile(arn + "x", REGION).isEmpty());
     }
 
     @Test

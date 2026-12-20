@@ -16,6 +16,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -213,6 +215,35 @@ class EmrOnClusterAppUiTest {
         assertTrue(link.ready());
         assertTrue(link.url().startsWith("http://localhost:4566" + EmrAppUiService.PATH + "?"), link.url());
         assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    /**
+     * Each request through a live interface's link keeps its cluster busy for its AutoTerminationPolicy until the next
+     * look at its work, a minute on; once they stop, the cluster's idle time counts from that look.
+     */
+    @Test
+    void aLinksRequestsKeepItsClusterBusyForItsAutoTerminationPolicy() {
+        fixture.clusterStorage.webInterfaces.put(RESOURCE_MANAGER, RESOURCE_MANAGER_ON_HOST);
+        String clusterId = yarnCluster().getId();
+        fixture.service.putAutoTerminationPolicy(clusterId,
+                EmrService.SNAPSHOT_MAPPER.readTree("{\"IdleTimeout\":60}"));
+        String host = URI.create(appUis.onClusterUrl(clusterId, null, null, false).url()).getAuthority();
+
+        for (int minute = 0; minute < 5; minute++) {
+            assertNull(appUis.route(host, "http").refusal());
+            fixture.pass(Duration.ofMinutes(1));
+        }
+        fixture.pass(Duration.ofSeconds(30));
+        EmrCluster busy = fixture.service.describeCluster(clusterId);
+        assertEquals("WAITING", busy.getState());
+        Instant busyUntil = Collections.max(busy.getWorkUntil().values());
+        fixture.pass(Duration.ofMinutes(1));
+        assertEquals("WAITING", fixture.service.describeCluster(clusterId).getState());
+        fixture.pass(Duration.ofMinutes(1));
+
+        EmrCluster ended = fixture.service.describeCluster(clusterId);
+        assertEquals("TERMINATED", ended.getState());
+        assertEquals(busyUntil.plusSeconds(60), ended.getEndDateTime());
     }
 
     private EmrCluster yarnCluster() {

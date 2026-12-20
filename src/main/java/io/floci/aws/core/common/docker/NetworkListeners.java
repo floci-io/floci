@@ -1,0 +1,281 @@
+package io.floci.aws.core.common.docker;
+
+import io.floci.aws.core.common.HttpServerListener;
+import io.vertx.core.Future;
+import io.vertx.core.Vertx;
+import io.vertx.ext.web.Router;
+import org.jboss.logging.Logger;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
+
+/**
+ * The listeners of a server Floci runs for the containers it starts, one per address, sharing one router, kept on the
+ * addresses the server should listen on now: a network Floci joins gets one, a network it leaves loses its own. The
+ * addresses come from {@code addresses}, read again whenever the resolver {@code membership} gives at start reports
+ * Floci joining or leaving a network, and on {@link #sync}.
+ *
+ * <p>When Docker cannot tell which networks Floci is on ({@link NetworksUnreadable}), the addresses that do not depend
+ * on it open and every listener stays: a failed read says nothing about which networks Floci left. The read is then
+ * retried on its own, waiting {@link #FIRST_NETWORK_RETRY} and doubling up to {@link #LONGEST_NETWORK_RETRY}, until
+ * one succeeds or the listeners stop. A listener that cannot bind its address is tried again the same way, so an
+ * address another process held for a while is listened on once it is free.
+ */
+public final class NetworkListeners {
+
+    private static final Logger LOG = Logger.getLogger(NetworkListeners.class);
+    /** How soon to read Floci's Docker networks again after a failed read, doubling up to the longest wait. */
+    public static final Duration FIRST_NETWORK_RETRY = Duration.ofSeconds(1);
+    public static final Duration LONGEST_NETWORK_RETRY = Duration.ofSeconds(30);
+
+    private final Vertx vertx;
+    private final String name;
+    private final Supplier<List<String>> addresses;
+    private final Supplier<CurrentContainerNetworkResolver> membershipSource;
+    private final RetryTimer retryTimer;
+    private final Runnable membershipListener = this::sync;
+    /** Serializes {@link #sync}, so one reading older addresses cannot apply them after a newer one. */
+    private final Object syncLock = new Object();
+
+    /** The router the listeners share, set while they are started; guarded by this object's monitor. */
+    private Router router;
+    private int port;
+    /** One listener per address, by address; guarded by this object's monitor. */
+    private final Map<String, HttpServerListener> listeners = new LinkedHashMap<>();
+    /** Closes still under way, by address, which a new listener there waits for; guarded by this object's monitor. */
+    private final Map<String, Future<Void>> closing = new HashMap<>();
+    /** Addresses a listener was closed on and none has listened on since; guarded by this object's monitor. */
+    private final Set<String> closedSinceListening = new HashSet<>();
+    private CurrentContainerNetworkResolver membership;
+    /** Cancels the pending read of Floci's networks, null when none is pending; guarded by this object's monitor. */
+    private Runnable pendingNetworkRetry;
+    /** The wait before the pending read of Floci's networks; guarded by this object's monitor. */
+    private Duration pendingNetworkRetryDelay;
+    /** The wait before the next read of Floci's networks after a failed one; guarded by this object's monitor. */
+    private Duration networkRetryDelay = FIRST_NETWORK_RETRY;
+    /** The wait before the next sync after one that could not open a listener; guarded by this object's monitor. */
+    private Duration bindRetryDelay = FIRST_NETWORK_RETRY;
+
+    /**
+     * Listeners for the server {@code name} names in their logs, on what {@code addresses} gives, which may refuse with
+     * {@link NetworksUnreadable}; {@code membershipSource} gives at start the resolver to follow, or null for addresses
+     * that never change; {@code retryTimer} schedules the retries of a failed network read, null meaning Vert.x timers.
+     */
+    public NetworkListeners(Vertx vertx, String name, Supplier<List<String>> addresses,
+                            Supplier<CurrentContainerNetworkResolver> membershipSource, RetryTimer retryTimer) {
+        this.vertx = vertx;
+        this.name = name;
+        this.addresses = addresses;
+        this.membershipSource = membershipSource;
+        this.retryTimer = retryTimer != null ? retryTimer : this::vertxTimer;
+    }
+
+    /**
+     * Starts listening with {@code router} on {@code port} of each address, and following Floci's networks; as
+     * {@link #sync}. Following starts before the addresses are read, so a network Floci joins meanwhile is not missed.
+     */
+    public CompletableFuture<Void> start(Router router, int port) {
+        synchronized (this) {
+            this.router = router;
+            this.port = port;
+            membership = membershipSource.get();
+            if (membership != null) {
+                membership.onMembershipChange(membershipListener);
+            }
+        }
+        return sync();
+    }
+
+    /**
+     * Opens a listener on each address now given and closes the rest. Completes when the new listeners listen,
+     * exceptionally when one cannot or the addresses cannot be read, which is retried after a wait and at the next
+     * change. Only a sync that opens every listener it wants clears the wait back to the shortest.
+     */
+    public CompletableFuture<Void> sync() {
+        synchronized (syncLock) {
+            synchronized (this) {
+                if (router == null) {
+                    return CompletableFuture.completedFuture(null);
+                }
+            }
+            List<String> wanted;
+            try {
+                wanted = addresses.get();
+            } catch (NetworksUnreadable e) {
+                Duration delay = retryNetworksLater();
+                LOG.warnv(e, "{0} cannot read Floci''s Docker networks, keeps its listeners and reads them again in"
+                        + " {1,number,#} s: {2}", name, delay.toSeconds(), e.getMessage());
+                return apply(e.addresses(), false).thenCompose(opened -> CompletableFuture.<Void>failedFuture(e));
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "{0} cannot choose its addresses and keeps its listeners: {1}", name, e.getMessage());
+                return CompletableFuture.failedFuture(e);
+            }
+            cancelNetworkRetry();
+            return apply(wanted, true).whenComplete((opened, failure) -> {
+                if (failure == null) {
+                    resetBindRetry();
+                } else {
+                    Duration delay = retryBindLater();
+                    LOG.debugv("{0} tries its listeners again in {1,number,#} s", name, delay.toSeconds());
+                }
+            });
+        }
+    }
+
+    /** The addresses listened on, or a listener is opening on. */
+    public synchronized Set<String> addresses() {
+        return Set.copyOf(listeners.keySet());
+    }
+
+    /**
+     * Stops following Floci's networks and closes every listener. Completes when every listener is closed, so the
+     * addresses can be bound again at once.
+     */
+    public CompletableFuture<Void> stop() {
+        List<CompletableFuture<Void>> closed = new ArrayList<>();
+        synchronized (this) {
+            if (membership != null) {
+                membership.removeMembershipListener(membershipListener);
+                membership = null;
+            }
+            cancelNetworkRetry();
+            bindRetryDelay = FIRST_NETWORK_RETRY;
+            listeners.forEach((address, server) -> closed.add(close(address, server).toCompletionStage()
+                    .toCompletableFuture()));
+            listeners.clear();
+            router = null;
+        }
+        return CompletableFuture.allOf(closed.toArray(CompletableFuture[]::new));
+    }
+
+    /** Schedules a read of Floci's networks unless one is pending; returns the wait before the pending one. */
+    private synchronized Duration retryNetworksLater() {
+        if (pendingNetworkRetry == null) {
+            pendingNetworkRetryDelay = networkRetryDelay;
+            pendingNetworkRetry = retryTimer.schedule(networkRetryDelay, this::retryNetworks);
+            Duration doubled = networkRetryDelay.multipliedBy(2);
+            networkRetryDelay = doubled.compareTo(LONGEST_NETWORK_RETRY) > 0 ? LONGEST_NETWORK_RETRY : doubled;
+        }
+        return pendingNetworkRetryDelay;
+    }
+
+    /**
+     * Schedules a sync after one that could not open every listener, unless a retry is pending; the wait doubles
+     * as for a failed read, and only a sync that opens them all clears it. Returns the wait before the pending one.
+     */
+    private synchronized Duration retryBindLater() {
+        if (pendingNetworkRetry == null) {
+            pendingNetworkRetryDelay = bindRetryDelay;
+            pendingNetworkRetry = retryTimer.schedule(bindRetryDelay, this::retryNetworks);
+            Duration doubled = bindRetryDelay.multipliedBy(2);
+            bindRetryDelay = doubled.compareTo(LONGEST_NETWORK_RETRY) > 0 ? LONGEST_NETWORK_RETRY : doubled;
+        }
+        return pendingNetworkRetryDelay;
+    }
+
+    private synchronized void resetBindRetry() {
+        bindRetryDelay = FIRST_NETWORK_RETRY;
+    }
+
+    private void retryNetworks() {
+        synchronized (this) {
+            pendingNetworkRetry = null;
+        }
+        sync();
+    }
+
+    private synchronized void cancelNetworkRetry() {
+        if (pendingNetworkRetry != null) {
+            pendingNetworkRetry.run();
+            pendingNetworkRetry = null;
+        }
+        networkRetryDelay = FIRST_NETWORK_RETRY;
+    }
+
+    /** Runs {@code task} off the event loop after {@code delay}, for it reads Docker; the result cancels it. */
+    private Runnable vertxTimer(Duration delay, Runnable task) {
+        long timer = vertx.setTimer(Math.max(1, delay.toMillis()), fired -> vertx.executeBlocking(() -> {
+            task.run();
+            return null;
+        }));
+        return () -> vertx.cancelTimer(timer);
+    }
+
+    /**
+     * Opens the listeners {@code wanted} lacks and, when {@code closeOthers}, closes those it does not name. The
+     * caller holds {@link #syncLock}.
+     */
+    private synchronized CompletableFuture<Void> apply(List<String> wanted, boolean closeOthers) {
+        if (router == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        listeners.entrySet().removeIf(listener -> {
+            if (!closeOthers || wanted.contains(listener.getKey())) {
+                return false;
+            }
+            close(listener.getKey(), listener.getValue());
+            LOG.infov("{0} stopped listening on {1}:{2,number,#}", name, listener.getKey(), port);
+            return true;
+        });
+        List<CompletableFuture<Void>> opening = new ArrayList<>();
+        for (String address : wanted) {
+            if (!listeners.containsKey(address)) {
+                opening.add(listen(address));
+            }
+        }
+        return CompletableFuture.allOf(opening.toArray(CompletableFuture[]::new));
+    }
+
+    /** Closes {@code server}, remembering the close until it is done; the caller holds this object's monitor. */
+    private Future<Void> close(String address, HttpServerListener server) {
+        Future<Void> previous = closing.get(address);
+        Future<Void> current = server.close();
+        // An address may be dropped again while its replacement still waits for the first close.
+        Future<Void> closed = previous == null ? current : previous.transform(ignored -> current);
+        closing.put(address, closed);
+        closedSinceListening.add(address);
+        closed.onComplete(ignored -> {
+            synchronized (this) {
+                closing.remove(address, closed);
+            }
+        });
+        return closed;
+    }
+
+    /** Opens an address after its previous close. Dropping the address closes this listener even during backoff. */
+    private CompletableFuture<Void> listen(String address) {
+        int boundPort = port;
+        Router handler = router;
+        HttpServerListener listener = new HttpServerListener(vertx, vertx::createHttpServer,
+                server -> server.requestHandler(handler).listen(boundPort, address));
+        listeners.put(address, listener);
+        boolean rebind = closedSinceListening.contains(address);
+        return closing.getOrDefault(address, Future.succeededFuture())
+                .transform(ignored -> listener.listen(boundPort, rebind))
+                .onSuccess(bound -> {
+                    synchronized (this) {
+                        if (bound != null && listeners.get(address) == listener) {
+                            closedSinceListening.remove(address);
+                            LOG.infov("{0} listening on {1}:{2,number,#}", name, address, boundPort);
+                        }
+                    }
+                }).onFailure(failure -> {
+                    synchronized (this) {
+                        if (listeners.remove(address, listener)) {
+                            listener.close().onFailure(e -> LOG.warnv(e, "{0} could not close the failed listener on {1}",
+                                    name, address));
+                        }
+                    }
+                    LOG.warnv("{0} failed to listen on {1}:{2,number,#}: {3}", name, address, boundPort,
+                            failure.getMessage());
+                }).<Void>mapEmpty().toCompletionStage().toCompletableFuture();
+    }
+}

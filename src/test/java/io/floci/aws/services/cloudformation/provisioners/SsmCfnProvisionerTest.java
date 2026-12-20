@@ -357,7 +357,7 @@ class SsmCfnProvisionerTest {
         String stubId = "MyParameter-1a2b3c4d";
         StackResource r = parameter(null, null);
         r.setPhysicalId(stubId);
-        r.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "MyParameter");
+        r.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "MyParameter"));
         ProvisionContext create = ctx();
         ProvisionContext update = new ProvisionContext(create.engine(), create.region(), create.accountId(),
                 create.stackName(), stubId);

@@ -28,6 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * property next to a resource that cannot be created is rolled back onto the entities, and a
  * later update that drops optional properties clears them, because the template is the whole
  * declared configuration.
+ *
+ * <p>The third stack changes only the runtime's create-only {@code CpuConfigurations}, which
+ * AWS refuses because the replacement would reuse the custom runtime name.
  */
 @QuarkusTest
 class CloudFormationBedrockAgentCoreIntegrationTest {
@@ -38,6 +41,7 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20261006/us-east-1/iam/aws4_request";
     private static final String STACK = "cfn-bedrock-agentcore-integration";
     private static final String ROLLBACK_STACK = "cfn-bedrock-agentcore-rollback";
+    private static final String CREATE_ONLY_STACK = "cfn-bedrock-agentcore-create-only";
     private static final String CONTAINER_URI = "000000000000.dkr.ecr.us-east-1.amazonaws.com/cfn-agent:latest";
 
     private static final String TEMPLATE = """
@@ -187,6 +191,40 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
                 tagValue, failingResource);
     }
 
+    /** A runtime that keeps its name while its create-only CpuConfigurations takes the given architecture. */
+    private static String cpuTemplate(String architecture) {
+        return """
+                {
+                  "Resources": {
+                    "Role": {
+                      "Type": "AWS::IAM::Role",
+                      "Properties": {
+                        "AssumeRolePolicyDocument": {
+                          "Version": "2012-10-17",
+                          "Statement": [{"Effect": "Allow",
+                            "Principal": {"Service": "bedrock-agentcore.amazonaws.com"}, "Action": "sts:AssumeRole"}]
+                        }
+                      }
+                    },
+                    "Runtime": {
+                      "Type": "AWS::BedrockAgentCore::Runtime",
+                      "Properties": {
+                        "AgentRuntimeName": "cfn_cpu_runtime",
+                        "AgentRuntimeArtifact": {"ContainerConfiguration": {"ContainerUri": "%s"}},
+                        "RoleArn": {"Fn::GetAtt": ["Role", "Arn"]},
+                        "PlatformVersion": "V2",
+                        "CpuConfigurations": [{"Architecture": "%s"}]
+                      }
+                    }
+                  },
+                  "Outputs": {
+                    "RuntimeId": {"Value": {"Fn::GetAtt": ["Runtime", "AgentRuntimeId"]}},
+                    "RuntimeVersion": {"Value": {"Fn::GetAtt": ["Runtime", "AgentRuntimeVersion"]}}
+                  }
+                }
+                """.formatted(CONTAINER_URI, architecture);
+    }
+
     private static String descriptionProperty(String description) {
         return description == null ? "" : ",\n\"Description\": \"" + description + "\"";
     }
@@ -234,7 +272,7 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
                 .body("memory.eventExpiryDuration", equalTo(30))
                 .body("memory.description", equalTo("agent memory"))
                 .body("memory.memoryExecutionRoleArn", equalTo(outputs.get("RoleArn")));
-        given().when().get("/tags/" + memoryArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", memoryArn).then().statusCode(200).body("tags.team", equalTo("agents"));
 
         describeRuntime(runtimeId)
                 .statusCode(200)
@@ -248,7 +286,7 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
                 .body("protocolConfiguration.serverProtocol", equalTo("HTTP"))
                 .body("environmentVariables.MEMORY_ID", equalTo(memoryId))
                 .body("workloadIdentityDetails.workloadIdentityArn", equalTo(outputs.get("WorkloadIdentityArn")));
-        given().when().get("/tags/" + runtimeArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", runtimeArn).then().statusCode(200).body("tags.team", equalTo("agents"));
 
         describeEndpoint(runtimeId, "prod")
                 .statusCode(200)
@@ -306,7 +344,7 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
         String runtimeId = outputs.get("RuntimeId");
         String runtimeArn = outputs.get("RuntimeArn");
         String endpointArn = outputs.get("EndpointArn");
-        given().when().get("/tags/" + endpointArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", endpointArn).then().statusCode(200).body("tags.team", equalTo("agents"));
 
         // Every mutable property changes in place, then a sibling fails the update: the runtime
         // is restored as a further version (as an UpdateAgentRuntime rollback is on AWS), and the
@@ -319,17 +357,17 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
         describeRuntime(runtimeId).statusCode(200)
                 .body("agentRuntimeVersion", equalTo("3"))
                 .body("description", equalTo("runtime one"));
-        given().when().get("/tags/" + runtimeArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", runtimeArn).then().statusCode(200).body("tags.team", equalTo("agents"));
         describeMemory(memoryId).statusCode(200).body("memory.description", equalTo("memory one"));
-        given().when().get("/tags/" + memoryArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", memoryArn).then().statusCode(200).body("tags.team", equalTo("agents"));
         describeEndpoint(runtimeId, "prod").statusCode(200).body("description", equalTo("endpoint one"));
-        given().when().get("/tags/" + endpointArn).then().statusCode(200).body("tags.team", equalTo("agents"));
+        given().when().get("/tags/{arn}", endpointArn).then().statusCode(200).body("tags.team", equalTo("agents"));
 
         // A tag-only change reaches the endpoint in place.
         cloudFormation(ROLLBACK_STACK, "UpdateStack",
                 rollbackTemplate("memory one", "runtime one", "endpoint one", "ml", false));
         assertEquals(endpointArn, outputs(ROLLBACK_STACK, "UPDATE_COMPLETE").get("EndpointArn"));
-        given().when().get("/tags/" + endpointArn).then().statusCode(200).body("tags.team", equalTo("ml"));
+        given().when().get("/tags/{arn}", endpointArn).then().statusCode(200).body("tags.team", equalTo("ml"));
 
         // Dropping the descriptions from the template clears them: the template is the whole
         // declared configuration, so an omitted property is not left over from the last update.
@@ -344,6 +382,27 @@ class CloudFormationBedrockAgentCoreIntegrationTest {
         cloudFormation(ROLLBACK_STACK, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(ROLLBACK_STACK);
         describeMemory(memoryId).statusCode(404);
+        describeRuntime(runtimeId).statusCode(404);
+    }
+
+    @Test
+    void aCreateOnlyChangeThatKeepsTheRuntimeNameFailsTheUpdateAndLeavesTheRuntimeAlone() {
+        cloudFormation(CREATE_ONLY_STACK, "CreateStack", cpuTemplate("ARM64"));
+        Map<String, String> outputs = outputs(CREATE_ONLY_STACK, "CREATE_COMPLETE");
+        String runtimeId = outputs.get("RuntimeId");
+
+        // CpuConfigurations is create-only, so changing it replaces the runtime, and a replacement
+        // cannot keep the custom AgentRuntimeName: the update fails and rolls back, as on AWS.
+        cloudFormation(CREATE_ONLY_STACK, "UpdateStack", cpuTemplate("X86_64"));
+        Map<String, String> rolledBack = outputs(CREATE_ONLY_STACK, "UPDATE_ROLLBACK_COMPLETE");
+        String reason = CfnStackWaits.failedResourceReason(CREATE_ONLY_STACK, CFN_AUTH);
+        assertTrue(reason.contains("custom-named resource requires replacing"), reason);
+        assertEquals(runtimeId, rolledBack.get("RuntimeId"));
+        assertEquals("1", rolledBack.get("RuntimeVersion"));
+        describeRuntime(runtimeId).statusCode(200).body("agentRuntimeVersion", equalTo("1"));
+
+        cloudFormation(CREATE_ONLY_STACK, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(CREATE_ONLY_STACK);
         describeRuntime(runtimeId).statusCode(404);
     }
 

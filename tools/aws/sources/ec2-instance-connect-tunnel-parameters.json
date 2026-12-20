@@ -1,0 +1,30 @@
+{
+  "_source": {
+    "page": "https://raw.githubusercontent.com/aws/aws-cli/v2/awscli/customizations/ec2instanceconnect/eicesigner.py",
+    "guide": "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permissions-for-ec2-instance-connect-endpoint.html",
+    "fetcher": "tools/aws/fetch_eic_tunnel_parameters.py",
+    "retrieved": "2026-12-06",
+    "note": "The operation the AWS CLI signs an EC2 Instance Connect Endpoint tunnel URL for, and each query parameter it puts in the URL, in order, copied as the file gives them; and each condition the guide's section on the action gives of the TCP connection it establishes, with its description, copied as it stands."
+  },
+  "operation": "openTunnel",
+  "parameters": [
+    "instanceConnectEndpointId",
+    "remotePort",
+    "privateIpAddress",
+    "maxTunnelDuration"
+  ],
+  "keys": [
+    {
+      "key": "ec2-instance-connect:remotePort",
+      "row": "The port on the instance that can be used to establish a TCP connection. When this condition key is used, attempting to connect to an instance on any other port other than the port specified in the policy results in a failure."
+    },
+    {
+      "key": "ec2-instance-connect:privateIpAddress",
+      "row": "The destination private IP address associated with the instance that you want to establish a TCP connection with. You can specify a single IP address, such as 10.0.0.1/32 , or a range of IPs through CIDRs, such as 10.0.1.0/28 . When this condition key is used, attempting to connect to an instance with a different private IP address or outside the CIDR range results in a failure."
+    },
+    {
+      "key": "ec2-instance-connect:maxTunnelDuration",
+      "row": "The maximum duration for an established TCP connection. The unit is seconds and the duration ranges from a minimum of 1 second to a maximum of 3,600 seconds (1 hour). If the condition is not specified, the default duration is set to 3,600 seconds (1 hour). Attempting to connect to an instance for longer than the specified duration in the IAM policy or for longer than the default maximum results in a failure. The connection is disconnected after the specified duration."
+    }
+  ]
+}

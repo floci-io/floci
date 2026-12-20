@@ -2,9 +2,8 @@ package io.floci.aws.services.guardduty;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.guardduty.model.AdminAccount;
 import io.floci.aws.services.guardduty.model.Detector;
 import io.floci.aws.services.guardduty.model.DetectorAdditionalConfiguration;
@@ -14,6 +13,9 @@ import io.floci.aws.services.guardduty.model.OrganizationAdditionalConfiguration
 import io.floci.aws.services.guardduty.model.OrganizationConfiguration;
 import io.floci.aws.services.guardduty.model.OrganizationFeature;
 import io.floci.aws.services.guardduty.model.PublishingDestination;
+import io.floci.aws.services.iam.IamService;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
@@ -32,6 +34,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class GuardDutyServiceTest {
 
@@ -40,7 +46,50 @@ class GuardDutyServiceTest {
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final GuardDutyService service =
-            new GuardDutyService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+            new GuardDutyService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                    mock(IamService.class));
+
+    @Test
+    void creatingAnEnabledDetectorCreatesGuardDutysServiceLinkedRole() {
+        IamService iamService = mock(IamService.class);
+        GuardDutyService guardDuty = new GuardDutyService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), iamService);
+        assertThrows(AwsException.class, () -> guardDuty.createDetector(REGION, ACCOUNT, request("{}")));
+        verifyNoInteractions(iamService);
+
+        guardDuty.createDetector(REGION, ACCOUNT, request("{\"enable\":true}"));
+        verify(iamService).ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+    }
+
+    @Test
+    void anEnableRefusedForItsRoleLeavesTheDetectorAsItWas() {
+        IamService iamService = mock(IamService.class);
+        when(iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null))
+                .thenThrow(new AwsException("InvalidInput", "refused", 400));
+        GuardDutyService guardDuty = new GuardDutyService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), iamService);
+        Detector detector = guardDuty.createDetector(REGION, ACCOUNT, request("{\"enable\":false}"));
+
+        assertThrows(AwsException.class, () -> guardDuty.updateDetector(REGION, detector.getId(),
+                request("{\"enable\":true,\"findingPublishingFrequency\":\"ONE_HOUR\"}")));
+
+        Detector kept = guardDuty.getDetector(REGION, detector.getId());
+        assertEquals("DISABLED", kept.getStatus());
+        assertEquals("SIX_HOURS", kept.getFindingPublishingFrequency());
+    }
+
+    @Test
+    void aDetectorCreatedDisabledGetsTheRoleWhenItIsEnabled() {
+        IamService iamService = mock(IamService.class);
+        GuardDutyService guardDuty = new GuardDutyService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), iamService);
+        Detector detector = guardDuty.createDetector(REGION, ACCOUNT, request("{\"enable\":false}"));
+        guardDuty.updateDetector(REGION, detector.getId(), request("{\"findingPublishingFrequency\":\"ONE_HOUR\"}"));
+        verifyNoInteractions(iamService);
+
+        guardDuty.updateDetector(REGION, detector.getId(), request("{\"enable\":true}"));
+        verify(iamService).ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+    }
 
     @Test
     void createDetectorAppliesDefaultsAndGeneratesIdentifiers() throws Exception {
@@ -85,7 +134,7 @@ class GuardDutyServiceTest {
     void storedTagsReadAPreAccountAwareDetectorInPlace() throws Exception {
         InMemoryStorage<String, Detector> raw = new InMemoryStorage<>();
         GuardDutyService legacyState = new GuardDutyService(new AccountAwareStorageBackend<>(raw, null, ACCOUNT),
-                new InMemoryStorage<>(), new InMemoryStorage<>());
+                new InMemoryStorage<>(), new InMemoryStorage<>(), mock(IamService.class));
         Detector detector = legacyState.createDetector(REGION, ACCOUNT,
                 request("{\"enable\":true,\"tags\":{\"team\":\"data\"}}"));
         String key = REGION + "::" + detector.getId();
@@ -96,6 +145,47 @@ class GuardDutyServiceTest {
         assertEquals(Map.of("team", "data"), legacyState.storedTags(arn));
         assertTrue(legacyState.storedTags(arn.replace(ACCOUNT, "111122223333")).isEmpty());
         assertEquals(Set.of(key), raw.keys());
+    }
+
+    /** A detector belongs to the account its service-linked role names, whatever the deployment's default account. */
+    @Test
+    void aDetectorBelongsToTheAccountOfItsServiceRole() throws Exception {
+        GuardDutyService svc = serviceWithDefaultAccount(new InMemoryStorage<>(), "999999999999");
+        Detector detector = svc.createDetector(REGION, "111122223333", request("{\"enable\":true}"));
+
+        assertEquals(List.of(detector.getId()), svc.listDetectorIds(REGION, "111122223333", null, null).items());
+        assertTrue(svc.listDetectorIds(REGION, "999999999999", null, null).items().isEmpty());
+    }
+
+    /**
+     * A stored detector whose role is missing or names no account was not written by createDetector. It is read as
+     * the deployment's default account's, which is not always 000000000000.
+     */
+    @Test
+    void aStoredDetectorWithoutAUsableServiceRoleBelongsToTheDeploymentsDefaultAccount() {
+        String defaultAccount = "123456789012";
+        List<String> roles = new ArrayList<>();
+        roles.add(null);
+        roles.add("AWSServiceRoleForAmazonGuardDuty");
+        roles.add("arn:aws:iam");
+        roles.add("arn:aws:iam:::role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty");
+        roles.add("arn:aws:iam::not-an-account:role/AWSServiceRoleForAmazonGuardDuty");
+        for (String role : roles) {
+            InMemoryStorage<String, Detector> detectors = new InMemoryStorage<>();
+            detectors.put(REGION + "::d1", new Detector("d1", "ENABLED", "SIX_HOURS", role,
+                    "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z", Map.of(), List.of(), null));
+            GuardDutyService svc = serviceWithDefaultAccount(detectors, defaultAccount);
+
+            assertEquals(List.of("d1"), svc.listDetectorIds(REGION, defaultAccount, null, null).items(), role);
+            assertTrue(svc.listDetectorIds(REGION, ACCOUNT, null, null).items().isEmpty(), role);
+        }
+    }
+
+    private static GuardDutyService serviceWithDefaultAccount(InMemoryStorage<String, Detector> detectors,
+                                                               String defaultAccount) {
+        return new GuardDutyService(detectors, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, defaultAccount),
+                mock(IamService.class));
     }
 
     @Test
@@ -347,7 +437,7 @@ class GuardDutyServiceTest {
         AccountAwareStorageBackend<MemberAccount> members = AccountAwareStorageBackend.inMemory(adminAccount);
         admins.putForAccount(managementAccount, REGION + "::" + adminAccount,
                 new AdminAccount(adminAccount, "ENABLED"));
-        GuardDutyService partitioned = new GuardDutyService(detectors, admins, members);
+        GuardDutyService partitioned = new GuardDutyService(detectors, admins, members, mock(IamService.class));
         Detector adminDetector = partitioned.createDetector(REGION, adminAccount, request("{\"enable\":true}"));
 
         partitioned.createMembers(REGION, adminDetector.getId(), request(
@@ -425,7 +515,7 @@ class GuardDutyServiceTest {
                 loadedStore(adminFile, new TypeReference<Map<String, AdminAccount>>() {
                 }),
                 loadedStore(memberFile, new TypeReference<Map<String, MemberAccount>>() {
-                }));
+                }), mock(IamService.class));
         Detector created = firstService.createDetector(REGION, ACCOUNT, request("""
                 {"enable":true,"tags":{"env":"test"},"features":[
                   {"name":"RUNTIME_MONITORING","status":"ENABLED","additionalConfiguration":[
@@ -444,7 +534,7 @@ class GuardDutyServiceTest {
                 loadedStore(adminFile, new TypeReference<Map<String, AdminAccount>>() {
                 }),
                 loadedStore(memberFile, new TypeReference<Map<String, MemberAccount>>() {
-                }));
+                }), mock(IamService.class));
         Detector reloaded = reloadedService.getDetector(REGION, created.getId());
 
         assertEquals(created.getId(), reloaded.getId());
@@ -528,7 +618,7 @@ class GuardDutyServiceTest {
                 }),
                 new InMemoryStorage<>(),
                 loadedStore(destinationFile, new TypeReference<Map<String, PublishingDestination>>() {
-                }));
+                }), mock(IamService.class));
         String detectorId = firstService.createDetector(REGION, ACCOUNT, request("{\"enable\":true}")).getId();
         String body = "{\"destinationType\":\"S3\",\"clientToken\":\"tok-reload\","
                 + "\"destinationProperties\":{\"destinationArn\":\"arn:aws:s3:::a\","
@@ -544,7 +634,7 @@ class GuardDutyServiceTest {
                 }),
                 new InMemoryStorage<>(),
                 loadedStore(destinationFile, new TypeReference<Map<String, PublishingDestination>>() {
-                }));
+                }), mock(IamService.class));
 
         assertEquals(created, reloadedService.describePublishingDestination(
                 REGION, detectorId, created.destinationId()));
@@ -559,7 +649,7 @@ class GuardDutyServiceTest {
     void deleteDetectorRemovesItsPublishingDestinations() throws Exception {
         InMemoryStorage<String, PublishingDestination> destinations = new InMemoryStorage<>();
         GuardDutyService svc = new GuardDutyService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), destinations);
+                new InMemoryStorage<>(), new InMemoryStorage<>(), destinations, mock(IamService.class));
         String keep = svc.createDetector(REGION, ACCOUNT, request("{\"enable\":true}")).getId();
         String dropRegion = "us-west-2";
         String drop = svc.createDetector(dropRegion, ACCOUNT, request("{\"enable\":true}")).getId();
@@ -581,10 +671,10 @@ class GuardDutyServiceTest {
         InMemoryStorage<String, PublishingDestination> sharedDestinations = new InMemoryStorage<>();
         GuardDutyService first = new GuardDutyService(sharedDetectors, new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new AccountAwareStorageBackend<>(sharedDestinations, null, "111111111111"));
+                new AccountAwareStorageBackend<>(sharedDestinations, null, "111111111111"), mock(IamService.class));
         GuardDutyService second = new GuardDutyService(sharedDetectors, new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new AccountAwareStorageBackend<>(sharedDestinations, null, "222222222222"));
+                new AccountAwareStorageBackend<>(sharedDestinations, null, "222222222222"), mock(IamService.class));
         String detectorId = first.createDetector(REGION, ACCOUNT, request("{\"enable\":true}")).getId();
         String destinationId = first.createPublishingDestination(REGION, detectorId, request(
                 "{\"destinationType\":\"S3\",\"destinationProperties\":{\"destinationArn\":\"arn:aws:s3:::a\"}}"))

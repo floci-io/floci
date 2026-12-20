@@ -41,10 +41,12 @@ CONNECTORS = {"type": "list", "member": {"shape": "String"}}
 
 @pytest.fixture
 def corrections(monkeypatch):
-    """No corrections at all, so a test sees the rule alone and sets what it needs."""
-    monkeypatch.setattr(r, "WHEN_ABSENT", {})
-    monkeypatch.setattr(r, "NOT_READ", {})
+    """Nothing measured, so a test sees the rule alone and sets what it needs."""
+    monkeypatch.setattr(r, "MEASURED", {})
     return monkeypatch
+
+
+EVIDENCE = "recorded on AWS and published in https://github.com/floci-io/floci/pull/1"
 
 
 # --------------------------------------------------------------------------- #
@@ -111,31 +113,51 @@ RUN = {"lambda-microvms": model({"RunMicrovm": "In"}, {
 
 
 def test_the_members_are_sorted_with_the_connector_checked_when_one_is_absent(corrections):
-    corrections.setattr(r, "WHEN_ABSENT", {"lambda:RunMicrovm": {
-        "ingressNetworkConnectors[]": "aws-network-connector:HTTP_INGRESS"}})
+    corrections.setattr(r, "MEASURED", {"lambda:RunMicrovm": {
+        "ingressNetworkConnectors[]": ("aws-network-connector:HTTP_INGRESS", EVIDENCE)}})
     assert r.entry_for("lambda:RunMicrovm", RUN) == {"connectors": [
         {"member": "egressNetworkConnectors[]"},
         {"member": "ingressNetworkConnectors[]", "whenAbsent": "aws-network-connector:HTTP_INGRESS"}]}
 
 
 def test_a_fallback_for_a_member_the_request_does_not_have_fails(corrections):
-    corrections.setattr(r, "WHEN_ABSENT", {"lambda:RunMicrovm": {"missing[]": "aws-network-connector:X"}})
-    with pytest.raises(ValueError, match="does not have"):
+    corrections.setattr(r, "MEASURED", {"lambda:RunMicrovm": {"missing[]": ("aws-network-connector:X", EVIDENCE)}})
+    with pytest.raises(ValueError, match="MEASURED names .* which its request does not have"):
         r.entry_for("lambda:RunMicrovm", RUN)
+    # Nor may it outlive the member: an operation whose request names no connector cannot keep a fallback.
+    empty = {"lambda-microvms": model({"RunMicrovm": "In"}, {"In": structure(name="String")})}
+    with pytest.raises(ValueError, match="MEASURED names"):
+        r.entry_for("lambda:RunMicrovm", empty)
 
 
-def test_an_operation_naming_no_connector_must_say_why(corrections):
+def test_an_operation_naming_no_connector_is_not_read_for_the_reason_botocore_gives(corrections):
+    # AppSync's data sources: AWS checks a connector there, which botocore's model has no member for yet.
     empty = {"appsync": model({"CreateDataSource": "In"}, {"In": structure(name="String")})}
-    with pytest.raises(ValueError, match="NOT_READ"):
-        r.entry_for("appsync:CreateDataSource", empty)
-    corrections.setattr(r, "NOT_READ", {"appsync:CreateDataSource": "no member names a connector"})
-    assert r.entry_for("appsync:CreateDataSource", empty) == {"notRead": "no member names a connector"}
+    assert r.entry_for("appsync:CreateDataSource", empty) == {"notRead": r.NO_CONNECTOR}
+    assert r.entry_for("appsync:UpdateDataSource", empty) == {"notRead": r.NOT_IN_BOTOCORE}
+    unreadable = {"appsync": model({"CreateDataSource": "In"}, {"In": structure(name="String")},
+                                   protocol="smithy-rpc-v3")}
+    assert r.entry_for("appsync:CreateDataSource", unreadable) == {"notRead": r.UNREADABLE_PROTOCOL}
 
 
-def test_an_unread_operation_whose_request_gains_a_connector_fails(corrections):
-    corrections.setattr(r, "NOT_READ", {"lambda:RunMicrovm": "no member names a connector"})
-    with pytest.raises(ValueError, match="NOT_READ says"):
-        r.entry_for("lambda:RunMicrovm", RUN)
+@pytest.mark.parametrize("measured, problem", [
+    (("aws-network-connector:HTTP_INGRESS", "measured on AWS"), "no link to the evidence"),
+    (("my-connector", EVIDENCE), "no Lambda-managed connector"),
+])
+def test_a_measured_entry_without_a_link_or_naming_no_managed_connector_is_refused(corrections, tmp_path, measured,
+                                                                                    problem):
+    corrections.setattr(r, "MEASURED", {"lambda:RunMicrovm": {"ingressNetworkConnectors[]": measured}})
+    upstream = {"lambda:RunMicrovm": {"clients": ["lambda-microvms"]}}
+    assert any(problem in p for p in r.measured_problems(upstream)), r.measured_problems(upstream)
+    write_models(tmp_path, RUN)
+    with pytest.raises(ValueError, match=problem):
+        r.build([reference("lambda", {"RunMicrovm": True}, {"RunMicrovm": ["lambda-microvms"]})], "test", tmp_path,
+                "botocore test")
+    # The offline check refuses it too, for the operations the file carries.
+    document = {"namespaces": {"lambda": ["lambda-microvms"]}, "operations": {"lambda:RunMicrovm": {"connectors": [
+        {"member": "egressNetworkConnectors[]"},
+        {"member": "ingressNetworkConnectors[]", "whenAbsent": "aws-network-connector:HTTP_INGRESS"}]}}}
+    assert any(problem in p for p in r.derive(document, tmp_path))
 
 
 # --------------------------------------------------------------------------- #
@@ -167,10 +189,11 @@ def test_a_hand_edited_member_does_not_match_botocore(corrections, tmp_path):
     assert len(r.derive(document, tmp_path)) == 1
 
 
-def test_a_correction_naming_an_operation_the_reference_does_not_list_fails(corrections, tmp_path):
+def test_a_measured_entry_naming_an_operation_the_reference_does_not_list_fails(corrections, tmp_path):
     write_models(tmp_path, RUN)
-    corrections.setattr(r, "NOT_READ", {"lambda:Gone": "no member names a connector"})
-    with pytest.raises(ValueError, match="lambda:Gone"):
+    corrections.setattr(r, "MEASURED", {"lambda:Gone": {"egress[]": ("aws-network-connector:INTERNET_EGRESS",
+                                                                     EVIDENCE)}})
+    with pytest.raises(ValueError, match="MEASURED names lambda:Gone, which the reference does not list"):
         r.build([reference("lambda", {"RunMicrovm": True}, {"RunMicrovm": ["lambda-microvms"]})],
                 "test", tmp_path, "botocore test")
 
@@ -216,3 +239,8 @@ def test_the_vendored_file_is_well_formed():
         {"member": "serviceConfig.egressNetworkConnectorArn"}]
     assert [c["member"] for c in document["operations"]["lambda:RunMicrovm"]["connectors"]] == [
         "egressNetworkConnectors[]", "ingressNetworkConnectors[]"]
+    assert document["operations"]["appsync:CreateDataSource"] == {"notRead": r.NO_CONNECTOR}
+    # Each measured fallback links the recording it rests on.
+    assert r.measured_problems(document["operations"]) == []
+    assert all("https://github.com/floci-io/floci/pull/6699" in evidence for members in r.MEASURED.values()
+               for _connector, evidence in members.values())

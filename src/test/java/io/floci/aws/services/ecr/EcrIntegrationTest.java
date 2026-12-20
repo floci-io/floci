@@ -369,7 +369,7 @@ class EcrIntegrationTest {
         .then()
             .statusCode(200)
             .body("upstreamRegistry", equalTo("k8s"))
-            .body("upstreamRepositoryPrefix", equalTo("ROOT"));
+            .body("$", not(hasKey("upstreamRepositoryPrefix")));
     }
 
     @Test
@@ -460,6 +460,19 @@ class EcrIntegrationTest {
             .statusCode(200)
             .body("pullThroughCacheRules", hasSize(1))
             .body("pullThroughCacheRules[0].ecrRepositoryPrefix", equalTo(CACHE_PREFIX));
+
+        given()
+            .header("X-Amz-Target", PREFIX + "DescribePullThroughCacheRules")
+            .contentType(CT)
+            .body("""
+                { "ecrRepositoryPrefixes": ["%s"] }
+                """.formatted(SECOND_CACHE_PREFIX))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("pullThroughCacheRules", hasSize(1))
+            .body("pullThroughCacheRules[0]", not(hasKey("upstreamRepositoryPrefix")));
     }
 
     @Test

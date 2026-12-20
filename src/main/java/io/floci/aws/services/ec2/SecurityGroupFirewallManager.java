@@ -19,9 +19,11 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -80,7 +82,7 @@ public class SecurityGroupFirewallManager {
         }
         try {
             String owner = ContainerStorageHelper.ownerIdentity(config);
-            ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+            LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
             aliases.listByLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"),
                             filter -> dockerClient.listContainersCmd().withShowAll(true)
                                     .withLabelFilter(filter).exec(),
@@ -132,6 +134,18 @@ public class SecurityGroupFirewallManager {
     public Namespace createNamespace(String service, String resourceId, String accountId, String region,
                                      Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
                                      Map<String, String> extraLabels, String hostIp, List<String> linkLocalIps) {
+        return createNamespace(service, resourceId, accountId, region, dockerNetwork, portBindings, extraLabels,
+                hostIp, linkLocalIps, List.of());
+    }
+
+    /**
+     * As above, with {@code extraHosts}, {@code name:address} entries, in the helper's hosts file, which every
+     * workload of the namespace reads.
+     */
+    public Namespace createNamespace(String service, String resourceId, String accountId, String region,
+                                     Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
+                                     Map<String, String> extraLabels, String hostIp, List<String> linkLocalIps,
+                                     List<String> extraHosts) {
         if (!enabled()) {
             throw new IllegalStateException("Security-group enforcement is disabled");
         }
@@ -144,7 +158,7 @@ public class SecurityGroupFirewallManager {
             throw new IllegalStateException("Security-group enforcement requires rootful Docker");
         }
         ContainerBuilder.Builder builder = helperBuilder(PROTECTED_HELPER_PREFIX, service, resourceId, accountId,
-                region, dockerNetwork, portBindings, hostIp)
+                region, dockerNetwork, portBindings, hostIp, extraHosts)
                 .withLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true",
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
                 .withLabels(extraLabels);
@@ -182,8 +196,20 @@ public class SecurityGroupFirewallManager {
     public Namespace createSharedNamespace(String service, String resourceId, String accountId, String region,
                                            Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
                                            Map<String, String> extraLabels, String hostIp, List<String> linkLocalIps) {
+        return createSharedNamespace(service, resourceId, accountId, region, dockerNetwork, portBindings, extraLabels,
+                hostIp, linkLocalIps, List.of());
+    }
+
+    /**
+     * As above, with {@code extraHosts}, {@code name:address} entries, in the helper's hosts file, which every
+     * workload of the namespace reads.
+     */
+    public Namespace createSharedNamespace(String service, String resourceId, String accountId, String region,
+                                           Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
+                                           Map<String, String> extraLabels, String hostIp, List<String> linkLocalIps,
+                                           List<String> extraHosts) {
         ContainerBuilder.Builder builder = helperBuilder(SHARED_HELPER_PREFIX, service, resourceId, accountId,
-                region, dockerNetwork, portBindings, hostIp)
+                region, dockerNetwork, portBindings, hostIp, extraHosts)
                 .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
                 .withLabels(extraLabels);
         linkLocalIps.forEach(builder::withLinkLocalIp);
@@ -197,7 +223,7 @@ public class SecurityGroupFirewallManager {
      * cannot find.
      */
     public void removeProtectedNamespaceStrict(String resourceId) {
-        lifecycleManager.removeIfExistsStrict(helperName(PROTECTED_HELPER_PREFIX, resourceId));
+        lifecycleManager.removeIfExistsStrict(protectedNamespaceName(resourceId));
     }
 
     /**
@@ -213,6 +239,11 @@ public class SecurityGroupFirewallManager {
         return helperName(SHARED_HELPER_PREFIX, resourceId);
     }
 
+    /** The container name of the helper {@link #createNamespace} starts for {@code resourceId}. */
+    public String protectedNamespaceName(String resourceId) {
+        return helperName(PROTECTED_HELPER_PREFIX, resourceId);
+    }
+
     private String helperName(String prefix, String resourceId) {
         return ContainerStorageHelper.resourceName(config, prefix, null,
                 resourceId.replaceAll("[^a-zA-Z0-9_.-]", "-"));
@@ -220,7 +251,8 @@ public class SecurityGroupFirewallManager {
 
     private ContainerBuilder.Builder helperBuilder(String prefix, String service, String resourceId, String accountId,
                                                    String region, Optional<String> dockerNetwork,
-                                                   Map<Integer, Integer> portBindings, String hostIp) {
+                                                   Map<Integer, Integer> portBindings, String hostIp,
+                                                   List<String> extraHosts) {
         ensureHelperImage();
         ContainerBuilder.Builder builder = containerBuilder.newContainer(config.network().securityGroupEnforcement().helperImage())
                 .withName(helperName(prefix, resourceId))
@@ -231,6 +263,10 @@ public class SecurityGroupFirewallManager {
                 .withEntrypoint(List.of("sh", "-c"))
                 .withCmd(List.of("exec sleep 2147483647"))
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(service, resourceId, accountId, region));
+        for (String entry : extraHosts) {
+            int separator = entry.indexOf(':');
+            builder.withExtraHost(entry.substring(0, separator), entry.substring(separator + 1));
+        }
         if (portBindings != null) {
             portBindings.forEach((containerPort, hostPort) -> {
                 if (hostIp == null) {
@@ -276,10 +312,14 @@ public class SecurityGroupFirewallManager {
      */
     public ContainerExec.Result runInNamespace(String containerId, String script, int timeoutSeconds) {
         ensureHelperImage();
+        // The image registry base and a pull when it is missing apply here as they do to the long-lived helpers.
+        String image = lifecycleManager.resolveImageForLaunch(
+                containerBuilder.resolveImage(config.network().securityGroupEnforcement().helperImage()),
+                ImagePullPolicy.PREFER_CACHED, null).imageId();
         HostConfig hostConfig = HostConfig.newHostConfig()
                 .withNetworkMode("container:" + containerId)
                 .withCapAdd(Capability.NET_ADMIN);
-        String runnerId = dockerClient.createContainerCmd(config.network().securityGroupEnforcement().helperImage())
+        String runnerId = dockerClient.createContainerCmd(image)
                 .withHostConfig(hostConfig)
                 .withLabels(runnerLabels())
                 .withEntrypoint("sh", "-c")
@@ -347,6 +387,15 @@ public class SecurityGroupFirewallManager {
         LocallyBuiltHelperImage.ensureBuilt(dockerClient, containerBuilder,
                 config.network().securityGroupEnforcement().helperImage(), "floci/network-helper:local",
                 "/docker/network-helper.Dockerfile");
+    }
+
+    /**
+     * The network helper image ({@code iproute2}, {@code nftables}), built first when it is Floci's local one, for
+     * another container that works on network namespaces, as a VPC peering router does.
+     */
+    public String networkHelperImage() {
+        ensureHelperImage();
+        return config.network().securityGroupEnforcement().helperImage();
     }
 
     /** Registers only after the default-deny table exists, before workload startup. */

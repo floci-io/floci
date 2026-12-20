@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import static io.floci.aws.testing.SqsQueueAssertions.assertQueueAbsent;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -192,15 +193,7 @@ class CloudFormationResourceConditionIntegrationTest {
                 .statusCode(200)
                 .body(containsString(pickedQueueName));
 
-            given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "GetQueueUrl")
-                .formParam("QueueName", skippedQueueName)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+            assertQueueAbsent(skippedQueueName);
 
             given()
                 .contentType("application/x-www-form-urlencoded")
@@ -266,15 +259,7 @@ class CloudFormationResourceConditionIntegrationTest {
 
             updateStack(stackName, disabledTemplate);
 
-            given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "GetQueueUrl")
-                .formParam("QueueName", queueName)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+            assertQueueAbsent(queueName);
 
             given()
                 .contentType("application/x-www-form-urlencoded")
@@ -459,15 +444,7 @@ class CloudFormationResourceConditionIntegrationTest {
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetQueueUrl")
-            .formParam("QueueName", dependentQueueName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+        assertQueueAbsent(dependentQueueName);
     }
 
     @Test
@@ -636,8 +613,7 @@ class CloudFormationResourceConditionIntegrationTest {
         try {
             // Baseline: PickedQueue resolves to the false branch; SkippedQueue is not created.
             getQueueUrl(falseBranchName).then().statusCode(200).body(containsString(falseBranchName));
-            getQueueUrl(skippedQueueName).then().statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+            assertQueueAbsent(skippedQueueName);
 
             updateStack(stackName, trueTemplate);
 
@@ -1057,9 +1033,7 @@ class CloudFormationResourceConditionIntegrationTest {
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
 
-        getQueueUrl(dependentQueueName).then()
-            .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+        assertQueueAbsent(dependentQueueName);
     }
 
     @Test
@@ -1110,12 +1084,8 @@ class CloudFormationResourceConditionIntegrationTest {
             .body("ErrorResponse.Error.Message", containsString("SkippedQueue"));
 
         // The whole template is rejected before any resource is provisioned.
-        getQueueUrl(presentQueueName).then()
-            .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
-        getQueueUrl(dependentQueueName).then()
-            .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+        assertQueueAbsent(presentQueueName);
+        assertQueueAbsent(dependentQueueName);
     }
 
     @Test
@@ -1215,9 +1185,7 @@ class CloudFormationResourceConditionIntegrationTest {
                 .body(not(containsString("SkippedQueue")));
 
             getQueueUrl(keepQueueName).then().statusCode(200).body(containsString(keepQueueName));
-            getQueueUrl(dependentQueueName).then()
-                .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+            assertQueueAbsent(dependentQueueName);
         } finally {
             deleteStack(stackName);
         }
@@ -1295,9 +1263,7 @@ class CloudFormationResourceConditionIntegrationTest {
                 .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>"));
 
             getQueueUrl(keepQueueName).then().statusCode(200).body(containsString(keepQueueName));
-            getQueueUrl(dependentQueueName).then()
-                .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+            assertQueueAbsent(dependentQueueName);
         } finally {
             deleteStack(stackName);
         }
@@ -1430,15 +1396,7 @@ class CloudFormationResourceConditionIntegrationTest {
 
             updateStack(stackName, updatedTemplate);
 
-            given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "GetQueueUrl")
-                .formParam("QueueName", queueName)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+            assertQueueAbsent(queueName);
 
             given()
                 .contentType("application/x-www-form-urlencoded")

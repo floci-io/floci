@@ -26,6 +26,8 @@ OPERATIONS = (
     "PutAccountName",
     "PutAlternateContact",
     "PutContactInformation",
+    "SendPhoneNumberVerification",
+    "VerifyPhoneNumber",
 )
 
 

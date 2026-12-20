@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.ClassFixturePort;
 import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -22,6 +23,8 @@ import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.ec2.Ec2QueryCalls.body;
+import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,21 +52,25 @@ class Ec2InstanceDryRunIntegrationTest {
 
     private static Fixture shared;
 
-    /** The test port: RestAssured learns it only per test, and the fixture is built before the first one. */
-    private static int port;
+    /** RestAssured's port before {@link ClassFixturePort#pin}, put back once the class is done. */
+    private static int previousPort;
 
     @TestHTTPResource("/")
     URI baseUri;
 
     @BeforeAll
     void launchARunningAndAStoppedInstance() {
-        port = baseUri.getPort();
+        previousPort = ClassFixturePort.pin(baseUri);
         shared = Fixture.launch();
     }
 
     @AfterAll
     void terminateTheInstances() {
-        shared.terminate();
+        try {
+            shared.terminate();
+        } finally {
+            ClassFixturePort.restore(previousPort);
+        }
     }
 
     @ParameterizedTest
@@ -99,7 +106,7 @@ class Ec2InstanceDryRunIntegrationTest {
     void aDryRunStartOfATerminatedInstanceKeepsTheRealCallsError() {
         Fixture own = Fixture.launch();
         try {
-            own.ec2("TerminateInstances", "InstanceId.1", own.runningId);
+            ec2(own.account, "TerminateInstances", "InstanceId.1", own.runningId);
             own.awaitState(own.runningId, "terminated");
             Map<String, String> before = own.states();
 
@@ -204,7 +211,7 @@ class Ec2InstanceDryRunIntegrationTest {
     @Test
     void aDryRunCancelOfASpotRequestCancelsNothing() {
         Fixture own = Fixture.launch();
-        XmlPath requested = own.ec2("RequestSpotInstances", "LaunchSpecification.ImageId", IMAGE,
+        XmlPath requested = ec2(own.account, "RequestSpotInstances", "LaunchSpecification.ImageId", IMAGE,
                 "LaunchSpecification.InstanceType", "t3.micro");
         String request = "RequestSpotInstancesResponse.spotInstanceRequestSet.item";
         String requestId = requested.getString(request + ".spotInstanceRequestId");
@@ -220,8 +227,8 @@ class Ec2InstanceDryRunIntegrationTest {
 
             assertEquals(before, own.snapshot());
         } finally {
-            own.ec2("CancelSpotInstanceRequests", "SpotInstanceRequestId.1", requestId);
-            own.ec2("TerminateInstances", "InstanceId.1", instanceId);
+            ec2(own.account, "CancelSpotInstanceRequests", "SpotInstanceRequestId.1", requestId);
+            ec2(own.account, "TerminateInstances", "InstanceId.1", instanceId);
             own.terminate();
         }
     }
@@ -243,13 +250,13 @@ class Ec2InstanceDryRunIntegrationTest {
             Fixture empty = new Fixture(Long.toString(ACCOUNTS.incrementAndGet()), null, null);
             String runningId = empty.launchInstance();
             String stoppedId = empty.launchInstance();
-            empty.ec2("StopInstances", "InstanceId.1", stoppedId);
+            ec2(empty.account, "StopInstances", "InstanceId.1", stoppedId);
             empty.awaitState(stoppedId, "stopped");
             return new Fixture(empty.account, runningId, stoppedId);
         }
 
         void terminate() {
-            ec2("TerminateInstances", "InstanceId.1", runningId, "InstanceId.2", stoppedId);
+            ec2(account, "TerminateInstances", "InstanceId.1", runningId, "InstanceId.2", stoppedId);
         }
 
         /**
@@ -258,17 +265,11 @@ class Ec2InstanceDryRunIntegrationTest {
          */
         String snapshot() {
             return String.join("\n",
-                    body("DescribeInstances"),
-                    body("DescribeInstanceAttribute", "InstanceId", stoppedId, "Attribute", "userData"),
-                    body("GetEbsEncryptionByDefault"),
-                    body("GetEbsDefaultKmsKeyId"),
-                    body("DescribeSpotInstanceRequests"));
-        }
-
-        /** A describe call's answer without the request id, the one part that differs on every call. */
-        private String body(String action, String... params) {
-            return request(action, params).post("/").then().statusCode(200).extract().asString()
-                    .replaceAll("<requestId>[^<]*</requestId>", "");
+                    body(account, "DescribeInstances"),
+                    body(account, "DescribeInstanceAttribute", "InstanceId", stoppedId, "Attribute", "userData"),
+                    body(account, "GetEbsEncryptionByDefault"),
+                    body(account, "GetEbsDefaultKmsKeyId"),
+                    body(account, "DescribeSpotInstanceRequests"));
         }
 
         /** {@code Key=Value} pairs separated by spaces, with {running} and {stopped} standing for the fixture's ids. */
@@ -283,7 +284,7 @@ class Ec2InstanceDryRunIntegrationTest {
         }
 
         private String launchInstance() {
-            String instanceId = ec2("RunInstances", "ImageId", IMAGE, "InstanceType", "t3.micro",
+            String instanceId = ec2(account, "RunInstances", "ImageId", IMAGE, "InstanceType", "t3.micro",
                     "MinCount", "1", "MaxCount", "1").getString("RunInstancesResponse.instancesSet.item.instanceId");
             awaitState(instanceId, "running");
             return instanceId;
@@ -296,7 +297,7 @@ class Ec2InstanceDryRunIntegrationTest {
 
         /** Every instance of the account with its state, ordered by instance id. */
         Map<String, String> states() {
-            XmlPath described = ec2("DescribeInstances");
+            XmlPath described = ec2(account, "DescribeInstances");
             List<String> ids = described.getList(INSTANCE + ".instanceId", String.class);
             List<String> states = described.getList(INSTANCE + ".instanceState.name", String.class);
             Map<String, String> byId = new TreeMap<>();
@@ -306,12 +307,8 @@ class Ec2InstanceDryRunIntegrationTest {
             return byId;
         }
 
-        XmlPath ec2(String action, String... params) {
-            return request(action, params).post("/").then().statusCode(200).extract().xmlPath();
-        }
-
         RequestSpecification request(String action, String... params) {
-            return QueryRequests.request(account, "ec2", action, params).port(port);
+            return QueryRequests.request(account, "ec2", action, params);
         }
     }
 }

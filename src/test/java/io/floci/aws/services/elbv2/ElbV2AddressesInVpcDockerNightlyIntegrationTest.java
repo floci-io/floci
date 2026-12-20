@@ -4,10 +4,15 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.DnsAnswer;
+import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.VpcWorkloads;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -51,7 +56,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * relaying TCP to its own target, and one also listens on Floci's own port; two Application Load Balancers both listen
  * on 80, each answering with its own fixed response whatever Host header the client sends. A client on the VPC's
  * Docker network, the stand-in for a container in the same VPC, reaches each through each of its addresses, and a
- * deleted listener's port is no longer served there.
+ * deleted listener's port is no longer served there. A client in a peered VPC reaches a Network Load Balancer's node
+ * too, through the peering connection's router.
  *
  * <p>A Docker end-to-end check: it runs real relay, target and client containers. The client connects by address, as
  * Floci's DNS server is not reachable from containers on every runner. The tests share the default VPC, whose Docker
@@ -79,6 +85,8 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
+    private static final String PEERED_CIDR_A = "10.181.0.0/16";
+    private static final String PEERED_CIDR_B = "10.182.0.0/16";
 
     @Inject
     DockerClient dockerClient;
@@ -91,6 +99,18 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
 
     @Inject
     EmulatorConfig config;
+
+    @Inject
+    Ec2Service ec2Service;
+
+    @Inject
+    SecurityGroupFirewallManager firewall;
+
+    @Inject
+    ContainerLifecycleManager lifecycle;
+
+    @Inject
+    ContainerBuilder builder;
 
     /** The VPCs the tests served load balancers in, whose Docker networks go after the last test. */
     private final Set<String> vpcIds = new LinkedHashSet<>();
@@ -213,6 +233,75 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
                     elb.deleteLoadBalancer(r -> r.loadBalancerArn(arn));
                 }
                 containers.forEach(id -> dockerClient.removeContainerCmd(id).withForce(true).exec());
+            }
+        }
+    }
+
+    /**
+     * A client in a peered VPC reaches a Network Load Balancer's node at its address: the node's relay has its
+     * subnet's routes, so its replies go back through the peering connection's router, not to the Docker host.
+     */
+    @Test
+    void aClientInAPeeredVpcReachesANetworkLoadBalancerNode() throws Exception {
+        String suffix = suffix();
+        VpcWorkloads workloads = new VpcWorkloads(ec2Service, vpcNetworkManager, firewall, lifecycle, builder,
+                dockerClient, "floci-elb-pcx-it-", "elbv2-addresses-in-vpc-it");
+        List<Runnable> cleanup = new ArrayList<>();
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1);
+             ElasticLoadBalancingV2Client elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(),
+                     ACCOUNT, Region.US_EAST_1)) {
+            try {
+                String vpcA = ec2.createVpc(r -> r.cidrBlock(PEERED_CIDR_A)).vpc().vpcId();
+                cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcA)));
+                String subnetA = ec2.createSubnet(r -> r.vpcId(vpcA).cidrBlock("10.181.1.0/24")).subnet().subnetId();
+                cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetA)));
+                String vpcB = ec2.createVpc(r -> r.cidrBlock(PEERED_CIDR_B)).vpc().vpcId();
+                cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcB)));
+                String subnetB = ec2.createSubnet(r -> r.vpcId(vpcB).cidrBlock("10.182.1.0/24")).subnet().subnetId();
+                cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetB)));
+                String pcx = ec2.createVpcPeeringConnection(r -> r.vpcId(vpcA).peerVpcId(vpcB))
+                        .vpcPeeringConnection().vpcPeeringConnectionId();
+                ec2.acceptVpcPeeringConnection(r -> r.vpcPeeringConnectionId(pcx));
+                cleanup.add(() -> ec2.deleteVpcPeeringConnection(r -> r.vpcPeeringConnectionId(pcx)));
+                ec2.createRoute(r -> r.routeTableId(VpcWorkloads.mainTable(ec2, vpcA))
+                        .destinationCidrBlock(PEERED_CIDR_B).vpcPeeringConnectionId(pcx));
+                ec2.createRoute(r -> r.routeTableId(VpcWorkloads.mainTable(ec2, vpcB))
+                        .destinationCidrBlock(PEERED_CIDR_A).vpcPeeringConnectionId(pcx));
+                await("the peering connection's router").atMost(Duration.ofMinutes(1))
+                        .pollInterval(Duration.ofSeconds(1))
+                        .until(() -> ec2Service.vpcPeeringRouterAddress(pcx, ACCOUNT, REGION, vpcA).isPresent()
+                                && ec2Service.vpcPeeringRouterAddress(pcx, ACCOUNT, REGION, vpcB).isPresent());
+
+                VpcWorkloads.Workload target = workloads.start("target-" + suffix, ACCOUNT, REGION, vpcA, subnetA);
+                VpcWorkloads.Workload client = workloads.start("client-" + suffix, ACCOUNT, REGION, vpcB, subnetB);
+                workloads.program(client);
+                String targetGroup = elb.createTargetGroup(r -> r.name("tg-pcx-" + suffix).protocol(ProtocolEnum.TCP)
+                        .port(8080).vpcId(vpcA).targetType(TargetTypeEnum.IP)).targetGroups().getFirst()
+                        .targetGroupArn();
+                cleanup.add(() -> elb.deleteTargetGroup(r -> r.targetGroupArn(targetGroup)));
+                elb.registerTargets(r -> r.targetGroupArn(targetGroup).targets(t -> t.id(target.address()).port(8080)));
+                LoadBalancer lb = elb.createLoadBalancer(r -> r.name("nlb-pcx-" + suffix)
+                        .type(LoadBalancerTypeEnum.NETWORK).scheme("internal").subnets(subnetA))
+                        .loadBalancers().getFirst();
+                cleanup.add(() -> elb.deleteLoadBalancer(r -> r.loadBalancerArn(lb.loadBalancerArn())));
+                elb.createListener(r -> r.loadBalancerArn(lb.loadBalancerArn()).protocol(ProtocolEnum.TCP).port(80)
+                        .defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(targetGroup)));
+
+                String address = addresses(lb.dnsName()).getFirst();
+                await("the node at " + address + " answers the peered VPC").atMost(Duration.ofMinutes(1))
+                        .pollInterval(Duration.ofSeconds(2))
+                        .until(() -> workloads.run(client, "wget -q -T 3 -O - http://" + address
+                                + ":80/cgi-bin/addr").exitCode() == 0);
+            } finally {
+                // The load balancer, its target group, the connection, then subnets and VPCs, each with its network.
+                workloads.removeAll();
+                for (Runnable step : cleanup.reversed()) {
+                    try {
+                        step.run();
+                    } catch (RuntimeException ignored) {
+                        // Best effort: what a failed assertion left half-made stays in this test's resource namespace.
+                    }
+                }
             }
         }
     }

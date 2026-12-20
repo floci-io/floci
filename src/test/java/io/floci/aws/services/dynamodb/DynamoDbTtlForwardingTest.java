@@ -4,8 +4,6 @@ import io.floci.aws.core.common.DelayedTaskScheduler;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
@@ -16,6 +14,8 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -349,8 +349,7 @@ class DynamoDbTtlForwardingTest {
 
         seedTtlTable(svc, 2);
         TableDefinition table = tableStore.get("us-east-1::TtlTable").orElseThrow();
-        StreamDescription sd = streamService.enableStream(
-                table.getTableName(), table.getTableArn(), "NEW_AND_OLD_IMAGES", REGION);
+        StreamDescription sd = streamService.enableStream(table, "NEW_AND_OLD_IMAGES", REGION);
         KinesisStream stream = kinesis.createStream("ttl-race-stream", 1, REGION);
         table.getKinesisStreamingDestinations().add(new KinesisStreamingDestination(stream.getStreamArn()));
 
@@ -436,8 +435,7 @@ class DynamoDbTtlForwardingTest {
                 tableStore, new InMemoryStorage<>(), regionResolver, streamService, null);
         seedTtlTable(svc, 1);
         TableDefinition table = tableStore.get("us-east-1::TtlTable").orElseThrow();
-        StreamDescription sd = streamService.enableStream(
-                table.getTableName(), table.getTableArn(), "NEW_AND_OLD_IMAGES", REGION);
+        StreamDescription sd = streamService.enableStream(table, "NEW_AND_OLD_IMAGES", REGION);
         return new StreamedTtlTable(svc,
                 new NativeDynamoDbStreamsJsonHandler(streamService, svc, regionResolver, mapper), sd.getStreamArn());
     }

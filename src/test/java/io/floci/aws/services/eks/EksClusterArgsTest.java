@@ -169,6 +169,18 @@ class EksClusterArgsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
+            "floci:kube-controller-manager-arg:service-account-private-key-file=/custom/key",
+            "floci:controller-manager-arg:serviceAccountPrivateKeyFile=/custom/key"
+    })
+    void rejectsCollidingKubeControllerManagerArguments(String tag) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> EksClusterArgs.parseAndValidateClusterArgs(Map.of(tag, "true"), "demo"));
+        assertTrue(e.getMessage().contains("collides with Floci-managed kube-controller-manager argument"),
+                e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
             "storage-backend",
             "etcd-servers",
             "authorization-mode",

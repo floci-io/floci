@@ -38,7 +38,7 @@ import java.util.TreeMap;
  * <p>Every property is create-only and {@code KeyName} is required, so the resource is always
  * custom-named. An update that changes another property under the same name is refused, as
  * CloudFormation refuses it; one that changes the name creates the new key and leaves the displaced
- * one to the {@link ReplacementCleanup} record.
+ * one for the dispatcher to record through {@link ReplacementCleanup}.
  */
 @ApplicationScoped
 public class Ec2KeyPairCfnProvisioner implements CfnResourceProvisioner {
@@ -104,7 +104,6 @@ public class Ec2KeyPairCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore)) {
             if (madeFrom(readInputs(CREATE_ONLY_INPUTS.read(attributesBefore), r), inputs)) {
                 // No property changed, and a key has nothing that changes in place.
-                ReplacementCleanup.record(r, ctx, attributesBefore);
                 return;
             }
             if (name.equals(ctx.priorPhysicalId())) {
@@ -156,7 +155,6 @@ public class Ec2KeyPairCfnProvisioner implements CfnResourceProvisioner {
             }
             throw failure;
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private void storePrivateKeyParameter(StackResource resource, KeyPair key, String region) {

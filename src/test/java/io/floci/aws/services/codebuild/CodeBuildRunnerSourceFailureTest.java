@@ -6,7 +6,6 @@ import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -21,6 +20,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -159,7 +159,8 @@ class CodeBuildRunnerSourceFailureTest {
                 .when(lifecycle).stopAndRemoveStrict(eq("container"), nullable(Closeable.class), eq(5), eq(false));
 
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
-        when(logStreamer.attach(eq("container"), anyString(), anyString(), anyString(), anyString()))
+        when(logStreamer.attachForAccount(anyString(), eq("container"), anyString(), anyString(), anyString(),
+                anyString()))
                 .thenReturn(mock(Closeable.class));
 
         S3Service s3 = mock(S3Service.class);
@@ -181,7 +182,7 @@ class CodeBuildRunnerSourceFailureTest {
                 s3, null, null, config, mock(ContainerDetector.class), regionResolver, endpoint, ec2,
                 roleCredentials));
         doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
-                .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class));
+                .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
 
         Build build = new Build();
         build.setId("project:build");

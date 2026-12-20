@@ -13,6 +13,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -86,6 +87,89 @@ class StepFunctionsVersionsIntegrationTest {
                 .body("stateMachineVersions[0].stateMachineVersionArn", is(arn + ":3"))
                 .body("stateMachineVersions[1].stateMachineVersionArn", is(arn + ":2"))
                 .body("stateMachineVersions[2].stateMachineVersionArn", is(arn + ":1"));
+    }
+
+    @Test
+    void listVersionsPagesNewestFirstWithMaxResultsAndNextToken() {
+        String arn = stateMachineWithThreeVersions("ver-page-");
+
+        Response first = call("ListStateMachineVersions",
+                "{\"stateMachineArn\":\"" + arn + "\",\"maxResults\":2}");
+        first.then().statusCode(200)
+                .body("stateMachineVersions.size()", is(2))
+                .body("stateMachineVersions[0].stateMachineVersionArn", is(arn + ":3"))
+                .body("stateMachineVersions[1].stateMachineVersionArn", is(arn + ":2"))
+                .body("nextToken", not(emptyOrNullString()));
+        String token = first.jsonPath().getString("nextToken");
+
+        call("ListStateMachineVersions",
+                "{\"stateMachineArn\":\"" + arn + "\",\"maxResults\":2,\"nextToken\":\"" + token + "\"}")
+                .then().statusCode(200)
+                .body("stateMachineVersions.size()", is(1))
+                .body("stateMachineVersions[0].stateMachineVersionArn", is(arn + ":1"))
+                .body("nextToken", nullValue());
+
+        call("ListStateMachineVersions", "{\"stateMachineArn\":\"" + arn + "\",\"maxResults\":0}")
+                .then().statusCode(200)
+                .body("stateMachineVersions.size()", is(3))
+                .body("nextToken", nullValue());
+    }
+
+    @Test
+    void listVersionsDefaultsToOneHundredPerPageAndWalksEveryVersionNewestFirst() {
+        String arn = stateMachineWithVersions("ver-page-default-", 101);
+
+        call("ListStateMachineVersions", "{\"stateMachineArn\":\"" + arn + "\"}")
+                .then().statusCode(200)
+                .body("stateMachineVersions.size()", is(100))
+                .body("nextToken", not(emptyOrNullString()));
+        Response first = call("ListStateMachineVersions", "{\"stateMachineArn\":\"" + arn + "\",\"maxResults\":0}");
+        first.then().statusCode(200)
+                .body("stateMachineVersions.size()", is(100))
+                .body("stateMachineVersions[0].stateMachineVersionArn", is(arn + ":101"))
+                .body("stateMachineVersions[99].stateMachineVersionArn", is(arn + ":2"));
+
+        call("ListStateMachineVersions", "{\"stateMachineArn\":\"" + arn + "\",\"nextToken\":\""
+                + first.jsonPath().getString("nextToken") + "\"}")
+                .then().statusCode(200)
+                .body("stateMachineVersions.size()", is(1))
+                .body("stateMachineVersions[0].stateMachineVersionArn", is(arn + ":1"))
+                .body("nextToken", nullValue());
+    }
+
+    @Test
+    void listVersionsRejectsAnOutOfRangeMaxResultsAndForeignOrMalformedTokens() {
+        String arn = stateMachineWithThreeVersions("ver-page-bad-");
+        String other = stateMachineWithThreeVersions("ver-page-other-");
+
+        call("ListStateMachineVersions", "{\"stateMachineArn\":\"" + arn + "\",\"maxResults\":1001}")
+                .then().statusCode(400).body(containsString("ValidationException"));
+        call("ListStateMachineVersions", "{\"stateMachineArn\":\"" + arn + "\",\"nextToken\":\"garbage\"}")
+                .then().statusCode(400).body(containsString("InvalidToken"));
+
+        String otherToken = call("ListStateMachineVersions",
+                "{\"stateMachineArn\":\"" + other + "\",\"maxResults\":1}")
+                .then().statusCode(200).extract().jsonPath().getString("nextToken");
+        call("ListStateMachineVersions",
+                "{\"stateMachineArn\":\"" + arn + "\",\"nextToken\":\"" + otherToken + "\"}")
+                .then().statusCode(400).body(containsString("InvalidToken"));
+    }
+
+    private static String stateMachineWithThreeVersions(String prefix) {
+        return stateMachineWithVersions(prefix, 3);
+    }
+
+    private static String stateMachineWithVersions(String prefix, int count) {
+        String arn = call("CreateStateMachine",
+                "{\"name\":\"" + prefix + System.nanoTime() + "\",\"definition\":\"" + DEF
+                        + "\",\"roleArn\":\"arn:aws:iam::000000000000:role/r1\",\"publish\":true}")
+                .then().statusCode(200).extract().jsonPath().getString("stateMachineArn");
+        for (int i = 2; i <= count; i++) {
+            call("UpdateStateMachine", "{\"stateMachineArn\":\"" + arn
+                    + "\",\"roleArn\":\"arn:aws:iam::000000000000:role/r" + i + "\",\"publish\":true}")
+                    .then().statusCode(200).body("stateMachineVersionArn", is(arn + ":" + i));
+        }
+        return arn;
     }
 
     @Test

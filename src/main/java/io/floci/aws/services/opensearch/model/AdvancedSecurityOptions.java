@@ -1,14 +1,15 @@
 package io.floci.aws.services.opensearch.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
- * Fine-grained access control options. Round-tripped on Describe; the actual
- * security plugin remains disabled inside the OpenSearch container regardless,
- * since Floci is a local emulator and the plugin requires TLS + a real cluster
- * config that we don't ship.
+ * Fine-grained access control options. Round-tripped on Describe; the
+ * OpenSearch Security plugin runs in the domain's container only when
+ * {@code floci.services.opensearch.fine-grained-access-control.enabled} is set,
+ * and stays disabled otherwise.
  *
  * <p>Sensitive fields (master password, SAML metadata) are accepted on the
  * request but never serialized back — matching AWS behavior, which only echoes
@@ -85,6 +86,10 @@ public class AdvancedSecurityOptions {
         @JsonProperty("MasterUserARN")
         private String masterUserArn;
 
+        /** The password as a request gave it, never stored: the service keeps only its hash, and clears this. */
+        @JsonIgnore
+        private String masterUserPassword;
+
         public MasterUserOptions() {}
 
         public String getMasterUserName() {
@@ -101,6 +106,14 @@ public class AdvancedSecurityOptions {
 
         public void setMasterUserArn(String masterUserArn) {
             this.masterUserArn = masterUserArn;
+        }
+
+        public String getMasterUserPassword() {
+            return masterUserPassword;
+        }
+
+        public void setMasterUserPassword(String masterUserPassword) {
+            this.masterUserPassword = masterUserPassword;
         }
     }
 }

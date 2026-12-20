@@ -2,7 +2,6 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.IpPermission;
@@ -19,6 +18,7 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.IpPermissions;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -1113,6 +1113,41 @@ class Ec2SecurityGroupPublicationRaceTest {
             assertEquals("InvalidVpcEndpointId.NotFound", assertThrows(AwsException.class,
                     () -> service.modifyVpcEndpoint(region, endpoint.getVpcEndpointId(), List.of(), List.of(),
                             List.of(), List.of(), List.of(group), List.of(), null, null, null)).getErrorCode());
+        } finally {
+            factory.endpoints.release();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void strictEndpointDeletionHoldsOffAConcurrentDeletionFromItsCheckToItsDeletion() throws Exception {
+        TestStores factory = new TestStores();
+        Ec2Service service = service(factory);
+        String region = "us-east-1";
+        String vpc = service.createVpc(region, "10.0.0.0/16", false).getVpcId();
+        String group = service.createSecurityGroup(region, "endpoint-strict", "endpoint", vpc).getGroupId();
+        String first = createEndpoint(service, region, vpc, group).getVpcEndpointId();
+        String second = createEndpoint(service, region, vpc, group).getVpcEndpointId();
+        factory.endpoints.parkNextRead();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<List<VpcEndpoint>> strict = executor.submit(
+                    () -> service.deleteVpcEndpoints(region, List.of(first, second)));
+            assertTrue(factory.endpoints.awaitParked());
+            AtomicReference<Thread> competingThread = new AtomicReference<>();
+            Future<Ec2Service.VpcEndpointDeletion> competing = executor.submit(() -> {
+                competingThread.set(Thread.currentThread());
+                return service.deleteEachVpcEndpoint(region, List.of(first));
+            });
+            awaitBlockedOrDone(competingThread, competing);
+            // The competing deletion waits for the strict one, which has found both and deletes both; without the
+            // shared hold it removes the first in between, and the strict call deletes the second, then fails.
+            assertFalse(competing.isDone());
+            factory.endpoints.release();
+            assertEquals(List.of(first, second), strict.get(5, TimeUnit.SECONDS).stream()
+                    .map(VpcEndpoint::getVpcEndpointId).toList());
+            assertEquals(List.of(first), competing.get(5, TimeUnit.SECONDS).notFound());
         } finally {
             factory.endpoints.release();
             executor.shutdownNow();

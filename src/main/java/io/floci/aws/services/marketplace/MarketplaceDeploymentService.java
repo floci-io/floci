@@ -3,10 +3,10 @@ package io.floci.aws.services.marketplace;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.marketplace.model.MarketplaceDeploymentParameter;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -154,6 +154,22 @@ public class MarketplaceDeploymentService implements Resettable {
             idempotency.put(clientToken, replay);
         }
         return output;
+    }
+
+    /**
+     * The tags of the unexpired deployment parameter an ARN names, read in place in the ARN's account, which IAM's
+     * {@code aws:ResourceTag} keys take; empty for any other ARN or one the service does not hold.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "aws-marketplace")) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readAllInAccount(parameters, AwsArnUtils.parse(arn).accountId(), key -> true)
+                .stream()
+                .filter(record -> arn.equals(JsonNodes.asText(record.path("resourceArn"))) && !isExpired(record))
+                .findFirst()
+                .map(record -> tagsMap(record.path("tags")))
+                .orElse(Map.of());
     }
 
     public ObjectNode listTagsForResource(String resourceArn, String region) {

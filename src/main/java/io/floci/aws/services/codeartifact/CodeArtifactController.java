@@ -1,8 +1,10 @@
 package io.floci.aws.services.codeartifact;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
@@ -27,6 +29,7 @@ import io.floci.aws.services.codeartifact.model.CodeArtifactPackageVersion;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
 import io.floci.aws.services.codeartifact.model.PackageAsset;
+import io.floci.aws.services.iam.TokenCreator;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -42,6 +45,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -62,13 +66,15 @@ public class CodeArtifactController {
     private final CodeArtifactService service;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final CodeArtifactPackageAuthorizer packageAuthorizer;
 
     @Inject
     public CodeArtifactController(CodeArtifactService service, RegionResolver regionResolver,
-                                   ObjectMapper objectMapper) {
+                                   ObjectMapper objectMapper, CodeArtifactPackageAuthorizer packageAuthorizer) {
         this.service = service;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+        this.packageAuthorizer = packageAuthorizer;
     }
 
     // ---------------------------------------------------------------- domains
@@ -119,12 +125,23 @@ public class CodeArtifactController {
     @POST
     @Path("/v1/authorization-token")
     @Consumes(MediaType.WILDCARD)
-    public Response getAuthorizationToken(@Context HttpHeaders headers, @QueryParam("domain") String domain,
+    public Response getAuthorizationToken(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                           @QueryParam("domain") String domain,
                                            @QueryParam("domain-owner") String domainOwner,
                                            @QueryParam("duration") String durationSeconds) {
         String region = regionResolver.resolveRegion(headers);
+        // The token stands for the caller it is issued to, however the request was signed: a package manager's
+        // requests carrying it are checked against that caller's policies.
+        String authorization = IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
+        CodeArtifactPackageAuthorizer.TokenSigner signer = packageAuthorizer.tokenSigner(authorization);
+        TokenCreator creator = signer.creator();
+        // The user guide: "Root users cannot call GetAuthorizationToken." A caller is known only under enforcement.
+        if (creator != null && !creator.isUnchecked() && AwsArnShapes.isAccountRoot(creator.caller().callerArn())) {
+            throw new AwsException("AccessDeniedException", "Root users cannot call GetAuthorizationToken.", 403);
+        }
         AuthorizationToken token = service.getAuthorizationToken(region, domain, domainOwner,
-                parseDuration(durationSeconds));
+                parseDuration(durationSeconds), creator, signer.roleSessionExpiration());
         ObjectNode response = objectMapper.createObjectNode();
         response.put("authorizationToken", token.token());
         response.put("expiration", token.expirationEpochSeconds());

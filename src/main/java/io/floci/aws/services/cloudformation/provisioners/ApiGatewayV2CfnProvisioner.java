@@ -981,6 +981,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         String connectionId = ctx.resolveOptional(props, "ConnectionId");
         req.put("connectionType", connectionType);
         req.put("connectionId", connectionId);
+        req.put("description", ctx.resolveOptional(props, "Description"));
+        req.put("passthroughBehavior", ctx.resolveOptional(props, "PassthroughBehavior"));
+        req.put("contentHandlingStrategy", ctx.resolveOptional(props, "ContentHandlingStrategy"));
         req.put("integrationMethod", ctx.resolveOrDefault(props, "IntegrationMethod", null));
         req.put("templateSelectionExpression",
                 ctx.resolveOrDefault(props, "TemplateSelectionExpression", null));
@@ -1015,7 +1018,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         } else {
             Integration prior = apiGatewayV2Service.getIntegration(region, apiId, r.getPhysicalId());
             r.getAttributes().put(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR,
-                    integrationConnectionSnapshot(region, apiId, prior, req));
+                    integrationConnectionSnapshot(region, apiId, prior, req,
+                            ctx.changes(INTEGRATION, props).dropped()));
             // Restore the tracked fields if a later part of this update fails.
             try {
                 // A connection removed from the template is removed here too. INTERNET is the AWS default.
@@ -1031,8 +1035,18 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     apiGatewayV2Service.replaceIntegrationSubtype(region, apiId, r.getPhysicalId(), null);
                 }
                 integration = apiGatewayV2Service.updateIntegration(region, apiId, r.getPhysicalId(), req);
-                if (ctx.changes(INTEGRATION, props).dropped().contains("CredentialsArn")) {
+                Set<String> dropped = ctx.changes(INTEGRATION, props).dropped();
+                if (dropped.contains("CredentialsArn")) {
                     apiGatewayV2Service.replaceIntegrationCredentials(region, apiId, r.getPhysicalId(), null);
+                }
+                boolean websocketMember = dropped.contains("PassthroughBehavior")
+                        || dropped.contains("ContentHandlingStrategy");
+                boolean websocket = websocketMember && isWebSocket(region, apiId);
+                if (dropped.contains("Description") || websocket) {
+                    apiGatewayV2Service.clearIntegrationMembers(region, apiId, r.getPhysicalId(),
+                            dropped.contains("Description"),
+                            websocket && dropped.contains("PassthroughBehavior"),
+                            websocket && dropped.contains("ContentHandlingStrategy"));
                 }
             } catch (RuntimeException failure) {
                 // The stack skips rollbackUpdate for a resource whose own update failed, so undo it here.
@@ -1059,10 +1073,18 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
      * leaves out, so only a value that is set and differs counts as a change.
      */
     private String integrationConnectionSnapshot(String region, String apiId, Integration prior,
-                                                 Map<String, Object> req) {
+                                                 Map<String, Object> req, Set<String> dropped) {
         boolean otherFieldChanged = changes(req.get("integrationType"), prior.getIntegrationType())
+                || removes(dropped, "Description", prior.getDescription())
+                || removes(dropped, "PassthroughBehavior", prior.getPassthroughBehavior())
+                || removes(dropped, "ContentHandlingStrategy", prior.getContentHandlingStrategy())
                 || changes(req.get("integrationUri"), prior.getIntegrationUri())
-                || changes(req.get("payloadFormatVersion"), prior.getPayloadFormatVersion());
+                || changes(req.get("payloadFormatVersion"), prior.getPayloadFormatVersion())
+                || changes(req.get("description"), prior.getDescription())
+                || ((req.get("passthroughBehavior") != null || req.get("contentHandlingStrategy") != null)
+                    && isWebSocket(region, apiId)
+                    && (changes(req.get("passthroughBehavior"), prior.getPassthroughBehavior())
+                        || changes(req.get("contentHandlingStrategy"), prior.getContentHandlingStrategy())));
         ObjectNode snapshot = objectMapper.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("apiId", apiId);
@@ -1078,6 +1100,15 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("credentialsArn", prior.getCredentialsArn());
         snapshot.put("otherFieldChanged", otherFieldChanged);
         return snapshot.toString();
+    }
+
+    // UpdateIntegration applies PassthroughBehavior and ContentHandlingStrategy on WebSocket APIs only.
+    private boolean isWebSocket(String region, String apiId) {
+        return "WEBSOCKET".equals(apiGatewayV2Service.getApi(region, apiId).getProtocolType());
+    }
+
+    private static boolean removes(Set<String> dropped, String property, String current) {
+        return current != null && dropped.contains(property);
     }
 
     private static boolean changes(Object requested, String current) {

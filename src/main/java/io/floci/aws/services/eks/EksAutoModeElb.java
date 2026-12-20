@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -59,6 +60,15 @@ final class EksAutoModeElb {
     /** The target groups made for the object {@code stack} of {@code cluster}, by name, wherever they are attached. */
     Map<String, TargetGroup> targetGroupsOf(Cluster cluster, String region, String stackTag, String kind,
                                             String stack) {
+        return targetGroupsOf(cluster, region, stackTag, tags -> List.of(kind), stack);
+    }
+
+    /**
+     * {@link #targetGroupsOf(Cluster, String, String, String, String)} for groups whose names hash one of the kinds
+     * their tags give, by {@code kindsOf}, so groups of several kinds are found in one inventory pass.
+     */
+    Map<String, TargetGroup> targetGroupsOf(Cluster cluster, String region, String stackTag,
+                                            Function<Map<String, String>, List<String>> kindsOf, String stack) {
         Map<String, TargetGroup> found = new HashMap<>();
         List<TargetGroup> all = elb.describeTargetGroups(region, null, null, null);
         if (all.isEmpty()) {
@@ -66,10 +76,14 @@ final class EksAutoModeElb {
         }
         Map<String, Map<String, String>> tags = elb.describeTags(all.stream().map(TargetGroup::getTargetGroupArn).toList());
         for (TargetGroup group : all) {
+            Map<String, String> groupTags = tags.get(group.getTargetGroupArn());
             Matcher port = PORT_SUFFIX.matcher(group.getTargetGroupName());
-            if (stack.equals(stackOf(cluster, tags.get(group.getTargetGroupArn()), stackTag)) && port.find()
-                    && resourceName(cluster, kind, stack, "-" + port.group(1)).equals(group.getTargetGroupName())) {
-                found.put(group.getTargetGroupName(), group);
+            if (stack.equals(stackOf(cluster, groupTags, stackTag)) && port.find()) {
+                String suffix = "-" + port.group(1);
+                if (kindsOf.apply(groupTags).stream()
+                        .anyMatch(kind -> resourceName(cluster, kind, stack, suffix).equals(group.getTargetGroupName()))) {
+                    found.put(group.getTargetGroupName(), group);
+                }
             }
         }
         return found;

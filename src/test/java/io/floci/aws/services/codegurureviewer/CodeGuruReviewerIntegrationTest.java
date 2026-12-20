@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.emptyIterable;
@@ -42,7 +43,7 @@ class CodeGuruReviewerIntegrationTest {
             .body("RepositoryAssociation.AssociationId", notNullValue())
             .body("RepositoryAssociation.AssociationArn",
                     matchesPattern("^arn:aws:codeguru-reviewer:us-east-1:000000000000:association:"
-                            + "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"))
+                            + UUID_PATTERN + "$"))
             .body("RepositoryAssociation.Name", equalTo("floci-service"))
             .body("RepositoryAssociation.Owner", equalTo("000000000000"))
             .body("RepositoryAssociation.ProviderType", equalTo("CodeCommit"))

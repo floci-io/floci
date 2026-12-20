@@ -9,7 +9,8 @@ copies that table and the guide's sentences naming the event a call is recorded 
 (fetch_cloudtrail_s3_data_events.py); this file reads them against botocore's operations:
 
 - An operation the row lists is recorded under its own name, or under the name a sentence gives its call
-  (`PutObjectRetention` as `PutObjectLockRetention`).
+  (`PutObjectRetention` as `PutObjectLockRetention`), or under the name CloudTrail's records give it where the guide
+  says none (RECORDED_AS_IN_RECORDS).
 - An operation the row does not list, whose name ends in a version (`ListObjectsV2`), is recorded under the
   version-less name when the row lists that one: the guide lists the versioned name beside it for the resource types
   that record it apart (`AWS::S3::Access Point` lists both `ListObjects` and `ListObjectsV2`), and only the
@@ -57,6 +58,15 @@ RESOURCE_TYPE = "AWS::S3::Object"
 
 API_RE = re.compile(r"\w+")
 VERSIONED_RE = re.compile(r"^(\w+?)V\d+$")
+# The Object Lock calls the guide's table lists by their API names and no sentence renames, which CloudTrail records
+# under the names PutObjectRetention's sentence gives its own call the pattern of: records AWS delivered in 2024 and
+# 2026 name a PutObjectLegalHold call PutObjectLockLegalHold, and GetObjectRetention and GetObjectLegalHold calls
+# GetObjectLockRetention and GetObjectLockLegalHold.
+RECORDED_AS_IN_RECORDS = {
+    "GetObjectLegalHold": "GetObjectLockLegalHold",
+    "GetObjectRetention": "GetObjectLockRetention",
+    "PutObjectLegalHold": "PutObjectLockLegalHold",
+}
 
 
 def api_name(cell: str) -> str:
@@ -74,7 +84,7 @@ def data_events(source: dict, operations: list[str]) -> dict[str, str]:
     if RESOURCE_TYPE not in rows:
         raise ValueError(f"the vendored data events table has no {RESOURCE_TYPE} row")
     listed = {api_name(cell) for cell in rows[RESOURCE_TYPE]}
-    renamed = {sentence["call"]: sentence["eventName"] for sentence in source["recordedAs"]}
+    renamed = RECORDED_AS_IN_RECORDS | {sentence["call"]: sentence["eventName"] for sentence in source["recordedAs"]}
     events = {}
     for operation in sorted(operations):
         if operation in listed:

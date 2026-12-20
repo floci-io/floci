@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsJson11Controller;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.services.cloudmap.CloudMapService.NamespaceFilter;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Namespace;
 import io.floci.aws.services.cloudmap.model.Operation;
@@ -104,7 +105,7 @@ public class CloudMapHandler {
     }
 
     private Response handleListNamespaces(JsonNode request, String region) {
-        PaginatedResult<Namespace> page = service.listNamespaces(region,
+        PaginatedResult<Namespace> page = service.listNamespaces(region, parseNamespaceFilters(request),
                 Pagination.parseMaxResults(request, "MaxResults", "InvalidInput"),
                 Pagination.parseNextToken(request, "NextToken", "InvalidInput"));
         ObjectNode response = objectMapper.createObjectNode();
@@ -204,14 +205,19 @@ public class CloudMapHandler {
     }
 
     private Response handleListInstances(JsonNode request, String region) {
-        List<Instance> instances = service.listInstances(text(request, "ServiceId"), region);
+        PaginatedResult<Instance> page = service.listInstances(text(request, "ServiceId"), region,
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidInput"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidInput"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("Instances");
-        for (Instance i : instances) {
+        for (Instance i : page.items()) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("Id", i.getInstanceId());
             node.set("Attributes", attributesNode(i.getAttributes()));
             arr.add(node);
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }
@@ -402,6 +408,17 @@ public class CloudMapHandler {
                 f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
                 filters.put(name, values);
             }
+        }
+        return filters;
+    }
+
+    private List<NamespaceFilter> parseNamespaceFilters(JsonNode request) {
+        List<NamespaceFilter> filters = new ArrayList<>();
+        for (JsonNode f : request.path("Filters")) {
+            List<String> values = new ArrayList<>();
+            f.path("Values").forEach(v -> values.add(JsonNodes.asText(v)));
+            filters.add(new NamespaceFilter(JsonNodes.asText(f.path("Name"), ""),
+                    JsonNodes.asText(f.path("Condition"), "EQ"), values));
         }
         return filters;
     }

@@ -407,7 +407,7 @@ public final class TestTime {
             while (!condition.getAsBoolean()) {
                 Instant next = nextDue().filter(due -> !due.isAfter(deadline)).orElse(deadline);
                 advanceTo(next.isAfter(now) ? next : now);
-                if (next.equals(deadline)) {
+                if (!now.isBefore(deadline)) {
                     return condition.getAsBoolean();
                 }
             }

@@ -1,45 +1,21 @@
 # Testcontainers for .NET
 
-The `Testcontainers.Floci` package integrates Floci with [Testcontainers for .NET](https://dotnet.testcontainers.org/). It starts a real Floci container before your tests and disposes it after, and gives you a typed, per-service configuration API over Floci's environment-variable surface.
+The `Floci.Testcontainers.*` packages integrate the Floci emulators with [Testcontainers for .NET](https://dotnet.testcontainers.org/). Each cloud has a typed builder and per-service configuration records.
 
 Targets `net8.0`, `net9.0`, `net10.0`, `netstandard2.0` and `netstandard2.1`.
 
 ## Installation
 
+Install the package for the cloud your test uses:
+
 ```bash
-dotnet add package Testcontainers.Floci
+dotnet add package Floci.Testcontainers.Aws
+dotnet add package Floci.Testcontainers.Az
+dotnet add package Floci.Testcontainers.Gcp
+dotnet add package Floci.Testcontainers.Oci
 ```
 
-!!! note "Published to GitHub Packages, not nuget.org"
-
-    The package is served from the [floci-io GitHub Packages feed](https://github.com/floci-io/testcontainers-floci-dotnet/pkgs/nuget/Testcontainers.Floci). A package with the same id, `Testcontainers.Floci`, also exists on nuget.org, published by the Testcontainers project. Without package source mapping, NuGet may resolve that one instead of this module, so the mapping block below is required, not optional. Add a `nuget.config` next to your solution:
-
-    ```xml
-    <?xml version="1.0" encoding="utf-8"?>
-    <configuration>
-      <packageSources>
-        <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
-        <add key="github-floci-io" value="https://nuget.pkg.github.com/floci-io/index.json" />
-      </packageSources>
-      <packageSourceCredentials>
-        <github-floci-io>
-          <add key="Username" value="%GITHUB_ACTOR%" />
-          <add key="ClearTextPassword" value="%GITHUB_PACKAGES_PAT%" />
-        </github-floci-io>
-      </packageSourceCredentials>
-      <packageSourceMapping>
-        <!-- Route only this package to the floci-io feed; everything else stays on nuget.org. -->
-        <packageSource key="github-floci-io">
-          <package pattern="Testcontainers.Floci" />
-        </packageSource>
-        <packageSource key="nuget.org">
-          <package pattern="*" />
-        </packageSource>
-      </packageSourceMapping>
-    </configuration>
-    ```
-
-    GitHub Packages requires authentication even for public packages. `GITHUB_PACKAGES_PAT` is a personal access token with the `read:packages` scope, and `GITHUB_ACTOR` is your GitHub username. The `dotnet nuget add source` command can register the feed and credentials for you, but it does not create the `packageSourceMapping` entry, so the config file above is the canonical setup.
+These packages are published to [nuget.org](https://www.nuget.org/packages/Floci.Testcontainers.Aws). Each brings in the shared `Floci.Testcontainers.Core` package. AWS code uses the `Floci.Testcontainers.Aws` namespace; the other namespaces match their package names.
 
 ## Basic usage with xUnit
 
@@ -48,7 +24,7 @@ The container implements the Testcontainers builder pattern. Use `IAsyncLifetime
 ```csharp
 using Amazon.S3;
 using Amazon.S3.Model;
-using Testcontainers.Floci;
+using Floci.Testcontainers.Aws;
 using Xunit;
 
 public sealed class S3Tests : IAsyncLifetime
@@ -87,7 +63,7 @@ public sealed class S3Tests : IAsyncLifetime
 ```csharp
 using Amazon.SQS;
 using Amazon.SQS.Model;
-using Testcontainers.Floci;
+using Floci.Testcontainers.Aws;
 using Xunit;
 
 public sealed class SqsTests : IAsyncLifetime
@@ -137,7 +113,7 @@ public sealed class SqsTests : IAsyncLifetime
 ```csharp
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
-using Testcontainers.Floci;
+using Floci.Testcontainers.Aws;
 using Xunit;
 
 public sealed class DynamoDbTests : IAsyncLifetime
@@ -191,7 +167,7 @@ public sealed class DynamoDbTests : IAsyncLifetime
 
 ## Configuring services
 
-Each service has a `record` config with `init` properties. Pass it to the matching `With…` method on the builder; only the settings you set differ from Floci's defaults.
+Each service has a `record` config with `init` properties. Pass it to the matching `With…` method on the builder; set its typed properties to configure the service.
 
 ```csharp
 var floci = new FlociBuilder("floci/floci:latest")
@@ -219,7 +195,7 @@ A few things to know:
 - Sibling containers are managed by Floci, not by Ryuk. They are named after the resource, so delete the resource in teardown (`DeleteDBInstanceAsync`, `DeleteFunctionAsync`, `DeleteReplicationGroupAsync`) or the container is left behind.
 - **On macOS, avoid the default RDS `ProxyBasePort` of 7000**: AirPlay Receiver listens on `*:7000`. Use 7010, as above.
 - Connect to `127.0.0.1` rather than `localhost` so the client does not resolve to IPv6, and disable SSL (`SSL Mode=Disable`): Floci's RDS proxy does not negotiate TLS.
-- The first Lambda invocation pulls the AWS runtime image and cold-starts (roughly 8–10s). Give the client a generous timeout.
+- The first Lambda invocation may pull its runtime image. Give the client a timeout that allows for image downloads and startup.
 
 ## Running the tests
 
@@ -238,6 +214,55 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE="/var/run/docker.sock"
 ```
 
 Container-backed tests can flake when many Floci containers start at once, so the suite disables xUnit's test parallelization.
+
+## Typed configuration across clouds
+
+!!! note "Upcoming module release"
+
+    The expanded service configurations below target the next module release. Check the package's release notes before using a new config class or property with an older installed package.
+
+Each cloud package provides its own builder and config records. Set `Enabled = false` on a service config to disable it. Use `WithEnvironment` after a typed config for an explicit environment override.
+
+```csharp
+using Floci.Testcontainers.Az;
+using Floci.Testcontainers.Gcp;
+using Floci.Testcontainers.Oci;
+
+await using var azure = new FlociAzBuilder("floci/floci-az:latest")
+    .WithArm(new ArmConfig { Enabled = true })
+    .WithAuthorization(new AuthorizationConfig { Enabled = true })
+    .WithDeployments(new DeploymentsConfig { Enabled = true })
+    .WithManagementGroups(new ManagementGroupsConfig { Enabled = false })
+    .WithResourceGraph(new ResourceGraphConfig { Enabled = true })
+    .WithFunctions(new FunctionsConfig
+    {
+        Mocked = true,
+        ContainerIdleTimeoutSeconds = 45,
+    })
+    .WithEnvironment("FLOCI_AZ_SERVICES_FUNCTIONS_CONTAINER_IDLE_TIMEOUT_SECONDS", "60")
+    .Build();
+
+await using var google = new FlociGcpBuilder("floci/floci-gcp:latest")
+    .WithCloudBilling(new CloudBillingConfig { Enabled = true })
+    .Build();
+
+await using var oracle = new FlociOciBuilder("floci/floci-oci:latest")
+    .WithOrganizations(new OciOrganizationsConfig { Enabled = false })
+    .WithPsql(new PsqlConfig
+    {
+        Mock = true,
+        BasePort = 18432,
+        PortsCount = 3,
+        ReadyTimeoutSeconds = 90,
+    })
+    .Build();
+```
+
+Call `StartAsync()` on the container your test uses. `await using` disposes it after the test. The OCI organization config is named `OciOrganizationsConfig`; AWS has a separate `OrganizationsConfig`.
+
+`PsqlConfig.Mock = true` keeps database operations in mock mode. With `Mock = false`, provisioning a DB system starts a PostgreSQL sibling container and requires Docker access. Delete the DB system through the OCI SDK during teardown; use the endpoint and CA certificate returned by its connection details for a TLS connection.
+
+The [Azure](https://github.com/floci-io/testcontainers-floci-dotnet/tree/main/src/Floci.Testcontainers.Az), [GCP](https://github.com/floci-io/testcontainers-floci-dotnet/tree/main/src/Floci.Testcontainers.Gcp) and [OCI](https://github.com/floci-io/testcontainers-floci-dotnet/tree/main/src/Floci.Testcontainers.Oci) source directories contain the config records and their defaults. See the module's [configuration guide](https://github.com/floci-io/testcontainers-floci-dotnet#service-configuration) for shared settings.
 
 ## Source and changelog
 

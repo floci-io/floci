@@ -171,11 +171,13 @@ class EcsCfnProvisionerTest {
         assertTrue(generated.startsWith("my-stack-Cluster-"), generated);
 
         StackResource updated = resource("AWS::ECS::Cluster", "Cluster");
-        provisioner.provision(updated, mapper.createObjectNode(), ctx(generated));
+        updated.setPhysicalId(generated);
+        provisioner.provision(updated, mapper.createObjectNode(), ctx(generated, mapper.createObjectNode()));
 
         // createCluster is idempotent, so the update re-issues it under the same name instead of
         // minting a second cluster.
         assertEquals(generated, updated.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(updated));
         verify(ecs, times(2)).createCluster(eq(generated), isNull(), anyList(), eq(REGION));
     }
 
@@ -1062,12 +1064,49 @@ class EcsCfnProvisionerTest {
         List<ClusterSetting> enabled = List.of(new ClusterSetting("containerInsights", "enabled"));
         when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenAnswer(inv -> created(inv));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("old");
+        ObjectNode previous = clusterWithInsights("disabled").put("ClusterName", "old");
 
-        provisioner.provision(r, clusterWithInsights("enabled"), ctx("old"));
+        provisioner.provision(r, clusterWithInsights("enabled"), ctx("old", previous));
 
+        assertEquals("web", r.getPhysicalId());
         verify(ecs).createCluster("web", null, enabled, REGION);
         verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
         assertFalse(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals("old", provisioner.updateCleanupPhysicalId(r));
+        verify(ecs, never()).deleteCluster(anyString(), anyString());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(ecs).deleteCluster("old", REGION);
+        verify(ecs, never()).deleteCluster("web", REGION);
+    }
+
+    @Test
+    void removingTheDeclaredClusterNameCreatesAReplacementThatCanBeRolledBack() {
+        when(ecs.createCluster(anyString(), isNull(), anyList(), eq(REGION)))
+                .thenAnswer(inv -> created(inv));
+        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("web");
+        r.getAttributes().put("Arn", CLUSTER_ARN);
+        ObjectNode previous = mapper.createObjectNode().put("ClusterName", "web");
+
+        provisioner.provision(r, mapper.createObjectNode(), ctx("web", previous));
+
+        String generated = r.getPhysicalId();
+        assertNotEquals("web", generated, "removing ClusterName replaces the cluster");
+        assertTrue(generated.startsWith("my-stack-Cluster-"), generated);
+        verify(ecs).createCluster(generated, null, List.of(), REGION);
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals("web", provisioner.updateCleanupPhysicalId(r));
+        verify(ecs, never()).deleteCluster(anyString(), anyString());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("web", r.getPhysicalId());
+        assertEquals(CLUSTER_ARN, r.getAttributes().get("Arn"));
+        verify(ecs).deleteCluster(generated, REGION);
+        verify(ecs, never()).deleteCluster("web", REGION);
+        assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
     @Test
@@ -1111,8 +1150,16 @@ class EcsCfnProvisionerTest {
         prior.setSettings(priorSettings);
         when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("web");
+        ObjectNode previous = priorValue == null ? mapper.createObjectNode().put("ClusterName", "web")
+                : clusterWithInsights(priorValue);
 
-        provisioner.provision(r, clusterWithInsights("enhanced"), ctx("web"));
+        provisioner.provision(r, clusterWithInsights("enhanced"), ctx("web", previous));
+
+        assertEquals("web", r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        assertNull(provisioner.updateCleanupPhysicalId(r));
+        assertTrue(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
         verify(ecs).updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enhanced")), REGION);
 
         assertTrue(provisioner.rollbackUpdate(r));

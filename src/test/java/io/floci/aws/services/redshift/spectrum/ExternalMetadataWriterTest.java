@@ -71,6 +71,64 @@ class ExternalMetadataWriterTest {
     }
 
     @Test
+    void postgresFederatedSchemaListsAsKindThreeWithItsSourceDatabaseAndOptions() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "apg",
+                FederatedEngine.POSTGRES, "orders", "sales", "db.example.com", 5433,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+
+        JsonNode payload = refreshPayload("apg", writer.refreshFederatedSql(binding));
+        JsonNode options = JacksonConfig.jsonMapper().readTree(payload.path("esoptions").asString());
+
+        assertEquals(3, payload.path("eskind").asInt());
+        assertEquals("orders", payload.path("databasename").asString());
+        assertEquals("sales", options.path("SCHEMA").asString());
+        assertEquals("db.example.com", options.path("URI").asString());
+        assertEquals(5433, options.path("PORT").asInt());
+        assertEquals("arn:aws:iam::000000000000:role/R", options.path("IAM_ROLE").asString());
+        assertEquals("arn:aws:secretsmanager:us-east-1:000000000000:secret:s", options.path("SECRET_ARN").asString());
+        assertEquals(0, payload.path("tables").size());
+        assertEquals(0, payload.path("columns").size());
+    }
+
+    @Test
+    void postgresFederatedSchemaPopulatesTablesAndColumnsWhenProvided() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "apg",
+                FederatedEngine.POSTGRES, "orders", "sales", "db.example.com", 5433,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+        List<ExternalMetadataWriter.FederatedTableMetadata> tables = List.of(
+                new ExternalMetadataWriter.FederatedTableMetadata("items", "TABLE", List.of(
+                        new ExternalMetadataWriter.FederatedColumnMetadata("id", "INTEGER", false),
+                        new ExternalMetadataWriter.FederatedColumnMetadata("payload", "VARCHAR(65535)", true))));
+
+        JsonNode payload = refreshPayload("apg", writer.refreshFederatedSql(binding, tables));
+
+        assertEquals(1, payload.path("tables").size());
+        assertEquals("items", payload.path("tables").get(0).path("tablename").asString());
+        assertEquals("TABLE", payload.path("tables").get(0).path("tabletype").asString());
+        assertEquals(2, payload.path("columns").size());
+        assertEquals("id", payload.path("columns").get(0).path("columnname").asString());
+        assertEquals("INTEGER", payload.path("columns").get(0).path("external_type").asString());
+        assertEquals("false", payload.path("columns").get(0).path("is_nullable").asString());
+        assertEquals("payload", payload.path("columns").get(1).path("columnname").asString());
+        assertEquals("true", payload.path("columns").get(1).path("is_nullable").asString());
+    }
+
+    @Test
+    void mysqlFederatedSchemaListsAsKindEightWithoutASchemaOption() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "ams",
+                FederatedEngine.MYSQL, "shop", null, "mysql.example.com", 3306,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+
+        JsonNode payload = refreshPayload("ams", writer.refreshFederatedSql(binding));
+        JsonNode options = JacksonConfig.jsonMapper().readTree(payload.path("esoptions").asString());
+
+        assertEquals(8, payload.path("eskind").asInt());
+        assertEquals("shop", payload.path("databasename").asString());
+        assertThat(options.has("SCHEMA"), equalTo(false));
+        assertEquals(3306, options.path("PORT").asInt());
+    }
+
+    @Test
     void mskSchemaListsAsKindTenWithItsOptionsAndNoTables() throws Exception {
         String clusterArn = "arn:aws:kafka:us-east-1:000000000000:cluster/orders/abc-123";
         MskSchemaBinding msk = new MskSchemaBinding("000000000000", "000000000000:c", "dev", "msk",

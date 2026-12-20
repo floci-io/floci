@@ -4,6 +4,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.ServerCertificate;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -64,7 +65,7 @@ class IamQueryHandlerTest {
         when(service.getServerCertificate(CERTIFICATE_NAME)).thenReturn(certificate);
         when(service.listServerCertificates(null)).thenReturn(List.of(certificate));
         IamQueryHandler handler = new IamQueryHandler(service, null, null, null, null, null, null, null, null,
-                new RequestContext(), null, mock(IamCloudTrailEvents.class));
+                new RequestContext(), null, mock(IamCloudTrailEvents.class), mock(SsoAdminService.class));
 
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ServerCertificateName", CERTIFICATE_NAME);
@@ -94,7 +95,7 @@ class IamQueryHandlerTest {
         when(service.createRole(ROLE_NAME, "/", EMPTY_POLICY_DOCUMENT, null, 3600, Map.of(), null)).thenReturn(role);
         when(service.getValidatedRole(ROLE_NAME)).thenReturn(role);
         IamQueryHandler handler = new IamQueryHandler(service, null, null, null, null, null, null, null, null,
-                new RequestContext(), null, mock(IamCloudTrailEvents.class));
+                new RequestContext(), null, mock(IamCloudTrailEvents.class), mock(SsoAdminService.class));
 
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("RoleName", ROLE_NAME);

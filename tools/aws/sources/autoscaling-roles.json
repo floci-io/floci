@@ -1,0 +1,197 @@
+{
+  "_source": {
+    "namespace": "autoscaling",
+    "pages": [
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_CreateLaunchConfiguration.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2_instance-profiles.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/userguide/create-lc-with-instanceID.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_CreateAutoScalingGroup.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_UpdateAutoScalingGroup.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_LaunchTemplate.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_LaunchTemplateOverrides.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_DesiredConfiguration.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_StartInstanceRefresh.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/userguide/autoscaling-service-linked-role.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/userguide/security_iam_id-based-policy-examples.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_LifecycleHookSpecification.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_PutLifecycleHook.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_LaunchTemplateSpecification.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-launch-template-permissions.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming an instance profile the rule does not read, whose role is the one passed (namesInstanceProfile). A member naming a launch template, whose instance profile's roles are the ones passed, to the service the iam:PassRole policy on the guide's page lets them go to (namesLaunchTemplate, passedToService), by the keys of the structure naming one (launchTemplate), what it leaves out taken from the resource another member names (appliedTo). A member naming an instance, whose instance profile's roles are the ones passed (namesInstance). A member naming nothing while the request names another member a page says overrides what it takes (unless). A role a member names that the request passes no permission for, the default an entry names (exceptRoles). A member naming the role another operation's member does, described in the same words (sameRoleAs). The operations a guide's sentence names as checking iam:PassRole for what a kind of member names (checks)."
+  },
+  "members": [
+    {
+      "operation": "CreateLaunchConfiguration",
+      "member": "IamInstanceProfile",
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_CreateLaunchConfiguration.html",
+      "description": "The name or the Amazon Resource Name (ARN) of the instance profile associated with the IAM role for the instance. The instance profile contains the IAM role. For more information, see IAM role for applications that run on Amazon EC2 instances in the Amazon EC2 Auto Scaling User Guide .",
+      "sentence": "The name or the Amazon Resource Name (ARN) of the instance profile associated with the IAM role for the instance.",
+      "guidePage": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2_instance-profiles.html",
+      "guideSentence": "Use an instance profile to pass an IAM role to an EC2 instance.",
+      "namesInstanceProfile": true
+    },
+    {
+      "operation": "CreateLaunchConfiguration",
+      "member": "InstanceId",
+      "unless": [
+        "IamInstanceProfile"
+      ],
+      "unlessPage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/create-lc-with-instanceID.html",
+      "unlessSentence": "When you create a launch configuration using a running instance, you can override the following attributes by specifying them as part of the same request: AMI, block devices, key pair, instance profile, instance type, kernel, instance monitoring, placement tenancy, ramdisk, security groups, Spot (max) price, user data, whether the instance has a public IP address, and whether the instance is EBS-optimized.",
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_CreateLaunchConfiguration.html",
+      "description": "The ID of the instance to use to create the launch configuration. The new launch configuration derives attributes from the instance, except for the block device mapping. To create a launch configuration with a block device mapping or override any other instance attributes, specify them as part of the same request. For more information, see Create a launch configuration in the Amazon EC2 Auto Scaling User Guide .",
+      "sentence": "The new launch configuration derives attributes from the instance, except for the block device mapping.",
+      "namesInstance": true
+    },
+    {
+      "operation": "CreateAutoScalingGroup",
+      "member": "LaunchTemplate",
+      "policyPage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "passedToService": [
+        "ec2.amazonaws.com"
+      ],
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_CreateAutoScalingGroup.html",
+      "description": "Information used to specify the launch template and version to use to launch instances. Conditional: You must specify either a launch template ( LaunchTemplate or MixedInstancesPolicy ) or a launch configuration ( LaunchConfigurationName or InstanceId ). Note The launch template that is specified must be configured for use with an Auto Scaling group. For more information, see Create a launch template for an Auto Scaling group in the Amazon EC2 Auto Scaling User Guide .",
+      "sentence": "Information used to specify the launch template and version to use to launch instances.",
+      "guidePage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "guideSentence": "The iam:PassRole permission is needed on the IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template that specifies an instance profile.",
+      "namesLaunchTemplate": true
+    },
+    {
+      "operation": "UpdateAutoScalingGroup",
+      "member": "LaunchTemplate",
+      "policyPage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "passedToService": [
+        "ec2.amazonaws.com"
+      ],
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_UpdateAutoScalingGroup.html",
+      "description": "The launch template and version to use to specify the updates. If you specify LaunchTemplate in your update request, you can't specify LaunchConfigurationName or MixedInstancesPolicy .",
+      "sentence": "The launch template and version to use to specify the updates.",
+      "guidePage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "guideSentence": "The iam:PassRole permission is needed on the IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template that specifies an instance profile.",
+      "namesLaunchTemplate": true
+    },
+    {
+      "type": "LaunchTemplate",
+      "member": "LaunchTemplateSpecification",
+      "policyPage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "passedToService": [
+        "ec2.amazonaws.com"
+      ],
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_LaunchTemplate.html",
+      "description": "The launch template.",
+      "sentence": "The launch template.",
+      "guidePage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "guideSentence": "The iam:PassRole permission is needed on the IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template that specifies an instance profile.",
+      "namesLaunchTemplate": true
+    },
+    {
+      "type": "LaunchTemplateOverrides",
+      "member": "LaunchTemplateSpecification",
+      "policyPage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "passedToService": [
+        "ec2.amazonaws.com"
+      ],
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_LaunchTemplateOverrides.html",
+      "description": "Provides a launch template for the specified instance type or set of instance requirements. For example, some instance types might require a launch template with a different AMI. If not provided, Amazon EC2 Auto Scaling uses the launch template that's specified in the LaunchTemplate definition. For more information, see Specifying a different launch template for an instance type in the Amazon EC2 Auto Scaling User Guide . You can specify up to 20 launch templates per Auto Scaling group. The launch templates specified in the overrides and in the LaunchTemplate definition count towards this limit.",
+      "sentence": "Provides a launch template for the specified instance type or set of instance requirements.",
+      "guidePage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "guideSentence": "The iam:PassRole permission is needed on the IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template that specifies an instance profile.",
+      "namesLaunchTemplate": true
+    },
+    {
+      "type": "DesiredConfiguration",
+      "member": "LaunchTemplate",
+      "appliedTo": "AutoScalingGroupName",
+      "appliedToPage": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_StartInstanceRefresh.html",
+      "appliedToSentence": "the desired configuration can specify a new launch template or a new version of the current launch template.",
+      "policyPage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "passedToService": [
+        "ec2.amazonaws.com"
+      ],
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_DesiredConfiguration.html",
+      "description": "Describes the launch template and the version of the launch template that Amazon EC2 Auto Scaling uses to launch Amazon EC2 instances. For more information about launch templates, see Launch templates in the Amazon EC2 Auto Scaling User Guide .",
+      "sentence": "Describes the launch template and the version of the launch template that Amazon EC2 Auto Scaling uses to launch Amazon EC2 instances.",
+      "guidePage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/us-iam-role.html",
+      "guideSentence": "The iam:PassRole permission is needed on the IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template that specifies an instance profile.",
+      "namesLaunchTemplate": true
+    },
+    {
+      "operation": "CreateAutoScalingGroup",
+      "member": "ServiceLinkedRoleARN",
+      "exceptRoles": [
+        "AWSServiceRoleForAutoScaling"
+      ],
+      "exceptPage": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_CreateAutoScalingGroup.html",
+      "exceptSentence": "By default, Amazon EC2 Auto Scaling uses a service-linked role named AWSServiceRoleForAutoScaling , which it creates if it does not exist.",
+      "exceptGuidePage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/security_iam_id-based-policy-examples.html",
+      "exceptGuideSentence": "Users who create or update Auto Scaling groups and specify a custom suffix service-linked role in the request require the iam:PassRole permission.",
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_CreateAutoScalingGroup.html",
+      "description": "The Amazon Resource Name (ARN) of the service-linked role that the Auto Scaling group uses to call other AWS service on your behalf. By default, Amazon EC2 Auto Scaling uses a service-linked role named AWSServiceRoleForAutoScaling , which it creates if it does not exist. For more information, see Service-linked roles in the Amazon EC2 Auto Scaling User Guide .",
+      "sentence": "The Amazon Resource Name (ARN) of the service-linked role that the Auto Scaling group uses to call other AWS service on your behalf.",
+      "rolePage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/autoscaling-service-linked-role.html",
+      "title": "Service-linked roles for Amazon EC2 Auto Scaling - Amazon EC2 Auto Scaling",
+      "roleSentence": "The service-linked role trusts the following service to assume the role: autoscaling.amazonaws.com",
+      "trustedBy": [
+        "autoscaling.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "UpdateAutoScalingGroup",
+      "member": "ServiceLinkedRoleARN",
+      "exceptRoles": [
+        "AWSServiceRoleForAutoScaling"
+      ],
+      "exceptPage": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_CreateAutoScalingGroup.html",
+      "exceptSentence": "By default, Amazon EC2 Auto Scaling uses a service-linked role named AWSServiceRoleForAutoScaling , which it creates if it does not exist.",
+      "exceptGuidePage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/security_iam_id-based-policy-examples.html",
+      "exceptGuideSentence": "Users who create or update Auto Scaling groups and specify a custom suffix service-linked role in the request require the iam:PassRole permission.",
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_UpdateAutoScalingGroup.html",
+      "description": "The Amazon Resource Name (ARN) of the service-linked role that the Auto Scaling group uses to call other Amazon Web Services on your behalf. For more information, see Service-linked roles in the Amazon EC2 Auto Scaling User Guide .",
+      "sentence": "The Amazon Resource Name (ARN) of the service-linked role that the Auto Scaling group uses to call other Amazon Web Services on your behalf.",
+      "rolePage": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/autoscaling-service-linked-role.html",
+      "title": "Service-linked roles for Amazon EC2 Auto Scaling - Amazon EC2 Auto Scaling",
+      "roleSentence": "The service-linked role trusts the following service to assume the role: autoscaling.amazonaws.com",
+      "trustedBy": [
+        "autoscaling.amazonaws.com"
+      ]
+    },
+    {
+      "type": "LifecycleHookSpecification",
+      "member": "RoleARN",
+      "sameRoleAs": {
+        "operation": "PutLifecycleHook"
+      },
+      "sameRolePage": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_PutLifecycleHook.html",
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_LifecycleHookSpecification.html",
+      "description": "The ARN of the IAM role that allows the Auto Scaling group to publish to the specified notification target. For information about creating this role, see Prepare to add a lifecycle hook to your Auto Scaling group in the Amazon EC2 Auto Scaling User Guide . Valid only if the notification target is an Amazon SNS topic or an Amazon SQS queue.",
+      "sentence": "The ARN of the IAM role that allows the Auto Scaling group to publish to the specified notification target."
+    }
+  ],
+  "launchTemplate": {
+    "page": "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_LaunchTemplateSpecification.html",
+    "id": "LaunchTemplateId",
+    "idSentence": "The ID of the launch template.",
+    "name": "LaunchTemplateName",
+    "nameSentence": "The name of the launch template.",
+    "version": "Version",
+    "versionSentence": "The version number, $Latest , or $Default ."
+  },
+  "checks": [
+    {
+      "page": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-launch-template-permissions.html",
+      "sentence": "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup , or StartInstanceRefresh APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch template that is the latest or default version at that time before proceeding with the request.",
+      "also": "This validates permissions for actions to be completed when launching instances, such as the ec2:RunInstances and iam:PassRole actions.",
+      "operations": [
+        "CreateAutoScalingGroup",
+        "UpdateAutoScalingGroup",
+        "StartInstanceRefresh"
+      ],
+      "reads": "namesLaunchTemplate"
+    }
+  ]
+}

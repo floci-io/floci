@@ -103,7 +103,22 @@ class S3BlockPublicAccessIntegrationTest {
     }
 
     @Test
-    void blockPublicPolicyAcceptsForAnyValueWithFixedPrincipalOrgPath() {
+    void blockPublicPolicyAcceptsForAnyValueWithFixedPrincipalOrgId() {
+        String bucket = createBucket();
+        putBucketPublicAccessBlock(bucket, false, false, true, false);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*",
+                "Condition":{"ForAnyValue:StringLike":{"aws:PrincipalOrgID":["o-a1b2c3d4e5"]}}}]}
+                """.formatted(bucket);
+
+        given().body(policy)
+                .when().put("/" + bucket + "?policy")
+                .then().statusCode(200);
+    }
+
+    @Test
+    void blockPublicPolicyRefusesAPolicyPinnedOnlyByPrincipalOrgPaths() {
         String bucket = createBucket();
         putBucketPublicAccessBlock(bucket, false, false, true, false);
         String policy = """
@@ -115,7 +130,8 @@ class S3BlockPublicAccessIntegrationTest {
 
         given().body(policy)
                 .when().put("/" + bucket + "?policy")
-                .then().statusCode(200);
+                .then().statusCode(403)
+                .body(containsString("AccessDenied"));
     }
 
     @Test

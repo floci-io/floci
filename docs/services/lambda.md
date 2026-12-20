@@ -13,7 +13,7 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `GetFunction` | Get function details and download URL |
 | `GetFunctionConfiguration` | Get runtime configuration |
 | `ListFunctions` | List all functions |
-| `UpdateFunctionCode` | Upload new code |
+| `UpdateFunctionCode` | Upload new code; with `DryRun`, answers with the function as it is, changing nothing and publishing no version, once the function, its `RevisionId`, the architectures and the code source pass the real call's checks: an inline ZIP's size, an S3 object that can be read, a hot-reload path that may be mounted. A ZIP's contents are read only by the real call |
 | `UpdateFunctionConfiguration` | Update runtime, handler, memory, timeout, environment, architectures, tracing, layers, and more |
 | `DeleteFunction` | Remove a function |
 | `Invoke` | Invoke a function synchronously or asynchronously. A durable function starts a durable execution |
@@ -64,6 +64,8 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `DeleteFunctionConcurrency` | Clear reserved concurrent executions |
 | `PutFunctionRecursionConfig` | Set the function's `RecursiveLoop` setting (`Allow` lifts the destination chain bound) |
 | `GetFunctionRecursionConfig` | Get the function's `RecursiveLoop` setting, `Terminate` by default |
+| `PutRuntimeManagementConfig` | Set the runtime update mode of `$LATEST` or a published version |
+| `GetRuntimeManagementConfig` | Get the runtime update mode, `Auto` by default |
 | `PutProvisionedConcurrencyConfig` | Initialize Docker environments for a published version or simple alias |
 | `GetProvisionedConcurrencyConfig` | Read the allocation's actual initialization status and capacity |
 | `ListProvisionedConcurrencyConfigs` | List configured versions and aliases with their current capacity |
@@ -155,6 +157,25 @@ part in authorizing calls to the function:
   authorized against the function as its name gives it, as the Service Reference lists the function
   alone for those actions.
 - A statement conditioned on `InvokedViaFunctionUrl` does not admit a direct `Invoke`.
+- A function URL checks its caller before it invokes the function, as Lambda's guide to function URL
+  access control says. Under `AWS_IAM` the request has to be signed for `lambda`, and the caller,
+  the one `Credential` the signature names, needs `lambda:InvokeFunctionUrl` and
+  `lambda:InvokeFunction` on the function the URL invokes (the alias, for an alias's URL), from its
+  identity policy or the function policy within one account, and from both across accounts. An
+  account's root key is that account's root here too: another account's root needs the function
+  policy to allow it. Under `NONE` no credential counts, so an `Authorization` header reaches the
+  function as it came, and the function policy has to grant both actions to `*`, as `AddPermission`
+  with `FunctionUrlAuthType` `NONE` and with `InvokedViaFunctionUrl` writes them. The invocation
+  carries `lambda:FunctionUrlAuthType`, the URL's auth type, and `lambda:FunctionArn` for
+  `lambda:InvokeFunctionUrl`, and `lambda:InvokedViaFunctionUrl`, `true`, for
+  `lambda:InvokeFunction`. A refused invocation is answered with `403`, `x-amzn-ErrorType:
+  AccessDeniedException` and `{"Message": "Forbidden. For troubleshooting Function URL authorization
+  issues, see: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html"}`. A CORS preflight the
+  URL answers itself invokes nothing and is not checked; this was not measured on AWS.
+  `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig` carry the `AuthType` they set as
+  `lambda:FunctionUrlAuthType`, so a policy can allow or deny configuring URLs of one auth type, as
+  the guide's examples do. `CreateFunctionUrlConfig` requires `AuthType`, as the Lambda API models
+  it, and a null `AuthType` on `UpdateFunctionUrlConfig` keeps the URL's.
 - An API Gateway REST API whose `AWS_PROXY` or `AWS` integration names the function invokes it on
   its own behalf. The function policy has to allow `lambda:InvokeFunction` to
   `apigateway.amazonaws.com`, as `AddPermission --principal apigateway.amazonaws.com` writes it,
@@ -170,8 +191,9 @@ part in authorizing calls to the function:
   A call to a function that does not exist is refused the same way, since Lambda authorizes a call
   before it looks the function up (not measured through API Gateway); with enforcement off it is
   still answered with `404` and `Function not found`. An integration that names `credentials`
-  invokes the function as that role, so the function policy does not decide it; Floci does not
-  check that role's trust policy or identity policies either, so the call always goes through.
+  invokes the function as that role, which must exist in the API's account, trust
+  `apigateway.amazonaws.com` and be allowed to invoke the function by its own policies together with
+  the function policy; this was not measured on AWS.
   Other services that invoke a function, such as EventBridge rules and Scheduler, event source
   mappings and Pipes, are not checked against the function policy.
 - `aws:PrincipalOrgID` is in the request context for a caller whose account is in an organization,
@@ -208,6 +230,15 @@ template declares it, a stack update preserves the setting from `PutFunctionRecu
 Under `Terminate`, a chain of Lambda destinations stops at 16 hops (see Asynchronous Invocation
 Destinations below). Under `Allow`, the function is not stopped at that bound, as on AWS, so a
 function that continues itself through a destination runs on until it stops invoking itself.
+
+### Runtime Management Config
+
+`PutRuntimeManagementConfig` stores `UpdateRuntimeOn` (`Auto`, `FunctionUpdate` or `Manual`) on
+`$LATEST`, or on the published version its `Qualifier` names, and `GetRuntimeManagementConfig`
+reads it back, `Auto` until one is put. `Manual` requires a `RuntimeVersionArn`, which Get returns;
+the other modes return none. `PublishVersion` copies the setting of `$LATEST` into the new version,
+which then keeps its own. Floci stores the setting only: every function runs on the image its
+`Runtime` names, whatever the mode.
 
 ### Asynchronous Invocation Retries and Dead-Letter Queues
 
@@ -469,24 +500,26 @@ The `S3Key` must be an **absolute path** reachable by the Docker daemon. When Fl
 ### How it works
 
 1. `CreateFunction` with `S3Bucket=hot-reload` marks the function as a hot-reload function; `S3Key` is stored as the host-side path.
-2. On each invocation, Floci starts a **fresh ephemeral container** with the host path bind-mounted at `/var/task`.
+2. On each invocation, Floci checks the stored path against the current allow-list and starts a **fresh ephemeral container** with the host path bind-mounted at `/var/task`.
 3. The container executes the files as they exist at invocation time. Editing a file and immediately invoking picks up the change without any API call.
 4. After the invocation completes the container is stopped and removed, ensuring the next invocation always sees the current state of the directory.
 
 ### Configuration
 
-Hot-reload must be enabled explicitly. By default it is disabled so that `S3Bucket=hot-reload` is treated as a regular S3 bucket name.
+Hot-reload must be enabled explicitly, together with an allow-list of the directories functions may mount. By default it is disabled so that `S3Bucket=hot-reload` is treated as a regular S3 bucket name.
 
 ```bash
 FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED=true
 
-# Optional: restrict which host paths may be bind-mounted (comma-separated)
-FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS=/home/user/projects,/tmp
+# Required: the host directories functions may mount (comma-separated)
+FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS=/home/user/projects
 ```
 
-An `S3Key` is accepted when it is one of the listed directories or inside one. `.` and `..` segments are resolved first, so `/home/user/projects/../secrets` and a sibling such as `/home/user/projects-old` are rejected. Symbolic links on the Docker host are not resolved by Floci. A path containing `:` is rejected. Without an allow-list any absolute host path is accepted except the host root, `/var`, `/proc`, and anything under `/run` or `/var/run`, where the Docker socket lives or can be reached. Floci logs a warning at startup when hot-reload is enabled without an allow-list.
+An `S3Key` is accepted when it is one of the listed directories or inside one. `.` and `..` segments are resolved first, so `/home/user/projects/../secrets` and a sibling such as `/home/user/projects-old` are rejected. Symbolic links on the Docker host are not resolved by Floci, so list only directories that hold your code, never one Floci or anything else writes untrusted content into. A path containing `:` is rejected. Without an allow-list every hot-reload path is refused with `InvalidParameterValueException`, and Floci logs a warning at startup. Whatever the allow-list says, a path that names the host root, `/var`, `/proc`, or anything under `/run` or `/var/run`, where the Docker socket lives or can be reached, is refused too. That check reads the path as written, after `.` and `..` are resolved; Docker follows a symbolic link when it mounts, so a link inside an allowed directory can still reach those directories, and the allow-list itself is what keeps a function to your code.
 
-**Docker Compose setup**: enable the feature and share the Docker socket:
+The check runs again each time a hot-reload function starts, against the settings Floci runs with then. A function stored before the allow-list changed, or before an upgrade to a Floci that requires one, fails to start until its directory is allowed: `Invoke` answers with a `Lambda.InitError` that names the function and why its directory was refused.
+
+**Docker Compose setup**: enable the feature, list your code directory, and share the Docker socket:
 
 ```yaml
 services:
@@ -495,6 +528,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED: "true"
+      FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS: /home/user/projects
 ```
 
 ### CloudFormation and SAM
@@ -506,8 +540,8 @@ being resolved against S3, so the stack creates a hot-reload function and reache
 the double slash keeps the key absolute, because SAM takes everything after the first slash as the key.
 Redeploying the stack with an unchanged path is a no-op for the code; a changed path updates the
 function's bind mount through `UpdateFunctionCode`. Lambda's own hot-reload checks still apply, so
-a stack whose hot-reload path is relative, outside the allow-list, or used while hot-reload is
-disabled fails with Lambda's error as the resource status reason.
+a stack whose hot-reload path is relative, outside the allow-list, used without an allow-list, or
+used while hot-reload is disabled fails with Lambda's error as the resource status reason.
 
 ### Limitations
 
@@ -550,6 +584,14 @@ disabled fails with Lambda's error as the resource status reason.
     exceed `region-concurrency-limit`.
 
 Function URLs are also reachable directly on `/{proxy:.*}` under the Lambda URL controller, which routes the request into the normal `Invoke` path.
+
+The event's `requestContext.http.sourceIp` is the address of the connection the request arrived on, as Lambda's
+[request payload](https://docs.aws.amazon.com/lambda/latest/dg/urls-invocation.html) defines it ("the source IP
+address of the immediate TCP connection making the request"). With [TLS](../configuration/tls.md) on, it is the client Floci's
+TLS proxy accepted, not the proxy's own loopback connection. The controller reads no forwarding header itself, so a
+client's `X-Forwarded-For` doesn't change it (the header still reaches the event's `headers`); only behind a proxy
+that Quarkus's own proxy settings trust (Floci configures none) does Quarkus give the request the address that proxy
+forwards, and the client Floci's TLS proxy accepted still comes first.
 
 `ListFunctionUrlConfigs` lists the unpublished function's URL and its alias URLs.
 It accepts `MaxItems` from 1 through 50, defaulting to 50, and resumes with `Marker`.
@@ -687,6 +729,15 @@ An alias and its resolved published version cannot both have configurations. Dif
 aliases of the same provisioned version also conflict; other versions remain independent.
 `LastModified` uses Lambda's UTC `+0000` form.
 
+An `AWS::Lambda::Alias` in a CloudFormation or SAM template that declares
+`ProvisionedConcurrencyConfig` puts that allocation on the alias when the stack creates or
+updates it, and an update that removes the property deletes the allocation. As in
+CloudFormation, the resource completes once the allocation is `READY`. It fails with the
+initialization error when the allocation turns `FAILED`, when it is not `READY` within ten
+minutes, and when Put would, for example on the ephemeral executor or beyond the local
+warm-pool capacity.
+`ProvisionedConcurrencyConfig` on `AWS::Lambda::Version` is still ignored.
+
 Each environment runs the real function initialization. `READY` requires the runtime and
 every discovered extension to send their first Runtime API `Next` request. Provisioning
 does not enqueue a handler event. Initialization failures become `FAILED`; the initialization
@@ -794,11 +845,12 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_REGION_CONCURRENCY_LIMIT` | `1000` | Maximum concurrent executions per region |
 | `FLOCI_SERVICES_LAMBDA_UNRESERVED_CONCURRENCY_MIN` | `100` | Minimum unreserved capacity `PutFunctionConcurrency` must leave |
 | `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED` | `false` | Enable bind-mount hot-reload via `S3Bucket=hot-reload` |
-| `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS` | *(unset)* | Comma-separated allowlist of host paths that may be bind-mounted |
+| `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS` | *(unset)* | Comma-separated allowlist of host paths that may be bind-mounted; required with hot-reload on, unset refuses every path |
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ENABLED` | `true` | Re-deploy a function when its S3 deployment object is overwritten. See [Reactive S3 Sync](#reactive-s3-sync-configuration) |
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ASYNC` | `false` | Run that re-deploy in the background so the upload does not wait for it |
-| `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | *(unset)* | Docker network to attach Lambda containers to (overrides `FLOCI_SERVICES_DOCKER_NETWORK`) |
-| `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` | *(unset)* | Additional Docker flags applied to Lambda containers, including `--env`, `--volume`, `--publish`, `--add-host`, `--dns`, `--label`, `--network`, `--user`, `--privileged`, and `--platform`. Explicit `--dns` entries replace automatic embedded DNS and public fallback resolvers. Published ports support `host:container` and `127.0.0.1:host:container` forms |
+| `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | *(unset)* | Docker network to attach Lambda containers to (overrides `FLOCI_DOCKER_NETWORK`) |
+| `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` | *(unset)* | Additional Docker flags applied to Lambda containers, including `--env`, `--volume`, `--tmpfs`, `--storage-opt`, `--publish`, `--add-host`, `--dns`, `--label`, `--network`, `--user`, `--privileged`, and `--platform`. See [Ephemeral storage](#ephemeral-storage-tmp) for size limits. Explicit `--dns` entries replace automatic embedded DNS and public fallback resolvers. Published ports support `host:container` and `127.0.0.1:host:container` forms. A `host:container` port binds where Floci publishes its other container ports (see [Published Port Address](../configuration/docker.md#published-port-address)) |
+| `FLOCI_SERVICES_LAMBDA_SCALE_CPU_WITH_MEMORY` | `false` | Set the Lambda Docker CPU quota at one vCPU per 1,769 MB of function memory, capped by the Docker host's CPU count. Floci skips the quota if the daemon info request fails or reports quotas are unsupported. Rootless Linux needs a delegated CPU controller |
 | `FLOCI_SERVICES_LAMBDA_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to each Lambda container's `/etc/hosts`; `ip` may be `host-gateway`, mirroring `docker run --add-host` |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | *(unset)* | Deprecated: use `FLOCI_DOCKER_HOST_OVERRIDE` (see [Runtime API host override](#runtime-api-host-override)), which wins when both are set |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<function>-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<function>-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning |
@@ -887,6 +939,35 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
     active region. A cap that is smaller than the number of functions invoked in a tight loop
     trades some warm hits for the memory bound. A negative value is ignored with a warning and
     leaves the total unbounded, like `0`, which turns the bound off.
+
+### Ephemeral storage (`/tmp`)
+
+Floci stores and returns each function's `EphemeralStorage.Size`, but the Docker executor
+doesn't enforce it automatically. By default, `/tmp` shares the container's writable layer.
+The flags below apply to every Lambda execution container on the Floci instance. Run
+separate instances if functions need different limits.
+
+To test how a handler responds to a full `/tmp` (`ENOSPC`), mount a size-limited tmpfs.
+This works across Linux Docker storage drivers.
+
+```bash
+export FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS="--tmpfs /tmp:rw,exec,size=512m"
+```
+
+Files in tmpfs count against the function's `MemorySize`. Leave enough memory for the
+runtime and handler as well as the files, or the container may run out of memory before
+`/tmp` fills up.
+
+If the Docker storage driver supports per-container quotas, you can instead limit the
+entire writable layer without charging the storage to `MemorySize`.
+
+```bash
+export FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS="--storage-opt size=1g"
+```
+
+This quota covers `/tmp`, any function code Floci copies into the writable layer, and
+other writes to that layer. You can repeat `--tmpfs target[:options]` for additional
+mounts and `--storage-opt KEY=VALUE` for additional driver options.
 
 ### Slow cold starts
 
@@ -1153,7 +1234,7 @@ The process gets:
 
 Its output goes to Floci's log and the function's CloudWatch Logs stream, one
 event per line, with lines longer than 256 KB split into several events.
-Hot-reload functions run from their host directory directly.
+Hot-reload functions run from their host directory directly, once it passes the same allow-list check.
 
 The process runs with the permissions of the user Floci runs as, with no
 isolation and no memory limit, so this executor is meant for local
@@ -1299,11 +1380,26 @@ restarts.
 
 ### File system configs
 
-`FileSystemConfigs` accepts one EFS access point and mounts it under the
-requested `/mnt/...` path for local Lambda containers. As on AWS, the function
-must include VPC subnet and security group configuration. The mounted path uses
-the same shared-volume initialization settings as ECS EFS volumes under
-`floci.storage.efs`.
+`FileSystemConfigs` mounts one EFS access point under the requested `/mnt/...`
+path when using the Docker executor. The function must include VPC subnet and
+security group configuration. The Kubernetes and process executors omit these
+mounts.
+
+Floci initializes a new access-point volume from `RootDirectory.CreationInfo`.
+A separate Docker metadata volume records completion, so the Lambda mount
+starts empty and root permission changes survive emulator restarts. Floci
+omits its cleanup labels from the metadata volume so Floci-scoped Docker
+pruning preserves it. Keep it while its access-point volumes exist. Volumes
+created by older Floci versions keep their existing root permissions and can
+be initialized explicitly. A failed initialization stops the launch and retries
+on the next cold start.
+
+The access point's primary and secondary GIDs become supplementary groups.
+Docker group IDs must be in the range 0 to 2147483647. The process keeps its
+container user by default. For an owner-only root such as `0700`, set
+`FLOCI_STORAGE_EFS_MOUNT_USER` to the owner's `uid:gid` when the image uses a
+different UID. When access-point metadata is absent, `floci.storage.efs`
+provides the same [fallback settings](ecs.md#efs-volume-ownership) as ECS mounts.
 
 This configuration is supported through the Lambda API, `AWS::Lambda::Function`
 resources, and `AWS::Serverless::Function` resources.
@@ -1336,7 +1432,10 @@ being mounted as an empty local volume.
     Docker network is configured, Floci automatically attaches Lambda
     containers to the current Compose network. Floci then injects
     `AWS_ENDPOINT_URL=http://floci:4566` into Lambda containers and returns
-    SQS `QueueUrl` values with the same reachable host.
+    SQS `QueueUrl` values with the same reachable host. With TLS on, a function
+    on a managed runtime gets `https://floci:4566` instead, as
+    [Containers Floci Launches](../configuration/tls.md#containers-floci-launches)
+    describes.
 
     This avoids function-side rewrites from `localhost` or `localhost.floci.io`
     to `floci`, and keeps normal AWS SDK clients pointed at the Docker DNS name
@@ -1485,7 +1584,7 @@ aws lambda update-function-code \
 
 Connect Lambda to SQS, Kinesis, or DynamoDB Streams. Self-managed Apache Kafka event source mappings are accepted, validated, persisted, and returned on the wire, but Floci does not run an active Kafka consumer poller:
 
-For DynamoDB Streams mappings, Floci retries failed batches with exponential backoff, honors `MaximumRetryAttempts` and `MaximumRecordAgeInSeconds`, and sends discarded batches to configured SQS, SNS, or S3 `DestinationConfig.OnFailure` destinations. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and only function errors split: throttles do not, and a partial batch response retries from the reported record. If the OnFailure destination refuses a discarded batch, Floci logs the failure, drops the batch and advances past it.
+For DynamoDB Streams mappings, Floci retries failed batches with exponential backoff, honors `MaximumRetryAttempts` and `MaximumRecordAgeInSeconds`, and sends discarded batches to configured SQS, SNS, or S3 `DestinationConfig.OnFailure` destinations. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and only function errors split: throttles do not, and a partial batch response retries from the reported record. If the OnFailure destination refuses a discarded batch, Floci logs the failure, drops the batch and advances past it. Whatever `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` says, a mapping never delivers a stream record more than 24 hours old, as on AWS, where the stream has dropped it by then. Such records at the head of a batch are skipped without an OnFailure record, when a batch is first read and when its retry is due, and the records after them follow as a new batch with fresh retries. With the defaults (`-1` or unset), a record that keeps failing holds its shard back until it is 24 hours old, plus at most one retry backoff.
 
 For Kinesis mappings, a function error leaves the shard checkpoint in place and the same batch is retried with exponential backoff. With `FunctionResponseTypes: ["ReportBatchItemFailures"]`, a partial batch response moves the checkpoint up to the lowest reported record and retries from there, and a malformed response retries the whole batch. Each of these retries counts toward `MaximumRetryAttempts`; when a partial batch response moves the checkpoint forward, the attempts count again from the new checkpoint, as they do for DynamoDB Streams. When the attempts run out, or a failed batch is older than `MaximumRecordAgeInSeconds`, Floci discards the batch: it sends one invocation record with a `KinesisBatchInfo` block to the SQS, SNS, or S3 `DestinationConfig.OnFailure` destination, if one is set, moves the checkpoint past the batch and goes on with the next records of the shard. If the destination refuses the record, Floci logs the failure and discards the batch all the same. With the defaults (`-1` or unset) a failing batch is retried until it succeeds. A throttle leaves the checkpoint in place, without a backoff and without using an attempt, until the batch is older than `MaximumRecordAgeInSeconds`: then it is discarded the same way, with an `approximateInvokeCount` of the invocations that ran. The record age is checked only when an invoke fails or is throttled, so records are not dropped before their first invoke. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, as for DynamoDB Streams, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and a batch already older than `MaximumRecordAgeInSeconds` is discarded rather than split. `FunctionResponseTypes` can be set or cleared on an existing mapping with `UpdateEventSourceMapping`.
 
@@ -1509,6 +1608,12 @@ aws lambda create-event-source-mapping \
   --batch-size 10 \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
+
+`ListEventSourceMappings` accepts `MaxItems` from 1 to 10,000 and returns at most 100
+mappings in each response, as AWS does, with `NextMarker` when more remain. Pass that
+value as `Marker` to continue listing. Markers are signed and scoped to the account,
+region, `FunctionName` and `EventSourceArn` of the listing that issued them; the final
+page omits `NextMarker`.
 
 ### MaximumBatchingWindowInSeconds (SQS)
 

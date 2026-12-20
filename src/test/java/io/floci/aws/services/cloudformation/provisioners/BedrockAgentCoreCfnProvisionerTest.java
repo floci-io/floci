@@ -280,6 +280,29 @@ class BedrockAgentCoreCfnProvisionerTest {
     }
 
     @Test
+    void aCreateOnlyChangeToARuntimeThatKeptItsNameIsRejected() {
+        AgentRuntime prior = runtime("one", Map.of());
+        when(runtimes.getAgentRuntime(RUNTIME_ID, REGION)).thenReturn(prior);
+        StackResource r = resource("AWS::BedrockAgentCore::Runtime");
+        r.setPhysicalId(RUNTIME_ID);
+        ObjectNode before = runtimeProps(mapper, "one", "agents");
+        before.putArray("CpuConfigurations").addObject().put("Architecture", "ARM64");
+        ObjectNode after = runtimeProps(mapper, "one", "agents");
+        after.putArray("CpuConfigurations").addObject().put("Architecture", "X86_64");
+        ProvisionContext update = new ProvisionContext(ctx(null).engine(), REGION, "000000000000", "my-stack",
+                RUNTIME_ID, event -> { }, before,
+                PropertyChanges.between("AWS::BedrockAgentCore::Runtime", true, before, after));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, after, update));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertTrue(e.getMessage().contains("custom-named resource requires replacing"), e.getMessage());
+        verify(runtimes, never()).updateAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(runtimes, never()).createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
     void anUnchangedRuntimeIsNeitherUpdatedNorSnapshotted() {
         AgentRuntime prior = runtime("one", Map.of());
         when(runtimes.getAgentRuntime(RUNTIME_ID, REGION)).thenReturn(prior);

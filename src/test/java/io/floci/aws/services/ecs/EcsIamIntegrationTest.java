@@ -124,6 +124,30 @@ class EcsIamIntegrationTest {
                 .statusCode(200).body("taskDefinition.revision", equalTo(2));
     }
 
+    /**
+     * IAM gives a {@code privileged} that is no boolean no {@code ecs:privileged}, as AWS's deserializer refuses it
+     * before authorizing anything; ECS refuses it too, so a deny on privileged containers is never passed by a 1.
+     */
+    @Test
+    void aPrivilegedContainerDenyIsNotPassedByANumber() {
+        String family = family();
+        String user = user("{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"ecs:RegisterTaskDefinition\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"ecs:RegisterTaskDefinition\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"ecs:privileged\":\"true\"}}}]}");
+
+        denied(call(user, "RegisterTaskDefinition", privileged(family, true)), "ecs:RegisterTaskDefinition");
+        call(user, "RegisterTaskDefinition", privileged(family, 1)).statusCode(400)
+                .body("__type", containsString("InvalidParameterException"))
+                .body("message", equalTo("NUMBER_VALUE cannot be converted to Boolean"));
+        call(user, "RegisterTaskDefinition", privileged(family, false)).statusCode(200);
+    }
+
+    private static Map<String, Object> privileged(String family, Object privileged) {
+        return Map.of("family", family, "containerDefinitions", List.of(Map.of("name", "runner",
+                "image", "floci-test/runner:latest", "memory", 128, "privileged", privileged)));
+    }
+
     /** A service's deployments are under its cluster and name, as AWS mints them, and checked on those ARNs. */
     @Test
     void aServiceDeploymentIsCheckedOnTheArnEcsMintsUnderItsService() {
@@ -170,6 +194,33 @@ class EcsIamIntegrationTest {
                 .body("capacityProviders[0].capacityProviderArn", equalTo(arn));
         denied(call(user, "DescribeCapacityProviders", Map.of("capacityProviders", List.of(other))),
                 "ecs:DescribeCapacityProviders");
+    }
+
+    @Test
+    void aTagScopedDescribeGrantStillMatchesTheRetainedProvider() {
+        String name = capacityProvider();
+        String arn = arn("capacity-provider/" + name);
+        call(ACCOUNT, "TagResource", Map.of("resourceArn", arn,
+                "tags", List.of(Map.of("key", "team", "value", "batch")))).statusCode(200);
+        String user = user("""
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [{
+                    "Effect": "Allow",
+                    "Action": "ecs:DescribeCapacityProviders",
+                    "Resource": "%s",
+                    "Condition": {"StringEquals": {"aws:ResourceTag/team": "batch"}}
+                  }]
+                }
+                """.formatted(arn));
+        Map<String, ?> request = Map.of("capacityProviders", List.of(arn), "include", List.of("TAGS"));
+
+        call(user, "DescribeCapacityProviders", request).statusCode(200)
+                .body("capacityProviders[0].status", equalTo("ACTIVE"));
+        call(ACCOUNT, "DeleteCapacityProvider", Map.of("capacityProvider", name)).statusCode(200);
+        call(user, "DescribeCapacityProviders", request).statusCode(200)
+                .body("capacityProviders[0].status", equalTo("INACTIVE"))
+                .body("capacityProviders[0].tags[0].value", equalTo("batch"));
     }
 
     private String cluster() {

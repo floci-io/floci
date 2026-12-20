@@ -21,6 +21,7 @@ on:
       - 'tools/java_sources.py'
       - 'tools/rename/**'
       - 'tools/aws/**'
+      - 'tools/aws-capture/**'
       - 'tools/slr/**'
       - 'src/main/resources/iam/service-linked-roles.tsv'
       - 'src/main/resources/iam/managed-policy-documents.json'
@@ -39,6 +40,7 @@ on:
       - 'tools/java_sources.py'
       - 'tools/rename/**'
       - 'tools/aws/**'
+      - 'tools/aws-capture/**'
       - 'tools/slr/**'
       - 'src/main/resources/iam/service-linked-roles.tsv'
       - 'src/main/resources/iam/managed-policy-documents.json'
@@ -104,12 +106,15 @@ jobs:
       - name: Run generator tests
         run: make aws-data-test
 
+      - name: Run capture tool tests
+        run: make aws-capture-test
+
       - name: Check DynamoDB condition request members
         run: make dynamodb-condition-keys-check
 
       - name: Check IAM condition key request members
         run: make iam-condition-keys-check
-      - name: Check S3 Control tag condition request members
+      - name: Check the S3 s3:ResourceAccount action table
         run: make s3control-tag-condition-keys-check
 
       - name: Check request condition key members
@@ -141,12 +146,12 @@ jobs:
         run: make cfn-property-types-check
 
       # Also offline: the service-linked role table is checked against the vendored managed
-      # policy documents in the repository, never against AWS. The half that comes from a
-      # recorded create cannot be re-derived without the snapshot, which is why every row in
-      # the table carries the source it rests on.
+      # policy documents and documentation pages in the repository, never against AWS. The half
+      # that comes from a recorded create cannot be re-derived without the snapshot, which is why
+      # every row in the table carries the source it rests on.
       - name: Run the service-linked role generator tests
         run: make slr-test
 
-      - name: Check the service-linked role table against the vendored policy documents
+      - name: Check the service-linked role table against the vendored policy documents and documentation
         run: make slr-check
 
