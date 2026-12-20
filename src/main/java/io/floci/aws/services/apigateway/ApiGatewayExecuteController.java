@@ -1348,7 +1348,7 @@ public class ApiGatewayExecuteController {
                 return authorizerError(scope, GatewayResponseType.UNAUTHORIZED, 401);
             }
             RestLambdaAuthorizer.CacheKey key = new RestLambdaAuthorizer.CacheKey(
-                    new RestLambdaAuthorizer.Scope(regionResolver.getAccountId(), region, apiId, stageName),
+                    new StageScope(regionResolver.getAccountId(), region, apiId, stageName),
                     stage.getDeploymentId(), auth.getId(), auth.getAuthorizerUri(), auth.getType(),
                     auth.getIdentitySource(), ttl, identities != null ? identities : List.of());
             RestLambdaAuthorizer.Result verified = restLambdaAuthorizer.get(key);

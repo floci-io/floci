@@ -1471,8 +1471,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return new StageWithResponseCache(getStage(region, apiId, stageName), entries);
     }
 
-    private StageResponseCache.Scope responseCacheScope(String region, String apiId, String stageName) {
-        return new StageResponseCache.Scope(regionResolver.getAccountId(), region, apiId, stageName);
+    private StageScope responseCacheScope(String region, String apiId, String stageName) {
+        return new StageScope(regionResolver.getAccountId(), region, apiId, stageName);
     }
 
     /**
