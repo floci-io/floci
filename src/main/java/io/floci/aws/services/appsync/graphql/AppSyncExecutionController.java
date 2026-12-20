@@ -183,7 +183,7 @@ public class AppSyncExecutionController {
                 }
                 List<DenyField> denyFields = fieldAuthorizationPlanner.planDenyFields(plan, authContext);
                 Map<String, Object> rawResult = executeQuery(apiId, preparedSdl, scalars, parsed,
-                        denyFields, plan, authContext);
+                        denyFields, plan, authContext, headers.getRequestHeaders());
                 return Response.ok(errorFormatter.format(rawResult)).type(MediaType.APPLICATION_JSON).build();
             } catch (AppSyncTransportException e) {
                 return graphqlError(e.getHttpStatus(), e.getErrorType(), e.getMessage());
@@ -216,7 +216,8 @@ public class AppSyncExecutionController {
         if (!denied.isEmpty()) {
             throw new AwsException("AccessDeniedException", "The target role may not access every selected field.", 403);
         }
-        return executeQuery(apiId, preparedSdl, scalars, new ParsedRequest(query, variables, null), denied, plan, auth);
+        return executeQuery(apiId, preparedSdl, scalars, new ParsedRequest(query, variables, null),
+                denied, plan, auth, Map.of());
     }
 
     /**
@@ -226,7 +227,8 @@ public class AppSyncExecutionController {
      */
     private Map<String, Object> executeQuery(String apiId, String preparedSdl, Map<String, String> scalars,
                                              ParsedRequest parsed, List<DenyField> denyFields,
-                                             PlanResult plan, AppSyncAuthContext authContext) {
+                                             PlanResult plan, AppSyncAuthContext authContext,
+                                             Map<String, List<String>> requestHeaders) {
         CallbackPlan callbacks = resolverBackedFields(apiId, plan, denyFields);
         if (callbacks.fields().isEmpty()) {
             return sidecarClient.execute(preparedSdl, scalars, parsed.query(), parsed.variables(),
@@ -234,7 +236,7 @@ public class AppSyncExecutionController {
         }
         try (ResolverCallbackSessions.Session session =
                      callbackSessions.open(apiId, authContext.identity(), authContext.authType(),
-                             authContext.accountId(), authContext.region())) {
+                             authContext.accountId(), authContext.region(), resolverHeaders(requestHeaders))) {
             ResolveSpec resolve = new ResolveSpec(reachableEndpoint.baseUrl() + "/_floci/appsync/resolve",
                     session.token(), callbacks.fields(), callbacks.maxBatch());
             Map<String, Object> result = sidecarClient.execute(preparedSdl, scalars, parsed.query(),
@@ -405,6 +407,17 @@ public class AppSyncExecutionController {
         }
 
         return new ParsedRequest(query, variables, operationName);
+    }
+
+    /** {@code getHeaderString} joins repeated values with commas, which can also be part of a single value. */
+    private static Map<String, Object> resolverHeaders(Map<String, List<String>> headers) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        headers.forEach((name, values) -> {
+            if (!HttpHeaders.COOKIE.equalsIgnoreCase(name) && !values.isEmpty()) {
+                result.put(name.toLowerCase(Locale.ROOT), values.size() == 1 ? values.getFirst() : List.copyOf(values));
+            }
+        });
+        return result;
     }
 
     private Map<String, String> headerMap(HttpHeaders headers) {
