@@ -1592,6 +1592,14 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         }
     }
 
+    /**
+     * The status reason a log delivery settles to when its destination log group does not exist, as ElastiCache's log
+     * delivery and AMP's logging configurations give it.
+     */
+    public static String missingLogGroupReason(String logGroup) {
+        return "Destination log group " + logGroup + " does not exist.";
+    }
+
     public String buildArn(String groupName, String region) {
         return regionResolver.buildArn("logs", region, "log-group:" + groupName);
     }

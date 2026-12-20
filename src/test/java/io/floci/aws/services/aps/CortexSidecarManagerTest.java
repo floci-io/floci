@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
@@ -59,6 +60,7 @@ class CortexSidecarManagerTest {
     private final ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
     private final EmulatorConfig.ApsServiceConfig aps = mock(EmulatorConfig.ApsServiceConfig.class);
     private final EmulatorConfig config = config(aps);
+    private final CortexLogShipper logShipper = mock(CortexLogShipper.class);
     private final AtomicInteger readyProbes = new AtomicInteger();
     private final AtomicInteger unreadyAnswers = new AtomicInteger();
     private HttpServer fakeCortex;
@@ -112,6 +114,72 @@ class CortexSidecarManagerTest {
         assertTrue(command.contains("-ruler.alertmanager-url=http://127.0.0.1:9009/alertmanager"), command::toString);
         assertTrue(command.contains("-runtime-config.file=/data/runtime-config.yaml"), command::toString);
         assertTrue(command.containsAll(CortexLimits.flags(ApsQuotas.table())), command::toString);
+    }
+
+    @Test
+    void cortexLogsInJsonWithTheQueryStatisticsAndGrafanaHeadersTheShipperReads() {
+        List<String> command = CortexSidecarManager.command();
+
+        assertTrue(command.containsAll(List.of("-log.level=info", "-log.format=json",
+                "-frontend.query-stats-enabled=true", "-ruler.query-stats-enabled=true",
+                "-api.http-request-headers-to-log=X-Dashboard-Uid", "-api.http-request-headers-to-log=X-Panel-Id")),
+                command::toString);
+        assertFalse(command.contains("-log.level=warn"), command::toString);
+    }
+
+    @Test
+    void theShipperFollowsEachStartedContainerAndItsTeardownReadsTheLastLines() throws IOException {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(aps.cortexImage()).thenReturn("cortex:test");
+        int port = startFakeCortex();
+        when(containerBuilder.newContainer("cortex:test")).thenReturn(builder);
+        when(lifecycleManager.createAndStart(any(), beforeStart())).thenReturn(new ContainerInfo("cortex-1",
+                Map.of(CortexSidecarManager.CORTEX_PORT, new EndpointInfo("127.0.0.1", port))));
+        Closeable follow = mock(Closeable.class);
+        when(logShipper.follow("cortex-1")).thenReturn(follow);
+        CortexSidecarManager manager = manager();
+
+        manager.ensureReady();
+        verify(logShipper).follow("cortex-1");
+        verify(follow, never()).close();
+
+        // The strict teardown reads the stopped container's last lines, then closes the follow.
+        manager.stopManagedContainers();
+        verify(lifecycleManager).stopAndRemoveStrict("cortex-1", follow);
+    }
+
+    @Test
+    void aTeardownThatFailsKeepsTheFollowForItsRetry() throws IOException {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(aps.cortexImage()).thenReturn("cortex:test");
+        int port = startFakeCortex();
+        when(containerBuilder.newContainer("cortex:test")).thenReturn(builder);
+        when(lifecycleManager.createAndStart(any(), beforeStart())).thenReturn(new ContainerInfo("cortex-1",
+                Map.of(CortexSidecarManager.CORTEX_PORT, new EndpointInfo("127.0.0.1", port))));
+        Closeable follow = mock(Closeable.class);
+        when(logShipper.follow("cortex-1")).thenReturn(follow);
+        doThrow(new IllegalStateException("Docker is busy")).doNothing().when(lifecycleManager)
+                .stopAndRemoveStrict("cortex-1", follow);
+        CortexSidecarManager manager = manager();
+        manager.ensureReady();
+
+        assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+        manager.stopManagedContainers();
+
+        verify(lifecycleManager, times(2)).stopAndRemoveStrict("cortex-1", follow);
+    }
+
+    @Test
+    void cortexServesWhenItsLogCannotBeFollowed() throws IOException {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(aps.cortexImage()).thenReturn("cortex:test");
+        int port = startFakeCortex();
+        when(containerBuilder.newContainer("cortex:test")).thenReturn(builder);
+        when(lifecycleManager.createAndStart(any(), beforeStart())).thenReturn(new ContainerInfo("cortex-1",
+                Map.of(CortexSidecarManager.CORTEX_PORT, new EndpointInfo("127.0.0.1", port))));
+        when(logShipper.follow("cortex-1")).thenThrow(new IllegalStateException("Docker refused the log follow"));
+
+        assertEquals("http://127.0.0.1:" + port, manager().ensureReady());
     }
 
     @Test
@@ -447,7 +515,7 @@ class CortexSidecarManagerTest {
     }
 
     private CortexSidecarManager manager() {
-        return new CortexSidecarManager(containerBuilder, lifecycleManager, config);
+        return new CortexSidecarManager(containerBuilder, lifecycleManager, config, logShipper);
     }
 
     private static EmulatorConfig config(EmulatorConfig.ApsServiceConfig aps) {

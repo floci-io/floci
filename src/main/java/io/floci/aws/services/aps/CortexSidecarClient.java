@@ -38,7 +38,9 @@ import java.util.stream.Stream;
  * Alertmanager prefix {@code /alertmanager}.
  *
  * <p>Only the headers a Prometheus API reads are forwarded: the request's content type, length and
- * encoding, what it accepts, and the remote write protocol version. The caller's credentials and any
+ * encoding, what it accepts, and the remote write protocol version; and those Cortex logs a query with,
+ * which query logging reports: the caller's user agent, and the dashboard and panel Grafana names in
+ * {@value #DASHBOARD_UID_HEADER} and {@value #PANEL_ID_HEADER}. The caller's credentials and any
  * {@code X-Scope-OrgID} it sent stay behind, since the tenant is always the workspace's. The
  * response comes back with its status, its content type and encoding, and its body, streamed.
  */
@@ -46,8 +48,10 @@ import java.util.stream.Stream;
 public class CortexSidecarClient {
 
     static final String TENANT_HEADER = "X-Scope-OrgID";
+    static final String DASHBOARD_UID_HEADER = "X-Dashboard-Uid";
+    static final String PANEL_ID_HEADER = "X-Panel-Id";
     static final List<String> FORWARDED_REQUEST_HEADERS = List.of("Content-Type", "Content-Encoding", "Accept",
-            "X-Prometheus-Remote-Write-Version");
+            "X-Prometheus-Remote-Write-Version", "User-Agent", DASHBOARD_UID_HEADER, PANEL_ID_HEADER);
     static final List<String> FORWARDED_RESPONSE_HEADERS = List.of("Content-Type", "Content-Encoding");
     /** The query parameters a presigned request carries its signature in: Floci's to read, never Cortex's. */
     static final Set<String> SIGNING_PARAMETERS = Stream.concat(SigV4SignedRequest.PRESIGN_PARAMETERS.stream(),

@@ -145,7 +145,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [Control Catalog](controlcatalog.md) | `/get-control`, `/list-controls` | REST JSON | 2 |
 | [AWS Marketplace](marketplace.md) | Marketplace Catalog API | REST JSON | 56 |
 | [Control Tower](controltower.md) | `/list-landingzones`, `/get-landingzone`, `/create-landingzone`, `/*-baseline*` | REST JSON | 24 |
-| [Managed Prometheus (AMP)](managed-prometheus.md) | `/workspaces/*`, `/workspaces/*/rulegroupsnamespaces/*`, `/workspaces/*/alertmanager/definition`, `/workspaces/*/configuration`, `/tags/*`; Prometheus-compatible APIs at `/workspaces/*/api/v1/*` and `/workspaces/*/alertmanager/api/v2/*` (Cortex) | REST JSON | 19 |
+| [Managed Prometheus (AMP)](managed-prometheus.md) | `/workspaces/*`, `/workspaces/*/rulegroupsnamespaces/*`, `/workspaces/*/alertmanager/definition`, `/workspaces/*/configuration`, `/workspaces/*/logging`, `/workspaces/*/logging/query`, `/workspaces/*/policy`, `/tags/*`; Prometheus-compatible APIs at `/workspaces/*/api/v1/*` and `/workspaces/*/alertmanager/api/v2/*` (Cortex) | REST JSON | 30 |
 | [AWS Backup](backup.md) | `/backup-vaults/*`, `/logically-air-gapped-backup-vaults/*`, `/backup/plans/*`, `/backup-jobs/*`, `/supported-resource-types` | REST JSON | 33 |
 | [AWS FIS](fis.md) | `/experimentTemplates/*`, `/experiments/*`, `/actions/*`, `/targetResourceTypes/*`, `/safetyLevers/*`, `/tags/*` | REST JSON | 26 |
 | [CodeGuru Reviewer](codegurureviewer.md) | `/associations`, `/associations/{associationArn}`, `/tags/*` | REST JSON | 7 |

@@ -3,12 +3,14 @@
 **Protocol:** REST JSON
 **Endpoint:** `http://localhost:4566`
 
-Floci implements the AMP **workspace**, **rule groups namespace**, **alert manager definition**
-and **workspace configuration** operations, the surface Terraform's and Pulumi's
-`aws_prometheus_workspace`, `aws_prometheus_rule_group_namespace`,
-`aws_prometheus_alert_manager_definition` and `aws_prometheus_workspace_configuration` resources
-use, plus tagging through the shared `/tags/{resourceArn}` dispatcher. Scrapers, logging
-configurations, resource policies and anomaly detectors are not implemented.
+Floci implements the AMP **workspace**, **rule groups namespace**, **alert manager definition**,
+**workspace configuration**, **logging configuration**, **query logging configuration** and
+**resource policy** operations, the surface Terraform's and Pulumi's `aws_prometheus_workspace`
+(its `logging_configuration` block included), `aws_prometheus_rule_group_namespace`,
+`aws_prometheus_alert_manager_definition`, `aws_prometheus_workspace_configuration`,
+`aws_prometheus_query_logging_configuration` and `aws_prometheus_resource_policy` resources use,
+plus tagging through the shared `/tags/{resourceArn}` dispatcher. Scrapers and anomaly detectors
+are not implemented.
 
 A workspace's **Prometheus-compatible APIs** (remote write, queries, series, labels, metadata,
 rules, alerts and the Alertmanager v2 API) are served by a real
@@ -206,6 +208,63 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
 - `clientToken` on the alert manager definition and workspace configuration operations is
   accepted and ignored, as on `CreateRuleGroupsNamespace`.
 
+## Logging and resource policy
+
+A workspace's logging configuration sends its rules' and alerts' warnings and errors to a
+CloudWatch Logs log group, its query logging configuration the queries that process more samples
+than a threshold, and its resource policy is kept for the accounts and services it names.
+
+- **Requests are checked against the API model.** Floci reads every AMP operation's constraints
+  from `src/main/resources/aws/amp-request-shapes.json`, which `tools/aws/regen_amp_shapes.py`
+  generates from botocore's model (`make aws-data-sync`), and checks these operations' requests
+  against it: a `logGroupArn` must name the group's streams (`arn:aws:logs:<region>:<account>:log-group:<name>:*`),
+  a query logging configuration has exactly one destination, and its `qspThreshold` is at least 0.
+  A request that breaks one is `ValidationException` (400) with the `reason`
+  `FIELD_VALIDATION_FAILED`.
+- **The log group must exist first**, as AWS requires. A configuration naming a log group the
+  calling account has, in the ARN's Region, is `ACTIVE`. Otherwise it is stored
+  `CREATION_FAILED`, or `UPDATE_FAILED` after an update, with the `statusReason`
+  `Destination log group <name> does not exist.`, which the provider's waiters report; a log group
+  of another account counts as missing. A configuration sends events only while it is `ACTIVE`.
+- A workspace has at most one configuration of each kind. AWS documents no answer to a second
+  create, and the model gives `CreateLoggingConfiguration` no `ConflictException`, so Floci answers
+  `ValidationException`; a retry with the `clientToken` of the request that created the
+  configuration answers its status instead. Describing, updating or deleting a configuration the
+  workspace does not have is `ResourceNotFoundException` (404). A retry of an update or a delete,
+  with its `clientToken`, answers what that request did and changes nothing, however late it
+  comes, so it never undoes a later update or deletes a configuration made since; the same token
+  with another request is `ConflictException` (409). The tokens are kept until the workspace is
+  deleted. `DeleteWorkspace` deletes both configurations, and the resource policy.
+- **Events come from Cortex's own log.** Floci runs the managed Cortex with JSON logs and its
+  query statistics on, reads the container's log, and sends each workspace's lines in the shapes
+  the user guide shows:
+    - a rule that fails to evaluate is a `ruler` event, `Evaluating rule failed, name=<rule>,
+      group=<group>, namespace=<namespace>, err=<error>` at level `ERROR`, with the rule, group and
+      namespace;
+    - the warnings and errors of the Alertmanager's dispatcher, such as a failed or retried
+      notification, are `alertmanager` events, the message followed by Cortex's error, at level
+      `WARN` or `ERROR`;
+    - a query through `QueryMetrics` that processed more samples than `qspThreshold` is a
+      `query-frontend` event with `query`, `queryType` (`range` or `instant`), a range query's
+      `start`, `end` and `step` in milliseconds, `samples`, `userAgent`, and the `dashboardUid` and
+      `panelId` Grafana sends in its `X-Dashboard-Uid` and `X-Panel-Id` headers. `samples` is the
+      count Cortex's query frontend scanned, Prometheus's `totalQueryableSamples`;
+    - a rule's query over the threshold is a `ruler` event with `query`, `name`, `kind`, `group`,
+      `namespace` and `samples`, the samples Cortex's ruler fetched, the only count it logs.
+
+  AWS does not document the log streams AMP writes to, so the streams are Floci's own: the
+  workspace ID for logging events, and `<workspaceId>/queries` for queries. A Cortex given by
+  `FLOCI_SERVICES_APS_CORTEX_URL` is not Floci's to read, so it sends no events.
+- **The resource policy is stored, not enforced yet.** `PutResourcePolicy` stores the document as
+  given under a new `revisionId` and reports it `ACTIVE`. A document that is not a JSON object is
+  `ValidationException`: the model has no failed policy status to settle it to. A `revisionId`
+  other than the current one, or `NO_POLICY` when the workspace already has a policy, is
+  `ConflictException` (409), as is `DeleteResourcePolicy` with a stale one; without a `revisionId`
+  the policy is replaced whatever its revision. A retry of a put, with its `clientToken`, answers
+  the revision that put made, even after a later put, and the token reused with another document
+  is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. IAM
+  does not read the policy yet, so it grants no other account access.
+
 ### IAM
 
 With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **not
@@ -221,7 +280,7 @@ caller's policies say. The workspace check above still applies.
 | `DescribeWorkspace` | `GET /workspaces/{workspaceId}` | Returns the workspace description including `prometheusEndpoint` |
 | `ListWorkspaces` | `GET /workspaces` | Lists workspaces; `alias` prefix filter, `maxResults`/`nextToken` pagination |
 | `UpdateWorkspaceAlias` | `POST /workspaces/{workspaceId}/alias` | Updates the alias (`204`) |
-| `DeleteWorkspace` | `DELETE /workspaces/{workspaceId}` | Deletes the workspace with its namespaces, alert manager definition and configuration, and its Cortex tenant (`202`) |
+| `DeleteWorkspace` | `DELETE /workspaces/{workspaceId}` | Deletes the workspace with its namespaces, alert manager definition, configuration, logging configurations and resource policy, and its Cortex tenant (`202`) |
 | `CreateRuleGroupsNamespace` | `POST /workspaces/{workspaceId}/rulegroupsnamespaces` | Creates a namespace (`202`); returns `name`, `arn`, `status`, `tags` |
 | `DescribeRuleGroupsNamespace` | `GET /workspaces/{workspaceId}/rulegroupsnamespaces/{name}` | Returns the namespace description including `data` |
 | `ListRuleGroupsNamespaces` | `GET /workspaces/{workspaceId}/rulegroupsnamespaces` | Lists namespaces; `name` prefix filter, `maxResults`/`nextToken` pagination |
@@ -233,6 +292,17 @@ caller's policies say. The workspace check above still applies.
 | `DeleteAlertManagerDefinition` | `DELETE /workspaces/{workspaceId}/alertmanager/definition` | Deletes the definition (`202`) |
 | `DescribeWorkspaceConfiguration` | `GET /workspaces/{workspaceId}/configuration` | Returns the retention period, out-of-order window, rule query offset and label set limits |
 | `UpdateWorkspaceConfiguration` | `PATCH /workspaces/{workspaceId}/configuration` | Sets the members given (`202`) |
+| `CreateLoggingConfiguration` | `POST /workspaces/{workspaceId}/logging` | Sends the workspace's rule and alert warnings and errors to a log group (`202`); returns `status` |
+| `DescribeLoggingConfiguration` | `GET /workspaces/{workspaceId}/logging` | Returns the configuration's `logGroupArn`, `status`, `workspace`, `createdAt` and `modifiedAt` |
+| `UpdateLoggingConfiguration` | `PUT /workspaces/{workspaceId}/logging` | Sends them to another log group (`202`); returns `status` |
+| `DeleteLoggingConfiguration` | `DELETE /workspaces/{workspaceId}/logging` | Deletes the configuration (`202`) |
+| `CreateQueryLoggingConfiguration` | `POST /workspaces/{workspaceId}/logging/query` | Sends the workspace's queries over a samples threshold to a log group (`202`); returns `status` |
+| `DescribeQueryLoggingConfiguration` | `GET /workspaces/{workspaceId}/logging/query` | Returns the configuration's `destinations`, `status`, `workspace`, `createdAt` and `modifiedAt` |
+| `UpdateQueryLoggingConfiguration` | `PUT /workspaces/{workspaceId}/logging/query` | Replaces the destination (`202`); returns `status` |
+| `DeleteQueryLoggingConfiguration` | `DELETE /workspaces/{workspaceId}/logging/query` | Deletes the configuration (`202`) |
+| `PutResourcePolicy` | `PUT /workspaces/{workspaceId}/policy` | Stores the workspace's resource policy under a new revision (`202`); returns `policyStatus` and `revisionId` |
+| `DescribeResourcePolicy` | `GET /workspaces/{workspaceId}/policy` | Returns the `policyDocument`, `policyStatus` and `revisionId` |
+| `DeleteResourcePolicy` | `DELETE /workspaces/{workspaceId}/policy` | Deletes the resource policy (`202`) |
 | `ListTagsForResource` | `GET /tags/{resourceArn}` | Lists workspace or namespace tags (shared tags dispatcher) |
 | `TagResource` | `POST /tags/{resourceArn}` | Adds or overwrites workspace or namespace tags (`200`) |
 | `UntagResource` | `DELETE /tags/{resourceArn}?tagKeys=...` | Removes workspace or namespace tags (`200`) |
