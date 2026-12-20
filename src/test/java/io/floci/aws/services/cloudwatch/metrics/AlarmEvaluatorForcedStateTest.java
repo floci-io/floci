@@ -30,7 +30,7 @@ class AlarmEvaluatorForcedStateTest {
     private final Instance<AlarmActionHandler> handlers = mock(Instance.class);
     private final AlarmEvaluator evaluator = new AlarmEvaluator(service, handlers, null);
 
-    private void putAlarm(int period) {
+    private static MetricAlarm newAlarm(int period) {
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName("held");
         alarm.setNamespace("ns");
@@ -40,7 +40,11 @@ class AlarmEvaluatorForcedStateTest {
         alarm.setThreshold(1.0);
         alarm.setComparisonOperator("GreaterThanThreshold");
         alarm.setPeriod(period);
-        service.putMetricAlarm(alarm, REGION);
+        return alarm;
+    }
+
+    private void putAlarm(int period) {
+        service.putMetricAlarm(newAlarm(period), REGION);
     }
 
     @Test
@@ -120,18 +124,19 @@ class AlarmEvaluatorForcedStateTest {
         AlarmActionHandler handler = mock(AlarmActionHandler.class);
         when(handler.supports("arn:action")).thenReturn(true);
         when(handlers.iterator()).thenAnswer(i -> List.of(handler).iterator());
-        putAlarm(60);
-        MetricAlarm alarm = stored();
+        // own service: the callback must be registered before the evaluator's, which registers on construction
+        CloudWatchMetricsService raced = new CloudWatchMetricsService(
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
+        MetricAlarm alarm = newAlarm(60);
         alarm.setActionsEnabled(true);
         alarm.setAlarmActions(List.of("arn:action"));
-        // runs before the evaluator's listener: a second request lands between the change and its callback
-        service.onForcedState(forced -> {
-            if ("ALARM".equals(forced.stateValue())) {
-                alarm.setStateValue("OK");
-            }
-        });
+        raced.putMetricAlarm(alarm, REGION);
+        MetricAlarm live = raced.describeAlarms(List.of("held"), null, REGION).getFirst();
+        // a second request lands between the change and the evaluator's callback
+        raced.onForcedState(forced -> live.setStateValue("OK"));
+        new AlarmEvaluator(raced, handlers, null);
 
-        service.forceAlarmState("held", "ALARM", "forced", null, REGION);
+        raced.forceAlarmState("held", "ALARM", "forced", null, REGION);
         verify(handler, times(1)).handle(eq("arn:action"), any(), anyDouble(), eq(REGION));
     }
 
