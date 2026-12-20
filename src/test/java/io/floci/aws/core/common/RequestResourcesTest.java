@@ -634,6 +634,37 @@ class RequestResourcesTest {
     }
 
     /**
+     * A list inside a top-level structure names one resource for each of its values: each security group an imported
+     * instance's launch specification puts it in, sent under the list's wire name.
+     */
+    @Test
+    void anImportedInstanceIsCheckedOnEachSecurityGroupItsLaunchSpecificationNames() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:security-group/";
+        assertTrue(of("ec2:ImportInstance", form("Action=ImportInstance&Platform=Windows"
+                + "&LaunchSpecification.GroupId.1=sg-0one&LaunchSpecification.GroupId.2=sg-0two")).containsAll(
+                List.of(prefix + "sg-0one", prefix + "sg-0two")));
+    }
+
+    /**
+     * A list inside a top-level structure is read from a JSON body and a form alike, and beside a member a REST request
+     * names in its path: each alarm a CloudWatch mute rule mutes, over JSON and Query, and each queue Connect's
+     * GetMetricData filters on, in the instance its path names.
+     */
+    @Test
+    void aListInsideATopLevelStructureIsReadFromAJsonBodyAFormAndBesideAPathLabel() {
+        String alarm = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:";
+        assertTrue(of("cloudwatch:PutAlarmMuteRule", json("{\"Name\":\"rule\",\"MuteTargets\":{\"AlarmNames\":"
+                + "[\"one\",\"two\"]}}")).containsAll(List.of(alarm + "one", alarm + "two")));
+        assertTrue(of("cloudwatch:PutAlarmMuteRule", form("Action=PutAlarmMuteRule&Name=rule"
+                + "&MuteTargets.AlarmNames.member.1=one&MuteTargets.AlarmNames.member.2=two")).containsAll(
+                List.of(alarm + "one", alarm + "two")));
+        String queue = "arn:aws:connect:us-east-1:000000000000:instance/inst-1/queue/";
+        assertEquals(List.of(queue + "q-one", queue + "q-two"), RequestResources.of("connect:GetMetricData",
+                rest("POST", "{\"Filters\":{\"Queues\":[\"q-one\",\"q-two\"]}}", Map.of()), "aws", "us-east-1",
+                "000000000000", null, Map.of("InstanceId", "inst-1")));
+    }
+
+    /**
      * A spot fleet's template configs are read as a fleet's are, inside its request's config: each config's template
      * by its id or by its name where it gives no id, and each override's subnet, from a form or a JSON body alike.
      */

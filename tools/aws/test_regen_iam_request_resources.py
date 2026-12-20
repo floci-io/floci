@@ -1372,9 +1372,14 @@ def test_the_vendored_table_reads_a_capacity_reservation_two_structures_deep_and
         "ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationId"
     # A field two structures deep naming a placement group fills no security group, on an action acting on none.
     assert not any("Placement.GroupId" in json.dumps(resource) for resource in table["ec2:ImportInstance"]["resources"])
-    # A list inside a top-level structure names nothing: the data volumes CreateSnapshots leaves out.
+    # A list inside a top-level structure names one resource for each value, an imported instance's security groups,
+    # unless it holds what its operation leaves out, the data volumes CreateSnapshots does not snapshot, or ARNs.
+    assert {"type": "security-group", "fill": {"SecurityGroupId": "LaunchSpecification.GroupIds[]"},
+            "apis": ["ec2/2016-11-15"]} in table["ec2:ImportInstance"]["resources"]
     assert not any("ExcludeDataVolumeIds" in json.dumps(resource)
                    for resource in table["ec2:CreateSnapshots"]["resources"])
+    assert not any("multiRegionProperties.clusters" in json.dumps(resource)
+                   for resource in table["dsql:CreateCluster"]["resources"])
     # A bare field two structures deep is no Glue catalog's: UpdateCatalog's own CatalogId finds it.
     assert {"type": "catalog", "fill": {}, "find": ["CatalogId"], "apis": ["json/2017-03-31"]} in \
         table["glue:UpdateCatalog"]["resources"]
@@ -2036,7 +2041,7 @@ def with_a_create() -> dict:
      "not resource types"),
     (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "SessionId",
                                                                      "before": "#"}), "neither an ARN member"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Group.Names[]"), "no variables"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="A.B.C.Names[]"), "no variables"),
     (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="A.B.C.Name"), "no variables"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(fixed={"Other": "x"}), "fixes"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(fixed={"GroupName": "x"}), "fixes"),
@@ -4465,13 +4470,26 @@ def test_a_typed_list_is_the_targets_only_when_the_request_names_nothing_else_th
     assert tags["targets"]["prefixes"] == {"security-group": "sg-"}
 
 
-def test_a_list_inside_a_structure_is_no_member_the_rules_read():
+def test_a_list_inside_a_top_level_structure_is_read_unless_it_holds_what_is_left_out_or_arns():
     ec2 = model({"CreateSnapshots": {"InstanceSpecification": "Specification"}}, "ec2")
+    ec2["shapes"]["Arn"] = {"type": "string", "pattern": "^arn:aws[-a-z]*:ec2:[a-z0-9-]+:[0-9]{12}:volume/.+$"}
+    ec2["shapes"]["Arns"] = {"type": "list", "member": {"shape": "Arn"}}
     ec2["shapes"]["Specification"] = {"type": "structure", "members": {
-        "InstanceId": {"shape": "String"}, "ExcludeDataVolumeIds": {"shape": "Strings"}}}
+        "InstanceId": {"shape": "String"},
+        # ImportInstance's `LaunchSpecification.GroupIds`, a list of what the operation acts on.
+        "GroupIds": {"shape": "Strings", "documentation": "<p>The security group IDs.</p>"},
+        # CreateSnapshots' own, left out by its name and by its documentation.
+        "ExcludeDataVolumeIds": {"shape": "Strings", "documentation": "<p>The IDs of the data (non-root) volumes to "
+                                                                      "exclude from the multi-volume snapshot set.</p>"},
+        "SkippedVolumeIds": {"shape": "Strings", "documentation": "<p>The volume IDs to exclude.</p>"},
+        # ARNs, by the element's pattern or by the documentation (DSQL's peer clusters).
+        "VolumeArns": {"shape": "Arns"},
+        "Clusters": {"shape": "Strings", "documentation": "<p>The Amazon Resource Names (ARNs) of the clusters.</p>"}}}
     found = r.documented_members({"ec2": ec2}, "CreateSnapshots")
     assert "InstanceSpecification.InstanceId" in found
-    assert "InstanceSpecification.ExcludeDataVolumeIds" not in found
+    assert found["InstanceSpecification.GroupIds"]["path"] == "InstanceSpecification.GroupIds[]"
+    for left in ("ExcludeDataVolumeIds", "SkippedVolumeIds", "VolumeArns", "Clusters"):
+        assert f"InstanceSpecification.{left}" not in found, left
 
 
 def test_lists_of_several_types_are_read_by_the_ordinary_rules():
@@ -7588,10 +7606,11 @@ def test_a_member_may_pass_one_structure_before_a_list_of_structures():
     for good in ("Config.Specs[].ImageId", "Config.Specs[].Groups[].GroupId", "Config.Specs[].Placement.GroupName"):
         assert r.FILL_PATH_RE.match(good), good
     assert r.FIND_PATH_RE.match("Config.Configs[].Spec.Name") and r.WHEN_PATH_RE.match("Config.Configs[].Spec.Id")
-    # A list of strings in a structure, and a list past two structures, are still none.
-    for bad in ("Config.Names[]", "A.B.Specs[].ImageId"):
-        assert not r.FILL_PATH_RE.match(bad) and not r.FIND_PATH_RE.match(bad), bad
-    # A list of strings in a structure inside one names one resource for each: CreateFleet's reserved capacity.
+    # A list of structures past two structures is still none.
+    assert not r.FILL_PATH_RE.match("A.B.Specs[].ImageId") and not r.FIND_PATH_RE.match("A.B.Specs[].ImageId")
+    # A list of strings in a structure, or in a structure inside one, names one resource for each: ImportInstance's
+    # security groups, CreateFleet's reserved capacity. No service finds a resource by one.
+    assert r.FILL_PATH_RE.match("Config.Names[]") and not r.FIND_PATH_RE.match("Config.Names[]")
     assert r.FILL_PATH_RE.match("Options.Target.Ids[]") and not r.FILL_PATH_RE.match("Options.Target.Ids[].Id")
     assert not r.FILL_PATH_RE.match("A.B.C.Ids[]")
 
