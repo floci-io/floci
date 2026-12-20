@@ -14425,8 +14425,12 @@ class RdsServiceTest {
     @Test
     void modifyDbClusterRefusesUnmanagingWithAPasswordHoldingAForbiddenCharacter() {
         RdsService service = managedClusterService();
-        assertManagedPasswordRefusal("InvalidParameterValue", INVALID_PASSWORD_CHARACTERS,
-                () -> service.modifyDbCluster("c1", "        ", null, null, null, null, false, null, "us-east-1"));
+        for (String password : new String[] {"        ", "abcd/efgh", "abcd@efgh", "abcd\"efgh", "abcd efgh",
+                "abcd\u00e9efgh"}) {
+            assertManagedPasswordRefusal("InvalidParameterValue", INVALID_PASSWORD_CHARACTERS,
+                    () -> service.modifyDbCluster("c1", password, null, null, null, null, false, null,
+                            "us-east-1"));
+        }
         assertNotNull(service.getDbCluster("c1", "us-east-1").getMasterUserSecretArn());
     }
 
