@@ -87,22 +87,9 @@ class Route53ResolverListingIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         List<String> created = List.of(createEndpoint("page-a-" + suffix, "INBOUND", 2),
                 createEndpoint("page-b-" + suffix, "INBOUND", 2), createEndpoint("page-c-" + suffix, "INBOUND", 2));
-        String[] threeNames = {"page-a-" + suffix, "page-b-" + suffix, "page-c-" + suffix};
         try {
-            JsonPath firstPage = page("ListResolverEndpoints", maxResults(2), filter("Name", threeNames));
-            List<String> first = firstPage.getList(ENDPOINTS + ".Id", String.class);
-            assertEquals(2, first.size(), "MaxResults did not end the page: " + first);
-            String token = firstPage.getString("NextToken");
-            assertTrue(token != null && !token.isBlank(), "a second page was there, but no token named it");
-
-            JsonPath secondPage = page("ListResolverEndpoints", nextToken(token), filter("Name", threeNames));
-            List<String> rest = secondPage.getList(ENDPOINTS + ".Id", String.class);
-            assertEquals(1, rest.size(), "the last page did not hold the record left over: " + rest);
-            assertNull(secondPage.getString("NextToken"), "the last page still asked to be continued");
-
-            Set<String> seen = new HashSet<>(first);
-            seen.addAll(rest);
-            assertEquals(Set.copyOf(created), seen, "the pages did not cover the three endpoints");
+            assertPagesTwoThenOne("ListResolverEndpoints", ENDPOINTS, created,
+                    filter("Name", "page-a-" + suffix, "page-b-" + suffix, "page-c-" + suffix));
         } finally {
             created.forEach(Route53ResolverListingIntegrationTest::deleteEndpoint);
         }
@@ -125,22 +112,9 @@ class Route53ResolverListingIntegrationTest {
         List<String> created = List.of(createRule("rule-a-" + suffix, "a-" + suffix + ".example.com"),
                 createRule("rule-b-" + suffix, "b-" + suffix + ".example.com"),
                 createRule("rule-c-" + suffix, "c-" + suffix + ".example.com"));
-        String threeNames = filter("Name", "rule-a-" + suffix, "rule-b-" + suffix, "rule-c-" + suffix);
         try {
-            JsonPath firstPage = page("ListResolverRules", maxResults(2), threeNames);
-            List<String> first = firstPage.getList(RULES + ".Id", String.class);
-            assertEquals(2, first.size(), "MaxResults did not end the page: " + first);
-            String token = firstPage.getString("NextToken");
-            assertTrue(token != null && !token.isBlank(), "a second page was there, but no token named it");
-
-            JsonPath secondPage = page("ListResolverRules", nextToken(token), threeNames);
-            List<String> rest = secondPage.getList(RULES + ".Id", String.class);
-            assertEquals(1, rest.size(), "the last page did not hold the record left over: " + rest);
-            assertNull(secondPage.getString("NextToken"), "the last page still asked to be continued");
-
-            Set<String> seen = new HashSet<>(first);
-            seen.addAll(rest);
-            assertEquals(Set.copyOf(created), seen, "the pages did not cover the three rules");
+            assertPagesTwoThenOne("ListResolverRules", RULES, created,
+                    filter("Name", "rule-a-" + suffix, "rule-b-" + suffix, "rule-c-" + suffix));
         } finally {
             created.forEach(Route53ResolverListingIntegrationTest::deleteRule);
         }
@@ -232,6 +206,24 @@ class Route53ResolverListingIntegrationTest {
             deleteRule(rule);
             endpoints.forEach(Route53ResolverListingIntegrationTest::deleteEndpoint);
         }
+    }
+
+    /** Three records under {@code byName}: a first page of two with a token, a last page of one, and every record once. */
+    private static void assertPagesTwoThenOne(String action, String member, List<String> created, String byName) {
+        JsonPath firstPage = page(action, maxResults(2), byName);
+        List<String> first = firstPage.getList(member + ".Id", String.class);
+        assertEquals(2, first.size(), "MaxResults did not end the page: " + first);
+        String token = firstPage.getString("NextToken");
+        assertTrue(token != null && !token.isBlank(), "a second page was there, but no token named it");
+
+        JsonPath secondPage = page(action, nextToken(token), byName);
+        List<String> rest = secondPage.getList(member + ".Id", String.class);
+        assertEquals(1, rest.size(), "the last page did not hold the record left over: " + rest);
+        assertNull(secondPage.getString("NextToken"), "the last page still asked to be continued");
+
+        Set<String> seen = new HashSet<>(first);
+        seen.addAll(rest);
+        assertEquals(Set.copyOf(created), seen, "the pages did not cover the three records");
     }
 
     private static void assertRefusesMalformedPageKnobs(String action) {

@@ -33,11 +33,7 @@ class Route53ResolverRulePagingTest {
             return;
         }
         for (String id : ruleIds) {
-            try {
-                resolver.deleteResolverRule(r -> r.resolverRuleId(id));
-            } catch (RuntimeException e) {
-                System.out.println("Route 53 Resolver cleanup skipped: " + e.getMessage());
-            }
+            resolver.deleteResolverRule(r -> r.resolverRuleId(id));
         }
         resolver.close();
     }
