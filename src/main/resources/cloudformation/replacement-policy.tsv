@@ -90,9 +90,9 @@ AWS::DynamoDB::Table	own:The create-only change decides replacement and rollback
 AWS::EC2::EIP	provisioner
 AWS::EC2::EgressOnlyInternetGateway	provisioner
 AWS::EC2::FlowLog	unchecked:not read yet
-AWS::EC2::Instance	provisioner
+AWS::EC2::Instance	engine
 AWS::EC2::InternetGateway	provisioner
-AWS::EC2::KeyPair	provisioner
+AWS::EC2::KeyPair	engine
 AWS::EC2::LaunchTemplate	inline:Provision attempts to delete the previous template on rename.
 AWS::EC2::NatGateway	provisioner
 AWS::EC2::NetworkAcl	unchecked:not read yet
@@ -176,9 +176,9 @@ AWS::Lambda::NetworkConnector	own:A reused connector can change its physical id 
 AWS::Lambda::Permission	inline:Provision removes the previous statement before adding its replacement.
 AWS::Lambda::Url	inline:Moving the URL deletes the configuration on the previous function during provision.
 AWS::Lambda::Version	unchecked:not read yet
-AWS::Lambda::WebFunction	provisioner
-AWS::Lambda::WebFunctionEndpoint	provisioner
-AWS::Lambda::WebFunctionRevision	provisioner
+AWS::Lambda::WebFunction	engine
+AWS::Lambda::WebFunctionEndpoint	engine
+AWS::Lambda::WebFunctionRevision	engine
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
 AWS::Logs::MetricFilter	unchecked:not read yet

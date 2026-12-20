@@ -73,7 +73,7 @@ class CfnSchemaCoverageTest {
     private static final Path REPLACEMENT_POLICY =
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
     // These three counts only go down: a type moves to the engine, or its row is read.
-    private static final int PROVISIONER_ROWS = 83;
+    private static final int PROVISIONER_ROWS = 78;
     private static final int INLINE_ROWS = 20;
     private static final int UNCHECKED_ROWS = 72;
     private static final Path CHANGE_EXEMPT =
