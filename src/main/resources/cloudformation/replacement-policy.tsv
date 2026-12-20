@@ -115,9 +115,9 @@ AWS::ECS::Cluster	provisioner
 AWS::ECS::ClusterCapacityProviderAssociations	unchecked:not read yet
 AWS::ECS::Service	provisioner
 AWS::ECS::TaskDefinition	provisioner
-AWS::EFS::AccessPoint	provisioner
-AWS::EFS::FileSystem	provisioner
-AWS::EFS::MountTarget	provisioner
+AWS::EFS::AccessPoint	engine
+AWS::EFS::FileSystem	engine
+AWS::EFS::MountTarget	engine
 AWS::EKS::Cluster	own:Recreating a missing cluster records the engine's replacement decision even if the resolved name differs.
 AWS::EKS::Nodegroup	own:Updating a nodegroup with a legacy name-only id publishes the composite id for the same nodegroup.
 AWS::EMR::Cluster	engine
@@ -129,12 +129,12 @@ AWS::EMR::Studio	engine
 AWS::EMR::StudioSessionMapping	provisioner
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
-AWS::ElastiCache::CacheCluster	provisioner
-AWS::ElastiCache::ReplicationGroup	provisioner
+AWS::ElastiCache::CacheCluster	engine
+AWS::ElastiCache::ReplicationGroup	engine
 AWS::ElastiCache::ServerlessCache	engine
-AWS::ElastiCache::SubnetGroup	provisioner
-AWS::ElastiCache::User	provisioner
-AWS::ElastiCache::UserGroup	provisioner
+AWS::ElastiCache::SubnetGroup	engine
+AWS::ElastiCache::User	engine
+AWS::ElastiCache::UserGroup	engine
 AWS::ElasticLoadBalancingV2::Listener	provisioner
 AWS::ElasticLoadBalancingV2::ListenerCertificate	provisioner
 AWS::ElasticLoadBalancingV2::ListenerRule	provisioner
