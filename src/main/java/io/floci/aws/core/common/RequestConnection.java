@@ -11,13 +11,25 @@ import java.util.Map;
 
 /**
  * What the connection a request arrived on says of it, as IAM's global condition keys read it: {@code sourceIp}, the
- * address it was made from ({@link RequestSourceAddress}), {@code secure}, whether it was sent over TLS, and
+ * address it was made from ({@link RequestSourceAddress}), {@code secure}, whether it was sent over TLS,
  * {@code headerKeys}, the value of each key the IAM user guide says the caller provides in an HTTP header it names
- * ({@link IamGlobalConditionKeys#headers}), for each header the client sent. With TLS on, Floci's TLS proxy passes a
- * TLS connection through to the HTTPS listener, which terminates it, so the request's own connection says which it
- * was.
+ * ({@link IamGlobalConditionKeys#headers}), for each header the client sent, and {@code endpoint}, the VPC endpoint
+ * the client's route sends it through ({@link RequestEndpoints#route}), or null for none. With TLS on, Floci's TLS
+ * proxy passes a TLS connection through to the HTTPS listener, which terminates it, so the request's own connection
+ * says which it was.
  */
-public record RequestConnection(String sourceIp, boolean secure, Map<String, String> headerKeys) {
+public record RequestConnection(String sourceIp, boolean secure, Map<String, String> headerKeys,
+                                RequestEndpoint endpoint) {
+
+    /** A connection through no VPC endpoint. */
+    public RequestConnection(String sourceIp, boolean secure, Map<String, String> headerKeys) {
+        this(sourceIp, secure, headerKeys, null);
+    }
+
+    /** This connection, the request made through {@code throughEndpoint}. */
+    public RequestConnection through(RequestEndpoint throughEndpoint) {
+        return new RequestConnection(sourceIp, secure, headerKeys, throughEndpoint);
+    }
 
     /** The connection {@code request} arrived on. */
     public static RequestConnection of(HttpServerRequest request) {

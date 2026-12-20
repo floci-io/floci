@@ -104,7 +104,7 @@ class ScheduleDispatcherTest {
 
     private List<Map<String, MessageAttributeValue>> deadLetters(int count) {
         ArgumentCaptor<Map<String, MessageAttributeValue>> attributes = ArgumentCaptor.captor();
-        verify(sqsService, times(count)).sendMessage(eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST), eq(0),
+        verify(sqsService, times(count)).sendMessage(eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST), isNull(),
                 isNull(), isNull(), attributes.capture(), eq("eu-central-1"));
         return attributes.getAllValues();
     }
@@ -649,6 +649,42 @@ class ScheduleDispatcherTest {
         assertEquals(s.getArn(), attribute(attributes, "SCHEDULE_ARN"));
         assertEquals(SQS_TARGET_ARN, attribute(attributes, "TARGET_ARN"));
         verify(invoker, never()).invoke(argThat(schedule -> DLQ_TARGET_ARN.equals(schedule.getTarget().getArn())), any());
+    }
+
+    private Map<String, MessageAttributeValue> deadLetterWithEmptyBody() {
+        ArgumentCaptor<Map<String, MessageAttributeValue>> attributes = ArgumentCaptor.captor();
+        verify(sqsService).sendMessage(eq(DLQ_QUEUE_URL), eq("{}"), isNull(), isNull(), isNull(),
+                attributes.capture(), eq("eu-central-1"));
+        return attributes.getValue();
+    }
+
+    @Test
+    void aTargetRefusingTheCharactersSendsAnEmptyInvalidPayload() {
+        Schedule s = failingSchedule("invalid-characters", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 2));
+        doThrow(new AwsException("InvalidMessageContents", "Invalid binary character '#x1'", 400))
+                .when(invoker).invoke(eq(s), any(), any(), anyInt());
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        Map<String, MessageAttributeValue> attributes = deadLetterWithEmptyBody();
+        assertEquals("true", attribute(attributes, "CONTAINS_INVALID_PAYLOAD"));
+        assertEquals("true", attribute(attributes, "IS_PAYLOAD_TRUNCATED"));
+        assertEquals("InvalidMessageContents", attribute(attributes, "ERROR_CODE"));
+    }
+
+    @Test
+    void aRequestSqsWouldRefuseSendsAnEmptyInvalidPayload() {
+        Schedule s = failingSchedule("refused-body", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 2));
+        doThrow(new AwsException("ResourceNotFoundException", "missing", 404))
+                .when(invoker).invoke(eq(s), any(), any(), anyInt());
+        when(invoker.materializeRequest(eq(s), any(), any(), anyInt())).thenReturn("{\"Message\":\"a\ufffe\"}");
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        Map<String, MessageAttributeValue> attributes = deadLetterWithEmptyBody();
+        assertEquals("true", attribute(attributes, "CONTAINS_INVALID_PAYLOAD"));
+        assertEquals("true", attribute(attributes, "IS_PAYLOAD_TRUNCATED"));
+        assertEquals("ResourceNotFoundException", attribute(attributes, "ERROR_CODE"));
     }
 
     @ParameterizedTest

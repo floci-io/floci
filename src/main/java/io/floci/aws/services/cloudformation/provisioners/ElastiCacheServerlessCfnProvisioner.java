@@ -47,7 +47,6 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String name = ctx.resolveOptional(props, "ServerlessCacheName");
         String engine = ctx.resolveOptional(props, "Engine");
         if (name == null || name.isBlank() || engine == null || engine.isBlank()) {
@@ -74,7 +73,6 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         putEndpoint(r, "Endpoint", cache.getEndpoint());
         putEndpoint(r, "ReaderEndpoint", cache.getReaderEndpoint());
         r.getAttributes().put(CREATE_ONLY_ATTR, createOnlyRecord(props, ctx).toString());
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private ServerlessCache create(String name, String engine, JsonNode props, ProvisionContext ctx) {
@@ -277,8 +275,10 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         return ReplacementCleanup.cleanupPhysicalId(resource);
     }
 
+    /** An in-place update records no replacement, so clearUpdate never runs: the snapshot goes here. */
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(CfnRollback.SERVERLESS_CACHE_UPDATE_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 

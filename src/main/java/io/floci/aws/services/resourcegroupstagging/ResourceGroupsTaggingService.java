@@ -3,7 +3,6 @@ package io.floci.aws.services.resourcegroupstagging;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -12,6 +11,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.resourcegroupstagging.model.ResourceTagMapping;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackedMap;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -50,6 +50,8 @@ public class ResourceGroupsTaggingService implements Resettable {
     private static final int MAX_TAGGED_RESOURCES = 20;
     /** The size the AWS model gives the {@code Tags} map and the {@code TagKeys} list for both writes. */
     private static final int MAX_TAG_ENTRIES = 50;
+    /** The length the AWS model gives a {@code TagKey}, the shape of {@code GetTagValues}' {@code Key}. */
+    private static final int MAX_TAG_KEY_LENGTH = 128;
 
     private final StorageFactory storageFactory;
     private final Iterable<ResourceProvider> providers;
@@ -592,7 +594,19 @@ public class ResourceGroupsTaggingService implements Resettable {
 
     // ─── GetTagValues ──────────────────────────────────────────────────────────
 
+    /**
+     * @throws AwsException {@code ValidationException} when {@code tagKey} is unset or outside the 1 to 128
+     *                      characters the AWS model declares for it, answered from Smithy's validation layer
+     *                      as the writes' size bounds are
+     */
     public PageResult getTagValues(String tagKey, String paginationToken, int maxResults, String region) {
+        List<String> violations = new ArrayList<>();
+        if (tagKey == null) {
+            violations.add(SmithyValidationErrors.notNull("key"));
+        } else {
+            addIfPresent(violations, SmithyValidationErrors.lengthOutOfRange("key", tagKey, 1, MAX_TAG_KEY_LENGTH));
+        }
+        throwIfAny(violations);
         List<String> values = visibleEntries(region).stream()
                 .map(e -> e.mapping().getTags().get(tagKey))
                 .filter(Objects::nonNull)

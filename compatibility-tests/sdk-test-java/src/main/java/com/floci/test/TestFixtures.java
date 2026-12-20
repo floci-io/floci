@@ -1363,9 +1363,13 @@ public final class TestFixtures {
     }
 
     public static CloudTrailClient cloudTrailClient() {
+        return cloudTrailClient(REGION);
+    }
+
+    public static CloudTrailClient cloudTrailClient(Region region) {
         return CloudTrailClient.builder()
                 .endpointOverride(ENDPOINT)
-                .region(REGION)
+                .region(region)
                 .credentialsProvider(CREDENTIALS)
                 .build();
     }

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -122,7 +123,7 @@ class EcsTaskRoleCredentialsServerIntegrationTest {
         EcsTaskRoleCredentialsServer server =
                 new EcsTaskRoleCredentialsServer(vertx, config, mock(EcsTaskRoleCredentials.class));
         try (HttpClient client = HttpClient.newHttpClient()) {
-            try (ServerSocket taken = new ServerSocket(port)) {
+            try (ServerSocket taken = new ServerSocket(port, 50, InetAddress.getByName("127.0.0.1"))) {
                 ExecutionException refused = assertThrows(ExecutionException.class,
                         () -> server.start().get(10, TimeUnit.SECONDS));
                 assertTrue(refused.getCause().getMessage().contains("in use"), refused.getCause().toString());

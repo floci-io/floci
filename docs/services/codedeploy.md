@@ -20,7 +20,7 @@ Floci implements the CodeDeploy API — stored-state management for applications
 | `CreateApplication` | Supports `computePlatform`: `Server`, `Lambda`, `ECS` |
 | `GetApplication` | Returns application metadata |
 | `UpdateApplication` | Renames an application |
-| `DeleteApplication` | Removes application and all its deployment groups |
+| `DeleteApplication` | Removes application and all its deployment groups; succeeds when the application does not exist |
 | `ListApplications` | Lists application names with `nextToken` continuation |
 | `BatchGetApplications` | Returns info for multiple applications |
 
@@ -42,7 +42,7 @@ existing application storage and region visibility.
 | `CreateDeploymentGroup` | Stores group config; supports `ecsServices` and `loadBalancerInfo` for ECS blue/green; deployment config defaults to `CodeDeployDefault.OneAtATime` |
 | `GetDeploymentGroup` | Returns group metadata |
 | `UpdateDeploymentGroup` | Partial update; supports rename via `newDeploymentGroupName` |
-| `DeleteDeploymentGroup` | Returns `hooksNotCleanedUp: []` |
+| `DeleteDeploymentGroup` | Returns `hooksNotCleanedUp: []`; succeeds when the group or its application does not exist |
 | `ListDeploymentGroups` | Returns the group names of an application with `nextToken` continuation |
 | `BatchGetDeploymentGroups` | Returns info for multiple groups |
 
@@ -64,7 +64,7 @@ and ignored: the stack does not run a first deployment.
 |---|---|
 | `CreateDeploymentConfig` | Creates a custom config; names starting with `CodeDeployDefault.` are rejected |
 | `GetDeploymentConfig` | Returns config including built-ins |
-| `DeleteDeploymentConfig` | Custom configs only; built-ins cannot be deleted |
+| `DeleteDeploymentConfig` | Custom configs only; built-ins cannot be deleted; succeeds when the config does not exist |
 | `ListDeploymentConfigs` | Returns configs including all 17 pre-seeded built-ins, with `nextToken` continuation |
 
 CloudFormation provisions `AWS::CodeDeploy::DeploymentConfig` through these
@@ -106,13 +106,13 @@ Stack deletion removes the owned configuration.
 
 | Operation | Notes |
 |---|---|
-| `RegisterOnPremisesInstance` | Registers an instance name with an IAM session or user ARN |
-| `DeregisterOnPremisesInstance` | Marks an instance as `Deregistered` while retaining its registration record |
-| `GetOnPremisesInstance` | Returns registration information for one instance |
-| `BatchGetOnPremisesInstances` | Returns registration information for named instances |
+| `RegisterOnPremisesInstance` | Registers an instance name with an IAM session or user ARN; a blank name raises `InstanceNameRequiredException`, a name with invalid characters or starting with `i-` raises `InvalidInstanceNameException`, and a name that is already registered raises `InstanceNameAlreadyRegisteredException` |
+| `DeregisterOnPremisesInstance` | Purges the instance record: Get then raises `InstanceNotRegisteredException`, neither status filter lists it, and re-registering mints a new `instanceArn` with no tags; repeating the call on a gone instance succeeds |
+| `GetOnPremisesInstance` | Returns registration information for one instance; names are validated as in `RegisterOnPremisesInstance` |
+| `BatchGetOnPremisesInstances` | Returns registration information for named instances; unknown names are omitted, more than 100 names raise `BatchLimitExceededException`, and names are validated as in `RegisterOnPremisesInstance` |
 | `ListOnPremisesInstances` | Lists registered names, optionally filtered by status or tags, with `nextToken` continuation |
-| `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances |
-| `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances |
+| `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances; an unregistered name raises `InstanceNotRegisteredException` |
+| `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances; an unregistered name raises `InstanceNotRegisteredException` |
 
 ## Pre-seeded Built-in Deployment Configs
 

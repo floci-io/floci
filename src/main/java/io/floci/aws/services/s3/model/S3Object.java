@@ -28,6 +28,8 @@ public class S3Object {
     private String contentEncoding;
     private String contentDisposition;
     private String cacheControl;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String websiteRedirectLocation;
     private String serverSideEncryption;
     private String sseKmsKeyId;
     // Whether the object or upload is encrypted with an S3 Bucket Key, and the encryption context pairs its request
@@ -45,6 +47,9 @@ public class S3Object {
     private String storageClass;
     private Instant restoreCompletionAt;
     private Instant restoreExpiryAt;
+    // Left out where unset, so an object never restored persists as before.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String restoreTier;
     private S3Checksum checksum;
     private List<Part> parts;
     private String versionId;
@@ -119,6 +124,7 @@ public class S3Object {
         this.contentEncoding = source.contentEncoding;
         this.contentDisposition = source.contentDisposition;
         this.cacheControl = source.cacheControl;
+        this.websiteRedirectLocation = source.websiteRedirectLocation;
         this.serverSideEncryption = source.serverSideEncryption;
         this.sseKmsKeyId = source.sseKmsKeyId;
         this.bucketKeyEnabled = source.bucketKeyEnabled;
@@ -132,6 +138,7 @@ public class S3Object {
         this.storageClass = source.storageClass;
         this.restoreCompletionAt = source.restoreCompletionAt;
         this.restoreExpiryAt = source.restoreExpiryAt;
+        this.restoreTier = source.restoreTier;
         this.checksum = source.checksum == null ? null : source.checksum.copy();
         this.parts = Part.copyAll(source.parts);
         this.versionId = source.versionId;
@@ -173,6 +180,9 @@ public class S3Object {
     public String getCacheControl() { return cacheControl; }
     public void setCacheControl(String cacheControl) { this.cacheControl = cacheControl; }
 
+    public String getWebsiteRedirectLocation() { return websiteRedirectLocation; }
+    public void setWebsiteRedirectLocation(String websiteRedirectLocation) { this.websiteRedirectLocation = websiteRedirectLocation; }
+
     public String getServerSideEncryption() { return serverSideEncryption; }
     public void setServerSideEncryption(String serverSideEncryption) { this.serverSideEncryption = serverSideEncryption; }
 
@@ -207,6 +217,9 @@ public class S3Object {
 
     public Instant getRestoreCompletionAt() { return restoreCompletionAt; }
     public void setRestoreCompletionAt(Instant restoreCompletionAt) { this.restoreCompletionAt = restoreCompletionAt; }
+
+    public String getRestoreTier() { return restoreTier; }
+    public void setRestoreTier(String restoreTier) { this.restoreTier = restoreTier; }
 
     public Instant getRestoreExpiryAt() { return restoreExpiryAt; }
     public void setRestoreExpiryAt(Instant restoreExpiryAt) { this.restoreExpiryAt = restoreExpiryAt; }

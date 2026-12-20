@@ -16,12 +16,14 @@ import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvision
 import io.floci.aws.services.cloudformation.provisioners.LambdaAddressingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretTargetAttachmentCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SqsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.cloudformation.provisioners.WafV2CfnProvisioner;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.AlarmEvaluation;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.BeforeEach;
@@ -386,6 +388,53 @@ class CloudFormationServiceRollbackTest {
         templateStore = mock(S3Service.class);
         service = CloudFormationServiceFixture.create(provisioner, templateStore, Clock.systemUTC(),
                 new InMemoryStorageFactory(ACCOUNT));
+    }
+
+    @Test
+    void createStack_rollsBackQueuePolicyWritesWhenASecondWriteFails() throws Exception {
+        String queueA = "https://sqs.us-east-1.amazonaws.com/000000000000/queue-a";
+        String queueB = "https://sqs.us-east-1.amazonaws.com/000000000000/queue-b";
+        String policy = "{\"Version\":\"2012-10-17\"}";
+        SqsService sqs = mock(SqsService.class);
+        doThrow(new AwsException("InternalFailure", "injected failure", 500))
+                .when(sqs).setQueueAttributes(queueB, Map.of("Policy", policy), REGION);
+        CfnResourceDispatcher dispatcher = CfnProvisionerFixture.builder()
+                .provisioners(new SqsCfnProvisioner(sqs))
+                .build();
+        CloudFormationService realService = CloudFormationServiceFixture.create(dispatcher);
+        String template = """
+                {
+                  "Resources": {
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {
+                        "Queues": ["%s", "%s"],
+                        "PolicyDocument": {"Version": "2012-10-17"}
+                      }
+                    }
+                  }
+                }
+                """.formatted(queueA, queueB);
+
+        try {
+            realService.createChangeSet("queue-policy-create-rollback", "create", "CREATE", template, null,
+                    Map.of(), List.of(), Map.of(), REGION, ACCOUNT);
+            realService.executeChangeSet("queue-policy-create-rollback", "create", REGION, ACCOUNT)
+                    .get(30, TimeUnit.SECONDS);
+
+            Stack stack = realService.describeStacks("queue-policy-create-rollback", REGION, ACCOUNT).getFirst();
+            assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
+            // The rollback must reach the policy resource itself, not only the queue it wrote to first.
+            StackResource policyResource = realService.describeStackResources("queue-policy-create-rollback", REGION)
+                    .stream()
+                    .filter(resource -> "Policy".equals(resource.getLogicalId()))
+                    .findFirst()
+                    .orElseThrow();
+            assertEquals("DELETE_COMPLETE", policyResource.getStatus());
+            verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), REGION);
+        } finally {
+            realService.stop();
+        }
     }
 
     @Test
@@ -820,6 +869,26 @@ class CloudFormationServiceRollbackTest {
 
         assertEquals("InvalidChangeSetStatus", error.getErrorCode());
         assertEquals("DELETE_IN_PROGRESS", stack.getStatus());
+    }
+
+    @Test
+    void deleteStackWithAnUndefinedDependencyStillDeletesDependentsFirst() {
+        Stack stack = leftoverStack("delete-saved-undefined-dependency", """
+                {
+                  "Parent": {"Type": "AWS::SQS::Queue"},
+                  "Child": {"Type": "AWS::SQS::Queue", "DependsOn": ["Missing", "Parent"]}
+                }
+                """);
+        StackResource child = resource("Child", "child-url", "AWS::SQS::Queue", "CREATE_COMPLETE");
+        StackResource parent = resource("Parent", "parent-url", "AWS::SQS::Queue", "CREATE_COMPLETE");
+        hold(stack, child, parent);
+
+        service.deleteStackResources(stack, REGION, ACCOUNT);
+
+        InOrder deletes = inOrder(provisioner);
+        deletes.verify(provisioner).delete(child, REGION);
+        deletes.verify(provisioner).delete(parent, REGION);
+        assertEquals("DELETE_COMPLETE", stack.getStatus());
     }
 
     @Test

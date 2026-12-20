@@ -1,9 +1,9 @@
 package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.services.lambda.launcher.kubernetes.KubernetesPodLauncher;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;

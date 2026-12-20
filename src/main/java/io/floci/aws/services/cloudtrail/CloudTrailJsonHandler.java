@@ -160,7 +160,8 @@ public class CloudTrailJsonHandler {
 
     private Response describeTrails(JsonNode req, String region) {
         List<String> nameList = extractStringList(req, "trailNameList");
-        List<Trail> trails = service.describeTrails(region, nameList);
+        boolean includeShadowTrails = JsonNodes.asBoolean(req.path("includeShadowTrails"), true);
+        List<Trail> trails = service.describeTrails(region, nameList, includeShadowTrails);
         ObjectNode resp = mapper.createObjectNode();
         resp.set("trailList", mapper.valueToTree(trails));
         return Response.ok(resp).build();

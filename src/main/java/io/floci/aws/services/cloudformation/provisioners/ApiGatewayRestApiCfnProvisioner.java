@@ -1165,18 +1165,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         Map<String, ObjectNode> methods = new HashMap<>();
         methodSettingEntries(props, ctx.engine()).forEach((key, entry) ->
                 methods.put(key, methodSettingFields(entry, ctx.engine())));
-        methodSettingEntries(ctx.priorProperties(), ctx.priorEngine()).forEach((key, previous) -> {
-            ObjectNode fields = methods.get(key);
-            if (fields == null) {
-                methods.put(key, null);
-            } else {
-                METHOD_SETTING_FIELDS.forEach((property, field) -> {
-                    if (previous.hasNonNull(property) && !fields.has(field)) {
-                        fields.putNull(field);
-                    }
-                });
-            }
-        });
+        // A method setting the template no longer lists is removed. One that only drops a field keeps
+        // that field's value, as AWS does (measured, us-east-1, 2026-12-11): the update patches only the
+        // fields a setting names.
+        methodSettingEntries(ctx.priorProperties(), ctx.priorEngine()).keySet()
+                .forEach(key -> methods.putIfAbsent(key, null));
         apiGatewayService.updateStageForStack(ctx.region(), apiId, stageName, changes, methods).forEach(undo::put);
         r.getAttributes().put(STAGE_SNAPSHOT_ATTR, snapshot.toString());
     }

@@ -38,8 +38,36 @@ class AccessDeniedMessagesTest {
                 PolicyType.RESOURCE_BASED_POLICY.noAllow("s3:GetObject"));
         assertEquals("because no session policy allows the s3:GetObject action",
                 PolicyType.SESSION_POLICY.refusal(SimulationDecision.IMPLICIT_DENY, "s3:GetObject", MANAGED));
+        assertEquals("because no VPC endpoint policy allows the s3:GetObject action",
+                PolicyType.VPC_ENDPOINT_POLICY.noAllow("s3:GetObject"));
+        assertEquals("with an explicit deny in a VPC endpoint policy",
+                PolicyType.VPC_ENDPOINT_POLICY.explicitDeny(MANAGED));
         assertEquals("User: arn:aws:iam::111111111111:root is not authorized to perform: sts:AssumeRole on resource: r",
                 AccessDeniedMessages.notAuthorized("arn:aws:iam::111111111111:root", "sts:AssumeRole", "r", null));
+    }
+
+    @Test
+    void withCallerNamesAnotherCallerAndLeavesOtherMessagesAlone() {
+        String message = AccessDeniedMessages.notAuthorized("arn:aws:sts::111111111111:assumed-role/r", ACTION,
+                CONNECTOR, NO_IDENTITY_ALLOW);
+
+        assertEquals(AccessDeniedMessages.notAuthorized("arn:aws:sts::111111111111:assumed-role/r/s", ACTION,
+                CONNECTOR, NO_IDENTITY_ALLOW), AccessDeniedMessages.withCaller(message,
+                "arn:aws:sts::111111111111:assumed-role/r/s"));
+        assertEquals("the generated IAM tables read no x:Y request",
+                AccessDeniedMessages.withCaller("the generated IAM tables read no x:Y request", "c"));
+    }
+
+    @Test
+    void withActionRespellsEveryOccurrenceOfTheActionAndLeavesOtherMessagesAlone() {
+        String message = AccessDeniedMessages.notAuthorized("arn:aws:sts::111111111111:assumed-role/r", "sns:Publish",
+                "arn:aws:sns:us-east-1:111111111111:t", "because no identity-based policy allows the sns:Publish action");
+
+        assertEquals(AccessDeniedMessages.notAuthorized("arn:aws:sts::111111111111:assumed-role/r", "SNS:Publish",
+                "arn:aws:sns:us-east-1:111111111111:t", "because no identity-based policy allows the SNS:Publish action"),
+                AccessDeniedMessages.withAction(message, action -> "SNS" + action.substring(3)));
+        assertEquals("no action here sns:Publish",
+                AccessDeniedMessages.withAction("no action here sns:Publish", action -> "X"));
     }
 
     @Test
@@ -143,19 +171,32 @@ class AccessDeniedMessagesTest {
                 reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW,
                         ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()),
                         caller));
-        assertNull(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+        assertNull(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT,
                 ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()).refusal());
     }
 
     @Test
-    void aGrantToTheUserItselfIsNotCappedByTheBoundarySoTheSessionPolicyNamesTheReason() {
+    void aGrantToTheSessionItselfIsCappedByNeitherTheBoundaryNorTheSessionPolicyWhileOneToTheRoleIs() {
         CallerContext caller = new CallerContext(List.of(policy(allow("*"))), policy(allowCreate()),
                 policy(allowCreate()));
 
-        assertEquals("because no session policy allows the lambda:PassNetworkConnector action",
-                reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER,
+        assertNull(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT,
+                ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()).refusal());
+        assertEquals("because no permissions boundary allows the lambda:PassNetworkConnector action",
+                reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW,
                         ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()),
                         caller));
+    }
+
+    @Test
+    void aGrantToTheSessionItselfNamesTheExplicitDenyThatRefusesItRatherThanTheIdentityPoliciesMissingAllow() {
+        CallerContext caller = new CallerContext(List.of(), policy(deny("*")), null);
+
+        assertEquals("with an explicit deny in a session policy",
+                reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW_DIRECT,
+                        ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()), caller));
+        assertEquals(NO_IDENTITY_ALLOW, reason(evaluator.explain(caller, ResourcePolicyDecision.ALLOW,
+                ResourceAccountRelationship.SAME_ACCOUNT, ACTION, CONNECTOR, Map.of()), caller));
     }
 
     @Test

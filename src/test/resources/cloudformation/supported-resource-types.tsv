@@ -147,6 +147,7 @@ AWS::Events::EventBus	EventsCfnProvisioner
 AWS::Events::EventBusPolicy	EventsCfnProvisioner
 AWS::Events::Rule	EventsCfnProvisioner
 AWS::EventsV2::EventBus	EventsV2CfnProvisioner
+AWS::EventsV2::ResourcePolicy	EventsV2ResourcePolicyCfnProvisioner
 AWS::EventsV2::Subscriber	EventsV2CfnProvisioner
 AWS::GuardDuty::MalwareProtectionPlan	GuardDutyMalwareProtectionPlanCfnProvisioner
 AWS::IAM::AccessKey	IamAccessKeyCfnProvisioner
@@ -230,6 +231,7 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::PublicDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::Service	CloudMapCfnProvisioner
 AWS::Signer::SigningProfile	SignerCfnProvisioner
+AWS::StepFunctions::Activity	StepFunctionsActivityCfnProvisioner
 AWS::StepFunctions::StateMachine	StepFunctionsCfnProvisioner
 AWS::Transfer::Server	TransferCfnProvisioner
 AWS::Transfer::User	TransferCfnProvisioner

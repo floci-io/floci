@@ -21,6 +21,10 @@ public final class ExternalReferenceScanner {
     /** Keywords after which the following names are table sources. */
     private static final Set<String> TABLE_INTRODUCERS = Set.of("from", "join", "using", "into", "update");
 
+    /** Keywords after which {@code TABLE name} is a query that reads {@code name}. */
+    private static final Set<String> TABLE_QUERY_PREDECESSORS = Set.of("union", "intersect", "except", "all",
+            "distinct", "as");
+
     /** Functions whose argument list uses FROM as an expression separator, not to start a table list. */
     private static final Set<String> EXPRESSION_FROM_FUNCTIONS = Set.of("extract", "substring", "trim", "overlay", "position");
 
@@ -69,7 +73,9 @@ public final class ExternalReferenceScanner {
         Deque<Boolean> expressionFromParens = new ArrayDeque<>();
         boolean tableContext = false;
         String previousKeyword = null;
-        for (Token token : tokenize(sql)) {
+        List<Token> tokens = tokenize(sql);
+        for (int index = 0; index < tokens.size(); index++) {
+            Token token = tokens.get(index);
             if (!token.isChain()) {
                 switch (token.symbol()) {
                     case '(' -> {
@@ -101,7 +107,9 @@ public final class ExternalReferenceScanner {
             if (expressionFrom) {
                 continue;
             }
-            if (keyword != null && TABLE_INTRODUCERS.contains(keyword)) {
+            if (startsTableQuery(tokens, index)) {
+                tableContext = true;
+            } else if (keyword != null && TABLE_INTRODUCERS.contains(keyword)) {
                 tableContext = true;
             } else if (keyword != null && CLAUSE_ENDERS.contains(keyword)) {
                 tableContext = false;
@@ -278,7 +286,10 @@ public final class ExternalReferenceScanner {
                 previousKeyword = keyword;
                 continue;
             }
-            if ("into".equals(keyword) && !"insert".equals(previousKeyword) && !"merge".equals(previousKeyword)) {
+            if (startsTableQuery(tokens, index)) {
+                tableContext = true;
+                expectName = true;
+            } else if ("into".equals(keyword) && !"insert".equals(previousKeyword) && !"merge".equals(previousKeyword)) {
                 tableContext = false;
                 expectName = false;
             } else if (keyword != null && TABLE_INTRODUCERS.contains(keyword)) {
@@ -386,6 +397,57 @@ public final class ExternalReferenceScanner {
 
     private static boolean isStatementStart(List<Token> tokens, int index) {
         return index == 0 || (!tokens.get(index - 1).isChain() && tokens.get(index - 1).symbol() == ';');
+    }
+
+    /**
+     * True when the {@code TABLE} keyword at {@code index} starts a {@code TABLE name} query, the PostgreSQL
+     * shorthand for {@code SELECT * FROM name}: at a statement start, as a subquery or CTE body, after a set
+     * operator, after {@code CREATE TABLE ... AS}, or as the source of {@code INSERT INTO target [(columns)]}.
+     * {@code CREATE TABLE}, {@code DROP TABLE} and other DDL keep their own preceding keyword and do not match.
+     */
+    private static boolean startsTableQuery(List<Token> tokens, int index) {
+        if (!tokens.get(index).isKeyword("table")) {
+            return false;
+        }
+        if (isStatementStart(tokens, index)) {
+            return true;
+        }
+        Token previous = tokens.get(index - 1);
+        if (!previous.isChain()) {
+            if (previous.symbol() == '(') {
+                return true;
+            }
+            return previous.symbol() == ')' && isInsertTarget(tokens, matchingOpenParen(tokens, index - 1) - 1);
+        }
+        String keyword = previous.keyword();
+        if (keyword != null && TABLE_QUERY_PREDECESSORS.contains(keyword)) {
+            return true;
+        }
+        return isInsertTarget(tokens, index - 1);
+    }
+
+    private static boolean isInsertTarget(List<Token> tokens, int target) {
+        return target >= 2 && tokens.get(target).isChain()
+                && keywordAt(tokens, target - 1, "into") && keywordAt(tokens, target - 2, "insert");
+    }
+
+    private static int matchingOpenParen(List<Token> tokens, int close) {
+        int depth = 0;
+        for (int i = close; i >= 0; i--) {
+            Token token = tokens.get(i);
+            if (token.isChain()) {
+                continue;
+            }
+            if (token.symbol() == ')') {
+                depth++;
+            } else if (token.symbol() == '(') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
     }
 
     private static void collectUnqualifiedDdlTargets(List<Token> tokens, int i, Set<String> cteNames,

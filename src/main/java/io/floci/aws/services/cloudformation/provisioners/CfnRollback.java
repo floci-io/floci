@@ -188,6 +188,14 @@ public final class CfnRollback {
             "__FlociResourceMetricsConfigurationUpdateSnapshot";
 
     /**
+     * The default resource policy an in-place update replaced, or the fact that the bus had none, so a failed stack
+     * update can put it back; an update that wrote nothing keeps none. Written and spent by
+     * {@code EventsV2ResourcePolicyCfnProvisioner}.
+     */
+    public static final String EVENTS_V2_RESOURCE_POLICY_UPDATE_SNAPSHOT_ATTR =
+            "__FlociEventsV2ResourcePolicyUpdateSnapshot";
+
+    /**
      * The tags an EKS cluster carried before an in-place update changed them, so a failed stack
      * update can put them back. Written and spent by {@code EksCfnProvisioner}.
      */
@@ -252,6 +260,12 @@ public final class CfnRollback {
      * them back. Written and spent by {@code EcrCfnProvisioner}.
      */
     public static final String ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRepositoryUpdateSnapshot";
+
+    /**
+     * An ECR repository's {@code EmptyOnDelete}, kept for the stack delete, which no longer has the
+     * template's properties. It describes the live repository, so a revert puts the prior value back.
+     */
+    public static final String ECR_EMPTY_ON_DELETE_ATTR = "__FlociEcrEmptyOnDelete";
 
     /**
      * Holds the description, event pattern and retention an EventBridge archive carried before an

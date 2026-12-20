@@ -130,6 +130,16 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The ARN the caller's thing named by {@code value} in {@code member}, as the table writes the member's path,
+     * records in {@code described}, as botocore names that member of the description an operation answers with of
+     * it (an SQS message move task, by its {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out
+     * of); empty when there is no such thing, it records nothing there, or the member is not one it reads.
+     */
+    default Optional<String> described(String member, String value, String described, String region) {
+        return Optional.empty();
+    }
+
+    /**
      * What the resource stored under {@code arn}, in the account and Region the ARN names, records in {@code member},
      * as botocore names that member of the type's record (a Redshift Serverless snapshot's {@code kmsKeyId}, the key
      * it is encrypted with); empty when the service holds no such resource, it records nothing there, or the member
@@ -170,15 +180,56 @@ public interface StoredResourceArns {
     }
 
     /**
-     * The ARNs of the caller's resources of the type in the Region that the operation uses for a request whose own
-     * parameters are {@code request} (its Query parameters, by name), as the service's handler applies it, where the
-     * table reads the type so ({@code used}): a type the Service Authorization Reference requires in one of the
-     * action's scenarios, which the request's shape decides. A resource the operation makes has its id open
-     * ({@code volume/*}). Read without changing what the service holds. Empty where the operation uses none beyond
-     * those the request names, or the service does not say.
+     * The launches a request of the operation makes from things of the type it names, where the table checks what
+     * they take from them as another action ({@code inheritedAs}: a fleet's, one for each override of each of its
+     * configs, or for the config where it has none), each with the values the request gives the members naming its
+     * thing, by each one's own name, as {@link #parameters} takes them, and what it takes from the caller's thing of
+     * that name in the Region beside the parameters the request gives it, as the service's handler applies both, as
+     * {@link #parameters} gives them; and the resources it uses and makes beside them, as {@link #used} and
+     * {@link #made} give a request's, as a request of the action it is checked as would. Read without changing what the
+     * service holds. A launch from a thing there is no such resource of is left out; none for another operation or
+     * type, or where the service does not say.
      */
-    default List<String> used(String operation, String type, Map<String, String> request, String region) {
+    default List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
         return List.of();
+    }
+
+    /**
+     * A launch {@link #launches} gives: the values the request names its thing by, what it takes from that thing, and
+     * by type, the resources it uses beside those ({@code used}, as {@link #used} gives them: a fleet's launch's
+     * network interface, the {@code default} security group it takes, the volumes its image and its template give it)
+     * and those of them it makes, as the service will hold them ({@code made}, as {@link #made} gives them).
+     */
+    record Launch(Map<String, String> names, JsonNode parameters, Map<String, List<Used>> used,
+                  Map<String, List<Object>> made) {
+
+        /** A launch using nothing beside what it takes. */
+        public Launch(Map<String, String> names, JsonNode parameters) {
+            this(names, parameters, Map.of(), Map.of());
+        }
+    }
+
+    /**
+     * The caller's resources of the type in the Region that the operation uses for a request whose own parameters are
+     * {@code request} (its Query parameters, by name), as the service's handler applies it, where the table reads the
+     * type so ({@code used}): a type the Service Authorization Reference requires in one of the action's scenarios,
+     * which the request's shape decides. Each is given by its id, which the reader puts in the type's ARN format from
+     * the table, as {@link Used#made} for one the operation makes, whose id is open. Read without changing what the
+     * service holds. Empty where the operation uses none beyond those the request names, or the service does not say.
+     */
+    default List<Used> used(String operation, String type, Map<String, String> request, String region) {
+        return List.of();
+    }
+
+    /**
+     * A resource {@link #used} gives: the id its type's ARN format names it by, null for one the operation makes.
+     */
+    record Used(String id) {
+
+        /** A resource the operation makes, which has no id until it is made. */
+        public static Used made() {
+            return new Used(null);
+        }
     }
 
     /**
@@ -275,15 +326,6 @@ public interface StoredResourceArns {
     }
 
     /**
-     * Whether the resource {@code arn} names, one {@link #find} gave, lets every principal of its account have a
-     * service act on it through that service, as the key policy AWS writes for an AWS managed KMS key does: a request
-     * another service forwards as the caller then needs no permission of the caller's on it. False for any other.
-     */
-    default boolean grantsItsAccountThroughServices(String arn) {
-        return false;
-    }
-
-    /**
      * As {@link #findByMembers}, for a resource another account owns that the request names by that account, which its
      * service lets the caller reach when the resource's policy allows it (a Redshift Serverless snapshot shared by its
      * owner): the ARN that account's resource is stored under; empty when there is none, or the service finds none
@@ -322,14 +364,6 @@ public interface StoredResourceArns {
      */
     default Optional<String> findDefault(String type, String region) {
         return Optional.empty();
-    }
-
-    /**
-     * The default used for an omitted resource when its rule does not declare a default.
-     * Services whose defaults apply only where declared can return empty.
-     */
-    default Optional<String> findImplicitDefault(String type, String region) {
-        return findDefault(type, region);
     }
 
     /**

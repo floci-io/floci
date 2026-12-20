@@ -7,7 +7,7 @@
 # `make slr-table` to regenerate, or `make slr-check` to see what drifted.
 #
 # None of these can be derived from the principal. Capitalising the principal gives the
-# wrong name for 231 of these 256 services, and the API Reference says only that
+# wrong name for 229 of these 254 services, and the API Reference says only that
 # "some services do not support the CustomSuffix parameter" without listing which.
 #
 # Suffix support is only ever known from a recorded create: `unknown` means no recording
@@ -23,7 +23,7 @@
 #   docs              AWS's service-linked role page stating the role's trust, copied
 #                     into tools/slr/docs.json by tools/slr/fetch_slr_docs.py
 #
-# 256 services: 115 docs, 70 policy-documents, 71 recording / suffix 3 allowed, 68 refused, 185 unknown / 188 with policies
+# 254 services: 113 docs, 70 policy-documents, 71 recording / suffix 3 allowed, 68 refused, 183 unknown / 185 with policies
 # recordings: bedf7cb0bdd1fbd9113a4aab0bd849b71db3a6987ab28836948b8fbb16712e01 (sha256 of the LocalStack tests/aws/services/iam/test_iam.snapshot.json that tools/slr/recordings.json was copied from)
 access-analyzer.amazonaws.com	AWSServiceRoleForAccessAnalyzer	unknown	policy-documents	/aws-service-role/AccessAnalyzerServiceRolePolicy
 accountdiscovery.ssm.amazonaws.com	AWSServiceRoleForAmazonSSM_AccountDiscovery	refused	recording	/aws-service-role/AWSSystemsManagerAccountDiscoveryServicePolicy
@@ -66,7 +66,6 @@ clientvpn-connections.amazonaws.com	AWSServiceRoleForClientVPNConnections	unknow
 clientvpn.amazonaws.com	AWSServiceRoleForClientVPN	unknown	docs	/aws-service-role/ClientVPNServiceRolePolicy
 cloud9.amazonaws.com	AWSServiceRoleForAWSCloud9	unknown	docs	/aws-service-role/AWSCloud9ServiceRolePolicy
 cloudtrail.amazonaws.com	AWSServiceRoleForCloudTrail	refused	recording	/aws-service-role/CloudTrailServiceRolePolicy
-codebuild.proton.amazonaws.com	AWSServiceRoleForProtonCodeBuildProvisioning	unknown	docs	/aws-service-role/AWSProtonCodeBuildProvisioningServiceRolePolicy
 codeguru-profiler.amazonaws.com	AWSServiceRoleForCodeGuruProfiler	unknown	docs	-
 codeguru-reviewer.amazonaws.com	AWSServiceRoleForAmazonCodeGuruReviewer	unknown	policy-documents	-
 codestar-notifications.amazonaws.com	AWSServiceRoleForCodeStarNotifications	refused	recording	/aws-service-role/AWSCodeStarNotificationsServiceRolePolicy
@@ -242,7 +241,6 @@ sdmp.amazonaws.com	AWSServiceRoleForSDMP	unknown	policy-documents	-
 security-ir.amazonaws.com	AWSServiceRoleForSecurityIncidentResponse	unknown	policy-documents	/aws-service-role/AWSSecurityIncidentResponseServiceRolePolicy
 securitylake.amazonaws.com	AWSServiceRoleForSecurityLake	unknown	policy-documents	/aws-service-role/SecurityLakeServiceLinkedRole
 self-managed-vpce.osis.amazonaws.com	AWSServiceRoleForOpensearchIngestionSelfManagedVpce	unknown	docs	-
-service-sync.proton.amazonaws.com	AWSServiceRoleForProtonServiceSync	unknown	docs	/aws-service-role/AWSProtonServiceGitSyncServiceRolePolicy
 servicecatalog-appregistry.amazonaws.com	AWSServiceRoleForAWSServiceCatalogAppRegistry	unknown	policy-documents	-
 servicequotas.amazonaws.com	AWSServiceRoleForServiceQuotas	unknown	policy-documents	-
 ses.amazonaws.com	AWSServiceRoleForAmazonSES	refused	recording	/aws-service-role/AmazonSESServiceRolePolicy
@@ -258,7 +256,7 @@ ssm.amazonaws.com	AWSServiceRoleForAmazonSSM	refused	recording	/aws-service-role
 sso.amazonaws.com	AWSServiceRoleForSSO	refused	recording	/aws-service-role/AWSSSOServiceRolePolicy
 support.amazonaws.com	AWSServiceRoleForSupport	unknown	policy-documents	/aws-service-role/AWSSupportServiceRolePolicy
 supportplans.amazonaws.com	AWSServiceRoleForSupportPlans	unknown	policy-documents	/aws-service-role/AWSSupportPlansServiceRolePolicy
-sync.proton.amazonaws.com	AWSServiceRoleForProtonSync	unknown	policy-documents	/aws-service-role/AWSProtonSyncServiceRolePolicy
+sync.proton.amazonaws.com	AWSServiceRoleForProtonSync	unknown	policy-documents	-
 sync.servicecatalog.amazonaws.com	AWSServiceRoleForServiceCatalogSync	unknown	docs	/aws-service-role/AWSServiceCatalogSyncServiceRolePolicy
 tags.health.amazonaws.com	AWSServiceRoleForTagsHealth	unknown	docs	-
 thirdparty.config.amazonaws.com	AWSServiceRoleForConfigThirdParty	unknown	policy-documents	/aws-service-role/AWSConfigThirdPartyServiceRolePolicy

@@ -32,7 +32,7 @@ services:
     ports:
       - "4566:4566"
     environment:
-      FLOCI_SERVICES_DOCKER_NETWORK: my_project_default
+      FLOCI_DOCKER_NETWORK: my_project_default
 ```
 
 ### Fine-grained access control (opt-in)
@@ -142,7 +142,7 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 | `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED` | `false` | Run the OpenSearch Security plugin in domains created with fine-grained access control, with an internal master user or an IAM master ARN (see [Fine-grained access control](#fine-grained-access-control-opt-in)) |
 | `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_BASE_PORT` | `9500` | Port range start for the SigV4 fronts of fine-grained domains, which Floci serves itself |
 | `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_MAX_PORT` | `9599` | Port range end for the SigV4 fronts of fine-grained domains |
-| `FLOCI_SERVICES_DOCKER_NETWORK` | *(unset)* | Shared Docker network for all container-based services including OpenSearch |
+| `FLOCI_DOCKER_NETWORK` | *(unset)* | Shared Docker network for all container-based services including OpenSearch |
 | `FLOCI_STORAGE_SERVICES_OPENSEARCH_FLUSH_INTERVAL_MS` | `5000` | Flush interval (ms) |
 
 ### Mock mode (CI / tests)

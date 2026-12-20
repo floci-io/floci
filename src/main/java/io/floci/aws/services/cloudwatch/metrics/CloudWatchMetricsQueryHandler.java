@@ -450,7 +450,7 @@ public class CloudWatchMetricsQueryHandler {
         String state = params.getFirst("StateValue");
         String reason = params.getFirst("StateReason");
         String reasonData = params.getFirst("StateReasonData");
-        metricsService.setAlarmState(name, state, reason, reasonData, region);
+        metricsService.forceAlarmState(name, state, reason, reasonData, region);
         return Response.ok(AwsQueryResponse.envelopeNoResult("SetAlarmState", null)).build();
     }
 
@@ -773,8 +773,10 @@ public class CloudWatchMetricsQueryHandler {
         return value == null ? null : Boolean.parseBoolean(value);
     }
 
+    /** Null when Names is absent, so the service can refuse it while accepting an empty list. */
     private List<String> parseNames(MultivaluedMap<String, String> params) {
-        return memberValues(params, params.keySet(), "Names");
+        List<String> names = memberValues(params, params.keySet(), "Names");
+        return names.isEmpty() && !params.containsKey("Names") ? null : names;
     }
 
     /**

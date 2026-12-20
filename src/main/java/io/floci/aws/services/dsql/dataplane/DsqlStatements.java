@@ -306,6 +306,10 @@ public final class DsqlStatements {
             if (refused != null) {
                 return refused;
             }
+            refused = alterTableValidate(tokens);
+            if (refused != null) {
+                return refused;
+            }
         }
         Statement setting = setting(tokens, first);
         if (setting != null) {
@@ -431,6 +435,9 @@ public final class DsqlStatements {
             }
             int at = i + 1;
             if (TABLE_CONSTRAINTS.contains(word(tokens, at))) {
+                if (isNotValidConstraint(tokens, at)) {
+                    continue;
+                }
                 return rejected("0A000", "unsupported ALTER TABLE ADD CONSTRAINT statement");
             }
             if ("COLUMN".equals(word(tokens, at))) {
@@ -455,6 +462,57 @@ public final class DsqlStatements {
             }
         }
         return null;
+    }
+
+    /**
+     * {@code ADD [CONSTRAINT name] FOREIGN KEY ... NOT VALID} or {@code CHECK (...) NOT VALID} within its
+     * own clause, which DSQL accepts (enforced for new writes, existing rows unchecked). Without
+     * {@code NOT VALID} it is refused.
+     */
+    private static boolean isNotValidConstraint(List<Token> tokens, int constraintAt) {
+        int at = constraintAt;
+        if ("CONSTRAINT".equals(word(tokens, at))) {
+            at += 2;
+        }
+        boolean foreignKey = "FOREIGN".equals(word(tokens, at)) && "KEY".equals(word(tokens, at + 1));
+        if (!foreignKey && !"CHECK".equals(word(tokens, at))) {
+            return false;
+        }
+        int depth = 0;
+        for (int j = at; j < tokens.size(); j++) {
+            String text = tokens.get(j).text();
+            if ("(".equals(text)) {
+                depth++;
+            } else if (")".equals(text)) {
+                depth--;
+            } else if (depth == 0 && ",".equals(text)) {
+                return false;
+            } else if (depth == 0 && "NOT".equals(word(tokens, j)) && "VALID".equals(word(tokens, j + 1))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@code ALTER TABLE ... VALIDATE CONSTRAINT}, which DSQL refuses. The {@code ALTER TABLE ASYNC name}
+     * form is not refused here and reaches the database unchanged.
+     */
+    private static Statement alterTableValidate(List<Token> tokens) {
+        if (isAsyncAlterTable(tokens)) {
+            return null;
+        }
+        for (int i = 1; i < tokens.size(); i++) {
+            if ("VALIDATE".equals(word(tokens, i)) && "CONSTRAINT".equals(word(tokens, i + 1))) {
+                return rejected("0A000", "unsupported ALTER TABLE VALIDATE CONSTRAINT statement");
+            }
+        }
+        return null;
+    }
+
+    /** The {@code ASYNC} keyword after {@code ALTER TABLE} and a table name, not a table named async. */
+    private static boolean isAsyncAlterTable(List<Token> tokens) {
+        return "ASYNC".equals(word(tokens, 2)) && !"VALIDATE".equals(word(tokens, 3));
     }
 
     /**

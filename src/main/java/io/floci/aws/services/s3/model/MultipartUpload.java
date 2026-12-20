@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -19,6 +20,8 @@ public class MultipartUpload {
     private String contentDisposition;
     private String contentEncoding;
     private String cacheControl;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String websiteRedirectLocation;
     private String serverSideEncryption;
     private String sseKmsKeyId;
     // What the bucket's default encryption gave an upload whose request named none, when it was created. The two
@@ -89,6 +92,9 @@ public class MultipartUpload {
 
     public String getCacheControl() { return cacheControl; }
     public void setCacheControl(String cacheControl) { this.cacheControl = cacheControl; }
+
+    public String getWebsiteRedirectLocation() { return websiteRedirectLocation; }
+    public void setWebsiteRedirectLocation(String websiteRedirectLocation) { this.websiteRedirectLocation = websiteRedirectLocation; }
 
     public String getServerSideEncryption() { return serverSideEncryption; }
     public void setServerSideEncryption(String serverSideEncryption) { this.serverSideEncryption = serverSideEncryption; }

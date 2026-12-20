@@ -299,8 +299,8 @@ public class RedshiftInterceptingBridge {
         if (spectrumInterceptor != null) {
             boolean usesUdf = spectrumInterceptor.preparation() != null
                     && spectrumInterceptor.preparation().referencesExternalFunction(sql, spectrumSession());
-            boolean usesFederatedPostgres = spectrumInterceptor.preparation() != null
-                    && spectrumInterceptor.preparation().referencesFederatedPostgres(sql, spectrumSession());
+            boolean usesFederatedTable = spectrumInterceptor.preparation() != null
+                    && spectrumInterceptor.preparation().referencesFederatedTable(sql, spectrumSession());
             if (udfStateDirty && !usesUdf && spectrumInterceptor.preparation() != null
                     && coordinator.lastReadyStatus() != 'E') {
                 try {
@@ -317,11 +317,11 @@ public class RedshiftInterceptingBridge {
             }
             if (coordinator.lastReadyStatus() == 'I' && parseS3Statement(sql) == null
                     && !ExternalReferenceScanner.hasCopyFromStdin(sql)) {
-                if (usesUdf && runExternalFunctionStatementInOneTransaction(sql, usesFederatedPostgres)) {
+                if (usesUdf && runExternalFunctionStatementInOneTransaction(sql, usesFederatedTable)) {
                     udfStateDirty = true;
                     return;
                 }
-                if (usesFederatedPostgres && runFederatedStatementInOneTransaction(sql)) {
+                if (usesFederatedTable && runFederatedStatementInOneTransaction(sql)) {
                     return;
                 }
             }
@@ -971,7 +971,7 @@ public class RedshiftInterceptingBridge {
      * @return {@code false} when the statement is not a plain forwarded one or the backend could not be owned, so
      *         the caller handles it the usual way
      */
-    private boolean runExternalFunctionStatementInOneTransaction(String sql, boolean usesFederatedPostgres)
+    private boolean runExternalFunctionStatementInOneTransaction(String sql, boolean usesFederatedTable)
             throws IOException {
         return runWithBackendOwned(() -> {
             PostgresBackendSession backendSql = new PostgresBackendSession(backend);
@@ -982,7 +982,7 @@ public class RedshiftInterceptingBridge {
                 if (!(spectrumInterceptor.plan(sql, autocommit, backendSql) instanceof SpectrumInterceptor.Plan.Forward)) {
                     return false;
                 }
-                if (usesFederatedPostgres) {
+                if (usesFederatedTable) {
                     backendSql.execute("BEGIN");
                     transactionStarted = true;
                     preparedBackend = new PostgresBackendSession(backend, false);
@@ -1012,7 +1012,7 @@ public class RedshiftInterceptingBridge {
     }
 
     /**
-     * Wraps a standalone federated PostgreSQL Simple Query in one backend transaction so all tables it reads are
+     * Wraps a standalone federated Simple Query in one backend transaction so all tables it reads are
      * locked and materialized under a single consistent snapshot through execution.
      */
     private boolean runFederatedStatementInOneTransaction(String sql) throws IOException {

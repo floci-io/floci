@@ -40,6 +40,7 @@ import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.testing.TestPatterns.XRAY_TRACE_ID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -211,7 +212,7 @@ class DurableExecutionServiceTest {
         DurableExecution execution = start("untraced", "{}", true);
 
         assertTrue(service.get(execution.getExecutionArn()).getTraceHeader()
-                .matches("Root=1-[0-9a-f]{8}-[0-9a-f]{24};Parent=[0-9a-f]{16};Sampled=0"));
+                .matches("Root=" + XRAY_TRACE_ID_PATTERN + ";Parent=[0-9a-f]{16};Sampled=0"));
     }
 
     @Test

@@ -1431,7 +1431,8 @@ public class AslExecutor {
                         sfnService == null || !sfnService.isResolvable() ? null : sfnService.get(),
                         schedulerService,
                         eventBridgeInvoker == null ? null : eventBridgeInvoker.storedResourceArns()),
-                new TaskPermissions.RequestLookups(passedRoleLookups, dynamoDbTables(sm)),
+                new TaskPermissions.RequestLookups(passedRoleLookups, dynamoDbTables(sm),
+                        lambdaTaskAuthorizer::checkContexts),
                 AwsArnUtils.parse(sm.getStateMachineArn()).accountId());
         if (required.isEmpty()) {
             return;
@@ -2308,7 +2309,7 @@ public class AslExecutor {
         // Preserve provenance: an Input produced by States.JsonToString is JSON text whose content is the
         // child's wire input (so the child parses it back to an object); any other value is serialized as
         // a JSON value. Also honor Name/Name.$ instead of always generating a random execution name.
-        boolean fromJsonToString = NestedExecutionInput.isJsonToStringInput(rawParameters);
+        boolean fromJsonToString = NestedExecutionInput.readsInputAsJsonText(rawParameters);
         String childInput = NestedExecutionInput.childInput(input.path("Input"), fromJsonToString, objectMapper);
 
         // Honor Name/Name.$ without coercion: use it only when it resolves to a non-empty string. A Name
@@ -3405,6 +3406,9 @@ public class AslExecutor {
             if (stateDef.has("CausePath")) {
                 cause = resolveFailDynamicField(JsonNodes.asText(stateDef.get("CausePath")), "CausePath", input, context);
             }
+        }
+        if (error == null && !stateDef.has("Cause") && !stateDef.has("CausePath")) {
+            cause = null;
         }
         // AWS does not prefix a Fail state's Cause.
         throw new FailStateException(error, cause, true);
@@ -5511,7 +5515,7 @@ public class AslExecutor {
                 .putHeader("User-Agent", "Amazon|StepFunctions|HttpInvoke|" + region);
             request.queryParams().addAll(requestQueryParameters);
 
-            LOG.infov("Step Functions HTTP task sending request: method={0}, uri={1}", method, uri);
+            LOG.infov("Step Functions HTTP task sending request: method={0}, uri={1}", method, loggableUri(uri));
             HttpResponse<Buffer> response = sendHttpRequest(request, requestPayload);
             validateHttpStatus(response);
             validateHttpResponse(response);
@@ -5527,6 +5531,14 @@ public class AslExecutor {
         } catch (Exception e) {
             throw new FailStateException("States.TaskFailed", e.getMessage());
         }
+    }
+
+    /** The endpoint without its user info, query and fragment, which may carry a password or an API key. */
+    static String loggableUri(URI uri) {
+        String host = uri.getHost() == null ? "" : uri.getHost();
+        String port = uri.getPort() == -1 ? "" : ":" + uri.getPort();
+        String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+        return uri.getScheme() + "://" + host + port + path;
     }
 
     /**
@@ -6642,7 +6654,7 @@ public class AslExecutor {
     }
 
     private void failExecution(Execution exec, HistoryChain chain, FailStateException e) {
-        failExecution(exec, chain, e.error != null ? e.error : "States.Runtime", e.cause);
+        failExecution(exec, chain, e.error, e.cause);
     }
 
     /**
@@ -6652,7 +6664,8 @@ public class AslExecutor {
      *
      * <p>A null {@code cause} is the failure saying it has none, and both DescribeExecution and the
      * ExecutionFailed event leave the key out rather than reporting it empty. Only a task that ran
-     * out of its TimeoutSeconds or HeartbeatSeconds budget arrives here without one.
+     * out of its TimeoutSeconds or HeartbeatSeconds budget, or a Fail state with neither Error nor
+     * Cause, arrives here without one.
      */
     private void failExecution(Execution exec, HistoryChain chain, String error, String cause) {
         synchronized (exec) {
@@ -6679,7 +6692,9 @@ public class AslExecutor {
 
     private static Map<String, Object> failureDetails(String error, String cause) {
         LinkedHashMap<String, Object> details = new LinkedHashMap<>();
-        details.put("error", error);
+        if (error != null) {
+            details.put("error", error);
+        }
         if (cause != null) {
             details.put("cause", cause);
         }
@@ -6775,7 +6790,7 @@ public class AslExecutor {
         if (!catchers.isArray()) {
             return null;
         }
-        String error = failure.error != null ? failure.error : "States.Runtime";
+        String error = failure.error;
         String cause = failure.cause != null ? failure.cause : "";
         for (int i = 0; i < catchers.size(); i++) {
             JsonNode catcher = catchers.get(i);
@@ -6787,7 +6802,11 @@ public class AslExecutor {
                 return null;
             }
             ObjectNode errorOutput = objectMapper.createObjectNode();
-            errorOutput.put("Error", error);
+            if (error != null) {
+                errorOutput.put("Error", error);
+            } else {
+                errorOutput.putNull("Error");
+            }
             errorOutput.put("Cause", cause);
             if (jsonata) {
                 // The catch block's input is the error output, and a Catch's Assign writes into the
@@ -6809,7 +6828,7 @@ public class AslExecutor {
         if (!errors.isArray()) {
             return false;
         }
-        String error = failure.error != null ? failure.error : "States.Runtime";
+        String error = failure.error;
         // States.Runtime is never retried or caught, even when named explicitly in
         // ErrorEquals. Verified against real AWS: the execution fails immediately.
         if ("States.Runtime".equals(error)) {
@@ -6817,7 +6836,7 @@ public class AslExecutor {
         }
         for (JsonNode candidate : errors) {
             String expected = JsonNodes.asText(candidate);
-            if (failure.isNamedBy(expected)) {
+            if (error != null && failure.isNamedBy(expected)) {
                 return true;
             }
             if ("States.TaskFailed".equals(expected)
@@ -6953,9 +6972,12 @@ public class AslExecutor {
             return causeFinal || cause == null;
         }
 
-        /** States.Runtime skips Retry, Catch and the *StateFailed event on AWS. */
+        /**
+         * States.Runtime skips Retry, Catch and the *StateFailed event on AWS. A Fail state that names no
+         * Error is not one: it keeps no name, and States.ALL and States.TaskFailed catch it.
+         */
         boolean isRuntimeError() {
-            return error == null || "States.Runtime".equals(error);
+            return "States.Runtime".equals(error);
         }
 
         FailStateException attributedTo(String stateName, long enteredEventId) {

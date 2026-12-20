@@ -2,6 +2,7 @@ package io.floci.aws.services.ecr.registry;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
@@ -15,6 +16,7 @@ import com.github.dockerjava.api.command.InspectImageResponse;
 import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ContainerNetworkSettings;
 import com.github.dockerjava.api.model.ContainerPort;
@@ -25,7 +27,6 @@ import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerPresence;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -36,6 +37,10 @@ import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,16 +48,20 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -61,9 +70,12 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -106,6 +118,10 @@ class EcrRegistryManagerTest {
     private RegionResolver regionResolver;
     private EcrRegistryManager manager;
     private MockedStatic<SidecarHealthHelper> health;
+    private CopyArchiveToContainerCmd copyArchive;
+    /** The settings a registry this Floci set up authenticates with. */
+    private static final String[] AUTHENTICATING_ENV = {
+            "REGISTRY_AUTH=htpasswd", "REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd"};
 
     @BeforeEach
     void setUp() {
@@ -129,6 +145,9 @@ class EcrRegistryManagerTest {
         when(dockerClient.inspectImageCmd(anyString())).thenReturn(inspectImage);
         Mockito.doThrow(new NotFoundException("No such image")).when(inspectImage).exec();
         registryRunsInit(true);
+        copyArchive = Mockito.mock(CopyArchiveToContainerCmd.class, Mockito.RETURNS_SELF);
+        when(dockerClient.copyArchiveToContainerCmd(anyString())).thenReturn(copyArchive);
+        when(lifecycleManager.stop(anyString(), anyInt())).thenReturn(true);
 
         logStreamer = Mockito.mock(ContainerLogStreamer.class);
         when(logStreamer.generateLogStreamName(anyString())).thenReturn("registry-log-stream");
@@ -180,34 +199,34 @@ class EcrRegistryManagerTest {
             when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(existing));
             when(lifecycleManager.adopt("container-id", List.of(5000), Optional.empty())).thenReturn(info);
         } else {
-            when(lifecycleManager.createAndStart(any())).thenReturn(info);
+            when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(info);
         }
 
         manager.ensureStarted();
 
-        health.verify(() -> SidecarHealthHelper.waitForHealth("http://localhost:" + BASE_PORT, "/v2/"));
+        health.verify(() -> SidecarHealthHelper.waitForHealth(eq("http://localhost:" + BASE_PORT), any(BooleanSupplier.class)));
         manager.ensureStarted();
         health.verifyNoMoreInteractions();
     }
 
     @Test
     void ensureStartedRetriesReadinessAfterHealthCheckFails() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
-        health.when(() -> SidecarHealthHelper.waitForHealth("http://localhost:" + BASE_PORT, "/v2/"))
+        health.when(() -> SidecarHealthHelper.waitForHealth(eq("http://localhost:" + BASE_PORT), any(BooleanSupplier.class)))
                 .thenThrow(new IllegalStateException("Registry is not healthy"))
                 .thenAnswer(invocation -> null);
 
         assertFalse(manager.tryEnsureStarted());
         assertTrue(manager.tryEnsureStarted());
 
-        health.verify(() -> SidecarHealthHelper.waitForHealth("http://localhost:" + BASE_PORT, "/v2/"), times(2));
-        verify(lifecycleManager).createAndStart(any());
+        health.verify(() -> SidecarHealthHelper.waitForHealth(eq("http://localhost:" + BASE_PORT), any(BooleanSupplier.class)), times(2));
+        verify(lifecycleManager).createAndStart(any(), any(Consumer.class));
     }
 
     @Test
     void ensureStartedReconcilesOnlyAfterHttpReadiness() throws Exception {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         List<String> events = new ArrayList<>();
         RegistryHttpClient client = Mockito.mock(RegistryHttpClient.class);
@@ -218,7 +237,7 @@ class EcrRegistryManagerTest {
         });
         manager = Mockito.spy(manager);
         Mockito.doReturn(client).when(manager).httpClient();
-        health.when(() -> SidecarHealthHelper.waitForHealth(client.baseUrl(), "/v2/"))
+        health.when(() -> SidecarHealthHelper.waitForHealth(eq(client.baseUrl()), any(BooleanSupplier.class)))
                 .thenAnswer(invocation -> {
                     events.add("healthy");
                     return null;
@@ -235,7 +254,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void aCatalogTheRegistryFailedToGiveIsReadAgainRatherThanTakenAsEmpty() throws Exception {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         RegistryHttpClient client = registryClient();
         when(client.catalogStrict())
@@ -259,7 +278,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void aFailedCatalogRetryWaitsBeforeTheNextRead() throws Exception {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         ManualClock clock = new ManualClock(Instant.parse("2026-11-21T00:00:00Z"));
         manager.setClock(clock);
@@ -294,7 +313,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void aRecoveredRegistryHasItsCatalogReadAgain() throws Exception {
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("first-container", Map.of()))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("second-container", Map.of()));
         RegistryHttpClient client = registryClient();
@@ -321,7 +340,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void ensureStartedLabelsContainerWithResourceIdentity() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         manager.ensureStarted();
@@ -335,7 +354,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void ensureStartedDoesNotBlockWhenAlreadyRunning() throws Exception {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         when(lifecycleManager.presenceOf("container-id")).thenReturn(ContainerPresence.RUNNING);
         manager.ensureStarted();
@@ -365,7 +384,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void ensureStartedBindsTheBackingRegistryToLoopbackOnly() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         manager.ensureStarted();
@@ -375,7 +394,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void ensureStarted_releasesPortWhenDockerStartFails_soPoolIsNotExhausted() {
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
                 .thenThrow(new RuntimeException("Cannot connect to the Docker daemon"));
 
         // Far more attempts than the two-port pool. Every attempt must surface the
@@ -390,12 +409,12 @@ class EcrRegistryManagerTest {
                     "port pool leaked on attempt " + attempt + ": " + ex.getMessage());
         }
         // Only a host-port collision moves on to the next port; any other failure is not retried.
-        verify(lifecycleManager, times(6)).createAndStart(any());
+        verify(lifecycleManager, times(6)).createAndStart(any(), any(Consumer.class));
     }
 
     @Test
     void ensureStarted_triesTheNextPortWhenDockerReportsTheChosenPortInUse() {
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
                 .thenThrow(new RuntimeException("Bind for 127.0.0.1:6100 failed: port is already allocated"))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
@@ -409,14 +428,14 @@ class EcrRegistryManagerTest {
 
     @Test
     void ensureStarted_namesTheRefusedPortsWhenEveryPortInTheRangeIsInUse() {
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
                 .thenThrow(new RuntimeException("listen tcp4 127.0.0.1:6100: bind: address already in use"));
 
         RuntimeException ex = assertThrows(RuntimeException.class, manager::ensureStarted);
 
         assertTrue(ex.getMessage().contains("[6100, 6101]") && ex.getMessage().contains("6100-6101"),
                 ex.getMessage());
-        verify(lifecycleManager, times(2)).createAndStart(any());
+        verify(lifecycleManager, times(2)).createAndStart(any(), any(Consumer.class));
         assertFalse(manager.isStarted());
         assertEquals(BASE_PORT, portAllocator.allocate(BASE_PORT, MAX_PORT), "refused ports must be released");
         assertEquals(MAX_PORT, portAllocator.allocate(BASE_PORT, MAX_PORT), "refused ports must be released");
@@ -426,7 +445,7 @@ class EcrRegistryManagerTest {
     void tryEnsureStarted_reportsFailureInsteadOfThrowingWhenDockerIsUnreachable() {
         // Floci running inside Docker without a mounted daemon socket. The control plane
         // must keep working, so the failure is reported rather than propagated.
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
                 .thenThrow(new RuntimeException("Cannot connect to the Docker daemon"));
 
         for (int attempt = 0; attempt < 6; attempt++) {
@@ -443,7 +462,7 @@ class EcrRegistryManagerTest {
 
         assertFalse(manager.isStarted());
         verify(lifecycleManager, never()).findByName(anyString());
-        verify(lifecycleManager, never()).createAndStart(any());
+        verify(lifecycleManager, never()).createAndStart(any(), any(Consumer.class));
     }
 
     @Test
@@ -452,7 +471,7 @@ class EcrRegistryManagerTest {
 
         assertThrows(IllegalStateException.class, () -> manager.ensureStarted());
 
-        verify(lifecycleManager, never()).createAndStart(any());
+        verify(lifecycleManager, never()).createAndStart(any(), any(Consumer.class));
     }
 
     @Test
@@ -463,12 +482,12 @@ class EcrRegistryManagerTest {
 
         assertEquals(AWS_ECR_IMAGE, rewritten);
         verify(lifecycleManager, never()).findByName(anyString());
-        verify(lifecycleManager, never()).createAndStart(any());
+        verify(lifecycleManager, never()).createAndStart(any(), any(Consumer.class));
     }
 
     @Test
     void tryEnsureStarted_reportsSuccessOnceTheRegistryStarts() {
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
 
         assertTrue(manager.tryEnsureStarted());
@@ -477,7 +496,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void tryEnsureStarted_recreatesRegistryWhenStartedContainerDisappears() throws Exception {
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("first-container", Map.of()))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("second-container", Map.of()));
         Closeable firstLogStream = Mockito.mock(Closeable.class);
@@ -490,14 +509,14 @@ class EcrRegistryManagerTest {
 
         assertTrue(manager.tryEnsureStarted());
 
-        verify(lifecycleManager, Mockito.times(2)).createAndStart(any());
+        verify(lifecycleManager, Mockito.times(2)).createAndStart(any(), any(Consumer.class));
         verify(builder, Mockito.times(2)).withLoopbackPortBinding(5000, BASE_PORT);
         verify(firstLogStream).close();
     }
 
     @Test
     void ensureStarted_restartsStoppedRegistryByAdoptingIt() {
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
 
@@ -517,13 +536,13 @@ class EcrRegistryManagerTest {
         manager.ensureStarted();
 
         verify(lifecycleManager).adopt("container-id", List.of(5000), Optional.of("resolved:floci_net"));
-        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager).createAndStart(any(), any(Consumer.class));
         assertTrue(manager.isStarted());
     }
 
     @Test
     void ensureStartedCreatesTheRegistryWithAnInit() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         manager.ensureStarted();
@@ -540,7 +559,7 @@ class EcrRegistryManagerTest {
         });
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(existing));
         registryRunsInit(false);
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         manager.ensureStarted();
@@ -557,18 +576,19 @@ class EcrRegistryManagerTest {
         when(dockerClient.inspectContainerCmd(anyString())).thenReturn(inspectContainer);
         when(inspectContainer.exec()).thenReturn(response);
         when(response.getHostConfig()).thenReturn(new HostConfig().withInit(init));
+        when(response.getConfig()).thenReturn(new ContainerConfig().withEnv(AUTHENTICATING_ENV));
     }
 
     @Test
     void ensureStarted_doesNotReplaceRegistryWhenContainerPresenceIsUnknown() {
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
         when(lifecycleManager.presenceOf("container-id")).thenReturn(ContainerPresence.UNKNOWN);
 
         manager.ensureStarted();
 
-        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager).createAndStart(any(), any(Consumer.class));
         verify(lifecycleManager).findByName(REGISTRY_NAME);
         assertTrue(manager.isStarted());
     }
@@ -583,7 +603,7 @@ class EcrRegistryManagerTest {
     @Test
     void httpClient_usesTheStartedRegistrysAddressInsideDocker() {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(lifecycleManager.createAndStart(any())).thenReturn(containerAt("container-id", "172.18.0.3"));
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(containerAt("container-id", "172.18.0.3"));
 
         manager.ensureStarted();
 
@@ -594,7 +614,7 @@ class EcrRegistryManagerTest {
     void httpClient_followsTheRegistryWhenDeletingTheLastRepositoryReplacesIt() {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
         when(storage.pruneVolumesOnDelete()).thenReturn(true);
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 containerAt("old-container", "172.18.0.3"), containerAt("new-container", "172.18.0.9"));
         manager.ensureStarted();
 
@@ -608,7 +628,7 @@ class EcrRegistryManagerTest {
     @Test
     void httpClient_forgetsTheAddressOfARegistryThatDisappeared() {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 containerAt("old-container", "172.18.0.3"), containerAt("new-container", "172.18.0.9"));
         manager.ensureStarted();
         when(lifecycleManager.presenceOf("old-container")).thenReturn(ContainerPresence.ABSENT);
@@ -625,7 +645,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void freshlyCreatedRegistryStreamsItsCompleteLog() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         manager.ensureStarted();
@@ -699,7 +719,7 @@ class EcrRegistryManagerTest {
                 new ContainerPort().withIp("0.0.0.0").withPrivatePort(5000).withPublicPort(BASE_PORT)
         });
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(existing));
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         manager.ensureStarted();
@@ -714,7 +734,7 @@ class EcrRegistryManagerTest {
         when(currentContainerNetworkResolver.resolveNetworkName()).thenReturn(Optional.of("net-b"));
         Container survivor = loopbackSurvivorOn("net-a");
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         manager.ensureStarted();
@@ -739,7 +759,7 @@ class EcrRegistryManagerTest {
         manager.ensureStarted();
 
         verify(lifecycleManager, never()).stopAndRemove(anyString(), any());
-        verify(lifecycleManager, never()).createAndStart(any());
+        verify(lifecycleManager, never()).createAndStart(any(), any(Consumer.class));
         assertTrue(manager.isStarted());
     }
 
@@ -754,8 +774,159 @@ class EcrRegistryManagerTest {
         manager.ensureStarted();
 
         verify(lifecycleManager, never()).stopAndRemove(anyString(), any());
-        verify(lifecycleManager, never()).createAndStart(any());
+        verify(lifecycleManager, never()).createAndStart(any(), any(Consumer.class));
         assertTrue(manager.isStarted());
+    }
+
+    /**
+     * The registry authenticates every request with a password only this process holds: it is told so in its
+     * environment, and its htpasswd entry, which holds only the password's bcrypt hash, is copied in before it starts.
+     */
+    @Test
+    void theRegistryTakesOnlyACredentialThisProcessHolds() throws Exception {
+        ArgumentCaptor<Consumer<String>> beforeStart = ArgumentCaptor.forClass(Consumer.class);
+        when(lifecycleManager.createAndStart(any(), beforeStart.capture())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        verify(builder).withEnv(env.capture());
+        assertTrue(env.getValue().containsAll(List.of("REGISTRY_AUTH=htpasswd",
+                "REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd")), env.getValue().toString());
+        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        beforeStart.getValue().accept("container-id");
+        verify(dockerClient).copyArchiveToContainerCmd("container-id");
+        verify(copyArchive).withRemotePath("/");
+        String entry = htpasswdCopied();
+        String secret = secretOf(manager.httpClient().authorization().orElseThrow());
+        assertTrue(entry.startsWith("floci:$2y$"), entry);
+        assertFalse(entry.contains(secret), "the htpasswd entry holds the password itself");
+        assertTrue(OpenBSDBCrypt.checkPassword(entry.substring("floci:".length()).strip(), secret.toCharArray()));
+    }
+
+    @Test
+    void eachProcessMintsACredentialOfItsOwn() {
+        EcrRegistryManager other = new EcrRegistryManager(containerBuilder, lifecycleManager, logStreamer,
+                containerDetector, currentContainerNetworkResolver, portAllocator, config, regionResolver);
+
+        assertNotEquals(manager.httpClient().authorization(), other.httpClient().authorization());
+    }
+
+    /** A survivor's credential went with the process that minted it: it is given this one's before it is adopted. */
+    @Test
+    void aSurvivorIsGivenThisProcessesCredentialBeforeItIsAdopted() {
+        Container survivor = loopbackSurvivorOn("bridge");
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.empty()))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
+
+        manager.ensureStarted();
+
+        InOrder order = Mockito.inOrder(lifecycleManager, dockerClient);
+        order.verify(lifecycleManager).stop(eq("0123456789abcdef"), anyInt());
+        order.verify(dockerClient).copyArchiveToContainerCmd("0123456789abcdef");
+        order.verify(lifecycleManager).adopt("0123456789abcdef", List.of(5000), Optional.empty());
+        assertTrue(manager.isStarted());
+    }
+
+    /** A survivor that cannot be given this process's credential is never used: no request would authenticate. */
+    @Test
+    void aSurvivorThatCannotBeGivenTheCredentialIsNotAdopted() {
+        Container survivor = loopbackSurvivorOn("bridge");
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.stop(anyString(), anyInt())).thenReturn(false);
+
+        assertThrows(RuntimeException.class, manager::ensureStarted);
+
+        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
+        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        assertFalse(manager.isStarted());
+    }
+
+    /** A survivor from before the registry authenticated is recreated with authentication, keeping its data. */
+    @Test
+    void aSurvivorThatDoesNotAuthenticateIsRecreated() {
+        Container survivor = loopbackSurvivorOn("bridge");
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        InspectContainerCmd inspectContainer = Mockito.mock(InspectContainerCmd.class);
+        InspectContainerResponse response = Mockito.mock(InspectContainerResponse.class);
+        when(dockerClient.inspectContainerCmd(anyString())).thenReturn(inspectContainer);
+        when(inspectContainer.exec()).thenReturn(response);
+        when(response.getHostConfig()).thenReturn(new HostConfig().withInit(true));
+        when(response.getConfig()).thenReturn(new ContainerConfig().withEnv(new String[] {"REGISTRY_HTTP_RELATIVEURLS=true"}));
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
+        verify(lifecycleManager).stopAndRemove("0123456789abcdef", null);
+        verify(builder).withNamedVolume(anyString(), eq("/var/lib/registry"));
+        assertTrue(manager.isStarted());
+    }
+
+    /** Readiness asks with Floci's own credential: a registry that answers but refuses it is not ready. */
+    @Test
+    void readinessAsksWithFlocisOwnCredential() {
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        ArgumentCaptor<BooleanSupplier> probe = ArgumentCaptor.forClass(BooleanSupplier.class);
+
+        manager.ensureStarted();
+
+        health.verify(() -> SidecarHealthHelper.waitForHealth(eq("http://localhost:" + BASE_PORT), probe.capture()));
+        health.verify(() -> SidecarHealthHelper.waitForHealth(anyString(), anyString()), never());
+        // Nothing answers on that port here: the probe asks and is refused, so it is not ready.
+        assertFalse(probe.getValue().getAsBoolean());
+    }
+
+    /**
+     * A registry that takes the credential but also answers a request without it, as an image that ignores the
+     * authentication settings would, is not used: the start fails, and no reconcile reads it.
+     */
+    @Test
+    void aRegistryThatAnswersWithoutTheCredentialIsNotUsed() throws Exception {
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        RegistryHttpClient client = Mockito.mock(RegistryHttpClient.class);
+        when(client.baseUrl()).thenReturn("http://localhost:" + BASE_PORT);
+        when(client.ready()).thenThrow(new IllegalStateException("answers without its credential"));
+        manager = Mockito.spy(manager);
+        Mockito.doReturn(client).when(manager).httpClient();
+        health.when(() -> SidecarHealthHelper.waitForHealth(eq(client.baseUrl()), any(BooleanSupplier.class)))
+                .thenAnswer(invocation -> {
+                    invocation.<BooleanSupplier>getArgument(1).getAsBoolean();
+                    return null;
+                });
+
+        assertThrows(IllegalStateException.class, () -> manager.ensureStarted());
+
+        verify(client).ready();
+        verify(client, never()).catalogStrict();
+    }
+
+    /** The htpasswd file of the tar copied into the registry, as text, after the directory it goes in. */
+    private String htpasswdCopied() throws IOException {
+        ArgumentCaptor<InputStream> tar = ArgumentCaptor.forClass(InputStream.class);
+        verify(copyArchive).withTarInputStream(tar.capture());
+        try (TarArchiveInputStream entries = new TarArchiveInputStream(tar.getValue())) {
+            TarArchiveEntry directory = entries.getNextEntry();
+            assertEquals("auth/", directory.getName());
+            assertTrue(directory.isDirectory());
+            TarArchiveEntry entry = entries.getNextEntry();
+            assertEquals("auth/htpasswd", entry.getName());
+            assertEquals(0444, entry.getMode() & 0777);
+            return new String(entries.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /** The password in a Basic {@code Authorization} value. */
+    private static String secretOf(String authorization) {
+        String pair = new String(Base64.getDecoder().decode(authorization.substring("Basic ".length())),
+                StandardCharsets.UTF_8);
+        assertTrue(pair.startsWith("floci:"), pair);
+        return pair.substring("floci:".length());
     }
 
     private static Container loopbackSurvivorOn(String network) {
@@ -779,7 +950,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void rewriteImageUri_matchesAChinaEcrUri_rewritesToLocalRegistry() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         String rewritten = manager.rewriteImageUri("123456789012.dkr.ecr.cn-north-1.amazonaws.com.cn/backend-user:1");
@@ -789,13 +960,13 @@ class EcrRegistryManagerTest {
 
     @Test
     void rewriteImageUri_matchesAwsEcrUri_rewritesToLocalRegistryAndStartsIt() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         String rewritten = manager.rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
 
         assertEquals("localhost:4566/123456789012/us-east-1/backend-user:1", rewritten);
-        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager).createAndStart(any(), any(Consumer.class));
     }
 
     @ParameterizedTest
@@ -819,7 +990,7 @@ class EcrRegistryManagerTest {
 
         assertEquals(repositoryUri, manager.getRepositoryUri("000000000000", "us-east-1", "app"));
         assertEquals(proxyEndpoint, manager.getProxyEndpoint());
-        verify(lifecycleManager, never()).createAndStart(any());
+        verify(lifecycleManager, never()).createAndStart(any(), any(Consumer.class));
     }
 
     @ParameterizedTest
@@ -833,7 +1004,7 @@ class EcrRegistryManagerTest {
         when(tls.enabled()).thenReturn(true);
         when(ecr.uriStyle()).thenReturn(style);
         when(ecr.tlsUri()).thenReturn(true);
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         assertTrue(manager.getRepositoryUri("123456789012", "us-east-1", "backend-user")
@@ -881,7 +1052,7 @@ class EcrRegistryManagerTest {
 
         assertEquals(repositoryUri, manager.getRepositoryUri("000000000000", "us-east-1", "app"));
         assertEquals(proxyEndpoint, manager.getProxyEndpoint());
-        verify(lifecycleManager, never()).createAndStart(any());
+        verify(lifecycleManager, never()).createAndStart(any(), any(Consumer.class));
     }
 
     @ParameterizedTest
@@ -893,7 +1064,7 @@ class EcrRegistryManagerTest {
                                                                                          String expectedImage) {
         when(ecr.uriStyle()).thenReturn(style);
         when(currentContainerNetworkResolver.resolvePublishedPort(4566)).thenReturn(OptionalInt.of(54321));
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         assertEquals(expectedImage, manager.rewriteImageUri(AWS_ECR_IMAGE));
@@ -914,7 +1085,7 @@ class EcrRegistryManagerTest {
         when(ecr.uriStyle()).thenReturn(style);
         when(ecr.tlsUri()).thenReturn(tlsUris);
         when(currentContainerNetworkResolver.resolvePublishedPort(4566)).thenReturn(OptionalInt.of(54321));
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         dockerOperatingSystem("Docker Desktop");
 
@@ -925,7 +1096,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void rewriteImageUri_linuxDaemon_keepsLocalhost() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         dockerOperatingSystem("Ubuntu 24.04.1 LTS");
 
@@ -935,7 +1106,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void rewriteImageUri_daemonInfoFails_keepsLocalhostAndAsksAgain() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         InfoCmd infoCmd = Mockito.mock(InfoCmd.class);
         Info info = Mockito.mock(Info.class);
@@ -951,7 +1122,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void rewriteImageUri_dockerDesktop_asksTheDaemonOnce() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         dockerOperatingSystem("Docker Desktop");
 
@@ -974,7 +1145,7 @@ class EcrRegistryManagerTest {
     void advertisedUrisKeepFlociPortWhenItIsNotPublishedFromAContainer() {
         when(config.port()).thenReturn(4577);
         when(currentContainerNetworkResolver.resolvePublishedPort(4577)).thenReturn(OptionalInt.empty());
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         assertEquals("000000000000.dkr.ecr.us-east-1.localhost:4577/app",
@@ -998,7 +1169,7 @@ class EcrRegistryManagerTest {
     @Test
     void rewriteImageUri_pathStyleConfig_usesPathStyleUri() {
         when(ecr.uriStyle()).thenReturn("path");
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         String rewritten = manager.rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
@@ -1011,7 +1182,7 @@ class EcrRegistryManagerTest {
         String rewritten = manager.rewriteImageUri("nginx:latest");
 
         assertEquals("nginx:latest", rewritten);
-        verify(lifecycleManager, Mockito.never()).createAndStart(any());
+        verify(lifecycleManager, Mockito.never()).createAndStart(any(), any(Consumer.class));
     }
 
     @Test
@@ -1027,14 +1198,14 @@ class EcrRegistryManagerTest {
 
         assertEquals(AWS_ECR_IMAGE, rewritten);
         verify(dockerClient).inspectImageCmd(AWS_ECR_IMAGE);
-        verify(lifecycleManager, Mockito.never()).createAndStart(any());
+        verify(lifecycleManager, Mockito.never()).createAndStart(any(), any(Consumer.class));
     }
 
     @Test
     void rewriteImageUri_imagePresentOnDaemon_preferLocalImagesOff_rewritesWithoutInspecting() {
         when(ecr.preferLocalImages()).thenReturn(false);
         Mockito.doReturn(new InspectImageResponse()).when(inspectImage).exec();
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         String rewritten = manager.rewriteImageUri(AWS_ECR_IMAGE);
@@ -1054,7 +1225,7 @@ class EcrRegistryManagerTest {
         assertEquals(AWS_ECR_IMAGE, rewritten);
         verify(dockerClient).inspectImageCmd(mirrored);
         verify(dockerClient, Mockito.never()).inspectImageCmd(AWS_ECR_IMAGE);
-        verify(lifecycleManager, Mockito.never()).createAndStart(any());
+        verify(lifecycleManager, Mockito.never()).createAndStart(any(), any(Consumer.class));
     }
 
     @Test
@@ -1064,32 +1235,32 @@ class EcrRegistryManagerTest {
         InspectImageCmd inspectUnprefixed = Mockito.mock(InspectImageCmd.class);
         Mockito.doReturn(new InspectImageResponse()).when(inspectUnprefixed).exec();
         when(dockerClient.inspectImageCmd(AWS_ECR_IMAGE)).thenReturn(inspectUnprefixed);
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         String rewritten = manager.rewriteImageUri(AWS_ECR_IMAGE);
 
         assertEquals("localhost:4566/123456789012/us-east-1/backend-user:1", rewritten);
         verify(dockerClient).inspectImageCmd(mirrored);
-        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager).createAndStart(any(), any(Consumer.class));
     }
 
     @Test
     void rewriteImageUri_daemonInspectFails_rewritesToLocalRegistry() {
         Mockito.doThrow(new DockerClientException("daemon unavailable")).when(inspectImage).exec();
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         String rewritten = manager.rewriteImageUri(AWS_ECR_IMAGE);
 
         assertEquals("localhost:4566/123456789012/us-east-1/backend-user:1", rewritten);
-        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager).createAndStart(any(), any(Consumer.class));
     }
 
     @Test
     void pruneStorageRemovesTheRegistryAndVolumeWhenConfigured() {
         when(storage.pruneVolumesOnDelete()).thenReturn(true);
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
 
@@ -1101,7 +1272,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void pruneStorageRetainsTheRegistryWhenVolumePruningIsDisabled() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
 
@@ -1114,7 +1285,7 @@ class EcrRegistryManagerTest {
     @Test
     void shutdownRemovesTheRegistryVolumeWhenItIsNotRetained() {
         when(storage.pruneVolumesOnDelete()).thenReturn(true);
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
 
@@ -1126,7 +1297,7 @@ class EcrRegistryManagerTest {
 
     @Test
     void deleteRepositoryStorageBoundsCleanupAndPreservesNestedRepositories() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         DockerClient dockerClient = Mockito.mock(DockerClient.class);
         ExecCreateCmd execCreate = Mockito.mock(ExecCreateCmd.class, Mockito.RETURNS_SELF);
@@ -1160,7 +1331,7 @@ class EcrRegistryManagerTest {
     /** The registry's API lists tags only; untagged manifests are read from the revision links of its storage. */
     @Test
     void heldManifestDigestsAreReadFromTheRevisionLinks() {
-        when(lifecycleManager.createAndStart(any())).thenReturn(
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         String revisions = "/var/lib/registry/docker/registry/v2/repositories/000000000000/us-east-1/team/app"
                 + "/_manifests/revisions/sha256";
@@ -1203,7 +1374,7 @@ class EcrRegistryManagerTest {
         manager.setClock(clock);
         manager.setSleeper(millis -> clock.advance(Duration.ofMillis(millis)));
 
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         when(lifecycleManager.presenceOf("container-id")).thenReturn(ContainerPresence.RUNNING);
         manager.ensureStarted();

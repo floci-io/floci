@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
+
 /**
  * Translates between the Bedrock Runtime Converse wire shape and the OpenAI
  * Chat Completions wire shape used by Ollama, OpenRouter, LiteLLM, vLLM, etc.
@@ -124,14 +126,13 @@ final class BedrockOpenAiTranslator {
             return;
         }
         if (!outputConfig.isObject()) {
-            throw new AwsException("ValidationException", "outputConfig must be an object.", 400);
+            throw invalid("outputConfig must be an object.");
         }
         // Effort is independent of textFormat, so effort-only requests must survive the return below.
         if (outputConfig.has("effort")) {
             JsonNode effort = outputConfig.path("effort");
             if (!effort.isString() || !List.of("low", "medium", "high", "xhigh", "max").contains(JsonNodes.asText(effort))) {
-                throw new AwsException("ValidationException",
-                        "outputConfig.effort must be low, medium, high, xhigh, or max.", 400);
+                throw invalid("outputConfig.effort must be low, medium, high, xhigh, or max.");
             }
             openAi.put("reasoning_effort", JsonNodes.asText(effort));
         }
@@ -148,9 +149,8 @@ final class BedrockOpenAiTranslator {
                 || !schemaString.isString()
                 || (definition.has("name") && !definition.path("name").isString())
                 || (definition.has("description") && !definition.path("description").isString())) {
-            throw new AwsException("ValidationException",
-                    "outputConfig.textFormat requires type json_schema and structure.jsonSchema with a schema string"
-                            + " and optional string name/description.", 400);
+            throw invalid("outputConfig.textFormat requires type json_schema and structure.jsonSchema with a schema string"
+                    + " and optional string name/description.");
         }
         JsonNode schema;
         try {
@@ -159,10 +159,10 @@ final class BedrockOpenAiTranslator {
                     .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                     .readTree(JsonNodes.asText(schemaString));
         } catch (JacksonException e) {
-            throw new AwsException("ValidationException", "Structured output schema must be a JSON object.", 400);
+            throw invalid("Structured output schema must be a JSON object.");
         }
         if (schema == null || !schema.isObject()) {
-            throw new AwsException("ValidationException", "Structured output schema must be a JSON object.", 400);
+            throw invalid("Structured output schema must be a JSON object.");
         }
         // OpenAI requires a name that Bedrock makes optional, so use a stable default.
         // Leave strict unset: its extra restrictions would reject schemas with optional properties.
@@ -249,20 +249,18 @@ final class BedrockOpenAiTranslator {
     private static String imageDataUrl(JsonNode image) {
         String format = JsonNodes.asText(image.path("format"), "");
         if (!List.of("png", "jpeg", "gif", "webp").contains(format)) {
-            throw new AwsException("ValidationException", "Image format must be png, jpeg, gif, or webp.", 400);
+            throw invalid("Image format must be png, jpeg, gif, or webp.");
         }
         JsonNode source = image.path("source");
         JsonNode bytes = source.path("bytes");
         if (!source.isObject() || source.size() != 1 || !bytes.isString() || JsonNodes.asText(bytes).isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "The proxy supports only inline image source.bytes; provide non-empty Base64 bytes, not S3 sources.",
-                    400);
+            throw invalid("The proxy supports only inline image source.bytes; provide non-empty Base64 bytes, not S3 sources.");
         }
         String encoded = JsonNodes.asText(bytes);
         try {
             checkBase64(encoded);
         } catch (IllegalArgumentException e) {
-            throw new AwsException("ValidationException", "Image source.bytes must contain valid Base64.", 400);
+            throw invalid("Image source.bytes must contain valid Base64.");
         }
         return "data:image/" + format + ";base64," + encoded;
     }
@@ -307,9 +305,7 @@ final class BedrockOpenAiTranslator {
         StringBuilder sb = new StringBuilder();
         for (JsonNode part : toolResultContent) {
             if (!part.isObject() || part.size() != 1 || (!part.has("text") && !part.has("json"))) {
-                throw new AwsException("ValidationException",
-                        "The proxy supports only text or json blocks in toolResult.content.",
-                        400);
+                throw invalid("The proxy supports only text or json blocks in toolResult.content.");
             }
             String text = JsonNodes.asText(part.path("text"), null);
             if (text == null && part.has("json")) {

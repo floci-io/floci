@@ -2,9 +2,9 @@ package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -29,6 +29,7 @@ import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
@@ -43,6 +44,7 @@ import java.lang.management.ThreadInfo;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +64,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -3180,5 +3183,71 @@ class ElastiCacheServiceTest {
                 service.modifyReplicationGroup("grp-valkey-70-enc", List.of("iam-valkey-ug"), null));
         assertEquals("InvalidParameterCombination", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
+    }
+
+    // ── Engine versions ──────────────────────────────────────────────────────
+
+    @Test
+    void describeCacheEngineVersions_honoursEachFilter() {
+        List<ElastiCacheService.CacheEngineVersion> all = service.describeCacheEngineVersions(null, null, null, false);
+        assertTrue(all.stream().map(ElastiCacheService.CacheEngineVersion::engine).toList()
+                .containsAll(List.of("redis", "valkey", "memcached")));
+        // every family it reports is one a parameter group can be created in
+        all.stream().map(ElastiCacheService.CacheEngineVersion::family).distinct().forEach(family ->
+                service.createCacheParameterGroup("pg-" + family.replace(".", "-"), family, "d", Map.of()));
+
+        assertTrue(service.describeCacheEngineVersions("valkey", null, null, false).stream()
+                .allMatch(v -> v.engine().equals("valkey")));
+        assertEquals(List.of(new ElastiCacheService.CacheEngineVersion("redis", "7.1", "redis7")),
+                service.describeCacheEngineVersions("Redis", "7.1", null, false));
+        assertEquals(List.of("6.0", "6.2"), service.describeCacheEngineVersions(null, null, "redis6.x", false)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+        assertTrue(service.describeCacheEngineVersions("redis", "0.1", null, false).isEmpty());
+        assertEquals(1, service.describeCacheEngineVersions("memcached", "1.6.17", null, false).size());
+        // a named version picks the default of its family: 6.2 for redis6.x, so 6.0 answers nothing
+        assertEquals(List.of("6.2"), service.describeCacheEngineVersions("redis", "6.2", null, true)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+        assertTrue(service.describeCacheEngineVersions("redis", "6.0", null, true).isEmpty());
+        assertEquals(List.of("7.1"), service.describeCacheEngineVersions("redis", "7.1", null, true)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+        assertEquals(List.of("1.6.22"), service.describeCacheEngineVersions("memcached", null, null, true)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+        // one version per engine, the one creates default to: valkey 8.1, not the newest 9.0
+        assertEquals(List.of("1.6.22", "7.1", "8.1"), service.describeCacheEngineVersions(null, null, null, true)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+        assertEquals(List.of("6.2"), service.describeCacheEngineVersions("redis", null, "redis6.x", true)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+    }
+
+    @Test
+    void describeCacheEngineVersions_refusesAnUnknownEngine() {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.describeCacheEngineVersions("not-an-engine", null, null, false));
+        assertEquals("InvalidParameterValue", ex.getErrorCode());
+        assertEquals("Invalid engine name: not-an-engine", ex.getMessage());
+        assertEquals(400, ex.getHttpStatus());
+    }
+
+    @Test
+    void describeCacheEngineVersions_validatesMaxRecordsAndPagesWithMarker() {
+        for (int bad : new int[] {19, 101}) {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> service.describeCacheEngineVersions(null, null, null, false, bad, null));
+            assertEquals("Invalid value for max records. Must be between 20 and 100", ex.getMessage());
+        }
+        assertThrows(AwsException.class,
+                () -> service.describeCacheEngineVersions(null, null, null, false, null, "bogus"));
+        List<ElastiCacheService.CacheEngineVersion> all = service.describeCacheEngineVersions(null, null, null, false);
+        assertTrue(all.size() > 20, "catalogue spans more than one page at the minimum size");
+        PaginatedResult<ElastiCacheService.CacheEngineVersion> first =
+                service.describeCacheEngineVersions(null, null, null, false, 20, null);
+        assertEquals(20, first.items().size());
+        assertNotNull(first.nextToken());
+        PaginatedResult<ElastiCacheService.CacheEngineVersion> second =
+                service.describeCacheEngineVersions(null, null, null, false, 20, first.nextToken());
+        assertNull(second.nextToken());
+        List<ElastiCacheService.CacheEngineVersion> paged = new ArrayList<>(first.items());
+        paged.addAll(second.items());
+        assertEquals(all, paged, "pages concatenate to the catalogue, in plain string order of engine and version");
     }
 }

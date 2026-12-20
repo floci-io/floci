@@ -74,6 +74,21 @@ class CloudWatchLogsHandlerTest {
         service.createLogStream(GROUP, STREAM, REGION);
     }
 
+    @Test
+    void putRetentionPolicyDoesNotWrapAnOutOfRangeRetentionIntoAnOfferedOne() {
+        service.putRetentionPolicy(GROUP, 14, REGION);
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("logGroupName", GROUP);
+        request.put("retentionInDays", 4294967303L);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("PutRetentionPolicy", request, REGION));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals(14, service.describeLogGroups(GROUP, null, null, REGION, 50, null)
+                .items().getFirst().getRetentionInDays());
+    }
+
     // ──────────────────────────── DescribeLogStreams ────────────────────────────
 
     @Test

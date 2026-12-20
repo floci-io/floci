@@ -772,6 +772,61 @@ def test_runbook_pages_whose_wording_changed_are_refused(owned, change, refusal)
         f.build("svc", owned.__getitem__)
 
 
+def with_runbook(pages: dict, name: str, href: str, content: str) -> dict:
+    """The pages, the reference's contents also listing the runbook `name` on the page `href` holding `content`."""
+    contents = json.loads(pages[CONTENTS])
+    contents["contents"][1]["contents"].append({"title": name, "href": href})
+    return {**pages, CONTENTS: json.dumps(contents), REFERENCE + href: runbook_page(name, content)}
+
+
+PERMISSIONS = ("<h2>Required IAM permissions</h2><p>The {parameter} parameter requires the following actions to "
+               "successfully use the runbook.</p><ul><li><p>ec2:DescribeInstances</p></li></ul>")
+
+
+def test_a_runbook_page_naming_its_role_only_in_its_required_permissions_is_read_by_them(owned):
+    # AWSEC2-SQLServerDBRestore's page lists no role parameter, but its required permissions open with "The
+    # AutomationAssumeRole parameter requires the following actions to successfully use the runbook.", a parameter
+    # other pages describe as their role.
+    pages = with_runbook(owned, "AWSEC2-RestoreThing", "restore.html", (
+        "<p><b>Parameters</b></p><ul><li><p>DatabaseNames</p><p>Description: (Optional) The databases.</p></li></ul>"
+        + PERMISSIONS.format(parameter="AutomationAssumeRole")))
+    # The role a function the runbook makes needs is not the one it runs with, though its page words it alike.
+    pages = with_runbook(pages, "AWSSupport-TroubleshootThing", "troubleshoot.html",
+                         PERMISSIONS.format(parameter="LambdaExecutionRole"))
+    built = f.build("svc", pages.__getitem__)["ownedRunbooks"]["runbooks"]
+    runbooks = {runbook["runbook"]: runbook for runbook in built}
+    assert runbooks["AWSEC2-RestoreThing"] == {
+        "runbook": "AWSEC2-RestoreThing", "page": REFERENCE + "restore.html", "parameter": "AutomationAssumeRole",
+        "sentence": "The AutomationAssumeRole parameter requires the following actions to successfully use the "
+                    "runbook."}
+    assert "AWSSupport-TroubleshootThing" not in runbooks
+    # The sentence read is the one opening the required permissions, right after their heading: the same words
+    # elsewhere on a page name no role.
+    elsewhere = with_runbook(owned, "AWSEC2-ElsewhereThing", "elsewhere.html", (
+        "<p>The AutomationAssumeRole parameter requires the following actions to successfully use the runbook.</p>"
+        "<h2>Required IAM permissions</h2><p>See the policy below.</p>"))
+    assert "AWSEC2-ElsewhereThing" not in {runbook["runbook"] for runbook in f.build(
+        "svc", elsewhere.__getitem__)["ownedRunbooks"]["runbooks"]}
+    # A page describing its role in its parameter list and giving it the actions as well reads as before.
+    agreeing = {**pages, REFERENCE + "restart.html": runbook_page("AWS-RestartThing", LISTED + PERMISSIONS.format(
+        parameter="AutomationAssumeRole"))}
+    assert {runbook["runbook"]: runbook for runbook in f.build("svc", agreeing.__getitem__)["ownedRunbooks"][
+        "runbooks"]}["AWS-RestartThing"]["sentence"].startswith("The Amazon Resource Name (ARN) of the AWS Identity")
+
+
+@pytest.mark.parametrize("page, refusal", [
+    # A page describing one role parameter and giving the actions to another runbooks describe as theirs.
+    (runbook_page("AWS-RestartThing", LISTED + PERMISSIONS.format(parameter="assumeRole")), "gives the actions to"),
+    # A page giving the actions to two such parameters, one in the sentence listing them after a colon.
+    (runbook_page("AWS-RestartThing", PERMISSIONS.format(parameter="AutomationAssumeRole")
+                  + "<p><b>Required IAM Permissions</b></p><p>The assumeRole parameter requires the following actions: "
+                    "ec2:DescribeImages</p>"), "not one runbook's one parameter"),
+])
+def test_runbook_pages_whose_required_permissions_disagree_with_their_role_are_refused(owned, page, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", {**owned, REFERENCE + "restart.html": page}.__getitem__)
+
+
 def test_the_runbooks_aws_owns_are_read_only_beside_a_member_naming_a_runbook(owned, monkeypatch):
     monkeypatch.setattr(f, "DECLARATIONS", {"svc": ({key: value for key, value in runbook_declaration().items()
                                                       if key != "runbook"} | {"reads": "namesRole"},)})

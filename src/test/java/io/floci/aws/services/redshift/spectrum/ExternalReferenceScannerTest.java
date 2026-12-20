@@ -353,4 +353,33 @@ class ExternalReferenceScannerTest {
             assertThat(sql, ExternalReferenceScanner.createsUnqualifiedObject(sql), equalTo(false));
         }
     }
+
+    @Test
+    void findsRelationsReadThroughTheTableQueryForm() {
+        for (String sql : List.of("TABLE analytics.events", "table analytics.events ORDER BY 1 LIMIT 5",
+                "SELECT 1; TABLE analytics.events", "SELECT * FROM (TABLE analytics.events) e",
+                "WITH e AS (TABLE analytics.events) SELECT * FROM e",
+                "SELECT * FROM public.t UNION ALL TABLE analytics.events",
+                "SELECT * FROM public.t EXCEPT TABLE analytics.events",
+                "CREATE TABLE public.copy AS TABLE analytics.events",
+                "INSERT INTO public.copy TABLE analytics.events",
+                "INSERT INTO public.copy (id) TABLE analytics.events")) {
+            assertThat(sql, ExternalReferenceScanner.scan(sql, SCHEMAS),
+                    contains(new Reference("analytics", "events")));
+        }
+        assertThat(ExternalReferenceScanner.unqualifiedTables("TABLE events"), contains("events"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("SELECT 1 UNION TABLE events"), contains("events"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("INSERT INTO public.t TABLE events"),
+                contains("events"));
+    }
+
+    @Test
+    void ddlThatNamesATableIsNotATableQuery() {
+        for (String sql : List.of("CREATE TABLE analytics.events (id int)", "DROP TABLE analytics.events",
+                "ALTER TABLE analytics.events ADD COLUMN x int", "TRUNCATE TABLE analytics.events",
+                "LOCK TABLE analytics.events", "GRANT SELECT ON TABLE analytics.events TO bob",
+                "COMMENT ON TABLE analytics.events IS 'x'", "CREATE TEMP TABLE analytics.events (id int)")) {
+            assertThat(sql, ExternalReferenceScanner.scan(sql, SCHEMAS), empty());
+        }
+    }
 }

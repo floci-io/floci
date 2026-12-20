@@ -159,7 +159,7 @@ public class StreamBatchFailures {
                 String region = AwsArnUtils.regionOrDefault(destinationArn, esm.getRegion());
                 String queueUrl = AwsArnUtils.arnToQueueUrl(destinationArn, baseUrl);
                 String record = invocationRecord(esm, batch, invokeResult, invokeCount, condition, false);
-                RequestScopes.runAs(destinationAccount, () -> sqsService.sendMessage(queueUrl, record, 0, region));
+                RequestScopes.runAs(destinationAccount, () -> sqsService.sendMessage(queueUrl, record, null, region));
             } else if (AwsArnUtils.isArnFor(destinationArn, "sns")) {
                 String region = AwsArnUtils.regionOrDefault(destinationArn, esm.getRegion());
                 String record = invocationRecord(esm, batch, invokeResult, invokeCount, condition, false);

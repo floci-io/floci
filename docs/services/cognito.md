@@ -209,7 +209,8 @@ name in lower case in a case-insensitive pool), maps attributes by their SAML `N
 attribute with several values is mapped as AWS maps it: in square brackets, separated by `, `,
 each value percent-encoded except for letters, digits, spaces and `. - * _`, as in
 `[admins, read only]`. The `identities` attribute records `providerType` `SAML` and the
-provider's entity ID as `issuer`.
+provider's entity ID as `issuer`. An identity added by `AdminLinkProviderForUser` keeps a null
+`issuer` after a sign-in, as on AWS.
 
 An unknown or already used `RelayState` is answered with a 400 JSON error, where AWS redirects to
 its own error or sign-in page.
@@ -599,7 +600,7 @@ check is `NotAuthorizedException`.
 
 | Action | Description |
 |--------|-------------|
-| ListUsers | Lists users stored in a user pool, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `PaginationToken` while more remain. `Filter` matches one attribute with `=` or `^=`: `status` is the user's enabled flag (`Enabled` or `Disabled`, case-sensitive), and `cognito:user_status` matches its value case-insensitively. |
+| ListUsers | Lists users stored in a user pool, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `PaginationToken` while more remain. `Filter` matches one attribute with `=` or `^=`: `status` is the user's enabled flag (`Enabled` or `Disabled`, case-sensitive), and `cognito:user_status` matches its value case-insensitively. `AttributesToGet` limits each user's `Attributes` to the names it lists (`sub` included only when listed); omitted or empty, every attribute is returned. |
 
 ## Supported AuthFlow Values
 
@@ -1080,7 +1081,8 @@ Floci mirrors AWS's access-token / ID-token split:
   `jti`/`origin_jti`. It does **not** carry `cognito:username` or user attributes like `email`.
 - **ID token:** `sub`, `cognito:username`, `aud`, and readable user attributes (`email`,
   `email_verified`, `phone_number`, `custom:*`, ...). Attribute claims are filtered by the app client's
-  `ReadAttributes` (an unset/empty list means all attributes are readable).
+  `ReadAttributes` (an unset/empty list means all attributes are readable). `identities` is an array
+  of objects in the token, where the user attribute holds the same array as JSON text.
 - **Both tokens:** `auth_time` is when the user signed in, as on AWS. Tokens from an authorization
   code carry the time the user signed in at the login page or the identity provider, also when a
   managed login session skipped the form, and tokens from `REFRESH_TOKEN_AUTH`,

@@ -167,11 +167,9 @@ AWS::DynamoDB::GlobalTable	VectorIndexes	accepted and ignored
 AWS::DynamoDB::GlobalTable	WriteOnDemandThroughputSettings	accepted and ignored
 AWS::DynamoDB::GlobalTable	WriteProvisionedThroughputSettings	accepted and ignored
 AWS::DynamoDB::Table	ContributorInsightsSpecification	accepted and ignored
-AWS::DynamoDB::Table	DeletionProtectionEnabled	accepted and ignored
 AWS::DynamoDB::Table	ImportSourceSpecification	accepted and ignored
 AWS::DynamoDB::Table	OnDemandThroughput	accepted and ignored
 AWS::DynamoDB::Table	PointInTimeRecoverySpecification	accepted and ignored
-AWS::DynamoDB::Table	ResourcePolicy	accepted and ignored
 AWS::DynamoDB::Table	TableClass	accepted and ignored
 AWS::DynamoDB::Table	VectorIndexes	accepted and ignored
 AWS::EC2::EIP	Address	accepted and ignored
@@ -222,7 +220,6 @@ AWS::EC2::Route	LocalGatewayId	accepted and ignored
 AWS::EC2::Route	OdbNetworkArn	accepted and ignored
 AWS::EC2::Route	VpcEndpointId	accepted and ignored
 AWS::EC2::Subnet	AssignIpv6AddressOnCreation	accepted and ignored
-AWS::EC2::Subnet	AvailabilityZoneId	accepted and ignored
 AWS::EC2::Subnet	EnableDns64	accepted and ignored
 AWS::EC2::Subnet	EnableLniAtDeviceIndex	accepted and ignored
 AWS::EC2::Subnet	Ipv4IpamPoolId	accepted and ignored
@@ -241,7 +238,6 @@ AWS::EC2::VPCEndpoint	ResourceConfigurationArn	accepted and ignored
 AWS::EC2::VPCEndpoint	ServiceNetworkArn	accepted and ignored
 AWS::EC2::VPCEndpoint	ServiceRegion	accepted and ignored
 AWS::EC2::VPCEndpoint	Tags	accepted and ignored
-AWS::ECR::Repository	EmptyOnDelete	accepted and ignored
 AWS::ECR::Repository	ImageTagMutabilityExclusionFilters	accepted and ignored
 AWS::ECS::CapacityProvider	ClusterName	accepted and ignored
 AWS::ECS::CapacityProvider	ManagedInstancesProvider	accepted and ignored
@@ -342,6 +338,8 @@ AWS::ElasticLoadBalancingV2::LoadBalancer	EnablePrefixForIpv6SourceNat	accepted 
 AWS::ElasticLoadBalancingV2::LoadBalancer	EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic	accepted and ignored
 AWS::ElasticLoadBalancingV2::LoadBalancer	Ipv4IpamPoolId	accepted and ignored
 AWS::ElasticLoadBalancingV2::LoadBalancer	MinimumLoadBalancerCapacity	accepted and ignored
+AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryption	accepted and ignored
+AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryptionEnabled	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	TargetControlPort	accepted and ignored
 AWS::Events::Archive	KmsKeyIdentifier	documented as ignored (docs/services/cloudformation.md, EventBridge)
 AWS::Events::EventBus	DeadLetterConfig	rejected with a ValidationError, not supported by Floci
@@ -351,6 +349,7 @@ AWS::IAM::ManagedPolicy	Description	accepted and ignored
 AWS::IAM::ManagedPolicy	Path	accepted and ignored
 AWS::IAM::ManagedPolicy	PolicyDocument	accepted and ignored
 AWS::IAM::Policy	PolicyDocument	accepted and ignored
+AWS::IAM::Role	MaxSigninSessionDuration	accepted and ignored
 AWS::IAM::User	LoginProfile	documented as ignored (docs/services/cloudformation.md, IAM)
 AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	accepted and ignored
 AWS::KMS::Key	PendingWindowInDays	accepted and ignored
@@ -431,7 +430,9 @@ AWS::RDS::DBCluster	Domain	accepted and ignored
 AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored
 AWS::RDS::DBCluster	EnableCloudwatchLogsExports	accepted and ignored
 AWS::RDS::DBCluster	EnableGlobalWriteForwarding	accepted and ignored
+AWS::RDS::DBCluster	EnableInternetAccessGateway	accepted and ignored
 AWS::RDS::DBCluster	EnableLocalWriteForwarding	accepted and ignored
+AWS::RDS::DBCluster	EnableVPCNetworking	accepted and ignored
 AWS::RDS::DBCluster	EngineLifecycleSupport	accepted and ignored
 AWS::RDS::DBCluster	GlobalClusterIdentifier	accepted and ignored
 AWS::RDS::DBCluster	Iops	accepted and ignored
@@ -590,6 +591,7 @@ AWS::S3::Bucket	MetadataTableConfiguration	accepted and ignored
 AWS::S3::Bucket	MetricsConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	ReplicationConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	WebsiteConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
+AWS::S3Vectors::VectorBucket	LoggingConfiguration	accepted and ignored
 AWS::SNS::Subscription	DeliveryPolicy	accepted and ignored
 AWS::SNS::Subscription	Region	accepted and ignored
 AWS::SNS::Subscription	ReplayPolicy	accepted and ignored

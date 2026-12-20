@@ -322,9 +322,10 @@ class EventsV2CfnProvisionerTest {
         replacement.setArn(REPLACEMENT);
         replacement.setType("FIFO");
         when(service.createSubscriber(any(), eq(REGION))).thenReturn(replacement);
-        StackResource r = resource(EventsV2CfnProvisioner.SUBSCRIBER);
-        r.setPhysicalId(SUBSCRIBER);
-        provisioner.provision(r, json(subscriberProperties(",\"Type\":\"FIFO\"")), ctx(SUBSCRIBER));
+        StackResource previous = resource(EventsV2CfnProvisioner.SUBSCRIBER);
+        previous.setPhysicalId(SUBSCRIBER);
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous,
+                json(subscriberProperties(",\"Type\":\"FIFO\"")), ctx(SUBSCRIBER));
         assertEquals(REPLACEMENT, r.getPhysicalId());
         assertTrue(r.getAttributes().containsKey(EventsV2CfnProvisioner.DELETED_PRIOR_ATTR));
         return r;

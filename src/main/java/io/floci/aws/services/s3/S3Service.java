@@ -20,8 +20,9 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.core.common.RequestEndpoint;
+import io.floci.aws.core.common.RequestEndpoints;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
 import io.floci.aws.core.common.XmlBuilder;
@@ -43,9 +44,31 @@ import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
-import io.floci.aws.services.s3.model.*;
+import io.floci.aws.services.s3.model.Bucket;
+import io.floci.aws.services.s3.model.ChecksumAlgorithm;
+import io.floci.aws.services.s3.model.ChecksumType;
+import io.floci.aws.services.s3.model.CopyObjectOptions;
+import io.floci.aws.services.s3.model.CopySourceConditions;
+import io.floci.aws.services.s3.model.GetObjectAttributesParts;
+import io.floci.aws.services.s3.model.GetObjectAttributesResult;
+import io.floci.aws.services.s3.model.LambdaNotification;
+import io.floci.aws.services.s3.model.MultipartUpload;
+import io.floci.aws.services.s3.model.NotificationConfiguration;
+import io.floci.aws.services.s3.model.ObjectAnnotation;
+import io.floci.aws.services.s3.model.ObjectAttributeName;
+import io.floci.aws.services.s3.model.ObjectLockRetention;
+import io.floci.aws.services.s3.model.Part;
+import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.model.QueueNotification;
+import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
+import io.floci.aws.services.s3.model.S3Checksum;
+import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
+import io.floci.aws.services.s3.model.TopicNotification;
+import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
@@ -426,6 +449,8 @@ public class S3Service implements Resettable, ResourceProvider {
     private final IamPolicyEvaluator policyEvaluator;
     private final Clock clock;
     private final long restoreCompletionDelaySeconds;
+    /** Routes a request through the VPC endpoint its client's route sends it through; null routes none. */
+    private final RequestEndpoints requestEndpoints;
 
     @Inject
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -435,7 +460,7 @@ public class S3Service implements Resettable, ResourceProvider {
                      Event<S3ObjectUpdatedEvent> s3UpdatedEvent,
                      RegionResolver regionResolver,
                      ObjectMapper objectMapper,
-                     IamService iamService, Clock clock) {
+                     IamService iamService, Clock clock, RequestEndpoints requestEndpoints) {
         this(
                 storageFactory.create("s3", "s3-buckets.json",
                         new TypeReference<Map<String, Bucket>>() {
@@ -457,8 +482,20 @@ public class S3Service implements Resettable, ResourceProvider {
                 config.effectiveBaseUrl(), objectMapper,
                 config.services().s3().enforceAuth(), config.services().iam().enforcementEnabled(), iamService,
                 config.services().s3().globalBucketNamespace(), clock,
-                config.services().s3().restoreCompletionDelaySeconds()
+                config.services().s3().restoreCompletionDelaySeconds(), requestEndpoints
         );
+    }
+
+    public S3Service(StorageFactory storageFactory, EmulatorConfig config,
+                     SqsService sqsService, SnsService snsService,
+                     Instance<LambdaService> lambdaServiceProvider,
+                     EventBridgeService eventBridgeService,
+                     Event<S3ObjectUpdatedEvent> s3UpdatedEvent,
+                     RegionResolver regionResolver,
+                     ObjectMapper objectMapper,
+                     IamService iamService, Clock clock) {
+        this(storageFactory, config, sqsService, snsService, lambdaServiceProvider, eventBridgeService,
+                s3UpdatedEvent, regionResolver, objectMapper, iamService, clock, null);
     }
 
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -584,6 +621,26 @@ public class S3Service implements Resettable, ResourceProvider {
                       RegionResolver regionResolver, String baseUrl, ObjectMapper objectMapper,
                       boolean enforceAuth, boolean enforceIam, IamService iamService,
                       boolean globalBucketNamespace, Clock clock, long restoreCompletionDelaySeconds) {
+        this(bucketStore, objectStore, annotationStore, accountPublicAccessBlockStore, dataRoot, inMemory, sqsService,
+                snsService, lambdaService, lambdaServiceProvider, lambdaInvoker, eventBridgeService, s3UpdatedEvent,
+                regionResolver, baseUrl, objectMapper, enforceAuth, enforceIam, iamService, globalBucketNamespace,
+                clock, restoreCompletionDelaySeconds, null);
+    }
+
+    private S3Service(StorageBackend<String, Bucket> bucketStore,
+                      StorageBackend<String, S3Object> objectStore,
+                      AccountAwareStorageBackend<ObjectAnnotation> annotationStore,
+                      AccountAwareStorageBackend<String> accountPublicAccessBlockStore,
+                      Path dataRoot, boolean inMemory, SqsService sqsService, SnsService snsService,
+                      LambdaService lambdaService,
+                      Instance<LambdaService> lambdaServiceProvider,
+                      LambdaInvoker lambdaInvoker,
+                      EventBridgeService eventBridgeService,
+                      Event<S3ObjectUpdatedEvent> s3UpdatedEvent,
+                      RegionResolver regionResolver, String baseUrl, ObjectMapper objectMapper,
+                      boolean enforceAuth, boolean enforceIam, IamService iamService,
+                      boolean globalBucketNamespace, Clock clock, long restoreCompletionDelaySeconds,
+                      RequestEndpoints requestEndpoints) {
         this.bucketStore = bucketStore;
         this.objectStore = objectStore;
         this.annotationStore = annotationStore;
@@ -607,6 +664,7 @@ public class S3Service implements Resettable, ResourceProvider {
         this.policyEvaluator = new IamPolicyEvaluator(objectMapper);
         this.clock = clock;
         this.restoreCompletionDelaySeconds = Math.max(0, restoreCompletionDelaySeconds);
+        this.requestEndpoints = requestEndpoints;
         if (!inMemory) {
             try {
                 Files.createDirectories(dataRoot);
@@ -1226,6 +1284,7 @@ public class S3Service implements Resettable, ResourceProvider {
         object.setContentEncoding(effectiveOptions.getContentEncoding());
         object.setContentDisposition(effectiveOptions.getContentDisposition());
         object.setCacheControl(effectiveOptions.getCacheControl());
+        object.setWebsiteRedirectLocation(validatedWebsiteRedirectLocation(effectiveOptions.getWebsiteRedirectLocation()));
         // An object written with neither an encryption header nor an SSE-C key is encrypted with the
         // bucket's default encryption.
         ObjectEncryption encryption = normalizedServerSideEncryption == null && sseCustomerKey == null
@@ -1671,18 +1730,33 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     /**
-     * Checks a request no bucket policy can decide, CreateBucket, whose bucket does not exist yet, and ListBuckets,
-     * whose action {@code s3:ListAllMyBuckets} acts on no resource at all: the Service Reference lists no resource type
-     * for it. A bucket policy is the only thing that can grant an anonymous caller anything, so an unsigned request is
-     * refused outright, and a signed one only needs a key S3 accepts, {@code IamEnforcementFilter} having decided it
-     * under IAM enforcement.
+     * Checks a request no bucket policy can decide, CreateBucket of {@code bucketName}, whose bucket does not exist
+     * yet, and ListBuckets, for a null {@code bucketName}, whose action {@code s3:ListAllMyBuckets} acts on no resource
+     * at all: the Service Reference lists no resource type for it. A bucket policy is the only thing that can grant an
+     * anonymous caller anything, so an unsigned request is refused outright, and a signed one only needs a key S3
+     * accepts, {@code IamEnforcementFilter} having decided it under IAM enforcement, and the policy of a VPC endpoint
+     * the request was made through to allow {@code action}, called in {@code region}, which each key that takes the
+     * Region called ({@link IamGlobalConditionKeys#regionCalledKeys}) gives it, no bucket giving it one here.
      */
-    void authorizeWithoutBucketPolicy(RequestAuthorization authorization) {
+    void authorizeWithoutBucketPolicy(RequestAuthorization authorization, String action, String bucketName,
+                                      String region) {
         if (!checksAccess(authorization)) {
             return;
         }
         authorizeSignedRequest(authorization);
         if (isUnsignedRequest(authorization)) {
+            throw new AwsException("AccessDenied", "Access Denied", 403);
+        }
+        RequestConnection connection = routedConnection(authorization, action, region);
+        if (connection == null || connection.endpoint() == null) {
+            return;
+        }
+        CallerArns caller = resolveCaller(authorization.accessKeyId()).orElse(null);
+        String resourceArn = bucketName == null ? "*" : S3ResourceArns.bucket(requestPartition(), bucketName);
+        Map<String, List<String>> context = new HashMap<>(bucketPolicyContext(caller, ownerId(), action,
+                withRequestKeys(authorization, action, null), connection));
+        IamGlobalConditionKeys.regionCalledKeys().forEach(key -> context.putIfAbsent(key, List.of(region)));
+        if (refusedByEndpoint(connection, RequestPrincipal.caller(caller), action, resourceArn, context)) {
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
     }
@@ -2023,6 +2097,13 @@ public class S3Service implements Resettable, ResourceProvider {
             throw accessDeniedException(bucketName, key);
         }
 
+        RequestConnection connection = routedConnection(authorization, action, bucket.getRegion());
+        Map<String, List<String>> context = withBucketKeys(bucketPolicyContext(caller, bucketOwner, action,
+                withRequestKeys(authorization, action, requestConditions), connection), resourceArn, bucket);
+        if (refusedByEndpoint(connection, RequestPrincipal.caller(caller), action, resourceArn, context)) {
+            throw accessDeniedException(bucketName, key);
+        }
+
         String policy = bucket.getPolicy();
         if (policy == null || policy.isBlank()) {
             if (sameAccountAsOwner) {
@@ -2036,14 +2117,12 @@ public class S3Service implements Resettable, ResourceProvider {
                 RequestPrincipal.caller(caller),
                 action,
                 resourceArn,
-                withBucketKeys(bucketPolicyContext(caller, bucketOwner, action,
-                        withRequestKeys(authorization, action, requestConditions), authorization.connection()),
-                        resourceArn, bucket));
+                context);
 
         if (decision == ResourcePolicyDecision.EXPLICIT_DENY) {
             throw accessDeniedException(bucketName, key);
         }
-        if (decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER
+        if (decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
                 || decision == ResourcePolicyDecision.ALLOW_ACCOUNT) {
             return;
         }
@@ -2138,7 +2217,7 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         IamConditionContextResolver.putResourceAccountKeys(context, bucketOwner, action);
         IamConditionContextResolver.putDirectCallValues(context);
-        IamConditionContextResolver.putConnectionKeys(context, connection);
+        IamConditionContextResolver.putConnectionKeys(context, connection, action);
         IamConditionContextResolver.putRequestTime(context);
         return context;
     }
@@ -2225,8 +2304,9 @@ public class S3Service implements Resettable, ResourceProvider {
                         action,
                         resourceArn,
                         withExistingObjectTags(withBucketKeys(bucketPolicyContext(caller.get(), ownedBucket.account(),
-                                action, null, authorization.connection()), resourceArn, ownedBucket.value()), action,
-                                bucketName, key, versionId));
+                                action, null, routedConnection(authorization, action,
+                                        ownedBucket.value().getRegion())),
+                                resourceArn, ownedBucket.value()), action, bucketName, key, versionId));
         return new SignedPrincipalResourcePolicyEvaluation(decision, ownedBucket.account());
     }
 
@@ -2289,11 +2369,40 @@ public class S3Service implements Resettable, ResourceProvider {
             AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket, String action, String resourceArn,
             Map<String, List<String>> requestConditions, RequestAuthorization authorization) {
         Bucket bucket = ownedBucket.value();
+        RequestConnection connection = routedConnection(authorization, action, bucket.getRegion());
         Map<String, List<String>> context = requestContext(ownedBucket.account(), action,
-                withRequestKeys(authorization, action, requestConditions), authorization.connection());
+                withRequestKeys(authorization, action, requestConditions), connection);
         IamConditionContextResolver.putAnonymousPrincipalKeys(context);
+        Map<String, List<String>> bucketContext = withBucketKeys(Map.copyOf(context), resourceArn, bucket);
+        if (refusedByEndpoint(connection, RequestPrincipal.anonymous(), action, resourceArn, bucketContext)) {
+            return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
+        }
         return S3PublicAccessEvaluator.publicPolicyDecision(policyEvaluator, bucket.getPolicy(), action, resourceArn,
-                withBucketKeys(Map.copyOf(context), resourceArn, bucket));
+                bucketContext);
+    }
+
+    /**
+     * The connection {@code authorization}'s request arrived on, made through the VPC endpoint the route of its client
+     * sends a request for {@code action} called in {@code region} through ({@link RequestEndpoints#route}): for a
+     * request on a bucket, the bucket's, S3 serving a bucket only at the endpoint of its own Region
+     * ({@link IamGlobalConditionKeys#calledInResourceRegion}). Null for a request Floci makes itself.
+     */
+    private RequestConnection routedConnection(RequestAuthorization authorization, String action, String region) {
+        if (authorization == null) {
+            return null;
+        }
+        return requestEndpoints == null ? authorization.connection()
+                : requestEndpoints.route(authorization.connection(), action, region);
+    }
+
+    /**
+     * Whether the policy of the VPC endpoint {@code connection} was made through refuses the request
+     * ({@link RequestEndpoint#refusal}), which S3 then answers Access Denied, its policy deciding beside the bucket's.
+     */
+    private boolean refusedByEndpoint(RequestConnection connection, RequestPrincipal principal, String action,
+                                      String resourceArn, Map<String, List<String>> context) {
+        RequestEndpoint endpoint = connection == null ? null : connection.endpoint();
+        return endpoint != null && endpoint.refusal(policyEvaluator, principal, action, resourceArn, context) != null;
     }
 
     /**
@@ -3411,6 +3520,8 @@ public class S3Service implements Resettable, ResourceProvider {
     private S3Object copyPinnedSource(String sourceBucket, String sourceKey, String destBucket, String destKey,
                                       CopySource source, CopyObjectOptions effectiveOptions) {
         try {
+            requireArchivedObjectReadable(source.object(), ARCHIVED_COPY_SOURCE_MESSAGE);
+            validatedWebsiteRedirectLocation(effectiveOptions.getWebsiteRedirectLocation());
             checkCopySourcePreconditions(source.object(), effectiveOptions.getCopySourceConditions());
             validateSseCustomerAccess(source.object(),
                     effectiveOptions.getCopySourceSseCustomerAlgorithm(),
@@ -3500,7 +3611,10 @@ public class S3Service implements Resettable, ResourceProvider {
     private CopySource pinCopySource(String bucketName, String key, String versionId) {
         // The size limit is checked on the metadata before anything is pinned: without hard links,
         // pinning copies the file, and a source too large to copy must not be duplicated to refuse it.
-        requireCopyableSize(getObjectMetadata(bucketName, key, versionId));
+        S3Object metadata = getObjectMetadata(bucketName, key, versionId);
+        requireCopyableSize(metadata);
+        // Likewise an unrestored archive source: refuse it on the metadata, before a pin can copy the file.
+        requireArchivedObjectReadable(metadata, ARCHIVED_COPY_SOURCE_MESSAGE);
         if (inMemory) {
             return new CopySource(getObject(bucketName, key, versionId), null);
         }
@@ -4674,6 +4788,16 @@ public class S3Service implements Resettable, ResourceProvider {
 
         /** Not a website request — fall through to the normal object path. */
         record NotAWebsite() implements WebsiteResolution {}
+
+        /**
+         * The bucket redirects every website request to another host ({@code RedirectAllRequestsTo}).
+         * A null {@code protocol} keeps the protocol of the request. The caller builds the target from
+         * the raw request path.
+         */
+        record RedirectToHost(String hostName, String protocol) implements WebsiteResolution {}
+
+        /** The object carries {@code x-amz-website-redirect-location}: answer 301 with {@code location}. */
+        record RedirectToObjectLocation(String location) implements WebsiteResolution {}
     }
 
     /**
@@ -4702,6 +4826,10 @@ public class S3Service implements Resettable, ResourceProvider {
             }
             return new WebsiteResolution.NotAWebsite();
         }
+        RedirectAllRequestsTo redirectAll = cfg.getRedirectAllRequestsTo();
+        if (redirectAll != null) {
+            return new WebsiteResolution.RedirectToHost(redirectAll.getHostName(), redirectAll.getProtocol());
+        }
         String index = cfg.getIndexDocument();
         if (index == null) {
             return new WebsiteResolution.NotAWebsite();
@@ -4715,13 +4843,21 @@ public class S3Service implements Resettable, ResourceProvider {
                 authorizeGetObject(bucket, indexKey, null, authorization);
                 // Metadata only: the controller fetches the body atomically itself when the
                 // request actually needs one (GET), so HEAD website requests never load it.
-                return new WebsiteResolution.ServeObject(indexKey, headObject(bucket, indexKey, null));
+                S3Object indexObject = headObject(bucket, indexKey, null);
+                if (indexObject.getWebsiteRedirectLocation() != null) {
+                    return new WebsiteResolution.RedirectToObjectLocation(indexObject.getWebsiteRedirectLocation());
+                }
+                return new WebsiteResolution.ServeObject(indexKey, indexObject);
             } catch (AwsException e) {
                 if (!isWebsiteErrorDocumentTrigger(e)) {
                     throw e;
                 }
                 return resolveErrorDocument(bucket, cfg, authorization, e.getHttpStatus());
             }
+        }
+        String objectRedirect = websiteRedirectLocationOf(bucket, prefix, authorization);
+        if (objectRedirect != null) {
+            return new WebsiteResolution.RedirectToObjectLocation(objectRedirect);
         }
         // Not slash-terminated: an exact object is served by the normal path; a prefix that exists
         // only as a "folder" (an index document lives beneath it) redirects to the slash-terminated
@@ -4730,6 +4866,23 @@ public class S3Service implements Resettable, ResourceProvider {
             return new WebsiteResolution.RedirectToDirectory();
         }
         return new WebsiteResolution.NotAWebsite();
+    }
+
+    /**
+     * The redirect location an object carries, or {@code null} when the object is absent, has none,
+     * or the caller may not read it. An unauthorized read is not reported here: it falls through to
+     * the normal object path, which answers it as it always has.
+     */
+    private String websiteRedirectLocationOf(String bucket, String key, RequestAuthorization authorization) {
+        if (!objectExists(bucket, key)) {
+            return null;
+        }
+        try {
+            authorizeGetObject(bucket, key, null, authorization);
+        } catch (AwsException e) {
+            return null;
+        }
+        return headObject(bucket, key, null).getWebsiteRedirectLocation();
     }
 
     /**
@@ -4778,6 +4931,28 @@ public class S3Service implements Resettable, ResourceProvider {
     public static boolean isWebsiteErrorDocumentTrigger(AwsException e) {
         return "NoSuchKey".equals(e.getErrorCode()) || "AccessDenied".equals(e.getErrorCode())
                 || "InvalidObjectState".equals(e.getErrorCode());
+    }
+
+    static final int MAX_WEBSITE_REDIRECT_LOCATION_BYTES = 2048;
+
+    /**
+     * Validates an {@code x-amz-website-redirect-location} value: an absent or empty value means no
+     * redirect; otherwise it must be a path ({@code /...}) or an absolute http or https URL, of at most
+     * 2 KB in UTF-8.
+     */
+    static String validatedWebsiteRedirectLocation(String location) {
+        if (location == null || location.isEmpty()) {
+            return null;
+        }
+        if (!location.startsWith("/") && !location.startsWith("http://") && !location.startsWith("https://")) {
+            throw new AwsException("InvalidRedirectLocation",
+                    "The website redirect location must have a prefix of '/', 'http://' or 'https://'.", 400);
+        }
+        if (location.getBytes(StandardCharsets.UTF_8).length > MAX_WEBSITE_REDIRECT_LOCATION_BYTES) {
+            throw new AwsException("InvalidRedirectLocation",
+                    "The website redirect location must be at most 2048 bytes.", 400);
+        }
+        return location;
     }
 
     public void deleteBucketTagging(String bucketName) {
@@ -5559,6 +5734,7 @@ public class S3Service implements Resettable, ResourceProvider {
             upload.setContentDisposition(contentDisposition);
             upload.setContentEncoding(objectOptions.getContentEncoding());
             upload.setCacheControl(objectOptions.getCacheControl());
+            upload.setWebsiteRedirectLocation(validatedWebsiteRedirectLocation(objectOptions.getWebsiteRedirectLocation()));
             ObjectEncryption requested = new ObjectEncryption(normalizedServerSideEncryption, sseKmsKeyId);
             upload.setServerSideEncryption(requested.algorithm());
             upload.setSseKmsKeyId(requested.keptKmsKeyId());
@@ -5932,6 +6108,7 @@ public class S3Service implements Resettable, ResourceProvider {
         // the part has to fit in memory in the disk-backed modes.
         try (ObjectRead read = openObject(sourceBucket, sourceKey, sourceVersionId)) {
             S3Object source = read.object();
+            requireArchivedObjectReadable(source, ARCHIVED_COPY_SOURCE_MESSAGE);
             checkCopySourcePreconditions(source, copySourceConditions);
             validateSseCustomerAccess(source,
                     copySourceSseCustomerHeaders.algorithm(),
@@ -6127,6 +6304,7 @@ public class S3Service implements Resettable, ResourceProvider {
                                     .withContentDisposition(upload.getContentDisposition())
                                     .withContentEncoding(upload.getContentEncoding())
                                     .withCacheControl(upload.getCacheControl())
+                                    .withWebsiteRedirectLocation(upload.getWebsiteRedirectLocation())
                                     .withServerSideEncryption(upload.effectiveServerSideEncryption())
                                     .withSseKmsKeyId(upload.effectiveSseKmsKeyId())
                                     .withBucketKeyEnabled(upload.isBucketKeyEnabled())
@@ -6566,7 +6744,7 @@ public class S3Service implements Resettable, ResourceProvider {
                         continue;
                     }
                     if ("sqs".equals(destination.service())) {
-                        sqsService.sendMessage(sqsUrlFromArn(destination.arn()), testEvent, 0,
+                        sqsService.sendMessage(sqsUrlFromArn(destination.arn()), testEvent, null,
                                 destination.region());
                     } else if ("sns".equals(destination.service())) {
                         snsService.publish(destination.arn(), null, testEvent, "Amazon S3 Notification",
@@ -6756,9 +6934,11 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     /**
-     * {@code BlockPublicPolicy} rejects a bucket policy that grants public access. As on AWS the
-     * check runs whoever the caller is, so it does not sit behind {@code enforce-auth}, and it
-     * leaves an already-stored public policy alone: the setting blocks the write, not the read.
+     * Checks in the order AWS does: a missing bucket, then a policy that breaks the grammar
+     * ({@code MalformedPolicy}, see {@link S3BucketPolicyValidator}), then {@code BlockPublicPolicy},
+     * which rejects a bucket policy that grants public access. As on AWS that check runs whoever the
+     * caller is, so it does not sit behind {@code enforce-auth}, and it leaves an already-stored
+     * public policy alone: the setting blocks the write, not the read.
      */
     public void putBucketPolicy(String bucketName, String policy) {
         putBucketPolicy(bucketName, policy, null);
@@ -6770,6 +6950,10 @@ public class S3Service implements Resettable, ResourceProvider {
      * {@code Access Denied}.
      */
     public void putBucketPolicy(String bucketName, String policy, String callerAccessKeyId) {
+        if (resolveBucketEntry(bucketName).isEmpty()) {
+            throw noSuchBucket();
+        }
+        S3BucketPolicyValidator.validate(policy);
         if (effectiveBlockPublicAccess(bucketName).blockPublicPolicy()
                 && S3PublicAccessEvaluator.policyIsPublic(objectMapper, policy)) {
             LOG.debugv("BlockPublicPolicy rejected a public bucket policy on bucket {0}", bucketName);
@@ -7899,15 +8083,27 @@ public class S3Service implements Resettable, ResourceProvider {
         return restoreStatus(object, clock.instant());
     }
 
+    private static final String ARCHIVED_READ_MESSAGE = "The operation is not valid for the object's storage class";
+    private static final String ARCHIVED_COPY_SOURCE_MESSAGE =
+            "Operation is not valid for the source object's storage class";
+
     public void requireArchivedObjectReadable(S3Object object) {
-        if ("GLACIER".equals(object.getStorageClass()) || "DEEP_ARCHIVE".equals(object.getStorageClass())) {
+        requireArchivedObjectReadable(object, ARCHIVED_READ_MESSAGE);
+    }
+
+    /** The bar is the same for a copy source, which S3 words for the object being copied from. */
+    private void requireArchivedObjectReadable(S3Object object, String message) {
+        if (isArchivedStorageClass(object.getStorageClass())) {
             RestoreStatus restore = restoreStatus(object);
             if (restore == null || restore.inProgress()) {
-                throw new AwsException("InvalidObjectState",
-                        "The operation is not valid for the object's storage class", 403,
+                throw new AwsException("InvalidObjectState", message, 403,
                         Map.of("StorageClass", object.getStorageClass()));
             }
         }
+    }
+
+    private static boolean isArchivedStorageClass(String storageClass) {
+        return "GLACIER".equals(storageClass) || "DEEP_ARCHIVE".equals(storageClass);
     }
 
     private static RestoreStatus restoreStatus(S3Object object, Instant now) {
@@ -7927,17 +8123,26 @@ public class S3Service implements Resettable, ResourceProvider {
                 .orElseThrow(() -> noSuchBucket());
         synchronized (ownedBucket.value()) {
             S3Object object = copyObject(requireStoredObject(ownedBucket, bucketName, key, versionId));
-            int days = restoreDays(restoreXml, object.getStorageClass());
-            if (!"GLACIER".equals(object.getStorageClass()) && !"DEEP_ARCHIVE".equals(object.getStorageClass())) {
-                throw new AwsException("ObjectAlreadyInActiveTierError",
-                        "This operation is not valid for objects in the active storage tier.", 403);
+            ParsedRestore request = parseRestore(restoreXml, object.getStorageClass());
+            int days = request.days();
+            if (!isArchivedStorageClass(object.getStorageClass())) {
+                throw new AwsException("InvalidObjectState",
+                        "Restore is not allowed for the object's current storage class", 403);
             }
 
             Instant now = clock.instant();
             RestoreStatus status = restoreStatus(object, now);
             if (status != null && status.inProgress()) {
-                throw new AwsException("RestoreAlreadyInProgress", "Object restore is already in progress.", 409);
+                // A faster tier upgrades the running restore, keeping its due time and expiry;
+                // the same or a slower tier asks for the restore already running.
+                if (!isFasterTier(request.tier(), object.getRestoreTier())) {
+                    throw new AwsException("RestoreAlreadyInProgress", "Object restore is already in progress", 409);
+                }
+                object.setRestoreTier(request.tier());
+                putObjectMetadataForAccount(ownedBucket.account(), bucketName, key, object);
+                return true;
             }
+            object.setRestoreTier(request.tier());
             boolean started = status == null;
             try {
                 Instant completedAt = started ? now.plusSeconds(restoreCompletionDelaySeconds) : now;
@@ -7955,7 +8160,16 @@ public class S3Service implements Resettable, ResourceProvider {
         }
     }
 
-    private static int restoreDays(String restoreXml, String storageClass) {
+    private record ParsedRestore(int days, String tier) { }
+
+    private static final List<String> RESTORE_TIERS_FASTEST_FIRST = List.of("Expedited", "Standard", "Bulk");
+
+    private static boolean isFasterTier(String requested, String running) {
+        return RESTORE_TIERS_FASTEST_FIRST.indexOf(requested)
+                < RESTORE_TIERS_FASTEST_FIRST.indexOf(running == null ? "Standard" : running);
+    }
+
+    private static ParsedRestore parseRestore(String restoreXml, String storageClass) {
         XmlParser.XmlElement root = XmlParser.parseDocumentElementTree(restoreXml);
         if (root == null || !"RestoreRequest".equals(root.name()) || !root.text().isEmpty()
                 || root.count("Days") != 1
@@ -7971,7 +8185,7 @@ public class S3Service implements Resettable, ResourceProvider {
             throw malformedRestoreRequest();
         }
         XmlParser.XmlElement tier = root.child("Tier");
-        boolean expedited = tier != null && "Expedited".equals(tier.text());
+        String requestedTier = tier != null ? tier.text() : "Standard";
         if (tier != null) {
             validateRestoreTier(tier);
         }
@@ -7983,29 +8197,33 @@ public class S3Service implements Resettable, ResourceProvider {
             }
             XmlParser.XmlElement glacierTier = glacierJobParameters.child("Tier");
             validateRestoreTier(glacierTier);
-            expedited |= "Expedited".equals(glacierTier.text());
+            requestedTier = tier != null ? requestedTier : glacierTier.text();
         }
         XmlParser.XmlElement description = root.child("Description");
         if (description != null && !description.children().isEmpty()) {
             throw malformedRestoreRequest();
         }
+        // Either tier element can ask for Expedited, whichever of the two requestedTier took.
+        boolean expedited = "Expedited".equals(requestedTier)
+                || glacierJobParameters != null && "Expedited".equals(glacierJobParameters.child("Tier").text());
         if ("DEEP_ARCHIVE".equals(storageClass) && expedited) {
-            throw new AwsException("InvalidArgument",
-                    "Expedited retrievals are not supported for S3 Glacier Deep Archive.", 400);
+            throw new AwsException("InvalidTier",
+                    "Retrieval option is not supported by this storage class.", 400);
         }
         try {
             int days = Integer.parseInt(daysElement.text());
             if (days > 0) {
-                return days;
+                return new ParsedRestore(days, requestedTier);
             }
+            throw new AwsException("InvalidArgument", "restoration days should be at least 1", 400);
         } catch (NumberFormatException ignored) {
-            // Fall through to the same protocol error as non-positive Days.
+            // A non-numeric Days is a malformed request (non-positive Days answered InvalidArgument above).
         }
         throw malformedRestoreRequest();
     }
 
     private static void validateRestoreTier(XmlParser.XmlElement tier) {
-        if (!tier.children().isEmpty() || !Set.of("Standard", "Bulk", "Expedited").contains(tier.text())) {
+        if (!tier.children().isEmpty() || !RESTORE_TIERS_FASTEST_FIRST.contains(tier.text())) {
             throw malformedRestoreRequest();
         }
     }
@@ -8513,7 +8731,7 @@ public class S3Service implements Resettable, ResourceProvider {
             if (qn.events().stream().anyMatch(p -> matchesEvent(p, eventName)) && qn.matchesKey(key)) {
                 try {
                     String eventJson = notificationEventJson(event, qn.id());
-                    sqsService.sendMessage(sqsUrlFromArn(qn.queueArn()), eventJson, 0,
+                    sqsService.sendMessage(sqsUrlFromArn(qn.queueArn()), eventJson, null,
                             extractRegionFromArn(qn.queueArn()));
                     LOG.debugv("Fired S3 event {0} to SQS {1}", eventName, qn.queueArn());
                 } catch (Exception e) {
@@ -10323,9 +10541,9 @@ public class S3Service implements Resettable, ResourceProvider {
         String effectiveContentType = replaceMetadata
                 ? (effectiveOptions.getContentType() != null ? effectiveOptions.getContentType() : "binary/octet-stream")
                 : source.getContentType();
-        String effectiveStorageClass = effectiveOptions.getStorageClass() != null
-                ? effectiveOptions.getStorageClass()
-                : source.getStorageClass();
+        // A copy does not inherit the source's storage class: absent the header it is STANDARD, which
+        // is what makes a copy of a restored archive object readable.
+        String effectiveStorageClass = effectiveOptions.getStorageClass();
         String effectiveContentEncoding = replaceMetadata
                 ? effectiveOptions.getContentEncoding()
                 : source.getContentEncoding();
@@ -10445,6 +10663,7 @@ public class S3Service implements Resettable, ResourceProvider {
                         .withContentEncoding(effectiveContentEncoding)
                         .withContentDisposition(effectiveContentDisposition)
                         .withCacheControl(effectiveCacheControl)
+                        .withWebsiteRedirectLocation(validatedWebsiteRedirectLocation(effectiveOptions.getWebsiteRedirectLocation()))
                         .withServerSideEncryption(effectiveServerSideEncryption)
                         .withSseKmsKeyId(effectiveSseKmsKeyId)
                         .withBucketKeyEnabled(effectiveBucketKey)

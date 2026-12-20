@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.Map;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -192,5 +193,14 @@ class S3ObjectKeyResolverTest {
         assertEquals(ZoneOffset.UTC, S3ObjectKeyResolver.resolveZone("  "));
         assertEquals(ZoneOffset.UTC, S3ObjectKeyResolver.resolveZone("Not/AZone"));
         assertEquals(ZoneId.of("Europe/Madrid"), S3ObjectKeyResolver.resolveZone("Europe/Madrid"));
+    }
+
+    @Test
+    void partitionOfResolvesOnlyTheLambdaKeysThePrefixUses() {
+        String prefix = "data/tenant=!{partitionKeyFromLambda:tenant}/!{timestamp:yyyy}/";
+
+        assertEquals("data/tenant=t1/!{timestamp:yyyy}/",
+                S3ObjectKeyResolver.partitionOf(prefix, Map.of("tenant", "t1", "unused", "x")));
+        assertEquals(prefix, S3ObjectKeyResolver.partitionOf(prefix, Map.of()));
     }
 }

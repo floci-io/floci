@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.batch.model.ListJobsResponse;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -255,7 +256,7 @@ class BatchIntegrationTest {
     }
 
     @Test
-    void listJobsUsesAwsFilters() throws Exception {
+    void listJobsUsesAwsFilters() {
         String suffix = uniqueSuffix();
         String queueArn = createQueue("batch-dedupe-queue-" + suffix, createComputeEnvironment("batch-dedupe-ce-" + suffix));
         String definitionArn = registerJobDefinition("batch-dedupe-job-" + suffix, "[\"ok\"]", "[]");
@@ -263,12 +264,9 @@ class BatchIntegrationTest {
         String oldName = prefix + "-old";
         String newName = prefix + "-new";
 
-        submit(queueArn, definitionArn, oldName);
-        Thread.sleep(5);
-        long createdAfter = System.currentTimeMillis();
-        Thread.sleep(5);
-        submit(queueArn, definitionArn, newName);
-        submit(queueArn, definitionArn, "batch-dedupe-other-" + suffix);
+        String oldId = submit(queueArn, definitionArn, oldName);
+        String newId = submit(queueArn, definitionArn, newName);
+        String otherId = submit(queueArn, definitionArn, "batch-dedupe-other-" + suffix);
 
         givenJson("""
                 {
@@ -285,35 +283,47 @@ class BatchIntegrationTest {
             .body("jobSummaryList.find { it.jobName == '%s' }.jobId".formatted(oldName), notNullValue())
             .body("jobSummaryList.find { it.jobName == '%s' }.jobId".formatted(newName), notNullValue());
 
-        givenJson("""
-                {
-                  "jobQueue":"%s",
-                  "jobStatus":"SUCCEEDED",
-                  "filters":[{"name":"AFTER_CREATED_AT","values":["%d"]}]
-                }
-                """.formatted(queueArn, createdAfter))
-        .when()
-            .post("/v1/listjobs")
-        .then()
-            .statusCode(200)
-            .body("jobSummaryList", hasSize(2))
-            .body("jobSummaryList.find { it.jobName == '%s' }.jobId".formatted(newName), notNullValue())
-            .body("jobSummaryList.find { it.jobName == 'batch-dedupe-other-%s' }.jobId".formatted(suffix), notNullValue());
+        try (BatchClient batch = AwsTestClients.create(BatchClient.builder(), "test", Region.US_EAST_1)) {
+            List<JobDetail> jobs = batch.describeJobs(r -> r.jobs(oldId, newId, otherId)).jobs();
+            assertThat(jobs.stream().map(JobDetail::jobId).toList(), containsInAnyOrder(oldId, newId, otherId));
+            List<Long> creationTimes = jobs.stream().map(JobDetail::createdAt).toList();
+            long earliest = Collections.min(creationTimes);
+            assertThat(jobsCreatedAfter(batch, queueArn, earliest - 1), containsInAnyOrder(oldId, newId, otherId));
+
+            long cutoff = firstUnusedTimestampAfter(earliest, creationTimes);
+            List<String> laterIds = jobs.stream().filter(job -> job.createdAt() > cutoff)
+                    .map(JobDetail::jobId).sorted().toList();
+            assertEquals(laterIds, jobsCreatedAfter(batch, queueArn, cutoff).stream().sorted().toList());
+        }
 
         givenJson("""
                 {
                   "jobQueue":"%s",
                   "filters":[
                     {"name":"JOB_NAME","values":["%s*"]},
-                    {"name":"AFTER_CREATED_AT","values":["%d"]}
+                    {"name":"AFTER_CREATED_AT","values":["0"]}
                   ]
                 }
-                """.formatted(queueArn, prefix, createdAfter))
+                """.formatted(queueArn, prefix))
         .when()
             .post("/v1/listjobs")
         .then()
             .statusCode(400)
             .body("__type", equalTo("ClientException"));
+    }
+
+    private static long firstUnusedTimestampAfter(long timestamp, List<Long> creationTimes) {
+        long cutoff = timestamp + 1;
+        while (creationTimes.contains(cutoff)) {
+            cutoff++;
+        }
+        return cutoff;
+    }
+
+    private List<String> jobsCreatedAfter(BatchClient batch, String queueArn, long cutoff) {
+        ListJobsResponse result = batch.listJobs(r -> r.jobQueue(queueArn).jobStatus(JobStatus.SUCCEEDED)
+                .filters(f -> f.name("AFTER_CREATED_AT").values(Long.toString(cutoff))));
+        return result.jobSummaryList().stream().map(JobSummary::jobId).toList();
     }
 
     @Test

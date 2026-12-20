@@ -107,6 +107,17 @@ class RdsBackendConnectorTest {
     }
 
     @Test
+    void buildsMysqlUrlRequiringTlsWithoutPublicKeyRetrieval() throws Exception {
+        String url = RdsBackendConnector.mysqlJdbcUrlRequiringTls("127.0.0.1", 3306, "app?allowPublicKeyRetrieval=true");
+        assertEquals("jdbc:mysql://127.0.0.1:3306/app%3FallowPublicKeyRetrieval%3Dtrue"
+                + "?sslMode=REQUIRED&allowPublicKeyRetrieval=false", url);
+        ConnectionUrl parsed = ConnectionUrl.getConnectionUrlInstance(url, new Properties());
+        assertEquals("app?allowPublicKeyRetrieval=true", parsed.getDatabase());
+        assertEquals("REQUIRED", parsed.getOriginalProperties().get("sslMode"));
+        assertEquals("false", parsed.getOriginalProperties().get("allowPublicKeyRetrieval"));
+    }
+
+    @Test
     void buildsPostgresUrl() {
         assertEquals(
                 "jdbc:postgresql://127.0.0.1:5432/app?sslmode=disable",

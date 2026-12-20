@@ -19,7 +19,6 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -28,7 +27,6 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
@@ -43,6 +41,8 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1363,6 +1363,21 @@ public class Ec2ContainerManager {
                         instance.getOwnerId(), instance.getRegion(), instance.getVpcId())
                 .filter(network -> isOnNetwork(containerId, network)).orElse(null);
         return metadataHost(vpcNetwork, dockerHostResolver.resolve());
+    }
+
+    /**
+     * The address {@code instance} reaches Floci at, as its IMDS relay dials it ({@link #metadataHost(Instance,
+     * String)}), or the Docker host for an instance without a container.
+     */
+    String flociHostFor(Instance instance) {
+        String containerId = instance.getDockerContainerId();
+        if (containerId == null) {
+            return dockerHostResolver.resolve();
+        }
+        // An instance whose security groups are enforced joined its firewall helper's namespace: the helper holds
+        // the network attachments, as at launch.
+        ProtectedNamespace namespace = protectedNamespace(instance);
+        return metadataHost(instance, namespace != null ? namespace.helperId() : containerId);
     }
 
     /** Whether the container is attached to {@code network}; false when it can't be inspected. */

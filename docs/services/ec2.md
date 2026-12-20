@@ -102,17 +102,96 @@ EBS-only storage, and one network card supporting 3 interfaces and 10 IPv4 addre
 interface, following the [AWS R5 specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
 `DescribeInstanceTypes` and `DescribeInstanceTypeOfferings` use this same entry.
 
-The catalog includes the memory-optimized Graviton2 types `r6g.large`, `r6g.xlarge` and `r6gd.large`.
-The two `large` sizes have 2 vCPUs and 16 GiB of memory. The `xlarge` has
-4 vCPUs and 32 GiB. Both R6g sizes use EBS only. The R6gd size has 118 GB of
-local storage, reported as one NVMe SSD. Spot price history excludes both Windows
-product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
+The catalog includes the `large` and `xlarge` sizes of the memory-optimized Graviton2
+families R6g and R6gd. The `large` sizes have 2 vCPUs and 16 GiB of memory. The `xlarge` sizes have 4 vCPUs and
+32 GiB. Both R6g sizes use EBS only. Each R6gd size has one local NVMe SSD,
+118 GB for `r6gd.large` and 237 GB for `r6gd.xlarge`. Spot price history excludes
+both Windows product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
+
+`DescribeInstanceTypes` accepts the `instance-type` filter with exact names
+such as `r6gd.large` or wildcard patterns such as `r6gd.*`. If you also supply
+explicit instance types, only those matching the filter are returned.
+
+`current-generation` and `burstable-performance-supported` each accept
+`true` or `false`. Use both to select, for example, current-generation types
+that support burstable performance.
+
+Use `network-info.ipv4-addresses-per-interface` to match the maximum number of
+private IPv4 addresses per network interface. Use `network-info.encryption-in-transit-supported`
+to match whether a type automatically encrypts traffic between instances. For example,
+`i4i.large` matches a capacity of `10` and encryption support of `true`.
+
+Use `network-info.maximum-network-cards` to select types by the number of physical
+network cards. For example, `c8gn.48xlarge` reports two cards and `p4d.24xlarge`
+reports four in `NetworkInfo.MaximumNetworkCards`.
+
+Use `network-info.maximum-network-interfaces` to filter on the instance-wide
+limit returned in `NetworkInfo.MaximumNetworkInterfaces`. For example,
+`c8gn.48xlarge` supports 24 network interfaces across its two cards, 12 per card.
+
+`DescribeInstanceTypes` accepts `vcpu-info.default-vcpus` and `memory-info.size-in-mib`
+to select instance types by their default vCPU count and memory size in MiB.
+For example, `r6gd.xlarge` matches a request for 4 vCPUs and 32768 MiB.
+
+`processor-info.supported-architecture` matches any architecture an instance
+type supports. For example, `t2.small` matches both `i386` and `x86_64`.
+
+Use `supported-usage-class` to select types by the purchase options listed in
+`SupportedUsageClasses`. For example, `t3.small` matches `spot` and `on-demand`.
+
+`DescribeInstanceTypes` accepts `instance-storage-supported` to select types with
+or without local disks and `instance-storage-info.total-size-in-gb` to select
+types by total local disk capacity. EBS-only types omit `InstanceStorageInfo`.
+
+Use `instance-storage-info.disk.count`, `instance-storage-info.disk.size-in-gb`,
+and `instance-storage-info.disk.type` to filter by the count, individual size in
+GB, and medium of the reported disks. For example, `m5d.4xlarge` has two
+300 GB SSDs and matches a disk size of `300` and a total size of `600`.
+
+The `instance-storage-info.nvme-support` filter matches the NVMe support
+reported in `InstanceStorageInfo`. For example, `m5d.large` matches `required`.
+EBS-only types have no instance store and do not match this filter.
 
 The catalog also includes `i4i.large`: 2 vCPUs, 16 GiB of memory, Intel x86_64
 processors, 468 GB of local NVMe SSD storage, and one network card supporting
 3 interfaces and 10 IPv4 addresses per interface, following the
 [AWS storage optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html).
 Both describe APIs and the existing container resource limits use this entry.
+
+The catalog also includes the M5 general purpose types `m5.xlarge`, `m5.2xlarge`, `m5.4xlarge`, `m5.8xlarge`, `m5.12xlarge`, `m5.16xlarge`, `m5.24xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS gp instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the T3 and T3a burstable general purpose types `t3.large`, `t3.xlarge`, `t3.2xlarge`, `t3a.micro`, `t3a.small`, `t3a.medium`, `t3a.large`, `t3a.xlarge`, `t3a.2xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS gp instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the C4, C5 and C6i compute optimized types `c5.large`, `c5.xlarge`, `c5.2xlarge`, `c5.4xlarge`, `c5.9xlarge`, `c5.12xlarge`, `c5.18xlarge`, `c5.24xlarge`, `c4.large`, `c6i.large`, `c6i.xlarge`, `c6i.2xlarge`, `c6i.4xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS co instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/co.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the M5d and M6i general purpose types `m5d.large`, `m5d.xlarge`, `m5d.2xlarge`, `m5d.4xlarge`, `m6i.large`, `m6i.xlarge`, `m6i.2xlarge`, `m6i.4xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS gp instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html),
+as checked on 2026-11-14. They were not captured from the API.
+
+The catalog also includes the storage optimized, GPU and accelerated computing types `i3.large`, `i4i.metal`, `g4dn.2xlarge`, `p4d.24xlarge`.
+`DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and the container resource
+limits use these entries. Their vCPU, memory, local storage, network-card and IPv4
+values come from the
+[AWS so instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html),
+as checked on 2026-11-14. The accelerated computing types follow the [AWS accelerated computing specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html). They were not captured from the API.
 
 ### Processor manufacturer metadata
 
@@ -121,7 +200,7 @@ instance types. For Graviton, T2, T3, M5, R5 and `t3a.nano`, the values were
 captured from AWS in `us-east-1` on 2026-11-04: `AWS` for Graviton, `Intel` for
 T2, T3, M5 and R5, and `AMD` for `t3a.nano`.
 
-For the three R6g and R6gd sizes, the catalog reports `AWS`. For `i4i.large`,
+For these R6g and R6gd sizes, the catalog reports `AWS`. For `i4i.large`,
 it reports `Intel`. Both values come from the instance specifications linked above.
 
 The catalog stores these values explicitly; architecture alone
@@ -401,6 +480,28 @@ An `AWS::EC2::Instance` that declares no `IamInstanceProfile` launches with the 
 
 Floci runs an IMDS-compatible HTTP server on port `9169` of the host. Each launched container receives the environment variable `AWS_EC2_METADATA_SERVICE_ENDPOINT` pointing to this server.
 
+The server is never reachable from anywhere Floci's API is not. With `floci.services.ec2.imds-host`
+(`FLOCI_SERVICES_EC2_IMDS_HOST`) unset it follows `quarkus.http.host`: when the API listens on a wildcard
+address (`0.0.0.0`, as the Floci image sets), so does IMDS; otherwise IMDS listens on the API's host plus only
+the addresses Floci's metadata relays forward to. Natively that is the `docker0` bridge address, the same
+listener switch as the embedded DNS server's (`floci.dns.bridge-listener-enabled`), and
+`floci.docker.host-override` (`FLOCI_DOCKER_HOST_OVERRIDE`) when it is an IP address of this host (one outside
+loopback, unless it is the API's host or the bridge address, needs
+`floci.security.allow-unsafe-network-exposure`); in a container it is
+Floci's address on each Docker network it is on, opened when Floci joins a network (an EC2 VPC's among them)
+and closed when it leaves. When Docker cannot tell which networks Floci is on, IMDS keeps the listeners it has,
+opens the API's host, and reads the networks again after 1 s, doubling up to 30 s, until a read succeeds.
+Set `imds-host` to listen on one address instead; one outside loopback needs
+`floci.security.allow-unsafe-network-exposure`, as the API's does. With `floci.dns.bridge-listener-enabled=false`
+and the API on loopback, IMDS natively listens on loopback only, so the containers Floci launches cannot reach it.
+An API on `::` listens on every IPv6 address as well as every IPv4 one, and so does IMDS.
+
+IMDS answers a request only for the instance its source address is registered to: the address Floci gave the
+instance's container, helper namespace or relay. A source registered to no instance gets no token from
+`PUT /latest/api/token` and no metadata, even with a token another source obtained, so a token is honoured only from
+the source registered to the instance it was issued for. Such a source gets 404; the text explaining why goes only to
+a source on loopback, on a Docker `bridge` network or on a network Floci made, and any other source gets an empty 404.
+
 Inside each launched container, the link-local address `169.254.169.254` is a proxy to this
 server. The helper shells that install and start the proxy clear `LD_LIBRARY_PATH`,
 `PYTHONPATH` and `PYTHONHOME` before running system tools, so an application's library search
@@ -606,6 +707,11 @@ Endpoint services are configuration only: no traffic is forwarded, other account
 them, endpoint connections (`DescribeVpcEndpointConnections`, `AcceptVpcEndpointConnections`,
 `RejectVpcEndpointConnections`) are not served, and deleting a load balancer an endpoint service uses is
 not refused.
+
+With IAM enforcement on, an `available` gateway endpoint for S3 or DynamoDB routes the requests of the instances in
+the subnets of its route tables: such a request carries the endpoint's condition keys (`aws:SourceVpce`,
+`aws:SourceVpc` and the rest) instead of `aws:SourceIp`, and the endpoint's `PolicyDocument` decides beside the
+caller's policies. See [VPC gateway endpoints](iam.md#vpc-gateway-endpoints).
 
 ### Subnets
 
@@ -1190,7 +1296,7 @@ back, and a new address that is already held fails the update and leaves the gat
 
 | Action | Description |
 |--------|-------------|
-| CreateInstanceConnectEndpoint | Creates an endpoint in a subnet, `create-complete` at once, with a private address from the subnet. |
+| CreateInstanceConnectEndpoint | Creates an endpoint in a subnet, `create-complete` at once, with a private address from the subnet. An unspecified `IpAddressType` follows the subnet's address families (both IPv4 and IPv6 is `dualstack`, IPv6 only is `ipv6`, otherwise `ipv4`), as on AWS. |
 | DescribeInstanceConnectEndpoints | Lists endpoints; filters `instance-connect-endpoint-id`, `state`, `vpc-id`, `subnet-id`, `tag:<key>`, `tag-key`, `tag-value`. |
 | DeleteInstanceConnectEndpoint | Deletes an endpoint and answers with it in `delete-in-progress`. |
 
@@ -1350,7 +1456,7 @@ allocated address.
 | Action | Description |
 |--------|-------------|
 | DescribeAvailabilityZones | Returns the configured local availability zones. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
-| DescribeRegions | Returns the regions known to the local EC2 service. `DryRun=true` is answered with `DryRunOperation`. |
+| DescribeRegions | Returns the regions known to the local EC2 service, narrowed by `RegionName` and the `endpoint`, `opt-in-status` and `region-name` filters. `DryRun=true` is answered with `DryRunOperation`. |
 | DescribeAccountAttributes | Returns local account-level EC2 attributes. `DryRun=true` is answered with `DryRunOperation`. |
 
 The modeled zones are standard Availability Zones. Each reports `NetworkBorderGroup` as its
@@ -1420,9 +1526,9 @@ Within `NetworkInterfaces`, `ConnectionTrackingSpecification` is stored and read
 three of its timeout members.
 
 At launch, `RunInstances` and `CreateFleet` apply the template's `BlockDeviceMappings` under the
-request's, field by field: a request entry for a `DeviceName` the template maps, spelled `xvdf` or
-`/dev/xvdf`, changes only the members it sets, and the rest keep the template's values; devices
-only one side maps apply as given. A request entry that makes the device something else, an EBS
+request's, a `CreateFleet` override's own, field by field: a request entry for a `DeviceName` the
+template maps, spelled `xvdf` or `/dev/xvdf`, changes only the members it sets, and the rest keep
+the template's values; devices only one side maps apply as given. A request entry that makes the device something else, an EBS
 volume (`Ebs`), an instance store volume (`VirtualName`) or nothing (`NoDevice`), replaces the
 template's choice for it, an `Ebs` block still merging member by member into the template's. An
 Auto Scaling group launching from a template or a launch configuration gets its mappings the same
@@ -1669,7 +1775,7 @@ Validation matches AWS behavior:
 
 | Action | Description |
 |--------|-------------|
-| DescribeSnapshots | Lists or returns stored snapshots, filterable by id and owner. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeSnapshots | Lists or returns stored snapshots, filterable by id and owner. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name that is not one of AWS's snapshot filters (`tag:<key>`, `tag-key` and `tag-value` included) is `InvalidParameterValue`. |
 | CreateSnapshot | Snapshots a volume. The snapshot takes the volume's size and encryption, is owned by the caller and accepts `snapshot` tags from `TagSpecification`. |
 | DeleteSnapshot | Deletes a snapshot and its tags. A snapshot a registered AMI still uses fails with `InvalidSnapshot.InUse`. |
 | CopySnapshot | Copies a snapshot from `SourceRegion` into the request's region as a new snapshot the caller owns. |
@@ -1865,6 +1971,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | Environment variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_EC2_IMDS_PORT` | `9169` | Host port for the IMDS server |
+| `FLOCI_SERVICES_EC2_IMDS_HOST` | unset (follows the API) | The one address the IMDS server listens on; unset, the API's host, or every address when that is a wildcard, plus the relay targets (see [IMDS](#instance-metadata-service-imds)). Outside loopback it needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE` |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_START` | `2200` | Start of SSH host port range |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_END` | `2299` | End of SSH host port range |
 | `FLOCI_SERVICES_EC2_PUBLISH_SECURITY_GROUP_PORTS` | `true` | Publish security-group TCP ingress ports on the host via socat sidecars |

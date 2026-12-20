@@ -857,11 +857,24 @@ class IamServiceTest {
     private static final String ALL_S3 = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""";
 
-    /** The Deny every federated session carries: no IAM operation, and no STS operation but GetCallerIdentity. */
+    /**
+     * The Deny every federated session carries: each IAM operation, and each STS operation but the three the reference
+     * names, "You cannot call any AWS STS operations except GetCallerIdentity, GetScopedCredentials, or
+     * GetDelegatedAccessToken." An action that is no operation, as iam:PassRole or sts:GetServiceBearerToken, is not
+     * denied.
+     */
     private static void assertFederatedUserLimits(String policy) throws Exception {
         JsonNode statement = JacksonConfig.jsonMapper().readTree(policy).path("Statement").get(0);
         assertEquals("Deny", statement.path("Effect").asString());
-        assertEquals("[\"iam:*\",\"sts:*\"]", statement.path("Action").toString());
+        Set<String> denied = new HashSet<>();
+        statement.path("Action").forEach(action -> denied.add(action.asString()));
+        assertTrue(denied.containsAll(Set.of("iam:ListUsers", "iam:CreateUser", "sts:GetSessionToken",
+                "sts:AssumeRole", "sts:GetAccessKeyInfo")), denied.toString());
+        for (String reached : List.of("sts:GetCallerIdentity", "sts:GetScopedCredentials",
+                "sts:GetDelegatedAccessToken", "iam:PassRole", "sts:GetServiceBearerToken")) {
+            assertFalse(denied.contains(reached), reached);
+        }
+        assertFalse(denied.stream().anyMatch(action -> action.endsWith("*")), denied.toString());
     }
 
     /** A session that is no credential at all: unknown to every lookup, so nothing can act on its behalf. */
@@ -957,12 +970,15 @@ class IamServiceTest {
         assertEquals("Cannot call ListUsers with session credentials that include no MFA information",
                 service.sessionTokenRefusal("ASIANODEVICE", "iam:ListUsers").orElseThrow());
         assertTrue(service.sessionTokenRefusal("ASIABEHINDDEVICE", "iam:ListUsers").isEmpty());
-        // "You cannot call any AWS STS API except AssumeRole or GetCallerIdentity", which is not
-        // conditioned on a device, so the one minted behind it reaches no more of STS than the other.
+        // "You cannot call any AWS STS API except AssumeRole, GetCallerIdentity, GetScopedCredentials,
+        // GetWebIdentityToken, or GetDelegatedAccessToken.", which is not conditioned on a device, so the
+        // one minted behind it reaches no more of STS than the other.
         assertEquals("Cannot call GetAccessKeyInfo with session credentials",
                 service.sessionTokenRefusal("ASIABEHINDDEVICE", "sts:GetAccessKeyInfo").orElseThrow());
-        assertTrue(service.sessionTokenRefusal("ASIANODEVICE", "sts:AssumeRole").isEmpty());
-        assertTrue(service.sessionTokenRefusal("ASIANODEVICE", "sts:GetCallerIdentity").isEmpty());
+        for (String reached : List.of("AssumeRole", "GetCallerIdentity", "GetScopedCredentials", "GetWebIdentityToken",
+                "GetDelegatedAccessToken")) {
+            assertTrue(service.sessionTokenRefusal("ASIANODEVICE", "sts:" + reached).isEmpty(), reached);
+        }
         // Every other namespace is the policies' business rather than the credential's, and an
         // action that names none is nobody's to refuse.
         assertTrue(service.sessionTokenRefusal("ASIANODEVICE", "s3:GetObject").isEmpty());
@@ -2567,7 +2583,7 @@ class IamServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> iamService.clearNonDefaultPolicyVersions(policyArn));
         assertEquals("DeleteConflict", ex.getErrorCode());
-        assertEquals("Cannot delete a policy attached to entities. Detach it first.",
+        assertEquals("Cannot delete a policy attached to entities.",
                 ex.getMessage());
         assertEquals(2, iamService.listPolicyVersions(policyArn).size());
     }

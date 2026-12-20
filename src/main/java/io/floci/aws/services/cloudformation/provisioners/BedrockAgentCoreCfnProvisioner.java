@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
@@ -596,7 +597,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
         return resolved == null || resolved.isNull() || !resolved.isObject() ? null
-                : CfnApiShapeConverter.convert(resolved, CfnApiShapeConverter.OMIT_NULL_PROPERTIES);
+                : ApiShapeConverter.convert(resolved, ApiShapeConverter.OMIT_NULL_PROPERTIES);
     }
 
     /** A {@code {key: value}} property with each value resolved, or an empty map when absent. */

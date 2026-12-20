@@ -1847,7 +1847,8 @@ class EmrServerlessSparkRunnerTest {
             Files.writeString(bin.resolve(name), "");
         }
         FakeAwsCli.write(image, "1.18.147");
-        String lines = script.substring(start, end).replace("/tmp/floci-bin/", bin + "/");
+        String lines = FakeAwsCli.forHost(script.substring(start, end)
+                .replace("/tmp/floci-bin/", bin + "/"), bin);
         BootstrapProcess.Result written = BootstrapProcess.run(new ProcessBuilder("bash", "-c",
                 "if true; then\n" + lines + "\nfi").directory(folder.toFile()));
         assertEquals(0, written.exit(), written.output());
@@ -1875,8 +1876,8 @@ class EmrServerlessSparkRunnerTest {
         // Written as root, before hive runs as the image's user, whose shell commands then find it.
         assertTrue(start < script.indexOf("exec setpriv"), script);
         Path bin = folder.resolve("bin");
-        String block = script.substring(start, script.indexOf("\nfi\n", start) + 3)
-                .replace("/tmp/floci-bin", bin.toString());
+        String block = FakeAwsCli.forHost(script.substring(start, script.indexOf("\nfi\n", start) + 3)
+                .replace("/tmp/floci-bin", bin.toString()), bin);
         ProcessBuilder shell = new ProcessBuilder("bash", "-c",
                 block + "\nsudo -u hadoop sh -c 'printf \"%s|\" \"$0\"' ran").directory(folder.toFile());
         shell.environment().put("FLOCI_CLUSTER_STEP", "1");

@@ -68,7 +68,7 @@ class Ec2QueryHandlerTest {
         Map<String, Object> type = new Ec2InstanceTypeCatalog().find("t3a.nano").orElseThrow().toResponseMap();
         type.remove("processorManufacturer");
         Ec2Service service = mock(Ec2Service.class);
-        when(service.describeInstanceTypes(anyList())).thenReturn(List.of(type));
+        when(service.describeInstanceTypes(List.of(), List.of())).thenReturn(List.of(type));
 
         Response response = handler(service).handle("DescribeInstanceTypes", new MultivaluedHashMap<>(), "us-east-1");
 
@@ -638,7 +638,7 @@ class Ec2QueryHandlerTest {
 
     private String describeRegions(RegionResolver regionResolver, String region) {
         Ec2Service service = mock(Ec2Service.class);
-        when(service.describeRegions(any(AwsPartition.class), anyBoolean())).thenCallRealMethod();
+        when(service.describeRegions(any(AwsPartition.class), anyBoolean(), anyList())).thenCallRealMethod();
         Response response = handler(service, regionResolver)
                 .handle("DescribeRegions", new MultivaluedHashMap<>(), region);
         return (String) response.getEntity();

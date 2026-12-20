@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
@@ -29,7 +30,6 @@ import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 /**
  * S3 Control API endpoints used by Terraform AWS provider v6.x and other tools.
@@ -350,7 +350,7 @@ public class S3ControlController {
     }
 
     private Response xmlErrorResponse(AwsException e) {
-        String requestId = UUID.randomUUID().toString();
+        String requestId = AwsRequestIds.current();
         String xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("ErrorResponse", AwsNamespaces.S3_CONTROL)

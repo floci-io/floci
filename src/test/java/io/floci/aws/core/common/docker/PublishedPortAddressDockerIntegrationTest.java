@@ -11,6 +11,8 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestImages;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -62,7 +64,7 @@ class PublishedPortAddressDockerIntegrationTest {
             ImageProvider images = mock(ImageProvider.class);
             when(images.ensureImageExists(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
             PublishedPortAddress loopbackFloci = new PublishedPortAddress(config, () -> "127.0.0.1", config::port,
-                    containerDetector, mock(CurrentContainerNetworkResolver.class), SshDockerEndpoint.none());
+                    containerDetector, mock(OwnPortPublications.class), SshDockerEndpoint.none());
             ContainerLifecycleManager manager = new ContainerLifecycleManager(docker, images, containerDetector,
                     config, GelfLogListener.disabled(), loopbackFloci);
             ContainerSpec spec = new ContainerBuilder(config, mock(DockerHostResolver.class),

@@ -39,6 +39,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -779,7 +780,9 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(describeRepositories(user, name), "ecr:DescribeRepositories");
         String missing = "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "-missing\"]}";
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/*"));
-        describeRepositoriesWith(user, missing).statusCode(400).body(containsString("RepositoryNotFoundException"));
+        // A repository the registry does not hold has no policy either, so the owner's side allows nothing.
+        refusedJson(describeRepositoriesWith(user, missing).body(containsString("because no resource-based policy "
+                + "allows")), "ecr:DescribeRepositories");
 
         // Its policy allows another account, not the caller's, so the owner's side allows nothing.
         allowDescribeRepositories(other, name, "444455556666");
@@ -1276,6 +1279,136 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * Replacing or detaching an instance's IAM role names the role's association with the instance, not the instance,
+     * and is checked on the instance that association links, as EC2 holds it: the EC2 User Guide's policy allowing
+     * users "to attach, replace, and detach an IAM role to instances that have the tag department=test" grants them on
+     * {@code instance/*} under that tag.
+     */
+    @Test
+    void anInstanceProfileAssociationIsCheckedOnTheInstanceItLinks() {
+        String profile = instanceProfile();
+        String replacement = instanceProfile();
+        String tested = associatedInstance(profile, "test");
+        String other = associatedInstance(profile, "prod");
+        User user = user("res-iip-association");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":[\"ec2:AssociateIamInstanceProfile\","
+                + "\"ec2:ReplaceIamInstanceProfileAssociation\",\"ec2:DisassociateIamInstanceProfile\"],"
+                + "\"Resource\":\"arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/department\":\"test\"}}}");
+
+        refused(replaceProfile(user, other, replacement), "ec2:ReplaceIamInstanceProfileAssociation");
+        replaceProfile(user, tested, replacement).statusCode(200);
+        refused(detachProfile(user, other), "ec2:DisassociateIamInstanceProfile");
+        detachProfile(user, tested).statusCode(200);
+    }
+
+    /**
+     * ReplaceNetworkAclAssociation names the subnet it moves only by the association it replaces, and is checked on
+     * that subnet as well as on the network ACL it moves the subnet to: the FIS User Guide's policy grants it on both
+     * {@code subnet/*} and {@code network-acl/*}, and a grant on the network ACL alone, or on another subnet, refuses
+     * it.
+     */
+    @Test
+    void aNetworkAclAssociationIsCheckedOnTheSubnetItLinks() {
+        String vpc = adminEc2("CreateVpc").formParam("CidrBlock", "10.231.0.0/16").post("/").then().statusCode(200)
+                .extract().path("CreateVpcResponse.vpc.vpcId");
+        cleanup.register(() -> adminEc2("DeleteVpc").formParam("VpcId", vpc).post("/").then().statusCode(200));
+        String subnet = subnetOf(vpc, "10.231.1.0/24");
+        String other = subnetOf(vpc, "10.231.2.0/24");
+        String acl = adminEc2("CreateNetworkAcl").formParam("VpcId", vpc).post("/").then().statusCode(200).extract()
+                .path("CreateNetworkAclResponse.networkAcl.networkAclId");
+        cleanup.register(() -> adminEc2("DeleteNetworkAcl").formParam("NetworkAclId", acl).post("/").then()
+                .statusCode(200));
+        String defaultAcl = adminEc2("DescribeNetworkAcls").formParam("Filter.1.Name", "vpc-id")
+                .formParam("Filter.1.Value.1", vpc).formParam("Filter.2.Name", "default")
+                .formParam("Filter.2.Value.1", "true").post("/").then().statusCode(200).extract()
+                .path("DescribeNetworkAclsResponse.networkAclSet.item.networkAclId");
+        // The subnet goes back to the default network ACL before the one made here is deleted.
+        cleanup.register(() -> {
+            String moved = adminEc2("DescribeNetworkAcls").formParam("NetworkAclId.1", acl).post("/").then()
+                    .statusCode(200).extract()
+                    .path("DescribeNetworkAclsResponse.networkAclSet.item.associationSet.item.networkAclAssociationId");
+            if (moved != null) {
+                adminEc2("ReplaceNetworkAclAssociation").formParam("AssociationId", moved)
+                        .formParam("NetworkAclId", defaultAcl).post("/").then().statusCode(200);
+            }
+        });
+        String association = adminEc2("DescribeNetworkAcls").formParam("NetworkAclId.1", defaultAcl).post("/").then()
+                .statusCode(200).extract().path("DescribeNetworkAclsResponse.networkAclSet.item.associationSet.item"
+                        + ".find { it.subnetId == '" + subnet + "' }.networkAclAssociationId");
+        String acls = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":network-acl/*";
+        String subnets = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":subnet/";
+        User user = user("res-nacl-association");
+
+        user.policy(allowOn("ec2:ReplaceNetworkAclAssociation", acls));
+        refused(replaceAcl(user, association, acl), "ec2:ReplaceNetworkAclAssociation");
+        user.policy(allowOn("ec2:ReplaceNetworkAclAssociation", acls) + ","
+                + allowOn("ec2:ReplaceNetworkAclAssociation", subnets + other));
+        refused(replaceAcl(user, association, acl), "ec2:ReplaceNetworkAclAssociation");
+        user.policy(allowOn("ec2:ReplaceNetworkAclAssociation", acls) + ","
+                + allowOn("ec2:ReplaceNetworkAclAssociation", subnets + subnet));
+        replaceAcl(user, association, acl).statusCode(200);
+    }
+
+    private static RequestSpecification adminEc2(String action) {
+        return admin("ec2").formParam("Action", action).formParam("Version", "2016-11-15");
+    }
+
+    /** A subnet of {@code cidr} in {@code vpc}, which an administrator creates, deleted after the test; its id. */
+    private String subnetOf(String vpc, String cidr) {
+        String subnet = adminEc2("CreateSubnet").formParam("VpcId", vpc).formParam("CidrBlock", cidr).post("/").then()
+                .statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
+        cleanup.register(() -> adminEc2("DeleteSubnet").formParam("SubnetId", subnet).post("/").then()
+                .statusCode(200));
+        return subnet;
+    }
+
+    private static ValidatableResponse replaceAcl(User user, String association, String acl) {
+        return user.query("ec2", "ReplaceNetworkAclAssociation").formParam("Version", "2016-11-15")
+                .formParam("AssociationId", association).formParam("NetworkAclId", acl).post("/").then();
+    }
+
+    /** An instance profile holding no role, which an administrator creates, removed after the test; its name. */
+    private String instanceProfile() {
+        String name = "res-profile-" + suffix();
+        cleanup.register(() -> EnforcementFixtures.removeInstanceProfile(baseUri.getPort(), auth(ADMIN, "iam"), name));
+        admin("iam").formParam("Action", "CreateInstanceProfile").formParam("InstanceProfileName", name)
+                .post("/").then().statusCode(200);
+        return name;
+    }
+
+    /**
+     * The id of the association of {@code profile} with an instance tagged {@code department}, which an administrator
+     * launches and associates, the instance terminated after the test.
+     */
+    private String associatedInstance(String profile, String department) {
+        String instanceId = admin("ec2").formParam("Action", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("ImageId", "ami-0abcdef1234567890").formParam("InstanceType", "t3.micro")
+                .formParam("MinCount", "1").formParam("MaxCount", "1")
+                .formParam("TagSpecification.1.ResourceType", "instance")
+                .formParam("TagSpecification.1.Tag.1.Key", "department")
+                .formParam("TagSpecification.1.Tag.1.Value", department).post("/").then().statusCode(200).extract()
+                .path("RunInstancesResponse.instancesSet.item.instanceId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "TerminateInstances").formParam("Version", "2016-11-15")
+                .formParam("InstanceId.1", instanceId).post("/").then().statusCode(200));
+        return admin("ec2").formParam("Action", "AssociateIamInstanceProfile").formParam("Version", "2016-11-15")
+                .formParam("InstanceId", instanceId).formParam("IamInstanceProfile.Name", profile).post("/").then()
+                .statusCode(200).extract()
+                .path("AssociateIamInstanceProfileResponse.iamInstanceProfileAssociation.associationId");
+    }
+
+    private static ValidatableResponse replaceProfile(User user, String association, String profile) {
+        return user.query("ec2", "ReplaceIamInstanceProfileAssociation").formParam("Version", "2016-11-15")
+                .formParam("AssociationId", association).formParam("IamInstanceProfile.Name", profile).post("/")
+                .then();
+    }
+
+    private static ValidatableResponse detachProfile(User user, String association) {
+        return user.query("ec2", "DisassociateIamInstanceProfile").formParam("Version", "2016-11-15")
+                .formParam("AssociationId", association).post("/").then();
+    }
+
+    /**
      * EC2 Instance Connect's SendSSHPublicKey and SendSerialConsoleSSHPublicKey are checked on the instance their
      * {@code InstanceId} names, under the ARN EC2 gives it, so a grant on one instance does not reach another.
      */
@@ -1404,6 +1537,108 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * A fleet's configs are read under the wire name botocore gives CreateFleet's list, by its handler as by its
+     * authorization: configs sent as {@code LaunchTemplateConfig.N}, ModifyFleet's name for its list, launch nothing,
+     * where they launched from a template the authorization had not read.
+     */
+    @Test
+    void createFleetLaunchesFromNoConfigItsAuthorizationDoesNotRead() {
+        String template = admin("ec2").formParam("Action", "CreateLaunchTemplate").formParam("Version", "2016-11-15")
+                .formParam("LaunchTemplateName", "res-fleet-wire-" + suffix())
+                .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890")
+                .formParam("LaunchTemplateData.InstanceType", "t3.micro")
+                .post("/").then().statusCode(200).extract()
+                .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteLaunchTemplate")
+                .formParam("Version", "2016-11-15").formParam("LaunchTemplateId", template).post("/").then()
+                .statusCode(200));
+
+        User denied = user("res-fleet-wire");
+        denied.policy(allowOn("ec2:CreateFleet", "*") + ","
+                + denyOn("ec2:CreateFleet", "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":launch-template/" + template));
+        refused(fleetDryRun(denied, "LaunchTemplateConfigs", template).post("/").then(), "ec2:CreateFleet");
+        fleetDryRun(denied, "LaunchTemplateConfig", template).post("/").then().statusCode(400)
+                .body(containsString("MissingParameter"));
+    }
+
+    /**
+     * A fleet's launches are checked as {@code ec2:RunInstances} on the resources each takes from its config's launch
+     * template, as the Service Authorization Reference's CreateFleet says ("To specify resource-level permissions for
+     * resources specified in a launch template, you must include the resources in the RunInstances action
+     * statement"): a caller allowed {@code ec2:CreateFleet} alone is refused, as is one denied the template's group,
+     * image or subnet; an override giving its own image or subnet takes the template's no more, being checked as
+     * {@code ec2:CreateFleet} on its own. Each resource carries {@code ec2:LaunchTemplate}, the template's ARN, whether
+     * the config names it by its id or its name, and {@code ec2:IsLaunchTemplateResource}, true.
+     */
+    @Test
+    void createFleetIsCheckedAsRunInstancesOnWhatItsLaunchTemplatesGive() {
+        String group = securityGroup("res-fleet-template-");
+        String subnet = Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT);
+        String templateName = "res-fleet-template-" + suffix();
+        String template = admin("ec2").formParam("Action", "CreateLaunchTemplate").formParam("Version", "2016-11-15")
+                .formParam("LaunchTemplateName", templateName)
+                .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890")
+                .formParam("LaunchTemplateData.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateData.NetworkInterface.1.DeviceIndex", "0")
+                .formParam("LaunchTemplateData.NetworkInterface.1.SubnetId", subnet)
+                .formParam("LaunchTemplateData.NetworkInterface.1.SecurityGroupId.1", group)
+                .post("/").then().statusCode(200).extract()
+                .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteLaunchTemplate")
+                .formParam("Version", "2016-11-15").formParam("LaunchTemplateId", template).post("/").then()
+                .statusCode(200));
+        String prefix = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":";
+        String image = "arn:aws:ec2:" + REGION + "::image/ami-0abcdef1234567890";
+
+        User fleetOnly = user("res-fleet-only");
+        fleetOnly.policy(allowOn("ec2:CreateFleet", "*"));
+        refused(fleetDryRun(fleetOnly, "LaunchTemplateConfigs", template).post("/").then(), "ec2:RunInstances");
+
+        User noGroup = user("res-fleet-group");
+        noGroup.policy(allowOn("ec2:CreateFleet", "*") + "," + allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", prefix + "security-group/" + group));
+        fleetDryRun(noGroup, "LaunchTemplateConfigs", template).post("/").then().statusCode(403)
+                .body(containsString("not authorized to perform: ec2:RunInstances on resource: " + prefix
+                        + "security-group/" + group));
+
+        User noImage = user("res-fleet-image");
+        noImage.policy(allowOn("ec2:CreateFleet", "*") + "," + allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", image));
+        refused(fleetDryRun(noImage, "LaunchTemplateConfigs", template).post("/").then(), "ec2:RunInstances");
+        fleetDryRun(noImage, "LaunchTemplateConfigs", template)
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.ImageId", "ami-0fedcba9876543210")
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+
+        User noSubnet = user("res-fleet-subnet");
+        noSubnet.policy(allowOn("ec2:CreateFleet", "*") + "," + allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", prefix + "subnet/" + subnet));
+        refused(fleetDryRun(noSubnet, "LaunchTemplateConfigs", template).post("/").then(), "ec2:RunInstances");
+        fleetDryRun(noSubnet, "LaunchTemplateConfigs", template)
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.SubnetId",
+                        Ec2Service.defaultSubnetId(REGION, "b", ACCOUNT))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+
+        User onlyTheTemplate = user("res-fleet-template-only");
+        onlyTheTemplate.policy(allowOn("ec2:CreateFleet", "*") + ",{\"Effect\":\"Allow\",\"Action\":"
+                + "\"ec2:RunInstances\",\"Resource\":\"*\",\"Condition\":{\"ArnLike\":{\"ec2:LaunchTemplate\":\""
+                + prefix + "launch-template/" + template + "\"},\"Bool\":{\"ec2:IsLaunchTemplateResource\":\"true\"}}}");
+        fleetDryRun(onlyTheTemplate, "LaunchTemplateConfigs", template).post("/").then().statusCode(412)
+                .body(containsString("DryRunOperation"));
+        onlyTheTemplate.query("ec2", "CreateFleet").formParam("Version", "2016-11-15").formParam("Type", "instant")
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateName", templateName)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
+                .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
+                .formParam("DryRun", "true").post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        User anotherTemplate = user("res-fleet-other-template");
+        anotherTemplate.policy(allowOn("ec2:CreateFleet", "*") + ",{\"Effect\":\"Allow\",\"Action\":"
+                + "\"ec2:RunInstances\",\"Resource\":\"*\",\"Condition\":{\"ArnLike\":{\"ec2:LaunchTemplate\":\""
+                + prefix + "launch-template/lt-0123456789abcdef0\"}}}");
+        refused(fleetDryRun(anotherTemplate, "LaunchTemplateConfigs", template).post("/").then(),
+                "ec2:RunInstances");
+    }
+
+    /**
      * A launch is checked on what RunInstances uses beside what it names, as the Service Authorization Reference's
      * scenarios of the action require: the network interface and the root volume it makes, and the VPC's default
      * security group where it names none. The EC2 user guide's policy allowing launches from two AMIs lists
@@ -1493,6 +1728,201 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * The EBS User Guide's condition allowing a volume "only if the volume size is less than 20 GiB", on the volumes a
+     * launch makes, which the Service Reference gives {@code ec2:VolumeSize} for: a launch of the 8 GiB default root
+     * goes through, and one whose root or another volume it makes is larger is refused.
+     */
+    @Test
+    void theGuidesVolumeSizeConditionChecksEachVolumeTheLaunchMakes() {
+        User user = user("res-made-size");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"arn:aws:ec2:*:*:volume/*\"],"
+                + "\"Condition\":{\"NumericLessThan\":{\"ec2:VolumeSize\":\"20\"}}}," + allowOn("ec2:RunInstances",
+                List.of("arn:aws:ec2:*::image/ami-*", "arn:aws:ec2:*:*:network-interface/*",
+                        "arn:aws:ec2:*:*:instance/*", "arn:aws:ec2:*:*:subnet/*", "arn:aws:ec2:*:*:key-pair/*",
+                        "arn:aws:ec2:*:*:security-group/*")));
+        runInstancesDryRun(user).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(user).formParam("BlockDeviceMapping.1.DeviceName", "/dev/xvda")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeSize", "30")
+                .post("/").then(), "ec2:RunInstances");
+        refused(runInstancesDryRun(user).formParam("BlockDeviceMapping.1.DeviceName", "/dev/sdf")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeSize", "30")
+                .post("/").then(), "ec2:RunInstances");
+    }
+
+    /**
+     * A grant on the volumes a launch makes conditioned on their IOPS, throughput or parent snapshot, which the Service
+     * Reference also gives a launch's volumes: each volume is checked on what it will hold, and one made with none of
+     * the key's value carries no key, so the grant refuses it.
+     */
+    @Test
+    void eachVolumeTheLaunchMakesIsCheckedOnItsIopsThroughputAndParentSnapshot() {
+        String volume = admin("ec2").formParam("Action", "CreateVolume").formParam("Version", "2016-11-15")
+                .formParam("AvailabilityZone", REGION + "a").formParam("Size", "8")
+                .post("/").then().statusCode(200).extract().path("CreateVolumeResponse.volumeId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteVolume").formParam("Version", "2016-11-15")
+                .formParam("VolumeId", volume).post("/").then().statusCode(200));
+        String snapshot = admin("ec2").formParam("Action", "CreateSnapshot").formParam("Version", "2016-11-15")
+                .formParam("VolumeId", volume).post("/").then().statusCode(200)
+                .extract().path("CreateSnapshotResponse.snapshotId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteSnapshot").formParam("Version", "2016-11-15")
+                .formParam("SnapshotId", snapshot).post("/").then().statusCode(200));
+
+        User iops = volumesOnlyIf("res-made-iops", "{\"NumericLessThanEquals\":{\"ec2:VolumeIops\":\"3000\"}}");
+        rootDryRun(iops, Map.of("VolumeType", "io1", "Iops", "3000", "VolumeSize", "100"))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(rootDryRun(iops, Map.of("VolumeType", "io1", "Iops", "4000", "VolumeSize", "100"))
+                .post("/").then(), "ec2:RunInstances");
+        refused(runInstancesDryRun(iops).post("/").then(), "ec2:RunInstances");
+
+        User throughput = volumesOnlyIf("res-made-throughput",
+                "{\"NumericLessThanEquals\":{\"ec2:VolumeThroughput\":\"250\"}}");
+        rootDryRun(throughput, Map.of("VolumeType", "gp3"))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(rootDryRun(throughput, Map.of("VolumeType", "gp3", "Throughput", "500"))
+                .post("/").then(), "ec2:RunInstances");
+        // The image's gp2 root holds no throughput.
+        refused(runInstancesDryRun(throughput).post("/").then(), "ec2:RunInstances");
+
+        User parent = volumesOnlyIf("res-made-parent",
+                "{\"ArnLike\":{\"ec2:ParentSnapshot\":\"arn:aws:ec2:*:*:snapshot/*\"}}");
+        rootDryRun(parent, Map.of("SnapshotId", snapshot))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(parent).post("/").then(), "ec2:RunInstances");
+    }
+
+    /**
+     * A user allowed to launch, the volumes it makes only under {@code condition}, the launch's other resources and
+     * the snapshots it reads freely.
+     */
+    private User volumesOnlyIf(String name, String condition) {
+        User user = user(name);
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"arn:aws:ec2:*:*:volume/*\"],"
+                + "\"Condition\":" + condition + "}," + allowOn("ec2:RunInstances",
+                List.of("arn:aws:ec2:*::image/ami-*", "arn:aws:ec2:*::snapshot/*",
+                        "arn:aws:ec2:*:*:network-interface/*", "arn:aws:ec2:*:*:instance/*", "arn:aws:ec2:*:*:subnet/*",
+                        "arn:aws:ec2:*:*:key-pair/*", "arn:aws:ec2:*:*:security-group/*")));
+        return user;
+    }
+
+    /** A dry run of a launch whose root volume takes the EBS parameters {@code ebs}, as {@code user}. */
+    private static RequestSpecification rootDryRun(User user, Map<String, String> ebs) {
+        RequestSpecification request = runInstancesDryRun(user)
+                .formParam("BlockDeviceMapping.1.DeviceName", "/dev/xvda");
+        ebs.forEach((name, value) -> request.formParam("BlockDeviceMapping.1.Ebs." + name, value));
+        return request;
+    }
+
+    /**
+     * The EC2 User Guide's policy that "allows users to launch instances from all AMIs owned by Amazon" by testing
+     * "whether ec2:Owner is amazon": a launch of the catalog's Amazon Linux image goes through, and one of an image the
+     * account registers, owned by the account with no owner alias, is refused.
+     */
+    @Test
+    void theGuidesAmazonOwnedImagePolicyChecksTheImagesOwner() {
+        String image = admin("ec2").formParam("Action", "RegisterImage").formParam("Version", "2016-11-15")
+                .formParam("Name", "res-image-" + suffix()).formParam("RootDeviceName", "/dev/xvda")
+                .formParam("BlockDeviceMapping.1.DeviceName", "/dev/xvda")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeSize", "8")
+                .post("/").then().statusCode(200).extract().path("RegisterImageResponse.imageId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeregisterImage").formParam("Version", "2016-11-15")
+                .formParam("ImageId", image).post("/").then().statusCode(200));
+        String own = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":";
+        User user = user("res-image-owner");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"arn:aws:ec2:" + REGION
+                + "::image/ami-*\"],\"Condition\":{\"StringEquals\":{\"ec2:Owner\":\"amazon\"}}},"
+                + allowOn("ec2:RunInstances", List.of(own + "instance/*", own + "subnet/*", own + "volume/*",
+                        own + "network-interface/*", own + "key-pair/*", own + "security-group/*")));
+        runInstancesDryRun(user).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(user.query("ec2", "RunInstances").formParam("Version", "2016-11-15").formParam("ImageId", image)
+                .formParam("InstanceType", "t3.micro").formParam("MinCount", "1").formParam("MaxCount", "1")
+                .formParam("DryRun", "true").post("/").then(), "ec2:RunInstances");
+    }
+
+    /**
+     * The EC2 User Guide's policy that "allows users to launch instances using only the t2.micro or t2.small instance
+     * type", and the one that "denies users permissions to launch any instances except t2.micro and t2.small instance
+     * types", each on {@code instance/*}: the instances a launch makes carry the type it gives them, so a launch of
+     * either type, or of none, which makes a t2.micro, goes through and one of another is refused.
+     */
+    @Test
+    void theGuidesInstanceTypePoliciesCheckTheInstancesTheLaunchMakes() {
+        String instances = "arn:aws:ec2:*:*:instance/*";
+        List<String> others = List.of("arn:aws:ec2:*::image/ami-*", "arn:aws:ec2:*:*:subnet/*",
+                "arn:aws:ec2:*:*:network-interface/*", "arn:aws:ec2:*:*:volume/*", "arn:aws:ec2:*:*:key-pair/*",
+                "arn:aws:ec2:*:*:security-group/*");
+        User allowing = user("res-made-type");
+        allowing.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + instances + "\"],"
+                + "\"Condition\":{\"StringEquals\":{\"ec2:InstanceType\":[\"t2.micro\",\"t2.small\"]}}},"
+                + allowOn("ec2:RunInstances", others));
+        User denying = user("res-made-type-deny");
+        denying.policy("{\"Effect\":\"Deny\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + instances + "\"],"
+                + "\"Condition\":{\"StringNotEquals\":{\"ec2:InstanceType\":[\"t2.micro\",\"t2.small\"]}}},"
+                + allowOn("ec2:RunInstances", others) + "," + allowOn("ec2:RunInstances", List.of(instances)));
+        for (User user : List.of(allowing, denying)) {
+            for (String type : Arrays.asList("t2.micro", "t2.small", null)) {
+                runInstancesDryRun(user, type).post("/").then().statusCode(412)
+                        .body(containsString("DryRunOperation"));
+            }
+            refused(runInstancesDryRun(user).post("/").then(), "ec2:RunInstances");
+        }
+    }
+
+    /**
+     * A launch from a launch template naming no instance type or EBS optimization of its own makes instances of the
+     * template's, which its check reads as the launch applies them: the guide's policy allowing only t2.micro or
+     * t2.small lets a launch from a t2.small template through and refuses one from a t3.micro template unless the
+     * launch gives a t2.micro of its own, and a grant conditioned on {@code ec2:EbsOptimized} lets a launch from a
+     * template optimizing for EBS through and refuses one turning it off.
+     */
+    @Test
+    void aLaunchFromATemplateIsCheckedOnTheTemplatesInstanceTypeAndEbsOptimization() {
+        String small = launchTemplate(Map.of("InstanceType", "t2.small", "EbsOptimized", "true"));
+        String large = launchTemplate(Map.of("InstanceType", "t3.micro"));
+        String instances = "arn:aws:ec2:*:*:instance/*";
+        List<String> others = List.of("arn:aws:ec2:*::image/ami-*", "arn:aws:ec2:*:*:subnet/*",
+                "arn:aws:ec2:*:*:network-interface/*", "arn:aws:ec2:*:*:volume/*", "arn:aws:ec2:*:*:key-pair/*",
+                "arn:aws:ec2:*:*:security-group/*", "arn:aws:ec2:*:*:launch-template/*");
+        User typed = user("res-template-type");
+        typed.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + instances + "\"],"
+                + "\"Condition\":{\"StringEquals\":{\"ec2:InstanceType\":[\"t2.micro\",\"t2.small\"]}}},"
+                + allowOn("ec2:RunInstances", others));
+        templateDryRun(typed, small).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(templateDryRun(typed, large).post("/").then(), "ec2:RunInstances");
+        templateDryRun(typed, large).formParam("InstanceType", "t2.micro").post("/").then().statusCode(412)
+                .body(containsString("DryRunOperation"));
+
+        User optimized = user("res-template-ebs");
+        optimized.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + instances
+                + "\"],\"Condition\":{\"Bool\":{\"ec2:EbsOptimized\":\"true\"}}},"
+                + allowOn("ec2:RunInstances", others));
+        templateDryRun(optimized, small).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(templateDryRun(optimized, small).formParam("EbsOptimized", "false").post("/").then(),
+                "ec2:RunInstances");
+        refused(templateDryRun(optimized, large).post("/").then(), "ec2:RunInstances");
+    }
+
+    /** A launch template of the catalog image and {@code data}, made by the admin and removed after the test. */
+    private String launchTemplate(Map<String, String> data) {
+        RequestSpecification request = admin("ec2").formParam("Action", "CreateLaunchTemplate")
+                .formParam("Version", "2016-11-15").formParam("LaunchTemplateName", "res-made-" + suffix())
+                .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890");
+        data.forEach((name, value) -> request.formParam("LaunchTemplateData." + name, value));
+        String template = request.post("/").then().statusCode(200).extract()
+                .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteLaunchTemplate")
+                .formParam("Version", "2016-11-15").formParam("LaunchTemplateId", template).post("/").then()
+                .statusCode(200));
+        return template;
+    }
+
+    /** A dry run of a RunInstances launching one instance from {@code template}, giving nothing of its own. */
+    private static RequestSpecification templateDryRun(User user, String template) {
+        return user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("LaunchTemplate.LaunchTemplateId", template).formParam("MinCount", "1")
+                .formParam("MaxCount", "1").formParam("DryRun", "true");
+    }
+
+    /**
      * The EC2 User Guide's policy that "requires users to tag any instances and volumes that are created by
      * RunInstances" with two tags: a launch tagging both with them goes through, and one tagging neither is refused.
      */
@@ -1544,11 +1974,33 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .formParam("MinCount", "1").formParam("MaxCount", "1").formParam("DryRun", "true");
     }
 
+    /**
+     * A dry run of an instant CreateFleet launching one instance from {@code template}, its config sent under
+     * {@code list}.
+     */
+    private static RequestSpecification fleetDryRun(User user, String list, String template) {
+        return user.query("ec2", "CreateFleet").formParam("Version", "2016-11-15").formParam("Type", "instant")
+                .formParam(list + ".1.LaunchTemplateSpecification.LaunchTemplateId", template)
+                .formParam(list + ".1.LaunchTemplateSpecification.Version", "1")
+                .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
+                .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
+                .formParam("DryRun", "true");
+    }
+
     /** A dry run of a RunInstances launching one instance, as {@code user}. */
     private static RequestSpecification runInstancesDryRun(User user) {
-        return user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
-                .formParam("ImageId", "ami-0abcdef1234567890").formParam("InstanceType", "t3.micro")
-                .formParam("MinCount", "1").formParam("MaxCount", "1").formParam("DryRun", "true");
+        return runInstancesDryRun(user, "t3.micro");
+    }
+
+    /**
+     * A dry run of a RunInstances launching one instance of {@code instanceType}, or of the default type where it is
+     * null, as {@code user}.
+     */
+    private static RequestSpecification runInstancesDryRun(User user, String instanceType) {
+        RequestSpecification request = user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("ImageId", "ami-0abcdef1234567890").formParam("MinCount", "1").formParam("MaxCount", "1")
+                .formParam("DryRun", "true");
+        return instanceType == null ? request : request.formParam("InstanceType", instanceType);
     }
 
     private static ValidatableResponse sendSshPublicKey(User user, String operation, String instanceId) {
@@ -2057,27 +2509,24 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
-     * An Athena query is checked on the workgroup its request names, the primary one when it names none, where Athena
-     * runs and lists it.
+     * An Athena query listing is checked on the workgroup its request names, the primary one when it names none, as
+     * its API reference says ("If a workgroup is not specified, a list of available query execution IDs for the
+     * queries in the primary workgroup is returned"). A request no AWS source gives a default workgroup names none, so
+     * a grant on the primary one does not cover it.
      */
     @Test
-    void aQueryNamingNoWorkgroupIsCheckedOnThePrimaryOne() {
+    void aQueryListingNamingNoWorkgroupIsCheckedOnThePrimaryOne() {
         String primary = "arn:aws:athena:" + REGION + ":" + ACCOUNT + ":workgroup/primary";
         User user = user("res-athena");
-        user.policy(allowOn("athena:ListQueryExecutions", primary) + "," + allowOn("athena:GetWorkGroup", primary) + ","
-                + allowOn("athena:StartQueryExecution", "*") + ",{\"Effect\":\"Deny\",\"Action\":"
-                + "\"athena:StartQueryExecution\",\"Resource\":\"" + primary + "\"}");
+        user.policy(allowOn("athena:ListQueryExecutions", primary) + "," + allowOn("athena:GetWorkGroup", primary));
         send(user, "athena", "AmazonAthena.ListQueryExecutions", "1.1", "{}").statusCode(200);
-        send(user, "athena", "AmazonAthena.GetWorkGroup", "1.1", "{}").statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"));
-        send(user, "athena", "AmazonAthena.GetWorkGroup", "1.1", "{\"WorkGroup\":null}").statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"));
+        refusedJson(send(user, "athena", "AmazonAthena.GetWorkGroup", "1.1", "{}"), "athena:GetWorkGroup");
+        refusedJson(send(user, "athena", "AmazonAthena.GetWorkGroup", "1.1", "{\"WorkGroup\":null}"),
+                "athena:GetWorkGroup");
         send(user, "athena", "AmazonAthena.GetWorkGroup", "1.1", "{\"WorkGroup\":\"primary\"}").statusCode(200)
                 .body("WorkGroup.Name", equalTo("primary"));
         refusedJson(send(user, "athena", "AmazonAthena.ListQueryExecutions", "1.1", "{\"WorkGroup\":\"res-other\"}"),
                 "athena:ListQueryExecutions");
-        refusedJson(send(user, "athena", "AmazonAthena.StartQueryExecution", "1.1", "{\"QueryString\":\"SELECT 1\"}"),
-                "athena:StartQueryExecution");
     }
 
     /**
@@ -2153,20 +2602,20 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
-     * Athena authorization checks the default Glue catalog before model validation rejects a missing required
-     * catalog name. A grant reaches validation; a deny still refuses the request before it.
+     * An Athena request naming no catalog names none, as no AWS source gives it a default one: a grant on the Glue
+     * catalog does not cover it, and a grant on every resource lets model validation reject its missing name, a deny
+     * on the Glue catalog aside.
      */
     @Test
-    void aCatalogRequestNamingNoCatalogIsCheckedOnTheGlueOne() {
+    void aCatalogRequestNamingNoCatalogIsCheckedOnNone() {
         String glue = "arn:aws:athena:" + REGION + ":" + ACCOUNT + ":datacatalog/AwsDataCatalog";
         User user = user("res-glue-catalog");
         user.policy(allowOn("athena:GetDataCatalog", glue) + "," + allowOn("athena:ListDatabases", glue));
-        send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{}").statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"));
-        send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{\"Name\":null}").statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"));
-        send(user, "athena", "AmazonAthena.ListDatabases", "1.1", "{\"CatalogName\":null}").statusCode(400)
-                .body("__type", equalTo("InvalidRequestException"));
+        refusedJson(send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{}"), "athena:GetDataCatalog");
+        refusedJson(send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{\"Name\":null}"),
+                "athena:GetDataCatalog");
+        refusedJson(send(user, "athena", "AmazonAthena.ListDatabases", "1.1", "{\"CatalogName\":null}"),
+                "athena:ListDatabases");
         send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{\"Name\":\"AwsDataCatalog\"}").statusCode(200)
                 .body("DataCatalog.Name", equalTo("AwsDataCatalog"));
         refusedJson(send(user, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{\"Name\":\"res-other\"}"),
@@ -2174,7 +2623,8 @@ class IamRequestResourceEnforcementIntegrationTest {
         User denied = user("res-glue-denied");
         denied.policy(allowOn("athena:GetDataCatalog", "*") + ",{\"Effect\":\"Deny\",\"Action\":"
                 + "\"athena:GetDataCatalog\",\"Resource\":\"" + glue + "\"}");
-        refusedJson(send(denied, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{}"), "athena:GetDataCatalog");
+        send(denied, "athena", "AmazonAthena.GetDataCatalog", "1.1", "{}").statusCode(400)
+                .body("__type", equalTo("InvalidRequestException"));
     }
 
     /**
@@ -4034,13 +4484,11 @@ class IamRequestResourceEnforcementIntegrationTest {
         String body = "{\"ReplicationInstanceIdentifier\":\"" + id
                 + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}";
         String prefix = "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":";
-        // The instance goes into the default subnet group, which the create is checked on too.
-        String group = allowOn("dms:CreateReplicationInstance", prefix + "subgrp:default");
         User user = user("res-dms-made");
-        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:" + id) + "," + group);
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:" + id));
         refusedJson(send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body),
                 "dms:CreateReplicationInstance");
-        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*") + "," + group);
+        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*"));
         String arn = send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body).statusCode(200)
                 .extract().path("ReplicationInstance.ReplicationInstanceArn");
         cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
@@ -4089,28 +4537,6 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .extract().path("ReplicationTask.ReplicationTaskArn");
         cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationTask")
                 .body("{\"ReplicationTaskArn\":\"" + task + "\"}").post("/"));
-    }
-
-    /**
-     * A replication instance whose create names no subnet group goes into the account's {@code default} one, so the
-     * create is checked on that group: a grant on the instances alone refuses it, and one on the default group too
-     * lets it through.
-     */
-    @Test
-    void aDmsCreateNamingNoSubnetGroupIsCheckedOnTheDefaultOne() {
-        String body = "{\"ReplicationInstanceIdentifier\":\"res-dms-default-" + suffix()
-                + "\",\"ReplicationInstanceClass\":\"dms.t3.micro\"}";
-        String prefix = "arn:aws:dms:" + REGION + ":" + ACCOUNT + ":";
-        User user = user("res-dms-default");
-        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*"));
-        refusedJson(send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body),
-                "dms:CreateReplicationInstance");
-        user.policy(allowOn("dms:CreateReplicationInstance", prefix + "rep:*") + ","
-                + allowOn("dms:CreateReplicationInstance", prefix + "subgrp:default"));
-        String arn = send(user, "dms", "AmazonDMSv20160101.CreateReplicationInstance", "1.1", body).statusCode(200)
-                .extract().path("ReplicationInstance.ReplicationInstanceArn");
-        cleanup.register(() -> adminJson("dms", "AmazonDMSv20160101.DeleteReplicationInstance")
-                .body("{\"ReplicationInstanceArn\":\"" + arn + "\"}").post("/"));
     }
 
     /**
@@ -4418,6 +4844,40 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "{\"ModelName\":\"" + model + "-other\"}"), "sagemaker:DescribeModel");
     }
 
+    /** A differently cased request name resolves to the same stored profile ARN for IAM before the handler acts. */
+    @Test
+    void aSageMakerProfileCaseAliasCannotBypassAnExplicitDeny() {
+        String domainId = adminJson("sagemaker", "SageMaker.CreateDomain")
+                .body("{\"DomainName\":\"res-domain-" + suffix() + "\",\"AuthMode\":\"IAM\","
+                        + "\"DefaultUserSettings\":{}}")
+                .post("/").then().statusCode(200).extract().path("DomainId");
+        cleanup.register(() -> adminJson("sagemaker", "SageMaker.DeleteDomain")
+                .body("{\"DomainId\":\"" + domainId + "\"}").post("/"));
+        String name = "Alice-" + suffix();
+        String alias = name.toLowerCase(Locale.ROOT);
+        String arn = adminJson("sagemaker", "SageMaker.CreateUserProfile")
+                .body("{\"DomainId\":\"" + domainId + "\",\"UserProfileName\":\"" + name + "\"}")
+                .post("/").then().statusCode(200).extract().path("UserProfileArn");
+        cleanup.register(() -> adminJson("sagemaker", "SageMaker.DeleteUserProfile")
+                .body("{\"DomainId\":\"" + domainId + "\",\"UserProfileName\":\"" + name + "\"}")
+                .post("/"));
+
+        User user = user("res-sagemaker-profile-case");
+        user.policy(allowOn("sagemaker:*", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"sagemaker:*\","
+                + "\"Resource\":\"" + arn + "\"}");
+        String nameRequest = "{\"DomainId\":\"" + domainId + "\",\"UserProfileName\":\"" + alias + "\"}";
+        refusedJson(send(user, "sagemaker", "SageMaker.DescribeUserProfile", "1.1", nameRequest),
+                "sagemaker:DescribeUserProfile");
+        refusedJson(send(user, "sagemaker", "SageMaker.UpdateUserProfile", "1.1", nameRequest),
+                "sagemaker:UpdateUserProfile");
+        refusedJson(send(user, "sagemaker", "SageMaker.ListTags", "1.1",
+                "{\"ResourceArn\":\"" + arn.replace(name, alias) + "\"}"), "sagemaker:ListTags");
+        refusedJson(send(user, "sagemaker", "SageMaker.DeleteUserProfile", "1.1", nameRequest),
+                "sagemaker:DeleteUserProfile");
+        adminJson("sagemaker", "SageMaker.DescribeUserProfile").body(nameRequest)
+                .post("/").then().statusCode(200);
+    }
+
     /**
      * A SageMaker create that tags what it makes also needs {@code sagemaker:AddTags}, which the Service Reference
      * lists among CreateModel's authorized actions: a caller allowed the create alone is refused it with tags, and
@@ -4546,8 +5006,9 @@ class IamRequestResourceEnforcementIntegrationTest {
      * ({@code account/o-<organization>/<account>}): a grant on one account's ARN reads it and refuses another, and an
      * {@code aws:ResourceTag} condition reads the tags Organizations keeps on an OU. A member's request on an OU is
      * judged across accounts, refused on the member's own grant alone and allowed where the organization's resource
-     * policy grants it too. The account the organization invites reads the handshake inviting it on its own policies,
-     * on the handshake's ARN in the management account, whatever the organization's resource policy grants.
+     * policy grants it too. The handshake inviting an account is the management account's: describing it is one of
+     * the actions the delegation policy gives, so the invitee's own grant alone does not read it, while declining it is
+     * none of them, so the invitee's own grant declines it whatever the organization's resource policy says.
      */
     @Test
     void anOrganizationsRequestIsCheckedOnTheResourceItsIdNames() {
@@ -4598,10 +5059,14 @@ class IamRequestResourceEnforcementIntegrationTest {
         cleanup.register(() -> organizations.request(ORGANIZATION_OWNER, "CancelHandshake", handshake).post("/"));
         User invitee = userIn(INVITEE, "res-invitee");
         String read = "organizations:DescribeHandshake";
-        invitee.policy(allowOn(read, invitation.getString("Handshake.Arn")));
-        organizations(invitee, "DescribeHandshake", handshake).statusCode(200);
-        invitee.policy(allowOn(read, invitation.getString("Handshake.Arn") + "0"));
+        String decline = "organizations:DeclineHandshake";
+        String handshakeArn = invitation.getString("Handshake.Arn");
+        invitee.policy(allowOn(read, handshakeArn) + "," + allowOn(decline, handshakeArn + "0"));
         refusedJson(organizations(invitee, "DescribeHandshake", handshake), read);
+        refusedJson(organizations(invitee, "DeclineHandshake", handshake), decline);
+        invitee.policy(allowOn(decline, handshakeArn));
+        organizations(invitee, "DeclineHandshake", handshake).statusCode(200)
+                .body("Handshake.State", equalTo("DECLINED"));
     }
 
     /** PutResourcePolicy's body: a delegation policy letting the account run the action on the resource. */

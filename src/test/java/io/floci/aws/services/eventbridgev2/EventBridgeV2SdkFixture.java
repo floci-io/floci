@@ -5,9 +5,14 @@ import io.floci.aws.testing.PartitionCleanup;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.EventBridgeV2Exception;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
 
+import java.time.Duration;
+import java.util.List;
 import java.util.function.Supplier;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -29,6 +34,12 @@ final class EventBridgeV2SdkFixture {
             }
         });
         return bus;
+    }
+
+    static List<Message> receive(SqsClient sqs, String queueUrl) {
+        return await().atMost(Duration.ofSeconds(10)).until(
+                () -> sqs.receiveMessage(r -> r.queueUrl(queueUrl).waitTimeSeconds(0)).messages(),
+                found -> !found.isEmpty());
     }
 
     static void assertDenied(Supplier<?> call) {

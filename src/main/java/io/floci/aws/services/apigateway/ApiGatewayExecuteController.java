@@ -24,8 +24,11 @@ import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
+import io.floci.aws.services.apigateway.ApiGatewayService.StageWithResponseCache;
+import io.floci.aws.services.apigateway.StageResponseCache.CachedResponse;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.apigateway.model.GatewayResponse;
@@ -63,8 +66,22 @@ import io.floci.aws.services.sqs.SqsQueryHandler;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
-import jakarta.ws.rs.core.*;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.OPTIONS;
+import jakarta.ws.rs.PATCH;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -476,14 +493,15 @@ public class ApiGatewayExecuteController {
         }
 
         routeContext.routeToRestApi();
-        Stage stage;
+        StageWithResponseCache resolved;
         try {
-            stage = apiGatewayService.getStage(region, apiId, stageName);
+            resolved = apiGatewayService.stageWithResponseCache(region, apiId, stageName);
         } catch (AwsException e) {
             return Response.status(e.getHttpStatus())
                     .entity(jsonMessage(e.getMessage()))
                     .type(MediaType.APPLICATION_JSON).build();
         }
+        Stage stage = resolved.stage();
 
         String path = "/" + (proxy == null ? "" : proxy);
         GatewayResponseScope scope = new GatewayResponseScope(region, apiId, stageName, stage, httpMethod, path,
@@ -577,7 +595,8 @@ public class ApiGatewayExecuteController {
         }
 
         // 2. Request validation
-        Response validationResponse = validateRequest(scope, region, apiId, method, headers, uriInfo, body);
+        Response validationResponse = validateRequest(scope, region, apiId, method, headers, uriInfo, body,
+                matched.getPath(), path);
         if (validationResponse != null) return validationResponse;
 
         Integration integration = method.getMethodIntegration();
@@ -601,13 +620,14 @@ public class ApiGatewayExecuteController {
 
         MethodSetting methodSetting = stage != null ? methodSettingFor(stage, matched.getPath(), httpMethod) : null;
         String cacheKey = cacheKeyFor(scope, stage, methodSetting, matched, path, integration, authorizerResult);
-        if (cacheKey != null) {
-            CachedResponse cached = responseCache.get(cacheKey);
+        Map<String, CachedResponse> stageCache = cacheKey == null ? null : resolved.responseCache();
+        if (stageCache != null) {
+            CachedResponse cached = stageCache.get(cacheKey);
             if (cached != null && cached.expiresAt() > System.currentTimeMillis()) {
                 LOG.debugv("execute-api: cache hit for {0} {1}/{2}{3}", httpMethod, apiId, stageName, path);
                 return fromCache(cached);
             }
-            responseCache.remove(cacheKey);
+            stageCache.remove(cacheKey);
         }
 
         Response response = switch (integrationType.toUpperCase(Locale.ROOT)) {
@@ -627,8 +647,8 @@ public class ApiGatewayExecuteController {
         };
 
         // Only successful responses are cached — AWS does not serve an error from the cache.
-        if (cacheKey != null && response.getStatus() < 400) {
-            responseCache.put(cacheKey, snapshotForCache(response, methodSetting.getCacheTtlInSeconds()));
+        if (stageCache != null && response.getStatus() < 400) {
+            stageCache.put(cacheKey, snapshotForCache(response, methodSetting.getCacheTtlInSeconds()));
         }
         return response;
     }
@@ -810,10 +830,6 @@ public class ApiGatewayExecuteController {
 
     // ──────────────────────────── Response caching ────────────────────────────
 
-    private record CachedResponse(int status, Object entity, Map<String, String> headers, long expiresAt) {}
-
-    private final Map<String, CachedResponse> responseCache = new ConcurrentHashMap<>();
-
     /**
      * The cache key for this request, or {@code null} when caching does not apply. AWS caches only
      * when the stage has a cache cluster <em>and</em> {@code setting}, the method's or the wildcard
@@ -827,7 +843,8 @@ public class ApiGatewayExecuteController {
      * documents {@code cacheNamespace} as shareable across resources precisely so those resources
      * can return the same cached data; mixing the method and request path back in would mean two
      * resources could never share an entry, which is the setting's whole purpose. The namespace
-     * defaults to the resource id, so resources that did not opt into sharing stay separate.
+     * defaults to the resource id, so resources that did not opt into sharing stay separate. Nor does the
+     * stage: each stage's cache cluster has its own entries ({@link StageResponseCache}).
      */
     private String cacheKeyFor(GatewayResponseScope scope, Stage stage, MethodSetting setting,
                                ApiGatewayResource resource, String path, Integration integration,
@@ -847,7 +864,7 @@ public class ApiGatewayExecuteController {
             String source = mappings == null ? null : mappings.get(param);
             List<String> values;
             if (source == null) {
-                String value = cacheKeyParameterValue(param, scope.headers(), scope.uriInfo(), resource.getPath(), path);
+                String value = methodRequestValue(param, scope.headers(), scope.uriInfo(), resource.getPath(), path);
                 values = value == null ? null : List.of(value);
             } else {
                 values = resolveRequestParameter(source, scope, gatewayRequestPathParams(scope),
@@ -890,15 +907,19 @@ public class ApiGatewayExecuteController {
                 return exact;
             }
         }
-        return settings.get("*/*");
+        return settings.get(MethodSetting.STAGE_WIDE_KEY);
     }
 
     private static String escapeJsonPointer(String segment) {
         return segment.replace("~", "~0").replace("/", "~1");
     }
 
-    private String cacheKeyParameterValue(String param, HttpHeaders headers, UriInfo uriInfo,
-                                          String resourcePath, String path) {
+    /**
+     * The value a request gives the method request parameter {@code param} ({@code method.request.querystring.*},
+     * {@code .header.*} or {@code .path.*}), as a cache key and the request validator read it, or null.
+     */
+    private String methodRequestValue(String param, HttpHeaders headers, UriInfo uriInfo,
+                                      String resourcePath, String path) {
         if (param.startsWith("method.request.querystring.")) {
             return ResteasyRequests.queryParameters(uriInfo)
                     .getFirst(param.substring("method.request.querystring.".length()));
@@ -1328,8 +1349,36 @@ public class ApiGatewayExecuteController {
         return null;
     }
 
+    /**
+     * The names of the required request parameters a request lacks, in the order the method lists them, which AWS
+     * answers in one message (measured, us-east-1). A query parameter that is absent or empty ({@code ?q},
+     * {@code ?q=}) is missing, though one of a single space is not; a header that is absent, empty or only
+     * whitespace is missing; and so is a path variable the request leaves empty or the resource does not have.
+     */
+    private List<String> missingRequiredParameters(Map<String, Boolean> parameters, HttpHeaders headers,
+                                                   UriInfo uriInfo, String resourcePath, String requestPath) {
+        List<String> missing = new ArrayList<>();
+        if (parameters == null) {
+            return missing;
+        }
+        for (Map.Entry<String, Boolean> entry : parameters.entrySet()) {
+            String key = entry.getKey();
+            String location = ApiGatewayService.REQUEST_PARAMETER_PREFIXES.stream()
+                    .filter(key::startsWith).findFirst().orElse(null);
+            if (!Boolean.TRUE.equals(entry.getValue()) || location == null) {
+                continue;
+            }
+            String value = methodRequestValue(key, headers, uriInfo, resourcePath, requestPath);
+            if (value == null || ("method.request.header.".equals(location) ? value.isBlank() : value.isEmpty())) {
+                missing.add(key.substring(location.length()));
+            }
+        }
+        return missing;
+    }
+
     private Response validateRequest(GatewayResponseScope scope, String region, String apiId, MethodConfig method,
-                                      HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+                                      HttpHeaders headers, UriInfo uriInfo, byte[] body, String resourcePath,
+                                      String requestPath) {
         String validatorId = method.getRequestValidatorId();
         if (validatorId == null) return null;
 
@@ -1342,27 +1391,11 @@ public class ApiGatewayExecuteController {
 
         // Validate request parameters
         if (validator.isValidateRequestParameters()) {
-            Map<String, Boolean> requiredParams = method.getRequestParameters();
-            if (requiredParams != null) {
-                MultivaluedMap<String, String> queryParams = ResteasyRequests.queryParameters(uriInfo);
-                for (Map.Entry<String, Boolean> entry : requiredParams.entrySet()) {
-                    if (!Boolean.TRUE.equals(entry.getValue())) continue;
-                    String paramKey = entry.getKey();
-                    // Format: method.request.querystring.name or method.request.header.name
-                    if (paramKey.startsWith("method.request.querystring.")) {
-                        String name = paramKey.substring("method.request.querystring.".length());
-                        if (!queryParams.containsKey(name) || queryParams.getFirst(name) == null) {
-                            return gatewayResponse(scope, GatewayResponseType.BAD_REQUEST_PARAMETERS, 400,
-                                    "Missing required request parameter in QUERY_STRING: '" + name + "'");
-                        }
-                    } else if (paramKey.startsWith("method.request.header.")) {
-                        String name = paramKey.substring("method.request.header.".length());
-                        if (headers.getHeaderString(name) == null) {
-                            return gatewayResponse(scope, GatewayResponseType.BAD_REQUEST_PARAMETERS, 400,
-                                    "Missing required request parameter in HEADER: '" + name + "'");
-                        }
-                    }
-                }
+            List<String> missing = missingRequiredParameters(method.getRequestParameters(), headers, uriInfo,
+                    resourcePath, requestPath);
+            if (!missing.isEmpty()) {
+                return gatewayResponse(scope, GatewayResponseType.BAD_REQUEST_PARAMETERS, 400,
+                        "Missing required request parameters: [" + String.join(", ", missing) + "]");
             }
         }
 
@@ -1609,7 +1642,7 @@ public class ApiGatewayExecuteController {
      * dispatch to refuse.
      */
     private Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> serviceCallRefusal(
-            GatewayResponseScope scope, Integration integration, String service, String action, JsonNode request,
+            GatewayResponseScope scope, Integration integration, String service, String action, SentRequest request,
             String region, String stageName, String httpMethod, String requestPath,
             ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
         if (integrationAuthorizer == null || action == null || action.isBlank()) {
@@ -2171,13 +2204,14 @@ public class ApiGatewayExecuteController {
                             return Collections.singletonList(queueName);
                         });
                     }
-                    requestJson = AwsServiceRouter.queryRequestMembers(formParams);
+                    requestJson = null;
                 } else {
                     requestJson = objectMapper.readTree(transformedBody);
                 }
                 Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> refusal = serviceCallRefusal(scope,
                         integration, target.service(), query ? formParams.getFirst("Action") : target.action(),
-                        requestJson, region, stageName, httpMethod, path, iamIdentity);
+                        query ? SentRequest.form(formParams) : SentRequest.json(requestJson), region, stageName,
+                        httpMethod, path, iamIdentity);
                 if (refusal.isPresent() && refusal.get().roleNotAssumable()) {
                     return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                             "Internal server error");

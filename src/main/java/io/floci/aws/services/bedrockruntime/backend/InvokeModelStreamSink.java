@@ -79,10 +79,11 @@ abstract class InvokeModelStreamSink implements CliStreamWriter.Sink {
      * {@code firstByteLatency} measured when the first chunk was written.
      */
     protected final ObjectNode invocationMetrics(ObjectNode metadata) {
+        InvokeModelResult.Metrics measured = InvokeModelResult.Metrics.of(metadata);
         ObjectNode metrics = mapper.createObjectNode();
-        metrics.put("inputTokenCount", InvokeModelBodies.usageCounter(metadata, "inputTokens"));
-        metrics.put("outputTokenCount", InvokeModelBodies.usageCounter(metadata, "outputTokens"));
-        metrics.put("invocationLatency", metadata.path("metrics").path("latencyMs").asLong(0L));
+        metrics.put("inputTokenCount", measured.inputTokenCount());
+        metrics.put("outputTokenCount", measured.outputTokenCount());
+        metrics.put("invocationLatency", measured.invocationLatencyMs());
         metrics.put("firstByteLatency", Math.max(firstByteMillis, 0L));
         return metrics;
     }

@@ -126,8 +126,8 @@ class TagOnCreateTest {
                 + "&Tags.member.4.Key=d&Tags.member.4.Value=4")));
         assertEquals(List.of("a", "b"), sets("sns:CreateTopic", form("Name=t&Tags.member.1.Key=a&Tags.member.2.Key=b"))
                 .getFirst().tags().keySet().stream().toList());
-        // SNS's handler and SQS's stop where the number is missing, so a tag past the gap is not one the queue
-        // gets, though the tagging action is still checked for it.
+        // An SDK numbers from 1 with no gap, so a tag past one is not read as one the queue gets, though the
+        // tagging action is still checked for it, as a handler reading every number applies it.
         assertEquals(List.of(), sets("sqs:CreateQueue", form("Action=CreateQueue&QueueName=q&Tag.2.Key=team&Tag.2.Value=blue")));
         assertEquals(List.of(set(Map.of("team", "blue"))), TagOnCreate.of("sqs:CreateQueue",
                 form("Action=CreateQueue&QueueName=q&Tag.2.Key=team&Tag.2.Value=blue")).orElseThrow().otherSpellings());
@@ -135,13 +135,17 @@ class TagOnCreateTest {
                 form("Name=t&Tags.member.99999999999999999999.Key=team")).orElseThrow().checked());
     }
 
-    /** CloudWatch's Query handler reads its tags through AwsQueryLists, so a tag past a gap is one the alarm gets. */
+    /**
+     * A tag past a gap, which a handler reading every number applies, is checked with every tag under its spelling,
+     * apart from the tags an SDK's numbering gives.
+     */
     @Test
-    void cloudWatchsFormTagsAreReadPastAGapAsItsHandlerReadsThem() {
-        List<TagSet> sets = sets("cloudwatch:PutMetricAlarm", form("Action=PutMetricAlarm&AlarmName=a"
-                + "&Tags.member.4.Key=d&Tags.member.4.Value=4&Tags.member.1.Key=a&Tags.member.1.Value=1"));
-        assertEquals(List.of(set(Map.of("a", "1", "d", "4"))), sets);
-        assertEquals(List.of("a", "d"), sets.getFirst().tags().keySet().stream().toList());
+    void aFormsTagsPastAGapAreCheckedWithTheirSpellingsOthers() {
+        Tagging tagging = TagOnCreate.of("cloudwatch:PutMetricAlarm", form("Action=PutMetricAlarm&AlarmName=a"
+                + "&Tags.member.4.Key=d&Tags.member.4.Value=4&Tags.member.1.Key=a&Tags.member.1.Value=1"))
+                .orElseThrow();
+        assertEquals(List.of(set(Map.of("a", "1"))), tagging.sets());
+        assertEquals(List.of(set(Map.of("a", "1", "d", "4"))), tagging.otherSpellings());
     }
 
     /**
@@ -252,8 +256,9 @@ class TagOnCreateTest {
     }
 
     /**
-     * Each resource type an EC2 request names gets its own specifications' tags, as {@code Ec2QueryHandler}
-     * applies them, so one type's tags cannot stand in for another's.
+     * Each resource type an EC2 request names gets its own specifications' tags, so one type's tags cannot stand in
+     * for another's. Specifications under the member's name in the model, {@code TagSpecifications}, rather than its
+     * Query name, are checked apart.
      */
     @Test
     void anEc2RequestsTagsAreReadByTheResourceTypeEachSpecificationNames() {
@@ -264,18 +269,19 @@ class TagOnCreateTest {
                 + "&TagSpecifications.1.ResourceType=instance&TagSpecifications.1.Tag.1.Key=env"
                 + "&TagSpecifications.1.Tag.1.Value=dev")).orElseThrow();
         assertEquals(new Tagging(List.of("ec2:CreateTags"),
-                List.of(new TagSet("instance", Map.of("team", "red", "env", "dev")),
-                        new TagSet("volume", Map.of("team", "blue"))), List.of(), true, true, List.of(), false, false,
-                        List.of(), List.of()),
+                List.of(new TagSet("instance", Map.of("team", "red")), new TagSet("volume", Map.of("team", "blue"))),
+                List.of(new TagSet("instance", Map.of("env", "dev")),
+                        new TagSet("instance", Map.of("team", "red", "env", "dev"))),
+                true, true, List.of(), false, false, List.of(), List.of()),
                 tagging);
         Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, "ec2:CreateTags",
                 tagging.sets().getFirst(), "ec2:RunInstances");
         assertEquals(List.of("RunInstances"), context.get("ec2:CreateAction"));
         assertEquals(List.of("red"), context.get("aws:RequestTag/team"));
-        assertEquals(List.of("team", "env"), context.get("aws:TagKeys"));
+        assertEquals(List.of("team"), context.get("aws:TagKeys"));
     }
 
-    /** {@code Ec2QueryHandler} stops at the first tag specification that names no resource type. */
+    /** A request's tag specifications are read to the first that names no resource type. */
     @Test
     void anEc2RequestsSpecificationsAreReadToTheFirstWithNoResourceType() {
         assertEquals(List.of(new TagSet("instance", Map.of("a", "1"))), sets("ec2:RunInstances", form(
@@ -318,43 +324,94 @@ class TagOnCreateTest {
      * with two values may end up with either, and each is checked.
      */
     @Test
-    void rdsTagsAreReadUnderEachSpellingItsHandlersRead() {
-        assertEquals(List.of(set(Map.of("a", "1", "b", "2", "c", "3"))), sets("rds:CreateDBParameterGroup", form(
-                "Tags.member.1.Key=a&Tags.member.1.Value=1&Tags.Tag.1.Key=b&Tags.Tag.1.Value=2&Tag.1.Key=c&Tag.1.Value=3")));
-        assertEquals(List.of(set(Map.of("team", "blue")), set(Map.of("team", "red"))), sets("rds:CreateDBParameterGroup",
-                form("Tags.member.1.Key=team&Tags.member.1.Value=red&Tags.Tag.1.Key=team&Tags.Tag.1.Value=blue")));
-    }
-
-    @Test
-    void elastiCacheAndRedshiftTagsAreReadAsTheirHandlersNumberThem() {
-        // ElastiCacheServerlessQueryHandler takes either spelling at each number.
-        assertEquals(List.of(set(Map.of("a", "1", "b", "2"))), sets("elasticache:CreateServerlessCache",
-                form("Tags.Tag.1.Key=a&Tags.Tag.1.Value=1&Tags.member.2.Key=b&Tags.member.2.Value=2")));
-        // ElastiCacheQueryHandler reads each spelling from 1.
-        assertEquals(List.of(set(Map.of("a", "1"))), sets("elasticache:CreateCacheCluster",
-                form("Tags.Tag.1.Key=a&Tags.Tag.1.Value=1&Tags.member.2.Key=b&Tags.member.2.Value=2")));
-        // RedshiftQueryHandler reads every number of an integration's tags, but a blank key.
-        assertEquals(List.of(set(Map.of("a", "1", "b", "2"))), sets("redshift:CreateIntegration",
-                form("TagList.Tag.3.Key=a&TagList.Tag.3.Value=1&TagList.Tag.7.Key=b&TagList.Tag.7.Value=2"
-                        + "&TagList.Tag.8.Key=%20")));
+    void rdsTagsUnderEachSpellingAreCheckedAsSetsOfTheirOwn() {
+        Tagging tagging = TagOnCreate.of("rds:CreateDBParameterGroup", form("Tags.member.1.Key=a&Tags.member.1.Value=1"
+                + "&Tags.Tag.1.Key=b&Tags.Tag.1.Value=2&Tag.1.Key=c&Tag.1.Value=3")).orElseThrow();
+        assertEquals(List.of(set(Map.of("b", "2"))), tagging.sets());
+        assertEquals(List.of(set(Map.of("a", "1")), set(Map.of("c", "3")), set(Map.of("a", "1", "b", "2", "c", "3"))),
+                tagging.otherSpellings());
+        assertEquals(List.of(set(Map.of("team", "blue")), set(Map.of("team", "red"))), TagOnCreate.of(
+                "rds:CreateDBParameterGroup", form("Tags.member.1.Key=team&Tags.member.1.Value=red"
+                        + "&Tags.Tag.1.Key=team&Tags.Tag.1.Value=blue")).orElseThrow().checked());
     }
 
     /**
-     * CloudWatch's handler reads an alarm's tags, and those TagResource adds, from {@code tags} too; other handlers
-     * read the member's name only.
+     * An SDK numbers ElastiCache's and Redshift's tags under the name their shape gives each tag, from 1; a tag under
+     * another spelling or past a gap is checked apart, and with every tag together.
      */
     @Test
-    void aBodysMemberIsReadUnderItsOwnNameAndAnAlarmsUnderTagsToo() {
+    void elastiCacheAndRedshiftTagsUnderAnotherSpellingOrPastAGapAreCheckedApart() {
+        for (String operation : List.of("elasticache:CreateServerlessCache", "elasticache:CreateCacheCluster")) {
+            Tagging tagging = TagOnCreate.of(operation, form("Tags.Tag.1.Key=a&Tags.Tag.1.Value=1"
+                    + "&Tags.member.2.Key=b&Tags.member.2.Value=2")).orElseThrow();
+            assertEquals(List.of(set(Map.of("a", "1"))), tagging.sets());
+            assertEquals(List.of(set(Map.of("b", "2")), set(Map.of("a", "1", "b", "2"))), tagging.otherSpellings());
+        }
+        Tagging integration = TagOnCreate.of("redshift:CreateIntegration", form("TagList.Tag.3.Key=a"
+                + "&TagList.Tag.3.Value=1&TagList.Tag.7.Key=b&TagList.Tag.7.Value=2")).orElseThrow();
+        assertEquals(List.of(), integration.sets());
+        assertEquals(List.of(set(Map.of("a", "1", "b", "2"))), integration.otherSpellings());
+    }
+
+    /**
+     * A handler falling back from one spelling to another at each number applies a mix of the two, and one reading a
+     * spelling to its first gap only the tags before it: both are checked, and a spelling's tags the SDK's give too, as
+     * a condition on a tag's absence may hold for them alone.
+     */
+    @Test
+    void aMixOfTwoSpellingsAndASpellingToItsFirstGapAreChecked() {
+        List<TagSet> mixed = TagOnCreate.of("elasticache:CreateServerlessCache", form("Tags.Tag.1.Key=a"
+                + "&Tags.Tag.1.Value=1&Tags.member.1.Key=c&Tags.member.1.Value=3&Tags.member.2.Key=b"
+                + "&Tags.member.2.Value=2")).orElseThrow().checked();
+        assertTrue(mixed.contains(set(Map.of("a", "1", "b", "2"))), mixed.toString());
+        assertTrue(mixed.contains(set(Map.of("c", "3", "b", "2"))), mixed.toString());
+        List<TagSet> gapped = TagOnCreate.of("elasticache:CreateServerlessCache", form("Tags.member.1.Key=c"
+                + "&Tags.member.1.Value=3&Tags.member.3.Key=x&Tags.member.3.Value=9")).orElseThrow().checked();
+        assertTrue(gapped.contains(set(Map.of("c", "3"))), gapped.toString());
+        assertTrue(gapped.contains(set(Map.of("c", "3", "x", "9"))), gapped.toString());
+        Tagging repeated = TagOnCreate.of("elasticache:CreateServerlessCache", form("Tags.Tag.1.Key=a"
+                + "&Tags.Tag.1.Value=1&Tags.Tag.2.Key=b&Tags.Tag.2.Value=2&Tags.member.1.Key=a&Tags.member.1.Value=1"))
+                .orElseThrow();
+        assertEquals(List.of(set(Map.of("a", "1", "b", "2"))), repeated.sets());
+        assertTrue(repeated.otherSpellings().contains(set(Map.of("a", "1"))), repeated.otherSpellings().toString());
+    }
+
+    /**
+     * Spellings under words no model gives are read alone and together, not in pairs: a request sending a thousand of
+     * them is checked with about as many sets, not with a set for each two.
+     */
+    @Test
+    void spellingsUnderWordsNoModelGivesAreNotReadInPairs() {
+        StringBuilder form = new StringBuilder("Action=CreateServerlessCache");
+        for (int i = 0; i < 1000; i++) {
+            String word = Integer.toString(i, 26).chars().mapToObj(c -> String.valueOf((char) ('a'
+                    + Character.digit(c, 26)))).reduce("w", String::concat);
+            form.append("&Tags.").append(word).append(".1.Key=k").append(i).append("&Tags.").append(word)
+                    .append(".1.Value=v");
+        }
+        List<TagSet> checked = TagOnCreate.of("elasticache:CreateServerlessCache", form(form.toString()))
+                .orElseThrow().checked();
+        assertTrue(checked.size() <= 1003, String.valueOf(checked.size()));
+        assertTrue(checked.contains(set(Map.of("k7", "v"))));
+    }
+
+    /**
+     * A body's tags are read under the member's modeled name; under the name in another case they are checked apart,
+     * and the own action with no tags as well, as the request carries none under the modeled name.
+     */
+    @Test
+    void aBodysTagsUnderTheMembersNameInAnotherCaseAreCheckedApart() {
         Tagging tagged = TagOnCreate.of("cloudwatch:TagResource", json(
                 "{\"ResourceARN\":\"arn\",\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")).orElseThrow();
-        assertEquals(List.of(set(Map.of("team", "blue"))), tagged.sets());
-        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+        assertEquals(List.of(), tagged.sets());
+        assertEquals(List.of(set(Map.of("team", "blue"))), tagged.otherSpellings());
+        assertEquals(List.of(Map.of(), Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
                 TagOnCreate.requestTagContexts(tagged));
-        assertEquals(List.of(set(Map.of("team", "blue"))), sets("cloudwatch:PutMetricAlarm", json(
-                "{\"AlarmName\":\"a\",\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")));
-        assertEquals(List.of(set(Map.of("team", "red"))), sets("cloudwatch:PutCompositeAlarm", json(
+        Tagging both = TagOnCreate.of("cloudwatch:PutCompositeAlarm", json(
                 "{\"AlarmName\":\"a\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}],"
-                        + "\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")));
+                        + "\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")).orElseThrow();
+        assertEquals(List.of(set(Map.of("team", "red"))), both.sets());
+        assertEquals(List.of(set(Map.of("team", "blue"))), both.otherSpellings());
         Tagging lower = TagOnCreate.of("dynamodb:CreateTable", json(
                 "{\"TableName\":\"t\",\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")).orElseThrow();
         assertEquals(List.of(), lower.sets());
@@ -384,12 +441,14 @@ class TagOnCreateTest {
                 groups.replace("Value=dev", "Value=prod"))));
     }
 
-    /** Auto Scaling's handler reads its tags through AwsQueryLists: past a gap, and bare as well as under member. */
+    /** An Auto Scaling tag under the bare list's name, past a gap, is checked apart from the ones an SDK sends too. */
     @Test
-    void autoScalingTagsAreReadAsItsHandlerReadsThem() {
-        assertEquals(List.of(set(Map.of("a", "1", "b", "2"))), sets("autoscaling:CreateOrUpdateTags", form(
-                "Action=CreateOrUpdateTags&Tags.member.1.ResourceId=g&Tags.member.1.Key=a&Tags.member.1.Value=1"
-                        + "&Tags.3.ResourceId=g&Tags.3.Key=b&Tags.3.Value=2")));
+    void autoScalingTagsUnderTheBareListPastAGapAreCheckedApart() {
+        Tagging tagging = TagOnCreate.of("autoscaling:CreateOrUpdateTags", form("Action=CreateOrUpdateTags"
+                + "&Tags.member.1.ResourceId=g&Tags.member.1.Key=a&Tags.member.1.Value=1"
+                + "&Tags.3.ResourceId=g&Tags.3.Key=b&Tags.3.Value=2")).orElseThrow();
+        assertEquals(List.of(set(Map.of("a", "1"))), tagging.sets());
+        assertEquals(List.of(set(Map.of("b", "2")), set(Map.of("a", "1", "b", "2"))), tagging.otherSpellings());
     }
 
     /** Glue's TagResource adds the map its API reference calls "Tags to add to this resource". */
@@ -491,39 +550,40 @@ class TagOnCreateTest {
         assertEquals(List.of(Map.of("aws:TagKeys", List.of("team", "env"))), TagOnCreate.requestTagContexts(json));
         assertEquals(List.of(List.of("env", "team")), TagOnCreate.of("sqs:UntagQueue",
                 form("Action=UntagQueue&QueueUrl=u&TagKey.10=team&TagKey.02=env")).orElseThrow().tagKeys());
-        assertEquals(List.of(List.of("team"), List.of("env")), TagOnCreate.of("sqs:UntagQueue",
+        assertEquals(List.of(List.of("team"), List.of("env"), List.of("team", "env")), TagOnCreate.of("sqs:UntagQueue",
                 json("{\"QueueUrl\":\"u\",\"TagKeys\":[\"team\"],\"tagKeys\":[\"env\"]}")).orElseThrow().tagKeys());
         assertEquals(Optional.empty(), TagOnCreate.of("sqs:UntagQueue", json("{\"QueueUrl\":\"u\",\"TagKeys\":[]}")));
     }
 
     /**
-     * A Query request's keys are read as the handler serving it reads them, and each other spelling of the list as a
-     * list of its own: a key the handler ignores, under another spelling or past the gap SQS's handler stops at, is
-     * never checked in one list with the keys it removes, where it would keep a deny on all of them from matching.
+     * A Query request's keys are read as an SDK sends them, each other spelling of the list as a list of its own, and
+     * every list together: a key under another spelling or past a gap an SDK never leaves never keeps a deny on the
+     * keys an SDK sends from matching, and a deny naming keys listed under different spellings holds.
      */
     @Test
     void theKeysAHandlerRemovesAreAListApartFromTheOnesItIgnores() {
-        assertEquals(List.of(List.of("owner"), List.of("junk")), TagOnCreate.of("sqs:UntagQueue",
-                form("Action=UntagQueue&QueueUrl=u&TagKey.1=owner&tagkey.1=junk")).orElseThrow().tagKeys());
+        assertEquals(List.of(List.of("owner"), List.of("junk"), List.of("owner", "junk")), TagOnCreate.of(
+                "sqs:UntagQueue", form("Action=UntagQueue&QueueUrl=u&TagKey.1=owner&tagkey.1=junk")).orElseThrow()
+                .tagKeys());
         assertEquals(List.of(List.of("env"), List.of("env", "owner")), TagOnCreate.of("sqs:UntagQueue",
                 form("Action=UntagQueue&QueueUrl=u&TagKey.1=env&TagKey.3=owner")).orElseThrow().tagKeys());
-        assertEquals(List.of(List.of("owner"), List.of("junk")), TagOnCreate.of("sns:UntagResource",
-                form("Action=UntagResource&ResourceArn=a&TagKeys.member.1=owner&TagKeys.1=junk")).orElseThrow()
-                .tagKeys());
-        // DocDB's and Neptune's handlers read TagKeys.TagKey.N too, where RDS's reads the generic and bare lists.
+        assertEquals(List.of(List.of("owner"), List.of("junk"), List.of("owner", "junk")), TagOnCreate.of(
+                "sns:UntagResource", form("Action=UntagResource&ResourceArn=a&TagKeys.member.1=owner&TagKeys.1=junk"))
+                .orElseThrow().tagKeys());
+        // An SDK numbers RDS's keys TagKeys.member.N; a key under another spelling is a list of its own.
         assertEquals(List.of(List.of("owner")), TagOnCreate.of("rds:RemoveTagsFromResource",
                 form("Action=RemoveTagsFromResource&ResourceName=a&TagKeys.TagKey.1=owner")).orElseThrow()
                 .tagKeys());
-        // Redshift's reads every number through AwsQueryLists, under the name the list's shape gives its members too.
-        assertEquals(List.of(List.of("owner", "env")), TagOnCreate.of("redshift:DeleteTags",
-                form("Action=DeleteTags&ResourceName=a&TagKeys.TagKey.1=owner&TagKeys.member.2=env")).orElseThrow()
-                .tagKeys());
+        // An SDK numbers Redshift's keys under the name the list's shape gives its members; the generic list apart.
+        assertEquals(List.of(List.of("owner"), List.of("env"), List.of("owner", "env")), TagOnCreate.of(
+                "redshift:DeleteTags", form("Action=DeleteTags&ResourceName=a&TagKeys.TagKey.1=owner"
+                        + "&TagKeys.member.2=env")).orElseThrow().tagKeys());
     }
 
     /**
      * Elastic Load Balancing's 2012-06-01 RemoveTags lists its keys as structures holding a key alone, {@code
-     * Tags.member.N.Key}, which ElbClassicQueryHandler reads from 1 to the first number with none; the 2015-12-01 API's
-     * {@code TagKeys.member.N} under the same action is read as before. A key under another spelling is a list apart.
+     * Tags.member.N.Key}, which an SDK numbers from 1 with no gap; the 2015-12-01 API's {@code TagKeys.member.N} under
+     * the same action is read as before. A key under another spelling is a list apart, and in one with every key too.
      */
     @Test
     void classicLoadBalancingRemoveTagsIsCheckedWithTheKeysItsStructuresHold() {
@@ -531,9 +591,9 @@ class TagOnCreateTest {
                 TagOnCreate.of("elasticloadbalancing:RemoveTags", form("Action=RemoveTags&LoadBalancerNames.member.1=lb"
                         + "&Tags.member.1.Key=owner&Tags.member.2.Key=env&Tags.member.4.Key=past")).orElseThrow()
                         .tagKeys());
-        assertEquals(List.of(List.of("owner"), List.of("junk")), TagOnCreate.of("elasticloadbalancing:RemoveTags",
-                form("Action=RemoveTags&LoadBalancerNames.member.1=lb&Tags.member.1.Key=owner&tags.member.1.key=junk"))
-                .orElseThrow().tagKeys());
+        assertEquals(List.of(List.of("owner"), List.of("junk"), List.of("owner", "junk")), TagOnCreate.of(
+                "elasticloadbalancing:RemoveTags", form("Action=RemoveTags&LoadBalancerNames.member.1=lb"
+                        + "&Tags.member.1.Key=owner&tags.member.1.key=junk")).orElseThrow().tagKeys());
         assertEquals(List.of(List.of("team")), TagOnCreate.of("elasticloadbalancing:RemoveTags",
                 form("Action=RemoveTags&ResourceArns.member.1=arn&TagKeys.member.1=team")).orElseThrow().tagKeys());
         assertEquals(List.of(Map.of("aws:TagKeys", List.of("owner"))), contexts("elasticloadbalancing:RemoveTags",
@@ -631,8 +691,9 @@ class TagOnCreateTest {
     }
 
     /**
-     * IAM's tagging operations carry the tags they add as its handler reads every list, through {@link AwsQueryLists}:
-     * every number, generic or bare, a value missing read as empty.
+     * IAM's tagging operations carry the tags they add, a value missing read as empty; a tag numbered past a gap or
+     * under the bare list is checked with its spelling's others and with every tag together, and the request with no
+     * tags too, as an SDK's numbering gives none.
      */
     @ParameterizedTest
     @ValueSource(strings = {"iam:TagRole", "iam:TagUser", "iam:TagInstanceProfile", "iam:TagMFADevice",
@@ -640,17 +701,28 @@ class TagOnCreateTest {
     void iamTaggingCarriesRequestedValuesAndEveryKey(String operation) {
         assertEquals(List.of(Map.of("aws:RequestTag/Owner", List.of("team-a"), "aws:RequestTag/Env", List.of(""),
                         "aws:TagKeys", List.of("Owner", "Env"))),
+                contexts(operation, form("Tags.member.1.Key=Owner&Tags.member.1.Value=team-a"
+                        + "&Tags.member.2.Key=Env&Tags.member.2.Value=")));
+        assertEquals(List.of(Map.of(), Map.of("aws:RequestTag/Owner", List.of("team-a"), "aws:TagKeys",
+                        List.of("Owner")), Map.of("aws:RequestTag/Env", List.of(""), "aws:TagKeys", List.of("Env")),
+                        Map.of("aws:RequestTag/Owner", List.of("team-a"), "aws:RequestTag/Env", List.of(""),
+                                "aws:TagKeys", List.of("Owner", "Env"))),
                 contexts(operation, form("Tags.member.2.Key=Owner&Tags.member.2.Value=team-a"
                         + "&Tags.7.Key=Env&Tags.7.Value=")));
     }
 
-    /** IAM's untagging operations carry the keys they remove, every number generic or bare, and no tag's value. */
+    /**
+     * IAM's untagging operations carry the keys they remove and no tag's value; keys past a gap or under the bare
+     * list are each spelling's list of their own, and one with every key.
+     */
     @ParameterizedTest
     @ValueSource(strings = {"iam:UntagRole", "iam:UntagUser", "iam:UntagInstanceProfile", "iam:UntagMFADevice",
             "iam:UntagOpenIDConnectProvider", "iam:UntagSAMLProvider", "iam:UntagPolicy", "iam:UntagServerCertificate"})
     void iamUntaggingReadsSparseKeysAndIgnoresTagValues(String operation) {
-        assertEquals(List.of(Map.of("aws:TagKeys", List.of("Owner", "Env"))), contexts(operation,
-                form("TagKeys.member.2=Owner&TagKeys.7=Env&Tags.member.1.Key=Wrong&Tags.member.1.Value=x")));
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("Owner")), Map.of("aws:TagKeys", List.of("Env")),
+                        Map.of("aws:TagKeys", List.of("Owner", "Env"))),
+                contexts(operation, form("TagKeys.member.2=Owner&TagKeys.7=Env&Tags.member.1.Key=Wrong"
+                        + "&Tags.member.1.Value=x")));
         assertEquals(Optional.empty(), TagOnCreate.of(operation, form("RoleName=r")));
     }
 
@@ -666,8 +738,8 @@ class TagOnCreateTest {
                 .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, null, "TagUser", null));
         UriInfo uri = mock(UriInfo.class);
         MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
-        query.putSingle("Tags.3.Key", "Owner");
-        query.putSingle("Tags.3.Value", "team-a");
+        query.putSingle("Tags.member.1.Key", "Owner");
+        query.putSingle("Tags.member.1.Value", "team-a");
         when(request.getUriInfo()).thenReturn(uri);
         when(uri.getQueryParameters()).thenReturn(query);
         assertEquals(List.of(Map.of("aws:RequestTag/Owner", List.of("team-a"), "aws:TagKeys", List.of("Owner"))),

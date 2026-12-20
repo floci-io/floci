@@ -123,6 +123,8 @@ quarkus:
         # TlsHostnameContributor.discover() finds the names services add to the server
         # certificate through ServiceLoader, before CDI starts.
         - META-INF/services/io.floci.aws.core.common.tls.TlsHostnameContributor
+        # floci-core finds floci-aws's EmulatorIdentity through ServiceLoader, before CDI starts.
+        - META-INF/services/io.floci.core.identity.EmulatorIdentity
         - com/mysql/cj/util/TimeZoneMapping.properties
         # JNA's dispatch library, which docker-java's named-pipe transport (Docker Desktop on
         # Windows) loads. Only the Windows build includes it, with -Dfloci.native.windows-jni-include=*.
@@ -369,7 +371,8 @@ floci:
 
     # When Floci runs natively on a host with a docker0 bridge: also listen on that bridge's
     # address, port 53, and give it to the containers Floci launches as their resolver. Port 53
-    # needs root or CAP_NET_BIND_SERVICE; without it Floci logs how to grant it.
+    # needs root or CAP_NET_BIND_SERVICE; without it Floci logs how to grant it. The EC2 metadata
+    # server's docker0 listener follows this switch too.
     bridge-listener-enabled: true                 # FLOCI_DNS_BRIDGE_LISTENER_ENABLED
 
   auth:
@@ -406,7 +409,7 @@ floci:
     # key-path: ""                     # FLOCI_TLS_KEY_PATH (PEM private key file)
     # extra-ca-path: ""                # FLOCI_TLS_EXTRA_CA_PATH (PEM CA certificates Floci's own HTTPS clients also trust; works with TLS on or off)
     self-signed: true                  # FLOCI_TLS_SELF_SIGNED: auto-generate a server cert signed by Floci's local CA if no cert-path provided
-    aws-https-port: 443                # FLOCI_TLS_AWS_HTTPS_PORT — also bind 443 so CDK cfn-response/AWS-on-443 callbacks reach Floci (0 disables)
+    https-port: 443                    # FLOCI_TLS_HTTPS_PORT (FLOCI_TLS_AWS_HTTPS_PORT still works) — also bind 443 so CDK cfn-response/AWS-on-443 callbacks reach Floci (0 disables)
 
   protocols:
     max-request-size: 2048             # FLOCI_PROTOCOLS_MAX_REQUEST_SIZE: max HTTP request body size in MB (legacy: floci.max-request-size / FLOCI_MAX_REQUEST_SIZE)
@@ -448,11 +451,11 @@ floci:
     # the call fails, for every pool, as a duration (30s, 500ms, 1m). Keep in step with the @WithDefault
     # on EmulatorConfig.DockerConfig.connectTimeout: a value set here WINS over the annotation.
     connect-timeout: 30s
-    # FLOCI_DOCKER_API_TIMEOUT_SECONDS: how long a Docker call waits for the daemon's response before
+    # FLOCI_DOCKER_API_TIMEOUT: how long a Docker call waits for the daemon's response before
     # failing; long-lived streams (waits, followed logs, exec output, pulls) are exempt. It bounds the
     # whole call: a request that is safe to repeat is not retried past it. Keep in step with
-    # the @WithDefault on EmulatorConfig.DockerConfig.apiTimeoutSeconds: a value set here WINS over the annotation.
-    api-timeout-seconds: 300
+    # the @WithDefault on floci-core's CoreDockerConfig.apiTimeout: a value set here WINS over the annotation.
+    api-timeout: 300s
     # FLOCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS: how long each attempt at an image pull may take; a pull
     # still downloading when it passes is tried again, three attempts in all.
     # Keep in step with the @WithDefault on EmulatorConfig.DockerConfig.imagePullTimeoutSeconds: a value
@@ -721,6 +724,7 @@ floci:
     rds:
       enabled: true
       mock: false                                 # FLOCI_SERVICES_RDS_MOCK — true = metadata only, no Docker (useful for CI)
+      postgres-telemetry-interval-seconds: 1       # FLOCI_SERVICES_RDS_POSTGRES_TELEMETRY_INTERVAL_SECONDS
       proxy-base-port: 7001
       proxy-max-port: 7099
       # advertise-requested-port: false         # FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT; true = Describe* reports the requested Port, not the proxy port
@@ -868,8 +872,12 @@ floci:
       tick-interval-seconds: 1
       flush-record-count: 0
       staging-bucket: floci-firehose-staging
+      append-record-newline: true
     kms:
       enabled: true
+      xks:
+        allowed-private-proxy-hosts: []
+        credential-encryption-key: ${FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY:}
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com
@@ -902,13 +910,15 @@ floci:
       allow-ignored-properties: true
     acm:
       enabled: true
+      # 0 issues a requested public certificate at once; -1 leaves it PENDING_VALIDATION, as AWS does;
+      # N > 0 issues it N seconds after the request.
       validation-wait-seconds: 0
     athena:
       enabled: true
       mock: false
     duck:
       # url: http://floci-duck:3000   # set to skip container management
-      default-image: "floci/floci-duck:1.1.0"
+      default-image: "floci/floci-duck:1.2.0"
       # token: change-me   # floci-duck then requires it as a bearer token on /query and /execute
     glue:
       enabled: true
@@ -969,6 +979,9 @@ floci:
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       enabled: true
       imds-port: 9169
+      # imds-host: unset follows quarkus.http.host (a wildcard API means a wildcard IMDS), plus the
+      # docker0 bridge natively or Floci's address on each Docker network in a container.
+      # Outside loopback needs floci.security.allow-unsafe-network-exposure.
       vpc-route-programming: true  # program each instance's subnet routes to instances and ENIs into its namespace
       # Sweep EC2 containers left on the daemon by a previous run that died mid-launch or
       # mid-terminate (SIGKILL, OOM, docker kill), which no surviving record refers to.
@@ -1047,6 +1060,9 @@ floci:
         enabled: false
         ttl-seconds: 21600
         port: 51679
+        # host: unset listens only where the per-network proxies forward: every address in a container whose
+        # API host is a wildcard, otherwise 127.0.0.1, the docker0 bridge, Floci's own Docker network addresses
+        # and an own-address Docker host override. Outside loopback needs floci.security.allow-unsafe-network-exposure.
         proxy-image: floci/network-helper:local
     appconfig:
       enabled: true
@@ -1068,7 +1084,7 @@ floci:
       lifecycle-sweep-interval-seconds: 60   # FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_INTERVAL_SECONDS
     ui:
       enabled: true
-      image: "floci/floci-ui:0.11.0"
+      image: "floci/floci-ui:0.12.0"
       container-name: floci-ui
       port: 4500
       # bind-address: unset by default, so the console is published where every container port
@@ -1138,6 +1154,7 @@ floci:
       irsa-signing-key: true       # sign k3s service account tokens with the cluster OIDC key
       pod-identity-webhook: true   # register a mutating webhook that injects pod identity credentials (needs floci.tls.enabled)
       embedded-dns: true           # point cluster containers at Floci's embedded DNS to resolve Route 53 private zones
+      report-endpoint-name: false  # give every caller the endpoint name while port 443 serves the public endpoint (callers must resolve it through Floci's DNS)
       vpc-route-programming: true  # program VPC routes into the cluster container for associated subnets
     mwaa:
       enabled: true
@@ -1386,6 +1403,12 @@ floci:
       enabled: true
     aps:
       enabled: true
+      # cortex-url: http://floci-cortex:9009  # set to skip Cortex container management; run with -auth.enabled=true
+      # Exact version on purpose: a cached :latest is never re-pulled.
+      cortex-image: "quay.io/cortexproject/cortex:v1.22.0"
+      # prometheusEndpoint shape. floci is http://aps-workspaces.<region>.<hostname or localhost.floci.io>:<port>/workspaces/<id>/,
+      # aws is https://aps-workspaces.<region>.<partition dns suffix>/workspaces/<id>/
+      endpoint-strategy: floci   # FLOCI_SERVICES_APS_ENDPOINT_STRATEGY
     lakeformation:
       enabled: true
     resource-groups:

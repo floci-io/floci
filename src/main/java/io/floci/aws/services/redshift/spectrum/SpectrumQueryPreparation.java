@@ -57,7 +57,7 @@ public class SpectrumQueryPreparation {
     private final KinesisStreamingViews views;
     private final MskStreamingViews mskViews;
     private final ExternalTableMaterializer materializer;
-    private final FederatedPostgresMaterializer federatedMaterializer;
+    private final FederatedMaterializer federatedMaterializer;
     private final ExternalStatementParser parser;
     private final GlueService glue;
     private final ExternalMetadataWriter metadata;
@@ -92,7 +92,7 @@ public class SpectrumQueryPreparation {
                                     MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
                                     ExternalFunctionRegistry functions, LambdaUdfEvaluator udfEvaluator,
                                     ExternalTableMaterializer materializer,
-                                    FederatedPostgresMaterializer federatedMaterializer,
+                                    FederatedMaterializer federatedMaterializer,
                                     ExternalStatementParser parser,
                                     GlueService glue, ExternalMetadataWriter metadata,
                                     ExternalCatalogLocks catalogLocks, KinesisStreamingViews views,
@@ -204,7 +204,7 @@ public class SpectrumQueryPreparation {
                              BiFunction<String, String, String> clusterRegion,
                              IntegrationDatabaseCreator integrationDatabases) {
         this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, udfEvaluator, materializer,
-                FederatedPostgresMaterializer.unconfigured(), parser, glue, metadata, catalogLocks, views,
+                FederatedMaterializer.unconfigured(), parser, glue, metadata, catalogLocks, views,
                 mskViews, clusterRegion, integrationDatabases);
     }
 
@@ -212,7 +212,7 @@ public class SpectrumQueryPreparation {
                              MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
                              ExternalFunctionRegistry functions, LambdaUdfEvaluator udfEvaluator,
                              ExternalTableMaterializer materializer,
-                             FederatedPostgresMaterializer federatedMaterializer,
+                             FederatedMaterializer federatedMaterializer,
                              ExternalStatementParser parser,
                              GlueService glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, MskStreamingViews mskViews,
@@ -285,7 +285,7 @@ public class SpectrumQueryPreparation {
         return udfEvaluator.referencesExternalFunction(sql, session);
     }
 
-    public boolean referencesFederatedPostgres(String sql, SpectrumSession session) {
+    public boolean referencesFederatedTable(String sql, SpectrumSession session) {
         if (!ExternalReferenceScanner.hasNoTransactionControl(sql)) {
             return false;
         }
@@ -293,16 +293,7 @@ public class SpectrumQueryPreparation {
         if (federated.isEmpty()) {
             return false;
         }
-        Set<String> postgresSchemas = new LinkedHashSet<>();
-        for (Map.Entry<String, FederatedSchemaBinding> entry : federated.entrySet()) {
-            if (entry.getValue().engine() == FederatedEngine.POSTGRES) {
-                postgresSchemas.add(entry.getKey());
-            }
-        }
-        if (postgresSchemas.isEmpty()) {
-            return false;
-        }
-        return !ExternalReferenceScanner.scan(sql, postgresSchemas).isEmpty();
+        return !ExternalReferenceScanner.scan(sql, federated.keySet()).isEmpty();
     }
 
     public void resetUdfState(BackendSql backend) {
@@ -611,40 +602,31 @@ public class SpectrumQueryPreparation {
                 }
             }
         }
-        materializeFederatedPostgres(sql, federated, session, backend);
+        materializeFederated(sql, federated, session, backend);
         if (includeUdfs) {
             udfEvaluator.prepare(sql, session, backend, parameters, catalogRegion(session));
         }
         return false;
     }
 
-    private void materializeFederatedPostgres(String sql, Map<String, FederatedSchemaBinding> federated,
-                                              SpectrumSession session, BackendSql backend) {
+    private void materializeFederated(String sql, Map<String, FederatedSchemaBinding> federated,
+                                      SpectrumSession session, BackendSql backend) {
         if (federated.isEmpty()) {
             return;
         }
-        Map<String, FederatedSchemaBinding> postgresSchemas = new LinkedHashMap<>();
-        for (Map.Entry<String, FederatedSchemaBinding> entry : federated.entrySet()) {
-            if (entry.getValue().engine() == FederatedEngine.POSTGRES) {
-                postgresSchemas.put(entry.getKey(), entry.getValue());
-            }
-        }
-        if (postgresSchemas.isEmpty()) {
-            return;
-        }
         Map<String, Set<String>> tablesBySchema = new LinkedHashMap<>();
-        for (ExternalReferenceScanner.Reference reference : ExternalReferenceScanner.scan(sql, postgresSchemas.keySet())) {
+        for (ExternalReferenceScanner.Reference reference : ExternalReferenceScanner.scan(sql, federated.keySet())) {
             tablesBySchema.computeIfAbsent(reference.schema(), ignored -> new LinkedHashSet<>())
                     .add(reference.table());
         }
         for (Map.Entry<String, Set<String>> entry : tablesBySchema.entrySet()) {
-            FederatedSchemaBinding binding = postgresSchemas.get(entry.getKey());
+            FederatedSchemaBinding binding = federated.get(entry.getKey());
             federatedMaterializer.materialize(backend, session, binding, entry.getValue(), catalogRegion(session));
         }
     }
 
     /**
-     * A federated schema is read only; MySQL reads and unqualified search_path access are also refused here.
+     * A federated schema is read only; unqualified search_path access is also refused here.
      * This runs before any statement is dispatched, so no handled statement can put an object in the schema.
      */
     private static void rejectFederatedAccess(String sql, ExternalStatement statement,
@@ -676,14 +658,6 @@ public class SpectrumQueryPreparation {
             throw new SpectrumSqlException("0A000", "\"" + ref.schema() + "." + ref.table()
                     + "\" is in a federated " + federated.get(ref.schema()).engine().displayName()
                     + " external schema, which cannot be used in a view");
-        }
-        for (ExternalReferenceScanner.Reference table : tables) {
-            FederatedSchemaBinding binding = federated.get(table.schema());
-            if (binding.engine() != FederatedEngine.POSTGRES) {
-                throw new SpectrumSqlException("0A000", "\"" + table.schema() + "." + table.table()
-                        + "\" is in a federated " + binding.engine().displayName()
-                        + " external schema, and federated queries are not supported");
-            }
         }
         boolean createsUnqualified = ExternalReferenceScanner.createsUnqualifiedObject(sql);
         Set<String> unqualified = ExternalReferenceScanner.unqualifiedTables(sql);

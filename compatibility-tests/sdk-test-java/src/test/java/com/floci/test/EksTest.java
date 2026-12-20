@@ -1,9 +1,12 @@
 package com.floci.test;
 
 import org.junit.jupiter.api.*;
+import software.amazon.awssdk.core.waiters.WaiterResponse;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eks.model.*;
+import software.amazon.awssdk.services.eks.waiters.EksWaiter;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -163,6 +166,17 @@ class EksTest {
 
     private static final String NODEGROUP = "sdk-ng";
 
+    private static void awaitNodegroupActive(String name) {
+        try (EksWaiter waiter = eks.waiter()) {
+            WaiterResponse<DescribeNodegroupResponse> result = waiter.waitUntilNodegroupActive(
+                    DescribeNodegroupRequest.builder().clusterName(clusterName).nodegroupName(name).build(),
+                    TestFixtures.waiterOverride(Duration.ofMinutes(3)));
+            assertThat(result.matched().response())
+                    .withFailMessage("Nodegroup %s did not become ACTIVE: %s", name, result.matched().exception())
+                    .isPresent();
+        }
+    }
+
     @Test
     @Order(10)
     void createNodeGroup() {
@@ -179,8 +193,9 @@ class EksTest {
         assertThat(response.nodegroup().clusterName()).isEqualTo(clusterName);
         assertThat(response.nodegroup().nodegroupArn())
                 .contains("nodegroup/" + clusterName + "/" + NODEGROUP);
-        assertThat(response.nodegroup().status()).isEqualTo(NodegroupStatus.ACTIVE);
+        assertThat(response.nodegroup().status()).isIn(NodegroupStatus.CREATING, NodegroupStatus.ACTIVE);
         assertThat(response.nodegroup().scalingConfig().desiredSize()).isEqualTo(2);
+        awaitNodegroupActive(NODEGROUP);
     }
 
     @Test
@@ -241,9 +256,10 @@ class EksTest {
         assertThat(createResponse.nodegroup().clusterName()).isEqualTo(clusterName);
         assertThat(createResponse.nodegroup().nodegroupName()).isEqualTo(nodegroupName);
         assertThat(createResponse.nodegroup().nodegroupArn()).contains("nodegroup/" + clusterName + "/" + nodegroupName);
-        assertThat(createResponse.nodegroup().status()).isEqualTo(NodegroupStatus.ACTIVE);
+        assertThat(createResponse.nodegroup().status()).isIn(NodegroupStatus.CREATING, NodegroupStatus.ACTIVE);
         assertThat(createResponse.nodegroup().scalingConfig().desiredSize()).isEqualTo(2);
         assertThat(createResponse.nodegroup().labels()).containsEntry("workload", "api");
+        awaitNodegroupActive(nodegroupName);
         assertThat(createResponse.nodegroup().tags()).containsEntry("env", "test");
 
         ListNodegroupsResponse listResponse = eks.listNodegroups(ListNodegroupsRequest.builder()

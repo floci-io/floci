@@ -50,6 +50,27 @@ public final class ResourcePolicyProviders {
     }
 
     /**
+     * The Region {@code resourceArn} lives in: the one its ARN names, else the first a provider knows
+     * ({@link ResourcePolicyProvider#resourceRegion}); null when neither gives one.
+     */
+    public static String resourceRegion(Instance<ResourcePolicyProvider> providers, String credentialScope,
+                                        String resourceArn) {
+        if (AwsArnUtils.isArn(resourceArn) && !AwsArnUtils.parse(resourceArn).region().isEmpty()) {
+            return AwsArnUtils.parse(resourceArn).region();
+        }
+        if (providers == null || providers.isUnsatisfied()) {
+            return null;
+        }
+        for (ResourcePolicyProvider provider : providers) {
+            String region = provider.resourceRegion(credentialScope, resourceArn);
+            if (region != null) {
+                return region;
+            }
+        }
+        return null;
+    }
+
+    /**
      * The account that owns {@code resourceArn}: the one the first policy supplied for it names, or else the account
      * its ARN names, so a request on another account's resource that supplies no policy is judged as cross-account,
      * where the owner's resource-based policy must allow it too ("AWS allows the request only if both account policy
@@ -124,7 +145,7 @@ public final class ResourcePolicyProviders {
         }
         return switch (evaluator.evaluateResourcePolicyFor(List.of(granteesAllowed(grantees, action, resourceArn)),
                 principal, action, resourceArn, context)) {
-            case ALLOW, ALLOW_DIRECT_IAM_USER -> decision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER
+            case ALLOW, ALLOW_DIRECT -> decision == ResourcePolicyDecision.ALLOW_DIRECT
                     && sameAccount(principal, resourceArn) ? decision : ResourcePolicyDecision.GRANT;
             case ALLOW_ACCOUNT -> decision == ResourcePolicyDecision.NEUTRAL
                     || decision == ResourcePolicyDecision.MISSING_REQUIRED_ALLOW

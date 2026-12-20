@@ -340,6 +340,9 @@ class CloudWatchMetricsJsonHandlerTest {
         Response resp = handler.handle("SetAlarmState", alarmReq, REGION);
         assertEquals(200, resp.getStatus());
 
+        assertTrue(service.describeAlarms(List.of("TestAlarm"), null, REGION).getFirst()
+                .getStateForcedTimestamp() > 0, "the SetAlarmState handler marks the state as forced");
+
         // Verify that the alarm state is reflected in the metrics service
         ObjectNode getAlarmReq = MAPPER.createObjectNode();
         getAlarmReq.putArray("AlarmNames").add("TestAlarm");
@@ -666,5 +669,15 @@ class CloudWatchMetricsJsonHandlerTest {
         assertEquals("InvalidParameterValueException", e.jsonType());
         assertEquals("Start date Mon Oct 26 16:23:10 UTC 2026 must be before end date Mon Oct 26 16:22:10 UTC 2026",
                 e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EnableAlarmActions", "DisableAlarmActions"})
+    void alarmActionsRefuseANullAlarmNamesMember(String operation) throws Exception {
+        AwsException e = assertThrows(AwsException.class,
+                () -> handler.handle(operation, MAPPER.readTree("{\"AlarmNames\": [\"a\", null]}"), REGION));
+
+        assertEquals("SerializationException", e.getErrorCode());
+        assertEquals("AlarmNames members must be strings", e.getMessage());
     }
 }

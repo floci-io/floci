@@ -385,9 +385,9 @@ class EmrServerlessCfnProvisionerTest {
     @Test
     void changingTheNameReplacesTheApplicationAndLeavesTheOldOneForTheCleanup() {
         when(applications.createApplication(any())).thenReturn(app("00fnewapp02", Map.of()));
-        StackResource r = provisioned();
 
-        provisioner.provision(r, json("{\"Name\": \"b\", \"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"),
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, provisioned(),
+                json("{\"Name\": \"b\", \"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"),
                 ctx(ID, "{\"Name\": \"a\", \"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"));
 
         assertEquals("00fnewapp02", r.getPhysicalId());

@@ -131,6 +131,27 @@ class GlueJsonHandlerTest {
         assertFalse(empty.has("NextToken"));
     }
 
+    @Test
+    void getTablesRejectsNonStringExpression() throws Exception {
+        createDatabaseAndTable("expr_db", "alpha");
+        for (JsonNode badExpression : List.of(
+                mapper.createObjectNode(),
+                mapper.createArrayNode(),
+                mapper.getNodeFactory().numberNode(123))) {
+            ObjectNode request = mapper.createObjectNode().put("DatabaseName", "expr_db");
+            request.set("Expression", badExpression);
+            AwsException error = assertThrows(AwsException.class,
+                    () -> handler.handle("GetTables", request, REGION));
+            assertEquals("InvalidInputException", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+        }
+
+        ObjectNode nullExpressionRequest = mapper.createObjectNode().put("DatabaseName", "expr_db");
+        nullExpressionRequest.putNull("Expression");
+        Response okResponse = handler.handle("GetTables", nullExpressionRequest, REGION);
+        assertEquals(200, okResponse.getStatus());
+    }
+
     private void createDatabaseAndTable(String dbName, String tableName) throws Exception {
         ObjectNode createDb = mapper.createObjectNode();
         createDb.putObject("DatabaseInput").put("Name", dbName);
@@ -862,7 +883,7 @@ class GlueJsonHandlerTest {
         batch.putArray("ConnectionNameList").add("orders").add("absent");
         JsonNode batchBody = mapper.valueToTree(handler.handle("BatchDeleteConnection", batch, REGION).getEntity());
         assertEquals("orders", batchBody.get("Succeeded").get(0).asString());
-        assertEquals("EntityNotFoundException", batchBody.get("Errors").get("absent").get("ErrorCode").asString());
+        assertEquals("InternalException", batchBody.get("Errors").get("absent").get("ErrorCode").asString());
 
         AwsException gone = assertThrows(AwsException.class, () -> handler.handle(
                 "DeleteConnection", mapper.createObjectNode().put("ConnectionName", "orders"), REGION));

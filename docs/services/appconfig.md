@@ -85,7 +85,10 @@ association ARN is accepted and not stored, and `ListTagsForResource` returns no
 With [IAM enforcement](iam.md#iam-enforcement-mode) on, `GetDeployment` and `StopDeployment` are checked on the
 deployment's ARN, `application/<application id>/environment/<environment id>/deployment/<number>`, beside its
 application and environment, as the Service Reference gives it; a number written with leading zeroes names the same
-deployment.
+deployment. `GetHostedConfigurationVersion` and `DeleteHostedConfigurationVersion` are checked on the configuration
+profile, `application/<application id>/configurationprofile/<profile id>`, which the Service Reference also gives as
+the hosted version's ARN. The deprecated `GetConfiguration` is checked on the configuration profile it names, beside
+the application and the environment, whether the request names each by its name or its id.
 
 `StartDeployment` and `GetDeployment` return the deployed profile's name and location URI as
 `ConfigurationName` and `ConfigurationLocationUri`. Deployments stored by earlier Floci versions did not

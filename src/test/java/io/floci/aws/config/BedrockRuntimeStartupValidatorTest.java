@@ -1,7 +1,7 @@
 package io.floci.aws.config;
 
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;

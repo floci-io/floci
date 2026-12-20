@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -78,6 +79,7 @@ class SqsCfnProvisionerTest {
             JsonNode resolved = engine.resolveNode(inv.getArgument(0));
             return resolved != null && resolved.isString() ? resolved.asString() : resolved.toString();
         });
+        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> engine.resolveJsonAttribute(inv.getArgument(0)));
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             List<String> out = new ArrayList<>();
@@ -575,6 +577,65 @@ class SqsCfnProvisionerTest {
         assertEquals(r.getPhysicalId(), r.getAttributes().get("Id"));
         verify(sqs).setQueueAttributes(queueA, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
         verify(sqs).setQueueAttributes(queueB, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
+    }
+
+    @Test
+    void failedQueuePolicyCreateClearsOnlyTheQueueItUpdated() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        String policy = "{\"Version\":\"2012-10-17\"}";
+        doThrow(new AwsException("InternalFailure", "injected failure", 500))
+                .when(sqs).setQueueAttributes(queueB, Map.of("Policy", policy), "us-east-1");
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(r, queuePolicyProps(List.of(queueA, queueB), "2012-10-17"), ctx()));
+
+        // The engine's create rollback only calls delete when the failed resource has an id and
+        // carries the ownership marker. Both must be set before the first policy write.
+        assertNotNull(r.getPhysicalId());
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        provisioner.delete(r, "us-east-1");
+
+        verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), "us-east-1");
+        verify(sqs, never()).setQueueAttributes(queueB, Map.of("Policy", ""), "us-east-1");
+    }
+
+    @Test
+    void queuePolicyRejectsAnUnresolvedDocumentIdBeforeWriting() {
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        ObjectNode props = mapper.createObjectNode();
+        props.putArray("Queues").add("http://localhost:4566/000000000000/queue-a");
+        ObjectNode document = props.putObject("PolicyDocument");
+        document.putObject("Id").put("Ref", "MissingResource");
+        document.putArray("Statement");
+        ProvisionContext ctx = ctx();
+        doThrow(new AwsException("ValidationError",
+                "Policy document contains unresolved CloudFormation intrinsics: Ref MissingResource.", 400))
+                .when(ctx.engine()).resolveJsonAttributeStrict(document);
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        verifyNoInteractions(sqs);
+    }
+
+    @Test
+    void queuePolicyWritesADocumentWithAResolvedId() {
+        String queue = "http://localhost:4566/000000000000/queue-a";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        ObjectNode props = mapper.createObjectNode();
+        props.putArray("Queues").add(queue);
+        ObjectNode document = props.putObject("PolicyDocument");
+        document.putObject("Id").put("Ref", "PolicyId");
+        document.putArray("Statement");
+        ProvisionContext ctx = ctx();
+        doReturn("{\"Id\":\"my-policy\",\"Statement\":[]}").when(ctx.engine()).resolveJsonAttributeStrict(document);
+
+        provisioner.provision(r, props, ctx);
+
+        verify(ctx.engine(), never()).resolveJsonAttribute(document);
+        verify(sqs).setQueueAttributes(queue, Map.of("Policy", "{\"Id\":\"my-policy\",\"Statement\":[]}"), "us-east-1");
     }
 
     @Test

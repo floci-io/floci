@@ -123,6 +123,8 @@ public class ZipExtractor {
         try {
             try (ZipFile zip = new ZipFile(archive.toFile())) {
                 Enumeration<? extends ZipEntry> entries = zip.entries();
+                byte[] buffer = new byte[64 * 1024];
+                Path lastParent = null;
                 int entryCount = 0;
                 long expandedBytes = 0;
                 while (entries.hasMoreElements()) {
@@ -169,12 +171,16 @@ public class ZipExtractor {
                     if (entry.isDirectory()) {
                         Files.createDirectories(targetPath);
                     } else {
-                        Files.createDirectories(targetPath.getParent());
+                        Path parent = targetPath.getParent();
+                        if (!parent.equals(lastParent)) {
+                            Files.createDirectories(parent);
+                            lastParent = parent;
+                        }
                         long copyLimit = declaredSize >= 0
                                 ? Math.min(declaredSize, maxExpandedBytes - expandedBytes)
                                 : maxExpandedBytes - expandedBytes;
                         long copiedBytes = copyVerified(zip, entry, targetPath,
-                                maxEntryBytes, copyLimit);
+                                maxEntryBytes, copyLimit, buffer);
                         accountedSize = declaredSize >= 0 ? declaredSize : copiedBytes;
                     }
                     expandedBytes += accountedSize;
@@ -270,12 +276,11 @@ public class ZipExtractor {
      * rejected. The message mirrors the JDK's own so existing reports stay recognisable.
      */
     private static long copyVerified(ZipFile zip, ZipEntry entry, Path targetPath,
-                                     long maxEntryBytes, long remainingExpandedBytes) throws IOException {
+                                     long maxEntryBytes, long remainingExpandedBytes, byte[] buffer) throws IOException {
         CRC32 checksum = new CRC32();
         long bytesWritten = 0;
         try (InputStream in = zip.getInputStream(entry);
              OutputStream out = Files.newOutputStream(targetPath)) {
-            byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) >= 0) {
                 if (read > maxEntryBytes - bytesWritten || read > remainingExpandedBytes - bytesWritten) {

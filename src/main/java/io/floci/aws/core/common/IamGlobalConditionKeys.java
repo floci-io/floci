@@ -2,9 +2,11 @@ package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
 
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -15,26 +17,73 @@ import java.util.Set;
  * value each has for an anonymous request, the keys a call a service makes on a caller's behalf has redacted, the HTTP
  * header the caller provides each in that AWS names one for, the keys that take the requester's IP address, whether
  * the request was sent using TLS or the Region called, and each key's value on a call a service makes with forward
- * access sessions and on one the principal makes directly; and the {@code aws:PrincipalType} the principal key values
- * table gives each principal.
+ * access sessions and on one the principal makes directly, whether a request made through a VPC endpoint carries each
+ * and what each such key takes from the endpoint, and the services the guide says support each; the
+ * {@code aws:PrincipalType} the principal key values table gives each principal; and, from the AWS PrivateLink guide,
+ * the endpoint services its gateway endpoint pages name and the policy of an endpoint given none; and the resource type
+ * of each ARN an endpoint gives, the one whose ARN format its keys' example value matches.
  */
 public final class IamGlobalConditionKeys {
 
     private record Table(Set<String> always, Map<String, String> anonymousValues, Set<String> redactedOnServiceCalls,
                          Map<String, String> headers, Map<String, Set<String>> valueSources,
                          Map<String, String> forwardedCallValues, Map<String, String> directCallValues,
-                         Map<String, String> principalTypes, Set<String> calledInResourceRegion) {}
+                         Map<String, String> principalTypes, Set<String> calledInResourceRegion,
+                         Set<String> onlyThroughEndpoint, Set<String> neverThroughEndpoint,
+                         Map<String, Set<String>> supportedNamespaces, Map<String, Set<String>> exceptActions,
+                         Map<String, String> gatewayEndpointServiceNames, String defaultEndpointPolicy,
+                         Map<String, ArnType> endpointArnTypes) {}
+
+    /**
+     * A resource type, by the IAM service namespace whose resource it is and its name there, as the request resources
+     * table gives its ARN format ({@link RequestResources#idArn}).
+     */
+    public record ArnType(String namespace, String type) {}
 
     private static final String REQUESTER_ADDRESS = "requesterAddress";
     private static final String SENT_OVER_TLS = "sentOverTls";
     private static final String REGION_CALLED = "regionCalled";
+    private static final String ONLY = "only";
+    private static final String NEVER = "never";
+    /** What a gateway endpoint's service name holds the Region it serves at, as the generator writes it. */
+    private static final String REGION_PLACEHOLDER = "{region}";
+
+    /**
+     * What a key the guide says a request made through a VPC endpoint carries takes from the endpoint, by the name
+     * the generator gives it.
+     */
+    public enum EndpointValue {
+        /** The endpoint's identifier. */
+        ID("endpointId"),
+        /** The VPC the endpoint is attached to. */
+        VPC("endpointVpc"),
+        /** The ARN of the VPC the endpoint is attached to. */
+        VPC_ARN("endpointVpcArn"),
+        /** The IP address the request was made from, in the VPC. */
+        REQUESTER_ADDRESS("endpointRequesterAddress"),
+        /** The account that owns the endpoint. */
+        OWNER("endpointOwner"),
+        /** The organization of the account that owns the endpoint. */
+        OWNER_ORGANIZATION("endpointOwnerOrganization"),
+        /** The organization path of the account that owns the endpoint. */
+        OWNER_ORGANIZATION_PATH("endpointOwnerOrganizationPath");
+
+        private final String source;
+
+        EndpointValue(String source) {
+            this.source = source;
+        }
+    }
 
     private static final Table TABLE = VendoredResources.read(
             "aws/iam-global-condition-keys.json", "IAM global condition keys", input -> {
                 JsonNode root = JacksonConfig.jsonMapper().readTree(input);
                 JsonNode keys = root.path("keys");
                 if (!keys.isObject() || keys.isEmpty() || !root.path("principalTypes").isObject()
-                        || !root.path("calledInResourceRegion").isArray()) {
+                        || !root.path("calledInResourceRegion").isArray()
+                        || !root.path("gatewayEndpointServiceNames").isObject()
+                        || !root.path("defaultEndpointPolicy").isObject()
+                        || !root.path("endpointArnTypes").isObject()) {
                     throw new IllegalStateException("Malformed IAM global condition key table");
                 }
                 Set<String> always = new LinkedHashSet<>();
@@ -44,6 +93,12 @@ public final class IamGlobalConditionKeys {
                 Map<String, Set<String>> valueSources = new LinkedHashMap<>();
                 Map<String, String> forwardedCallValues = new LinkedHashMap<>();
                 Map<String, String> directCallValues = new LinkedHashMap<>();
+                Set<String> onlyThroughEndpoint = new LinkedHashSet<>();
+                Set<String> neverThroughEndpoint = new LinkedHashSet<>();
+                Map<String, Set<String>> supportedNamespaces = new LinkedHashMap<>();
+                Map<String, Set<String>> exceptActions = new LinkedHashMap<>();
+                Set<String> knownSources = new LinkedHashSet<>(Set.of(REQUESTER_ADDRESS, SENT_OVER_TLS, REGION_CALLED));
+                Arrays.stream(EndpointValue.values()).forEach(value -> knownSources.add(value.source));
                 for (Map.Entry<String, JsonNode> key : keys.properties()) {
                     JsonNode entry = key.getValue();
                     if (entry.path("always").asBoolean(false)) {
@@ -60,7 +115,7 @@ public final class IamGlobalConditionKeys {
                     }
                     if (entry.hasNonNull("valueFrom")) {
                         String source = entry.get("valueFrom").asString();
-                        if (!Set.of(REQUESTER_ADDRESS, SENT_OVER_TLS, REGION_CALLED).contains(source)) {
+                        if (!knownSources.contains(source)) {
                             throw new IllegalStateException("Malformed IAM global condition key table: " + key.getKey()
                                     + " takes its value from " + source);
                         }
@@ -72,6 +127,21 @@ public final class IamGlobalConditionKeys {
                     if (entry.hasNonNull("directCallValue")) {
                         directCallValues.put(key.getKey(), entry.get("directCallValue").asString());
                     }
+                    String throughEndpoint = entry.path("throughEndpoint").asString(null);
+                    if (ONLY.equals(throughEndpoint)) {
+                        onlyThroughEndpoint.add(key.getKey());
+                    } else if (NEVER.equals(throughEndpoint)) {
+                        neverThroughEndpoint.add(key.getKey());
+                    } else if (throughEndpoint != null) {
+                        throw new IllegalStateException("Malformed IAM global condition key table: " + key.getKey()
+                                + " is carried through a VPC endpoint " + throughEndpoint);
+                    }
+                    if (entry.has("supportedNamespaces")) {
+                        supportedNamespaces.put(key.getKey(), strings(entry.get("supportedNamespaces")));
+                    }
+                    if (entry.has("exceptActions")) {
+                        exceptActions.put(key.getKey(), strings(entry.get("exceptActions")));
+                    }
                 }
                 Map<String, String> principalTypes = new LinkedHashMap<>();
                 for (Map.Entry<String, JsonNode> principal : root.get("principalTypes").properties()) {
@@ -81,12 +151,43 @@ public final class IamGlobalConditionKeys {
                 for (JsonNode namespace : root.get("calledInResourceRegion")) {
                     calledInResourceRegion.add(namespace.asString());
                 }
+                Map<String, String> gatewayEndpointServiceNames = new LinkedHashMap<>();
+                for (Map.Entry<String, JsonNode> name : root.get("gatewayEndpointServiceNames").properties()) {
+                    if (!name.getValue().asString().contains(REGION_PLACEHOLDER)) {
+                        throw new IllegalStateException("Malformed IAM global condition key table: the gateway "
+                                + "endpoint service " + name.getValue().asString() + " names no Region");
+                    }
+                    gatewayEndpointServiceNames.put(name.getKey(), name.getValue().asString());
+                }
+                Map<String, ArnType> endpointArnTypes = new LinkedHashMap<>();
+                for (Map.Entry<String, JsonNode> typed : root.get("endpointArnTypes").properties()) {
+                    String namespace = typed.getValue().path("namespace").asString("");
+                    String type = typed.getValue().path("type").asString("");
+                    if (namespace.isEmpty() || type.isEmpty()) {
+                        throw new IllegalStateException("Malformed IAM global condition key table: the ARN "
+                                + typed.getKey() + " gives has no resource type");
+                    }
+                    endpointArnTypes.put(typed.getKey(), new ArnType(namespace, type));
+                }
                 Map<String, Set<String>> sources = new LinkedHashMap<>();
                 valueSources.forEach((source, sourced) -> sources.put(source, Set.copyOf(sourced)));
                 return new Table(Set.copyOf(always), Map.copyOf(anonymousValues), Set.copyOf(redacted),
                         Map.copyOf(headers), Map.copyOf(sources), Map.copyOf(forwardedCallValues),
-                        Map.copyOf(directCallValues), Map.copyOf(principalTypes), Set.copyOf(calledInResourceRegion));
+                        Map.copyOf(directCallValues), Map.copyOf(principalTypes), Set.copyOf(calledInResourceRegion),
+                        Set.copyOf(onlyThroughEndpoint), Set.copyOf(neverThroughEndpoint),
+                        Map.copyOf(supportedNamespaces), Map.copyOf(exceptActions),
+                        Map.copyOf(gatewayEndpointServiceNames),
+                        JacksonConfig.jsonMapper().writeValueAsString(root.get("defaultEndpointPolicy")),
+                        Map.copyOf(endpointArnTypes));
             });
+
+    private static Set<String> strings(JsonNode array) {
+        Set<String> values = new LinkedHashSet<>();
+        for (JsonNode value : array) {
+            values.add(value.asString());
+        }
+        return Set.copyOf(values);
+    }
 
     private IamGlobalConditionKeys() {}
 
@@ -146,6 +247,62 @@ public final class IamGlobalConditionKeys {
             throw new IllegalStateException("The principal key values table has no row of " + principal);
         }
         return type;
+    }
+
+    /**
+     * The keys the guide says a request made through a VPC endpoint carries that take {@code value} from the
+     * endpoint.
+     */
+    public static Set<String> endpointKeys(EndpointValue value) {
+        return TABLE.valueSources().getOrDefault(value.source, Set.of());
+    }
+
+    /**
+     * Whether a request for {@code action} made through a VPC endpoint carries {@code key}, which the guide says only
+     * such a request does: always, for a key whose entry lists no services supporting it, and otherwise when the
+     * action's service is listed and the action is not one the list says its service does not carry the key for. A
+     * null {@code action} carries none of those.
+     */
+    public static boolean carriedThroughEndpoint(String key, String action) {
+        if (!TABLE.onlyThroughEndpoint().contains(key)) {
+            return false;
+        }
+        Set<String> namespaces = TABLE.supportedNamespaces().get(key);
+        if (namespaces == null) {
+            return true;
+        }
+        int colon = action == null ? -1 : action.indexOf(':');
+        return colon > 0 && namespaces.contains(action.substring(0, colon))
+                && !TABLE.exceptActions().getOrDefault(key, Set.of()).contains(action);
+    }
+
+    /** Whether the guide says a request made through a VPC endpoint does not carry {@code key}. */
+    public static boolean notCarriedThroughEndpoint(String key) {
+        return TABLE.neverThroughEndpoint().contains(key);
+    }
+
+    /**
+     * The endpoint service the AWS PrivateLink guide's gateway endpoint pages name for the service {@code namespace},
+     * which the name's last label names, serving {@code region}: a gateway endpoint "is available only in the Region
+     * where you created it". Empty for a service the pages name none for.
+     */
+    public static Optional<String> gatewayEndpointServiceName(String namespace, String region) {
+        String name = namespace == null ? null : TABLE.gatewayEndpointServiceNames().get(namespace);
+        return name == null || region == null ? Optional.empty()
+                : Optional.of(name.replace(REGION_PLACEHOLDER, region));
+    }
+
+    /**
+     * The resource type of the ARN an endpoint gives as {@code value}: the one whose ARN format the example value of
+     * its keys' entries matches. Empty for a value that is no ARN.
+     */
+    public static Optional<ArnType> endpointArnType(EndpointValue value) {
+        return Optional.ofNullable(TABLE.endpointArnTypes().get(value.source));
+    }
+
+    /** The policy, as a JSON document, the AWS PrivateLink guide says an endpoint created with none is given. */
+    public static String defaultEndpointPolicy() {
+        return TABLE.defaultEndpointPolicy();
     }
 
     /**

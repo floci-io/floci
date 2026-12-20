@@ -3,23 +3,31 @@ package io.floci.aws.services.resourcegroups;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.CapacityReservation;
 import io.floci.aws.services.resourcegroups.model.ResourceGroup;
+import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService.TagFilter;
+import io.floci.aws.services.resourcegroupstagging.model.ResourceTagMapping;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -27,33 +35,47 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiFunction;
 
 @ApplicationScoped
 public class ResourceGroupsService implements Resettable {
     static final String RESOURCE_TYPE = "AWS::EC2::CapacityReservation";
     private static final String POOL_TYPE = "AWS::EC2::CapacityReservationPool";
     private static final String GENERIC_TYPE = "AWS::ResourceGroups::Generic";
+    private static final String TAG_QUERY_TYPE = "TAG_FILTERS_1_0";
+    private static final String ALL_SUPPORTED = "AWS::AllSupported";
+    private static final JsonMapper QUERY_MAPPER = JacksonConfig.jsonMapper();
     static final int MAX_PAGES = 256;
     static final long PAGE_IDLE_MILLIS = 15 * 60 * 1000L;
 
     private final AccountAwareStorageBackend<ResourceGroup> groups;
     private final Ec2Service ec2;
     private final Clock clock;
+    private final BiFunction<String, List<TagFilter>, List<String>> taggedResources;
     private final Map<String, Page> pages = new LinkedHashMap<>();
 
     private record Page(String groupArn, String generation, List<String> filter,
                         List<String> remaining, long lastRead) {}
 
+    private record TagQuery(List<String> resourceTypes, List<TagFilter> tagFilters) {}
+
+    /** One page of ListGroups: the groups in name order and the token for the page after it, if any. */
+    public record GroupPage(List<ResourceGroup> groups, String nextToken) {}
+
     @Inject
-    public ResourceGroupsService(StorageFactory storageFactory, Ec2Service ec2) {
+    public ResourceGroupsService(StorageFactory storageFactory, Ec2Service ec2, ResourceGroupsTaggingService tagging) {
         this(storageFactory.create("resource-groups", "resource-groups.json",
-                new TypeReference<Map<String, ResourceGroup>>() {}), ec2, Clock.systemUTC());
+                new TypeReference<Map<String, ResourceGroup>>() {}), ec2, Clock.systemUTC(),
+                (region, filters) -> tagging.getResources(null, filters, null, null, Integer.MAX_VALUE, region)
+                        .items().stream().map(ResourceTagMapping::getResourceArn).toList());
     }
 
-    ResourceGroupsService(AccountAwareStorageBackend<ResourceGroup> groups, Ec2Service ec2, Clock clock) {
+    ResourceGroupsService(AccountAwareStorageBackend<ResourceGroup> groups, Ec2Service ec2, Clock clock,
+                          BiFunction<String, List<TagFilter>, List<String>> taggedResources) {
         this.groups = groups;
         this.ec2 = ec2;
         this.clock = clock;
+        this.taggedResources = taggedResources;
     }
 
     public synchronized ResourceGroup create(String region, String account, JsonNode request) {
@@ -63,10 +85,12 @@ public class ResourceGroupsService implements Resettable {
         if (name.toLowerCase(Locale.ROOT).startsWith("aws")) {
             throw bad("Group names beginning with AWS are reserved.");
         }
-        if (request.hasNonNull("ResourceQuery")) {
-            throw bad("Only service-configured capacity reservation pools are supported.");
+        boolean queried = request.hasNonNull("ResourceQuery");
+        if (queried && request.hasNonNull("Configuration")) {
+            throw bad("A resource group can contain either a Configuration or a ResourceQuery, but not both.");
         }
-        List<Map<String, Object>> configuration = configuration(request.get("Configuration"));
+        Map<String, String> resourceQuery = queried ? resourceQuery(request.get("ResourceQuery")) : null;
+        List<Map<String, Object>> configuration = queried ? List.of() : configuration(request.get("Configuration"));
         if (request.hasNonNull("Criticality") || request.hasNonNull("Owner") || request.hasNonNull("DisplayName")) {
             throw bad("Unsupported parameter for this operation");
         }
@@ -78,7 +102,7 @@ public class ResourceGroupsService implements Resettable {
         }
         ResourceGroup group = new ResourceGroup(name,
                 AwsArnUtils.Arn.of("resource-groups", region, account, "group/" + name).toString(),
-                description, tags, configuration, List.of(), UUID.randomUUID().toString());
+                description, tags, configuration, List.of(), UUID.randomUUID().toString(), resourceQuery);
         groups.putForAccount(account, key, group);
         return group;
     }
@@ -86,6 +110,94 @@ public class ResourceGroupsService implements Resettable {
     public synchronized ResourceGroup get(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("GetGroup", request);
         return selected(region, account, request);
+    }
+
+    public synchronized ResourceGroup query(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("GetGroupQuery", request);
+        ResourceGroup group = selected(region, account, request);
+        if (group.resourceQuery() == null) {
+            throw bad("The group is not defined by a resource query.");
+        }
+        return group;
+    }
+
+    /**
+     * The groups of {@code account} in {@code region} that pass every filter, in name order. {@code maxResults} and
+     * {@code nextToken} are the query-string members of ListGroups; the token names the last group of the page
+     * before, so it stays valid while groups come and go.
+     */
+    public synchronized GroupPage groups(String region, String account, JsonNode request,
+                                         String maxResults, String nextToken) {
+        ResourceGroupsRequestShapes.check("ListGroups", request);
+        int maximum = 50;
+        if (maxResults != null) {
+            if (!maxResults.matches("[0-9]{1,2}") || Integer.parseInt(maxResults) < 1
+                    || Integer.parseInt(maxResults) > 50) {
+                throw bad("MaxResults must be between 1 and 50.");
+            }
+            maximum = Integer.parseInt(maxResults);
+        }
+        JsonNode filters = request.get("Filters");
+        // A token carries the filters it was issued for, so a page asked for with other filters is refused
+        // rather than answered from the middle of a different listing.
+        String scope = Integer.toHexString(
+                (filters == null || filters.isNull() || filters.isEmpty() ? "" : filters.toString()).hashCode());
+        String after = nextToken == null || nextToken.isEmpty() ? null : groupAfter(nextToken, scope);
+        String prefix = region + "::";
+        List<ResourceGroup> matching = groups.scanForAccount(account, key -> key.startsWith(prefix)).stream()
+                .filter(group -> after == null || group.name().compareTo(after) > 0)
+                .filter(group -> matches(group, filters))
+                .sorted(Comparator.comparing(ResourceGroup::name))
+                .toList();
+        if (matching.size() <= maximum) {
+            return new GroupPage(matching, null);
+        }
+        List<ResourceGroup> page = matching.subList(0, maximum);
+        return new GroupPage(page, Base64.getEncoder().encodeToString(
+                (scope + "/" + page.getLast().name()).getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String groupAfter(String token, String scope) {
+        requireBase64Token(token);
+        String position;
+        try {
+            position = new String(Base64.getDecoder().decode(token), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException error) {
+            throw bad("NextToken must be a base64 token.");
+        }
+        String prefix = scope + "/";
+        if (!position.startsWith(prefix) || !isGroupName(position.substring(prefix.length()))) {
+            throw bad("NextToken does not match this listing and its filters.");
+        }
+        return position.substring(prefix.length());
+    }
+
+    private static void requireBase64Token(String token) {
+        if (token.length() > 8192 || !token.matches("[a-zA-Z0-9+/]*={0,2}")) {
+            throw bad("NextToken must be a base64 token.");
+        }
+    }
+
+    private static boolean matches(ResourceGroup group, JsonNode filters) {
+        if (filters == null || filters.isNull()) {
+            return true;
+        }
+        for (JsonNode filter : filters) {
+            List<String> values = strings(filter.get("Values"), "Values");
+            boolean matched = switch (text(filter, "Name", true)) {
+                case "resource-type" -> group.resourceQuery() != null
+                        && tagQuery(group.resourceQuery().get("Query")).resourceTypes().stream()
+                        .anyMatch(values::contains);
+                case "configuration-type" -> group.configuration().stream()
+                        .anyMatch(item -> values.contains(String.valueOf(item.get("Type"))));
+                // No stored group carries an owner, a display name or a criticality: CreateGroup refuses them.
+                default -> false;
+            };
+            if (!matched) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public List<String> capacityReservationMembers(String region, String account, String groupArn) {
@@ -108,6 +220,9 @@ public class ResourceGroupsService implements Resettable {
     public synchronized Map<String, Object> add(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("GroupResources", request);
         ResourceGroup group = selected(region, account, request);
+        if (group.resourceQuery() != null) {
+            throw bad("Resources cannot be added to a group that is defined by a resource query.");
+        }
         JsonNode resources = request.get("ResourceArns");
         if (resources == null || !resources.isArray() || resources.isEmpty() || resources.size() > 10) {
             throw bad("ResourceArns must contain one to ten resource ARNs.");
@@ -168,9 +283,19 @@ public class ResourceGroupsService implements Resettable {
         return "active".equals(found.getFirst().getState()) ? null : "ResourceGroupsValidationException";
     }
 
-    public synchronized Map<String, Object> list(String region, String account, JsonNode request) {
+    public Map<String, Object> list(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("ListGroupResources", request);
         ResourceGroup group = selected(region, account, request);
+        // A tag query reads the resources of every service, so it is answered before this service's monitor is held.
+        List<String> members = group.resourceQuery() == null ? group.members()
+                : taggedResources.apply(region, tagQuery(group.resourceQuery().get("Query")).tagFilters());
+        synchronized (this) {
+            return page(group, members, request);
+        }
+    }
+
+    private Map<String, Object> page(ResourceGroup group, List<String> members, JsonNode request) {
+        boolean queried = group.resourceQuery() != null;
         int maximum = 50;
         if (request.has("MaxResults")) {
             JsonNode value = request.get("MaxResults");
@@ -179,16 +304,16 @@ public class ResourceGroupsService implements Resettable {
             }
             maximum = JsonNodes.intValue(value);
         }
-        List<String> filter = filter(request.get("Filters"));
+        List<String> filter = queried ? queryFilter(request.get("Filters")) : filter(request.get("Filters"));
         String token = text(request, "NextToken", false);
-        if (token != null && (token.length() > 8192 || !token.matches("[a-zA-Z0-9+/]*={0,2}"))) {
-            throw bad("NextToken must be a base64 token.");
+        if (token != null) {
+            requireBase64Token(token);
         }
         long now = clock.millis();
         pages.values().removeIf(page -> now - page.lastRead() >= PAGE_IDLE_MILLIS);
         List<String> selected;
         if (token == null) {
-            selected = group.members();
+            selected = members;
         } else {
             Page page = pages.get(token);
             if (page == null || !page.groupArn().equals(group.arn())
@@ -197,10 +322,13 @@ public class ResourceGroupsService implements Resettable {
             }
             pages.remove(token);
             pages.put(token, new Page(page.groupArn(), page.generation(), page.filter(), page.remaining(), now));
-            selected = page.remaining().stream().filter(group.members()::contains).toList();
+            Set<String> current = new HashSet<>(members);
+            selected = page.remaining().stream().filter(current::contains).toList();
         }
+        // Floci has no table from an ARN to its CloudFormation type, so a queried member is named by its ARN alone.
         List<Map<String, String>> identifiers = selected.stream().limit(maximum)
-                .map(arn -> Map.of("ResourceArn", arn, "ResourceType", RESOURCE_TYPE)).toList();
+                .map(arn -> queried ? Map.of("ResourceArn", arn)
+                        : Map.of("ResourceArn", arn, "ResourceType", RESOURCE_TYPE)).toList();
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("ResourceIdentifiers", identifiers);
         response.put("Resources", identifiers.stream().map(identifier -> Map.of("Identifier", identifier)).toList());
@@ -281,6 +409,68 @@ public class ResourceGroupsService implements Resettable {
                 List.of(Map.of("Name", "allowed-resource-types", "Values", List.of(RESOURCE_TYPE)))));
     }
 
+    private static Map<String, String> resourceQuery(JsonNode query) {
+        String type = text(query, "Type", true);
+        if (!TAG_QUERY_TYPE.equals(type)) {
+            throw bad("Only TAG_FILTERS_1_0 resource queries are supported.");
+        }
+        String text = text(query, "Query", true);
+        if (!tagQuery(text).resourceTypes().equals(List.of(ALL_SUPPORTED))) {
+            throw bad("Only the AWS::AllSupported resource type filter is supported.");
+        }
+        Map<String, String> stored = new LinkedHashMap<>();
+        stored.put("Type", type);
+        stored.put("Query", text);
+        return stored;
+    }
+
+    private static TagQuery tagQuery(String text) {
+        JsonNode root;
+        try {
+            root = QUERY_MAPPER.readTree(text);
+        } catch (JacksonException error) {
+            throw bad("Query must be a JSON object.");
+        }
+        requireObject(root);
+        List<String> types = strings(root.get("ResourceTypeFilters"), "ResourceTypeFilters");
+        List<TagFilter> tagFilters = new ArrayList<>();
+        JsonNode filters = root.get("TagFilters");
+        if (filters != null && !filters.isNull()) {
+            if (!filters.isArray()) {
+                throw bad("TagFilters must be a list.");
+            }
+            for (JsonNode filter : filters) {
+                requireObject(filter);
+                tagFilters.add(new TagFilter(text(filter, "Key", true), strings(filter.get("Values"), "Values")));
+            }
+        }
+        return new TagQuery(types.isEmpty() ? List.of(ALL_SUPPORTED) : types, tagFilters);
+    }
+
+    private static List<String> strings(JsonNode values, String field) {
+        if (values == null || values.isNull()) {
+            return List.of();
+        }
+        if (!values.isArray()) {
+            throw bad(field + " must be a list of strings.");
+        }
+        List<String> result = new ArrayList<>();
+        for (JsonNode value : values) {
+            if (!value.isString()) {
+                throw bad(field + " must be a list of strings.");
+            }
+            result.add(JsonNodes.asText(value));
+        }
+        return result;
+    }
+
+    private static List<String> queryFilter(JsonNode filters) {
+        if (filters != null && !filters.isNull() && !(filters.isArray() && filters.isEmpty())) {
+            throw bad("Filters are not supported for a group that is defined by a resource query.");
+        }
+        return List.of();
+    }
+
     private static List<String> filter(JsonNode filters) {
         if (filters == null || filters.isArray() && filters.isEmpty()) {
             return List.of();
@@ -318,9 +508,13 @@ public class ResourceGroupsService implements Resettable {
     }
 
     private static void validName(String name) {
-        if (name == null || !name.matches("[A-Za-z0-9_.-]{1,300}")) {
+        if (!isGroupName(name)) {
             throw bad("Invalid resource group name.");
         }
+    }
+
+    private static boolean isGroupName(String name) {
+        return name != null && name.matches("[A-Za-z0-9_.-]{1,300}");
     }
 
     private static String key(String region, String name) {

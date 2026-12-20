@@ -39,7 +39,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * Amazon Bedrock control plane (signing name {@code bedrock}). Guardrails are
@@ -59,17 +58,8 @@ public class BedrockService implements ResourceProvider {
 
     private static final Logger LOG = Logger.getLogger(BedrockService.class);
 
-    /** {@code GuardrailName} from the AWS model. */
-    private static final Pattern NAME_PATTERN = Pattern.compile("[0-9a-zA-Z\\-_]{1,50}");
-
     /** {@code GuardrailNumericalVersion} from the AWS model. */
     private static final Pattern NUMERICAL_VERSION_PATTERN = Pattern.compile("[1-9][0-9]{0,7}");
-
-    /** {@code GuardrailDescription} from the AWS model: min 1, max 200. */
-    private static final int DESCRIPTION_MAX = 200;
-
-    /** {@code GuardrailBlockedMessaging} from the AWS model: min 1, max 500. */
-    private static final int BLOCKED_MESSAGING_MAX = 500;
 
     /** {@code MaxResults} on {@code ListGuardrails} is capped at 1000 by the AWS model. */
     private static final int MAX_PAGE = 1000;
@@ -190,10 +180,12 @@ public class BedrockService implements ResourceProvider {
     }
 
     public synchronized Guardrail createGuardrail(JsonNode request, String region) {
-        String name = requiredName(request);
-        String description = boundedDescription(request);
-        String blockedInputMessaging = requiredBlockedMessaging(request, "blockedInputMessaging");
-        String blockedOutputsMessaging = requiredBlockedMessaging(request, "blockedOutputsMessaging");
+        BedrockRequestShapes.check("CreateGuardrail", request);
+        GuardrailPolicyRules.check(request);
+        String name = textOrNull(request, "name");
+        String description = textOrNull(request, "description");
+        String blockedInputMessaging = textOrNull(request, "blockedInputMessaging");
+        String blockedOutputsMessaging = textOrNull(request, "blockedOutputsMessaging");
 
         for (Guardrail existing : draftsIn(region)) {
             if (name.equals(existing.getName())) {
@@ -239,10 +231,12 @@ public class BedrockService implements ResourceProvider {
     }
 
     public synchronized Guardrail updateGuardrail(String identifier, JsonNode request, String region) {
-        String name = requiredName(request);
-        String description = boundedDescription(request);
-        String blockedInputMessaging = requiredBlockedMessaging(request, "blockedInputMessaging");
-        String blockedOutputsMessaging = requiredBlockedMessaging(request, "blockedOutputsMessaging");
+        BedrockRequestShapes.check("UpdateGuardrail", withIdentifier(request, identifier));
+        GuardrailPolicyRules.check(request);
+        String name = textOrNull(request, "name");
+        String description = textOrNull(request, "description");
+        String blockedInputMessaging = textOrNull(request, "blockedInputMessaging");
+        String blockedOutputsMessaging = textOrNull(request, "blockedOutputsMessaging");
 
         Guardrail guardrail = getGuardrail(identifier, DRAFT_VERSION, region);
         // getGuardrail returns the stored draft, so the key must resolve before any setter runs.
@@ -424,8 +418,7 @@ public class BedrockService implements ResourceProvider {
 
     /**
      * The application inference profile {@code arn} names in the request's account and {@code region}, or empty:
-     * an ARN of another account or Region names none. These are the profiles {@link #inferenceTargetArns} expands
-     * for IAM.
+     * an ARN of another account or Region names none. These are the profiles whose records IAM reads.
      */
     public Optional<ApplicationInferenceProfile> findApplicationInferenceProfile(String arn, String region) {
         AwsArnUtils.Arn parsed = arnOf(arn);
@@ -523,22 +516,34 @@ public class BedrockService implements ResourceProvider {
     }
 
     /**
-     * The ARNs of the inference target {@code modelId} names in the Region, by its id or its ARN: an inference
-     * profile Floci holds and the foundation model of each Region it routes to, which AWS checks a request naming the
-     * profile on as well; otherwise the model the runtime invokes, which takes any identifier: the ARN given, or the
-     * Region's foundation model of the id given, whether or not the catalog lists it.
+     * The ARN of the inference target {@code modelId} names in the Region, by its id or its ARN: an inference profile
+     * Floci holds; otherwise the model the runtime invokes, which takes any identifier: the ARN given, or the Region's
+     * foundation model of the id given, whether or not the catalog lists it. What else a request naming a profile is
+     * checked on, IAM reads from the profile's record where its table says to.
      */
     public List<String> inferenceTargetArns(String modelId, String region) {
         Optional<InferenceProfileView> profile = heldProfile(modelId, region);
         if (profile.isPresent()) {
-            return Stream.concat(Stream.of(profile.get().inferenceProfileArn()), profile.get().models().stream())
-                    .distinct().toList();
+            return List.of(profile.get().inferenceProfileArn());
         }
         return List.of(arnOf(modelId) != null ? modelId : foundationModelArn(modelId, region));
     }
 
+    /**
+     * The inference profile an identifier names, by its id or its ARN: the one Floci holds of it, a system-defined or
+     * an application one, as it is; an ARN naming none Floci holds as given, of another account or Region, which the
+     * lookup then refuses; empty for an id naming none.
+     */
+    public List<String> namedProfileArns(String identifier, String region) {
+        Optional<InferenceProfileView> profile = heldProfile(identifier, region);
+        if (profile.isPresent()) {
+            return List.of(profile.get().inferenceProfileArn());
+        }
+        return arnOf(identifier) != null ? List.of(identifier) : List.of();
+    }
+
     /** The inference profile Floci holds of an identifier, or empty for one naming none. */
-    private Optional<InferenceProfileView> heldProfile(String identifier, String region) {
+    Optional<InferenceProfileView> heldProfile(String identifier, String region) {
         try {
             return Optional.of(getInferenceProfile(identifier, region));
         } catch (AwsException expected) {
@@ -1342,37 +1347,14 @@ public class BedrockService implements ResourceProvider {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 12).toLowerCase(Locale.ROOT);
     }
 
-    private String requiredName(JsonNode request) {
-        String name = requiredText(request, "name");
-        if (!NAME_PATTERN.matcher(name).matches()) {
-            throw new AwsException("ValidationException",
-                    "name must match [0-9a-zA-Z-_]+ and be at most 50 characters.", 400);
+    /** {@code request} with the identifier the path binds, which the model holds to its own shape too. */
+    private JsonNode withIdentifier(JsonNode request, String identifier) {
+        if (!(request instanceof ObjectNode body)) {
+            return request;
         }
-        return name;
-    }
-
-    /**
-     * {@code description} is optional, but the AWS model gives it a 1 to 200 character
-     * {@code GuardrailDescription} shape, so an over-long or empty value is rejected.
-     */
-    private String boundedDescription(JsonNode request) {
-        String description = textOrNull(request, "description");
-        if (description == null) {
-            return null;
-        }
-        return bounded(description, "description", DESCRIPTION_MAX);
-    }
-
-    private String requiredBlockedMessaging(JsonNode request, String field) {
-        return bounded(requiredText(request, field), field, BLOCKED_MESSAGING_MAX);
-    }
-
-    private String bounded(String value, String field, int max) {
-        if (value.isEmpty() || value.length() > max) {
-            throw new AwsException("ValidationException",
-                    field + " must be between 1 and " + max + " characters.", 400);
-        }
-        return value;
+        ObjectNode copy = body.deepCopy();
+        copy.put("guardrailIdentifier", identifier);
+        return copy;
     }
 
     /**

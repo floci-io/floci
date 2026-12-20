@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
@@ -661,7 +662,9 @@ public class SesReceiptRuleService {
         String account = regionResolver.getAccountId();
         String ruleArn = AwsArnUtils.Arn.of("ses", region, account,
                 "receipt-rule-set/" + ruleSetName + ":receipt-rule/" + rule.getName()).toString();
-        return serviceCallAuthorizer.authorize("ses", "sns:Publish", topicArn, ruleArn, account) == Decision.ALLOW;
+        List<String> actions = IamAuthorizedActions.grantedTo("ses", "sns");
+        return !actions.isEmpty() && actions.stream().allMatch(action ->
+                serviceCallAuthorizer.authorize("ses", action, topicArn, ruleArn, account) == Decision.ALLOW);
     }
 
     private static void applyRuleDefaults(ReceiptRule rule) {

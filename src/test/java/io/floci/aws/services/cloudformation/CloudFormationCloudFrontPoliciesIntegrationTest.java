@@ -192,6 +192,55 @@ class CloudFormationCloudFrontPoliciesIntegrationTest {
                 assertThrows(AwsException.class, () -> cloudFrontService.getOriginAccessControl(oacId)).getErrorCode());
     }
 
+    @Test
+    void refToACommaDelimitedListParameterIsAListInsideTheCorsConfig() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "floci-response-policy-list-ref-" + suffix;
+        String template = """
+                AWSTemplateFormatVersion: "2010-09-09"
+                Parameters:
+                  Origins:
+                    Type: CommaDelimitedList
+                    Default: "https://a.example, https://b.example"
+                  Methods:
+                    Type: CommaDelimitedList
+                    Default: "GET, HEAD"
+                Resources:
+                  ResponseHeadersPolicy:
+                    Type: AWS::CloudFront::ResponseHeadersPolicy
+                    Properties:
+                      ResponseHeadersPolicyConfig:
+                        Name: %s
+                        CorsConfig:
+                          AccessControlAllowOrigins:
+                            Items: !Ref Origins
+                          AccessControlAllowMethods:
+                            Items: !Ref Methods
+                          AccessControlAllowHeaders:
+                            Items: ["*"]
+                          AccessControlAllowCredentials: false
+                          OriginOverride: true
+                Outputs:
+                  PolicyId:
+                    Value: !Ref ResponseHeadersPolicy
+                  JoinedOrigins:
+                    Value: !Join ["|", !Ref Origins]
+                """.formatted(stackName);
+
+        createStack(stackName, template);
+
+        // Measured on CloudFormation (us-east-2, 2026-12-16) with these spaced defaults: each member
+        // is trimmed, in the stored policy and in Fn::Join alike.
+        String describe = describeStacks(stackName);
+        Map<?, ?> cors = (Map<?, ?>) cloudFrontService.getResponseHeadersPolicy(output(describe, "PolicyId"))
+                .getConfig().get("CorsConfig");
+        assertEquals(List.of("https://a.example", "https://b.example"), cors.get("AccessControlAllowOrigins"));
+        assertEquals(List.of("GET", "HEAD"), cors.get("AccessControlAllowMethods"));
+        assertEquals("https://a.example|https://b.example", output(describe, "JoinedOrigins"));
+
+        deleteStack(stackName);
+    }
+
     /** The template from issue #2441, with a unique policy name and the outputs the assertions read. */
     private static String issueTemplate(String policyName, String comment) {
         return """

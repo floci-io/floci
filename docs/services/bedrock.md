@@ -132,10 +132,54 @@ which is only ever the full key ARN, so every accepted form is resolved through 
 that one shape. A key that does not exist, is disabled, or is pending deletion is
 rejected with `ValidationException`.
 
-The AWS model's length constraints are enforced: `name` is 1 to 50 characters matching
-`[0-9a-zA-Z-_]+`, `description` is 1 to 200, and `blockedInputMessaging` and
-`blockedOutputsMessaging` are 1 to 500 each. A value outside those bounds is rejected
-with `ValidationException`.
+`CreateGuardrail` and `UpdateGuardrail` are checked against the AWS model's constraints,
+generated from botocore by `tools/aws/regen_bedrock_shapes.py`: required members, lengths,
+list sizes, patterns and enums, for the body and for the `guardrailIdentifier` the update's
+path binds. Every violation is reported together in one `ValidationException` (HTTP 400),
+worded as AWS words them, without the member's value, for example
+`1 validation error detected: Value at 'topicPolicyConfig.topicsConfig.1.member.inputAction' failed to satisfy constraint: Member must satisfy enum value set: [BLOCK, NONE]`.
+Two lists of structures are quoted, as AWS was measured quoting them: an empty
+`wordsConfig` (`Value '[]' at ...`), and `filtersConfig` over its size, each filter written
+with its sensitive members as `*** REDACTED ***`. Every other list of structures is answered
+as `Value at ...`. A member of the wrong JSON type is answered with `SerializationException`.
+
+AWS departs from the model in a few places, measured in `ap-northeast-1` on 2026-12-17 and
+2026-12-18, and Floci answers as AWS did:
+
+- more than 30 topics: `Number of topics in topic policy exceeds quota limit.`
+- more than 5 examples on one topic: `Number of examples in topic policy exceeds quota limit.`
+- a custom word over 100 characters: `The custom word length in this Word policy exceeds quota limit.`
+- more than 30 regexes: `Number of regexes in sensitive information policy exceeds quota limit.`
+- a topic `type` of `ALLOW` is accepted; AWS lists the topic types as `[ALLOW, DENY]`, while
+  the model lists `DENY` only
+- a content filter's `type`, `inputStrength` and `outputStrength` are redacted when a list
+  of filters is quoted, though the model does not mark them sensitive
+- an enum violation lists the values ascending by `String.hashCode() & 31`, the later model
+  value first when two share it, which gives every order AWS was measured listing (PII entity
+  types, topic types, filter strengths, actions) and is not the model's
+
+These quota checks run after the model's constraints. AWS answers a `null` element in a
+list of structures with a 500 `InternalServerException`; Floci reports it as a model
+violation instead.
+
+`CreateGuardrail` and `UpdateGuardrail` also apply the policy rules AWS enforces beyond the
+model, each refused with `ValidationException` (HTTP 400) and AWS's own message before
+anything is stored, so a refused update leaves the guardrail as it was:
+
+- at least one of `topicPolicyConfig`, `contentPolicyConfig`, `wordPolicyConfig`,
+  `sensitiveInformationPolicyConfig`, `contextualGroundingPolicyConfig` and
+  `automatedReasoningPolicyConfig` is given (`crossRegionConfig` alone is not a policy)
+- topic names are unique
+- a `PROMPT_ATTACK` content filter has an `outputStrength` of `NONE`, and no two content
+  filters share a `type`
+- no two custom words differ only in case
+- no two PII entity configs share a `type`
+- every regex `pattern` compiles, and regex names are unique
+- a `GROUNDING` or `RELEVANCE` contextual grounding filter has a `threshold` below 1
+
+These rules run after the model's constraints and the quotas above. When a request breaks
+more than one of them, the first in the order above is reported, except that every contextual
+grounding filter at or over its threshold is reported, in list order, one message per line.
 
 The model's tag limits are enforced as well. A `TagList` holds at most 200 items on one
 request, and a longer array is rejected with `ValidationException`. A guardrail holds at
@@ -172,7 +216,13 @@ AWS's Service Reference gives its operation, on the resources its request names,
 generated tables like other services' requests: `GetGuardrail` on the guardrail its path names,
 `PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` on the ARN the request
 names, and `TagResource`, `UntagResource` and `ListTagsForResource` on the guardrail or
-application inference profile ARN they carry. A `CreateGuardrail` or `CreateInferenceProfile`
+application inference profile ARN they carry. `GetInferenceProfile` is checked on the inference
+profile its `inferenceProfileIdentifier` names by its ID or its ARN, as the Bedrock user guide
+says a request names it: a system-defined profile as the Region's `inference-profile/<id>`, an
+application one as its `application-inference-profile/<id>`, whichever Floci holds of that
+identifier. An ARN of a profile Floci holds none of, of another account or Region, is checked as
+given; an ID naming no profile is checked on `*`, and the call returns
+`ResourceNotFoundException`. A `CreateGuardrail` or `CreateInferenceProfile`
 carrying tags also needs `bedrock:TagResource`, with `aws:RequestTag` and `aws:TagKeys` taken
 from those tags. `Converse` and `StartAsyncInvoke` are checked as `bedrock:InvokeModel` and
 `ConverseStream` as `bedrock:InvokeModelWithResponseStream`, the actions their API reference
@@ -180,18 +230,33 @@ pages say they require: none of them is an IAM action of its own, so a policy na
 `bedrock:Converse` or `bedrock:StartAsyncInvoke` grants nothing. A `Converse`,
 `ConverseStream`, `InvokeModel` or `InvokeModelWithResponseStream` is also checked on the
 project it names, `Converse`'s in its `projectIdentifier` and `InvokeModel`'s in its
-`X-Amzn-Bedrock-ProjectIdentifier` header, and one leaving it out on the account's default
-project, `project/default`, as their pages say. The guardrail
+`X-Amzn-Bedrock-ProjectIdentifier` header, as their pages say; one naming no project is checked
+on none, as the Bedrock user guide says "The Converse, Invoke, and Chat Completions APIs don't
+require a project resource", so a deny on `project/default` refuses only a request naming that
+project, or a profile of a model that needs it (below). The guardrail
 an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or `ConverseStream` applies is its
 `bedrock:GuardrailIdentifier` condition key, its ARN followed by `:` and a numeric version or its
 ARN alone for `DRAFT`, so a policy can require a guardrail (see [IAM](iam.md)). Floci checks the
 key against the guardrail the request names; the runtime does not apply a guardrail to the prompt
 or the reply (see [Bedrock Runtime](bedrock-runtime.md#out-of-scope)). Each of them,
 and `StartAsyncInvoke`, is checked on the foundation model or inference profile its `modelId`
-names, as their pages' notes say, and an inference profile on the foundation model of each
-Region it routes to as well, as the Bedrock guide says. They are not checked on the account's
+names, as their pages' notes say. A profile is also checked on each foundation model its record
+lists, as `GetInferenceProfile` answers it, with `bedrock:InferenceProfileArn` set to the
+profile's ARN: a system-defined profile's models each carry their own Region in
+`aws:RequestedRegion`, and a global profile also reaches the Region-agnostic
+`arn:aws:bedrock:::foundation-model/<model>`, with `aws:RequestedRegion` set to `unspecified`.
+An ARN of a profile in another Region reaches nothing. A request naming a cross-Region profile of
+a model whose page in the Bedrock user guide says "Your IAM identity also needs
+bedrock:InvokeModel on your account's default project" also needs `bedrock:InvokeModel` on the
+account's `project/default`, a `ConverseStream` and an `InvokeModelWithResponseStream` too, and
+a GovCloud profile on the GovCloud project. Floci's model catalog seeds none of those models, so
+only a request naming such a profile by its ARN is checked so. The profile's own check carries no
+`bedrock:InferenceProfileArn` and the calling Region, so a policy can allow a model only through
+a profile, and a Region-deny policy can exempt a profile's routing with that key, as the Bedrock
+user guide describes (see [IAM](iam.md#condition-keys-floci-populates)). They are not checked on
+the account's
 `marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
-use, so a grant of the model and the project covers them.
+use, so a grant of the model covers them.
 
 A Bedrock or Bedrock Runtime call may also authenticate with an Amazon Bedrock API key, short-term
 or long-term, sent as `Authorization: Bearer <key>`. Under enforcement the key acts as the principal

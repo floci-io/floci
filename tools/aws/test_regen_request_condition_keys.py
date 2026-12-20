@@ -714,8 +714,9 @@ def test_the_vendored_table_covers_its_namespaces():
         "lambda:Request/WebFunctionAuthType", "lambda:Resource/WebFunctionAuthType"]
     assert document["members"]["lambda:CreateWebFunction"] == {
         "lambda:Request/WebFunctionAuthType": ["endpointConfig.authType"]}
-    # CreateClusterUser has no operation of its own, so no request names its DbUser.
-    assert "redshift:CreateClusterUser" not in document["actions"]
+    # CreateClusterUser has no operation of its own: GetClusterCredentials is checked as it too, where its AutoCreate
+    # asks for it, and its request names the DbUser.
+    assert document["members"]["redshift:CreateClusterUser"] == {"redshift:DbUser": ["DbUser"]}
     assert document["members"]["redshift:GetClusterCredentials"]["redshift:DbUser"] == ["DbUser"]
     assert document["actions"]["route53:ChangeResourceRecordSets"] == ROUTE53_ACTIONS[
         "route53:ChangeResourceRecordSets"]
@@ -1040,6 +1041,61 @@ def test_the_vendored_table_reads_bedrock_guardrails_and_sagemaker_target_models
     assert document["omittedPlaces"]["bedrock:ConverseStream"] == {"guardrailConfig.guardrailVersion": ["DRAFT"]}
     assert document["members"]["sagemaker:InvokeEndpoint"] == {
         "sagemaker:TargetModel": ["^X-Amzn-SageMaker-Target-Model"]}
+
+
+INLINE_AGENT = {"metadata": {"protocol": "rest-json"},
+                "operations": {"InvokeInlineAgent": {"input": {"shape": "Input"}}},
+                "shapes": {"Input": {"members": {"agentName": {"shape": "Name"},
+                                                 "collaborators": {"shape": "Collaborators"}}},
+                           "Collaborators": {"type": "list", "member": {"shape": "Collaborator"}},
+                           "Collaborator": {"type": "structure", "members": {"agentName": {"shape": "Name"}}},
+                           "Name": {"type": "string"}}}
+
+
+def test_a_vendored_member_given_by_its_path_is_read_at_that_path_alone(monkeypatch):
+    # InvokeInlineAgent's page gives the agent's name as its request's own agentName; each collaborator it names
+    # carries an agentName too, which a member given by its name alone would also read.
+    import regen_request_condition_keys as r
+    actions = {"bedrock:InvokeInlineAgent": ["bedrock:InlineAgentName"]}
+    assert request_members("bedrock", INLINE_AGENT, actions) == {
+        "bedrock:InvokeInlineAgent": {"bedrock:InlineAgentName": ["agentName"]}}
+    monkeypatch.setitem(r.SERVICES, "bedrock", {**r.SERVICES["bedrock"], "paths": frozenset()})
+    assert request_members("bedrock", INLINE_AGENT, actions) == {
+        "bedrock:InvokeInlineAgent": {"bedrock:InlineAgentName": ["agentName", "collaborators.*.agentName"]}}
+
+
+def test_a_vendored_path_its_request_does_not_have_fails(monkeypatch):
+    import regen_request_condition_keys as r
+    service = r.SERVICES["bedrock"]
+    monkeypatch.setitem(r.SERVICES, "bedrock", {
+        **service, "request": {**service["request"], "bedrock:InlineAgentName": {"InvokeInlineAgent": "name"}},
+        "paths": service["paths"] | {("bedrock:InlineAgentName", "name")}})
+    with pytest.raises(ValueError, match="from name, which its request does not have"):
+        request_members("bedrock", INLINE_AGENT, {"bedrock:InvokeInlineAgent": ["bedrock:InlineAgentName"]})
+
+
+def test_the_bedrock_pages_give_their_keys_by_path_in_their_own_clients_models():
+    import regen_request_condition_keys as r
+    service = r.SERVICES["bedrock"]
+    assert {key: service["models"][key] for key in ("bedrock:DataRetentionMode", "bedrock:TrustedAccessProgramOptIn",
+                                                    "bedrock:InlineAgentName", "bedrock:GuardrailIdentifier")} == {
+        "bedrock:DataRetentionMode": "bedrock", "bedrock:TrustedAccessProgramOptIn": "bedrock",
+        "bedrock:InlineAgentName": "bedrock-agent-runtime", "bedrock:GuardrailIdentifier": "bedrock-runtime"}
+    assert service["request"]["bedrock:DataRetentionMode"] == {
+        "CreateProject": "dataRetention.mode", "PutAccountDataRetention": "mode", "UpdateProject": "dataRetention.mode"}
+    assert {("bedrock:InlineAgentName", "agentName"), ("bedrock:DataRetentionMode", "mode"),
+            ("bedrock:TrustedAccessProgramOptIn", "optIn")} <= service["paths"]
+
+
+def test_the_vendored_table_reads_bedrock_retention_modes_opt_ins_and_inline_agent_names():
+    members = json.loads(OUTPUT.read_text())["members"]
+    assert members["bedrock:PutAccountDataRetention"] == {"bedrock:DataRetentionMode": ["mode"]}
+    for operation in ("CreateProject", "UpdateProject"):
+        assert members[f"bedrock:{operation}"] == {"bedrock:DataRetentionMode": ["dataRetention.mode"]}
+    for scope in ("Account", "Organization", "Project"):
+        assert members[f"bedrock:PutTrustedAccessProgram{scope}Enrollment"] == {
+            "bedrock:TrustedAccessProgramOptIn": ["optIn"]}
+    assert members["bedrock:InvokeInlineAgent"] == {"bedrock:InlineAgentName": ["agentName"]}
 
 
 def test_a_vendored_key_on_a_resource_type_alone_is_not_read_from_the_request():
@@ -1609,3 +1665,85 @@ def test_the_vendored_table_checks_each_put_events_entry_with_its_own_source_and
     assert "entryLists is not the list of each action's request whose entries' fields its keys read" in validate(broken)
     broken["entryLists"] = {}
     assert "events:PutEvents does not authorize each of its Entries on its own" in validate(broken)
+
+
+def _attribute_model() -> dict:
+    """An EC2 model whose ModifyThing request names its thing, carries a dry run flag and an idempotency token, and sets
+    a primitive property, one sent under another name, an object holding only a `Value`, one holding two properties,
+    and the `Attribute` property; its OtherThing request has none."""
+    return {"metadata": {"protocol": "ec2", "apiVersion": "2016-11-15"},
+            "operations": {"ModifyThing": {"input": {"shape": "ModifyThingRequest"}},
+                           "OtherThing": {"input": {"shape": "OtherThingRequest"}}},
+            "shapes": {
+                "ModifyThingRequest": {"type": "structure", "members": {
+                    "ThingId": {"shape": "String"}, "Context": {"shape": "String"},
+                    "DryRun": {"shape": "Boolean", "documentation": "<p>Checks whether you have the required "
+                               "permissions for the action, without actually making the request.</p>"},
+                    "ClientToken": {"shape": "String", "idempotencyToken": True},
+                    "Size": {"shape": "Integer"}, "Description": {"shape": "AttributeValue"},
+                    "Permission": {"shape": "Permission"}, "Attribute": {"shape": "String"},
+                    "DefaultVersion": {"shape": "String", "locationName": "SetDefaultVersion"}}},
+                "OtherThingRequest": {"type": "structure", "members": {"Permission": {"shape": "Permission"}}},
+                "AttributeValue": {"type": "structure", "members": {
+                    "Value": {"shape": "String", "locationName": "value"}}},
+                "Permission": {"type": "structure", "members": {"Add": {"shape": "String"},
+                                                                "Remove": {"shape": "String"}}},
+                "String": {"type": "string"}, "Integer": {"type": "integer"}, "Boolean": {"type": "boolean"}}}
+
+
+def test_an_attribute_key_is_read_from_the_property_the_ec2_user_guide_says_it_filters_by():
+    import regen_request_condition_keys as r
+    model = _attribute_model()
+    # A primitive property, one by the name it is sent under, an AttributeValue's only Value, and the key itself from
+    # the primitive Attribute property; each as the path it is sent under and the shape of its value.
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/Context") == ("Context", "String")
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/Size") == ("Size", "Integer")
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/SetDefaultVersion") == ("SetDefaultVersion",
+                                                                                           "String")
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/Description") == ("Description.Value", "String")
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute") == ("Attribute", "String")
+    # The request's own properties are no attributes of the resource: the dry run, the idempotency token, the property
+    # the key itself reads, and one naming the resource.
+    for own in ("DryRun", "ClientToken", "Attribute"):
+        assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/" + own) is None, own
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/ThingId") == ("ThingId", "String")
+    assert r.attribute_member(model, "ModifyThing", "ec2:Attribute/ThingId", frozenset({"ThingId"})) is None
+    # An object of several properties, a model name that is not the one sent, a missing one, and any other key: none.
+    for none in ("ec2:Attribute/Permission", "ec2:Attribute/DefaultVersion", "ec2:Attribute/Missing", "ec2:Region"):
+        assert r.attribute_member(model, "ModifyThing", none) is None, none
+    assert r.attribute_member(model, "OtherThing", "ec2:Attribute") is None
+
+
+def test_each_action_listing_the_attribute_key_on_a_resource_takes_one_key_per_property_carrying_it(monkeypatch):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "_request_resource_rows", lambda: {
+        "ec2:ModifyThing": [{"type": "thing", "fill": {"ThingId": "ThingId"}},
+                            {"type": "other", "fill": {"OtherId": "Context"}}]})
+    reference = {"Name": "ec2", "Actions": [
+        {"Name": "ModifyThing", "Resources": [{"Name": "thing", "ConditionKeys": [
+            "ec2:Attribute", "ec2:Attribute/${AttributeName}", "ec2:ResourceTag/${TagKey}"]},
+            {"Name": "other", "ConditionKeys": ["ec2:ResourceTag/${TagKey}"]}]},
+        {"Name": "OtherThing", "Resources": [{"Name": "thing", "ConditionKeys": ["ec2:Attribute/${AttributeName}"]}]},
+        {"Name": "DescribeThing", "Resources": [{"Name": "thing", "ConditionKeys": ["ec2:ResourceTag/${TagKey}"]}]}]}
+    # The member naming the thing the key is listed on is left out; one naming another type stays a property.
+    assert r.attribute_keys("ec2", reference, {"ec2": _attribute_model()}) == {"ec2:ModifyThing": [
+        "ec2:Attribute", "ec2:Attribute/Context", "ec2:Attribute/Description", "ec2:Attribute/SetDefaultVersion",
+        "ec2:Attribute/Size"]}
+    assert r.attribute_keys("s3", reference, {"ec2": _attribute_model()}) == {}
+
+
+def test_the_vendored_table_reads_a_fleets_and_an_images_attributes_from_their_requests():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["ec2:ModifyFleet"]["ec2:Attribute/ExcessCapacityTerminationPolicy"] == [
+        "ExcessCapacityTerminationPolicy"]
+    assert document["members"]["ec2:ModifyImageAttribute"]["ec2:Attribute/Description"] == ["Description.Value"]
+    assert document["members"]["ec2:ModifyImageAttribute"]["ec2:Attribute"] == ["Attribute"]
+    assert document["members"]["ec2:ModifyInstanceMetadataOptions"]["ec2:Attribute/HttpTokens"] == ["HttpTokens"]
+    # A property sent under another name is read by it; the request's own dry run, token and ids are none.
+    assert document["members"]["ec2:ModifyLaunchTemplate"] == {"ec2:Attribute/SetDefaultVersion": ["SetDefaultVersion"]}
+    assert not {"ec2:Attribute/DryRun", "ec2:Attribute/ImageId", "ec2:Attribute/Attribute"} \
+        & set(document["members"]["ec2:ModifyImageAttribute"])
+    # The LaunchPermission object takes several properties, so no key reads it.
+    assert "ec2:Attribute/LaunchPermission" not in document["members"]["ec2:ModifyImageAttribute"]
+    assert document["protocols"]["ec2:ModifyFleet"] == "ec2"
+    assert document["keyTypes"]["ec2:Attribute/ExcessCapacityTerminationPolicy"] == ["String"]

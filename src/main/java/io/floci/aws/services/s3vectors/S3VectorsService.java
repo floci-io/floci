@@ -2,7 +2,7 @@ package io.floci.aws.services.s3vectors;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonDocuments;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -15,11 +15,7 @@ import io.floci.aws.services.s3vectors.model.VectorIndex;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectReader;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -56,8 +52,6 @@ public class S3VectorsService implements StoredResourceArns {
     private static final String INDEX_EXISTS = "An index with the specified name already exists";
     private static final Logger LOG = Logger.getLogger(S3VectorsService.class);
     private static final Pattern TAG_CHARACTERS = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
-    private static final ObjectReader STRICT_JSON_READER =
-            JacksonConfig.jsonMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /** What a vector bucket's ARN resource starts with, its name following. */
     private static final String BUCKET_RESOURCE = "bucket/";
     /** What follows a bucket's ARN in the ARN of one of its indexes, the index's name following. */
@@ -383,12 +377,7 @@ public class S3VectorsService implements StoredResourceArns {
         if (policy == null || policy.isBlank()) {
             throw new AwsException("ValidationException", "Policy must be a non-empty JSON object.", 400);
         }
-        try {
-            JsonNode parsed = STRICT_JSON_READER.readTree(policy);
-            if (parsed == null || !parsed.isObject()) {
-                throw new AwsException("ValidationException", "Policy must be a valid JSON object.", 400);
-            }
-        } catch (JacksonException e) {
+        if (!JsonDocuments.isObject(policy)) {
             throw new AwsException("ValidationException", "Policy must be a valid JSON object.", 400);
         }
     }

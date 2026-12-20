@@ -107,7 +107,10 @@ class FirehoseListDeliveryStreamsPaginationIntegrationTest {
                     .contentType(CONTENT_TYPE)
                     .body(Map.of("Limit", limit))
                     .post("/")
-                    .then().statusCode(400).body("__type", equalTo("ValidationException"));
+                    .then().statusCode(400).body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("1 validation error detected: Value at 'limit' failed to satisfy "
+                            + "constraint: Member must have value " + (limit < 1
+                            ? "greater than or equal to 1" : "less than or equal to 10000")));
         }
     }
 

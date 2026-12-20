@@ -105,10 +105,13 @@ class DocDbClusterSnapshotDockerNightlyIntegrationTest {
         String targetContainer = trackBackend(target);
         assertNotEquals(sourceContainer, targetContainer);
         assertEquals(JSON.readTree(ORIGINAL), documents(targetContainer));
-        assertIndex(targetContainer, "snapshot_test", "documents", "by_counter");
+        JsonNode counterIndex = indexDefinition(targetContainer, "snapshot_test", "documents", "by_counter");
+        assertEquals(JSON.createObjectNode().put("counter", -1), counterIndex.path("key"));
+        assertTrue(counterIndex.path("unique").asBoolean(), "by_counter must remain unique after restore");
         assertEquals(JSON.readTree("[{\"_id\":\"note\",\"value\":5}]"),
                 JSON.readTree(execute(targetContainer, ADMIN_DOCUMENTS)));
-        assertIndex(targetContainer, "admin", "snapshot_notes", "by_value");
+        JsonNode valueIndex = indexDefinition(targetContainer, "admin", "snapshot_notes", "by_value");
+        assertEquals(JSON.createObjectNode().put("value", 1), valueIndex.path("key"));
         assertEquals(JSON.readTree(ORIGINAL), readerDocuments(targetContainer));
 
         // A fresh authenticated dump also proves the restored master credentials remain usable.
@@ -148,7 +151,7 @@ class DocDbClusterSnapshotDockerNightlyIntegrationTest {
         execute(containerId, """
                 const app = db.getSiblingDB('snapshot_test');
                 app.documents.insertMany(%s);
-                app.documents.createIndex({counter: 1}, {name: 'by_counter'});
+                app.documents.createIndex({counter: -1}, {name: 'by_counter', unique: true});
                 const notes = db.getSiblingDB('admin').snapshot_notes;
                 notes.insertOne({_id: 'note', value: 5});
                 notes.createIndex({value: 1}, {name: 'by_value'});
@@ -159,11 +162,14 @@ class DocDbClusterSnapshotDockerNightlyIntegrationTest {
                 """.formatted(ORIGINAL, readerPassword));
     }
 
-    private void assertIndex(String containerId, String database, String collection, String index) throws Exception {
-        String script = "print(JSON.stringify(db.getSiblingDB('%s').getCollection('%s').getIndexes().map(i => i.name)))"
-                .formatted(database, collection);
-        List<String> names = JSON.readerForListOf(String.class).readValue(execute(containerId, script));
-        assertTrue(names.contains(index), () -> "Expected " + index + " in " + names);
+    private JsonNode indexDefinition(String containerId, String database, String collection, String name) throws Exception {
+        String script = """
+                const indexes = db.getSiblingDB('%s').getCollection('%s').getIndexes();
+                print(JSON.stringify(indexes.find(index => index.name === '%s') ?? null));
+                """.formatted(database, collection, name);
+        JsonNode index = JSON.readTree(execute(containerId, script));
+        assertTrue(index.isObject(), () -> "Missing index " + database + "." + collection + "." + name);
+        return index;
     }
 
     private JsonNode documents(String containerId) throws Exception {

@@ -46,7 +46,7 @@ public class DynamoDbJsonHandler {
                 region != null ? region : regionResolver.getDefaultRegion());
         if (CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action) && request != null) {
             DynamoDbTableNames.requireTableCallArn(JsonNodes.asText(request.path("TableName"), null),
-                    scope.region(), scope.accountId());
+                    scope.region(), regionResolver.partitionForRegion(scope.region()), scope.accountId());
         }
         if ("BatchWriteItem".equals(action) && request != null) {
             Collection<String> tables = request.path("RequestItems").propertyNames();

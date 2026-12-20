@@ -581,7 +581,7 @@ for rules restored from storage. The grammar Floci understands is:
 
 ```
 statement  := SELECT item (',' item)* FROM '<topic filter>' [WHERE expr]
-item       := '*' | operand [AS identifier]
+item       := '*' [AS identifier] | operand [AS identifier]
 expr       := term (OR term)*
 term       := factor (AND factor)*
 factor     := NOT factor | '(' expr ')' | operand [comparison operand | IN operand]
@@ -590,6 +590,7 @@ operand    := path | literal | array | call
 array      := '[' [operand (',' operand)*] ']'
 call       := topic() | topic(<segment>) | startswith(operand, operand) | endswith(operand, operand)
             | clientid() | timestamp() | accountid() | newuuid() | isNull(operand) | isUndefined(operand)
+            | parse_time(operand, operand [, operand])
 path       := identifier ('.' identifier)*
 literal    := 'string' | "string" | number | TRUE | FALSE | NULL
 ```
@@ -601,6 +602,9 @@ Semantics:
 - `clientid()` is the MQTT client that published the message, or `N/A` for an IoT Data `Publish`
   over HTTP and for a device shadow event, as on AWS. `accountid()` is the account that owns the rule. `timestamp()` is the
   current time in milliseconds since the epoch. `newuuid()` is a fresh random UUID.
+- `parse_time(pattern, t[, zone])` prints the millisecond timestamp `t` with a Joda-Time pattern and
+  English names, in UTC unless `zone` names another time zone. `t` is a number or a numeric string, and
+  its fraction is dropped. Any other `t`, an invalid pattern or an unknown zone makes the result undefined.
 - `isNull(x)` is true only for a JSON `null`, `isUndefined(x)` only for a missing field or an
   undefined expression. Neither is ever undefined itself.
 - `x IN y` is true when the array `y` holds a value equal to `x` under the equality rules below,
@@ -610,9 +614,12 @@ Semantics:
   silently dropped.
 - A select item without `AS` is written under the last segment of its path, or under the function
   name, so `topic()` becomes `topic`.
-- When `*` is present, every payload field is copied first and the other select items are written
+- With a bare `*`, every payload field is copied first and the other select items are written
   over it. `SELECT *, topic() as topic` on a payload that already has a `topic` field therefore
   yields the MQTT topic, which is what AWS does.
+- `* AS x` writes the whole payload document under `x`, beside the other select items, so
+  `SELECT * AS payload, topic(2) AS device_id` nests the message instead of copying its fields. A
+  JSON array is nested the same way.
 - A select item whose value is undefined is left out of the document.
 - A missing field, an out of range topic segment, and a function argument that cannot be converted
   are `Undefined`, as in AWS. It spreads: a comparison, `AND`, `OR` or `NOT` with an undefined
@@ -636,9 +643,11 @@ Semantics:
 - `startswith` and `endswith` convert numbers, booleans, arrays and objects to their string form
   first. A `null` or undefined argument makes the result undefined.
 - String literals use single or double quotes, doubled to escape the quote itself.
-- A statement that selects only `*` forwards the published bytes unchanged, so the payload does not
-  have to be JSON when there is no `WHERE`. Any other statement needs a JSON object: a payload that
-  is not one is logged at DEBUG and the rule does not fire.
+- A statement that selects only `*` forwards the published bytes. A statement that reads nothing from
+  the payload, such as `SELECT topic(2) AS device_id`, accepts any payload. One that reads it, through
+  a field, `* AS x` or `*` beside other items, needs a JSON object, an array or an empty payload. Any
+  other payload is logged at DEBUG and the rule does not fire. In an array every field is undefined,
+  and `*` beside other items writes the array under `$unknown`. An empty payload is undefined.
 
 Statements outside this grammar are not rejected. They are stored as sent and keep the behavior they
 had before Floci evaluated rule SQL: the topic filter is read out of the statement and the rule fires

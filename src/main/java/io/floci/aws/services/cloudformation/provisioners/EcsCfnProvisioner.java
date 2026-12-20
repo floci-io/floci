@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
@@ -63,7 +64,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     private static final String SERVICE = "AWS::ECS::Service";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<List<ClusterSetting>> SETTINGS = new TypeReference<>() { };
-    private static final CfnApiShapeConverter.Rules API_SHAPE = new CfnApiShapeConverter.Rules(
+    private static final ApiShapeConverter.Rules API_SHAPE = new ApiShapeConverter.Rules(
             Map.of("EFSVolumeConfiguration", "efsVolumeConfiguration",
                     "FSxWindowsFileServerVolumeConfiguration", "fsxWindowsFileServerVolumeConfiguration",
                     "S3FilesVolumeConfiguration", "s3filesVolumeConfiguration",
@@ -603,7 +604,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (node != null && node.isArray()) {
             node.forEach(item -> {
                 if (item.isObject()) {
-                    result.add(CfnApiShapeConverter.convert(item, API_SHAPE));
+                    result.add(ApiShapeConverter.convert(item, API_SHAPE));
                 }
             });
         }

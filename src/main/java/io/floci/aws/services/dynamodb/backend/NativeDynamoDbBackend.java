@@ -207,6 +207,12 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public TableDefinition setDeletionProtection(Scope scope, String tableName, boolean enabled) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> tableService.setDeletionProtection(tableName, enabled, scope.region()));
+    }
+
+    @Override
     public TableDefinition createOnDemandTable(Scope scope, String tableName, List<KeySchemaElement> keySchema,
                                                List<AttributeDefinition> attributeDefinitions,
                                                List<GlobalSecondaryIndex> globalSecondaryIndexes,
@@ -280,6 +286,24 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled) {
         RequestScopes.runAs(scope.accountId(),
                 () -> dynamoDbService.updateTimeToLive(tableName, attributeName, enabled, scope.region()));
+    }
+
+    @Override
+    public Optional<String> resourcePolicy(Scope scope, String tableName) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.resourcePolicyOf(tableName, scope.region()));
+    }
+
+    @Override
+    public void putResourcePolicy(Scope scope, String tableName, String policy) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.putResourcePolicy(tableName, policy, scope.region()));
+    }
+
+    @Override
+    public void deleteResourcePolicy(Scope scope, String tableName) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.deleteResourcePolicy(tableName, null, scope.region()));
     }
 
     @Override

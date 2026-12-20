@@ -33,7 +33,6 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerExitEvents;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsContainerLogSink;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -55,6 +54,7 @@ import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -1098,7 +1098,7 @@ class ContainerLauncherTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         accessPoints.putForAccount(owner, "us-west-2::" + accessPointId, accessPoint);
         EfsService storedEfs = new EfsService(new InMemoryStorageFactory("000000000000")
-                .withStore("efs-accesspoints.json", accessPoints), regionResolver);
+                .withStore("efs-accesspoints.json", accessPoints), regionResolver, mock(Ec2Service.class));
         when(efsService.findAccessPointByArn(accessPointArn))
                 .thenAnswer(call -> storedEfs.findAccessPointByArn(call.getArgument(0)));
 

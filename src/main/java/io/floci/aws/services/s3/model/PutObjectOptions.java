@@ -11,6 +11,7 @@ public class PutObjectOptions {
     private String legalHoldStatus;
     private String contentDisposition;
     private String cacheControl;
+    private String websiteRedirectLocation;
     private String serverSideEncryption;
     private String sseKmsKeyId;
     // The write's x-amz-server-side-encryption-bucket-key-enabled choice, null where it makes none, and the
@@ -51,6 +52,9 @@ public class PutObjectOptions {
 
     public String getCacheControl() { return cacheControl; }
     public PutObjectOptions withCacheControl(String cacheControl) { this.cacheControl = cacheControl; return this; }
+
+    public String getWebsiteRedirectLocation() { return websiteRedirectLocation; }
+    public PutObjectOptions withWebsiteRedirectLocation(String websiteRedirectLocation) { this.websiteRedirectLocation = websiteRedirectLocation; return this; }
 
     public String getServerSideEncryption() { return serverSideEncryption; }
     public PutObjectOptions withServerSideEncryption(String serverSideEncryption) { this.serverSideEncryption = serverSideEncryption; return this; }

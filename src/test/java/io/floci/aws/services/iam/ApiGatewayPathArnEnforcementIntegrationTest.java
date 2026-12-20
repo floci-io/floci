@@ -139,7 +139,8 @@ class ApiGatewayPathArnEnforcementIntegrationTest {
     /**
      * A tagging route is checked as the action its HTTP method names: v1 tags a REST API with a PUT on
      * {@code /tags/<arn>}, the ARN sent encoded or not, the shared tags controller's bare {@code /tags} with a POST
-     * naming the ARN in its body, and v2 an HTTP API with a POST on {@code /v2/tags/<arn>}.
+     * naming the ARN in its body, and v2 an HTTP API with a POST on {@code /v2/tags/<arn>}. Each policy also grants
+     * {@code apigateway:PATCH}, which tags need on the resource they go on beside the method's action.
      */
     @Test
     void eachTaggingRouteIsCheckedAsTheActionItsMethodNames() {
@@ -151,13 +152,13 @@ class ApiGatewayPathArnEnforcementIntegrationTest {
         String bare = "{\"resourceArn\":\"" + restArn + "\",\"tags\":{\"team\":\"b\"}}";
         String user = user("apigw-tagging");
 
-        policy(user, allow("apigateway:POST", "*"));
+        policy(user, allow("apigateway:POST", "*") + "," + allow("apigateway:PATCH", "*"));
         refused("apigateway:PUT", send(user, "PUT", "/tags/" + encodedRestArn, tags));
         refused("apigateway:PUT", send(user, "PUT", "/tags/" + restArn, tags));
         send(user, "POST", "/tags", bare).statusCode(200);
         send(user, "POST", "/v2/tags/" + httpArn, tags).statusCode(201);
 
-        policy(user, allow("apigateway:PUT", "*"));
+        policy(user, allow("apigateway:PUT", "*") + "," + allow("apigateway:PATCH", "*"));
         send(user, "PUT", "/tags/" + encodedRestArn, tags).statusCode(204);
         send(user, "PUT", "/tags/" + restArn, tags).statusCode(204);
         refused("apigateway:POST", send(user, "POST", "/tags", bare));

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
@@ -416,15 +417,14 @@ public class WebSocketIntegrationInvoker {
                 params.putSingle("QueueUrl",
                         target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
             }
-            requireServiceAccess(integration, service, params.getFirst("Action"),
-                    AwsServiceRouter.queryRequestMembers(params), region, apiRegion,
-                    routeKey, eventJson, stageVariables);
+            requireServiceAccess(integration, service, params.getFirst("Action"), SentRequest.form(params), region,
+                    apiRegion, routeKey, eventJson, stageVariables);
             response = RequestScopes.callAsService(null, region,
                     () -> serviceRouter.invokeQuery(service, params, region));
         } else {
             JsonNode request = readServiceRequest(body, service, target.action());
-            requireServiceAccess(integration, service, target.action(), request, region, apiRegion, routeKey,
-                    eventJson, stageVariables);
+            requireServiceAccess(integration, service, target.action(), SentRequest.json(request), region,
+                    apiRegion, routeKey, eventJson, stageVariables);
             // A frame is signed by nobody, so credentials that pass the caller through name none.
             IntegrationCaller caller = IntegrationCaller.of(
                     substituteStageVariables(integration.getCredentialsArn(), stageVariables), null);
@@ -476,7 +476,7 @@ public class WebSocketIntegrationInvoker {
      * {@link ApiGatewayIntegrationAuthorizer#serviceRequestRefusal} decides it. The source ARN names the API, the
      * stage and the route. A request without an action is left for the dispatch to refuse.
      */
-    private void requireServiceAccess(Integration integration, String service, String action, JsonNode request,
+    private void requireServiceAccess(Integration integration, String service, String action, SentRequest request,
                                       String region, String apiRegion, String routeKey, String eventJson,
                                       Map<String, String> stageVariables) {
         if (integrationAuthorizer == null || action == null || action.isBlank()) {
@@ -528,9 +528,9 @@ public class WebSocketIntegrationInvoker {
             WebSocketRequestParameters.Mapped mapped = WebSocketRequestParameters.apply(
                     integration.getRequestParameters(), event, stageVariables, valueResolver);
 
-            Map<String, List<String>> outboundHeaders = buildHttpProxyHeaders(
+            Map<String, List<String>> outboundHeaders = backendHeaders(
                     integration.getRequestParameters(), event, isConnect, mapped);
-            URI target = buildHttpProxyTargetUri(URI.create(uri), event, isConnect, mapped.querystring());
+            URI target = backendTargetUri(URI.create(uri), event, isConnect, mapped.querystring());
 
             HttpBackendResponse response = postToHttpEndpoint(target, payload, outboundHeaders);
             Map<String, List<String>> upgradeHeaders = isConnect
@@ -544,9 +544,14 @@ public class WebSocketIntegrationInvoker {
         }
     }
 
-    private Map<String, List<String>> buildHttpProxyHeaders(Map<String, String> requestParameters,
-                                                            JsonNode event, boolean isConnect,
-                                                            WebSocketRequestParameters.Mapped mapped) {
+    /**
+     * The headers of a request to an {@code HTTP} or {@code HTTP_PROXY} backend: the integration's
+     * {@code integration.request.header.*} mappings, with {@code application/json} unless one sets a
+     * Content-Type, and on {@code isConnect}, the handshake's own headers that {@code HTTP_PROXY} forwards.
+     */
+    private Map<String, List<String>> backendHeaders(Map<String, String> requestParameters,
+                                                     JsonNode event, boolean isConnect,
+                                                     WebSocketRequestParameters.Mapped mapped) {
         Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
 
         if (isConnect) {
@@ -632,8 +637,12 @@ public class WebSocketIntegrationInvoker {
         return inbound;
     }
 
-    private URI buildHttpProxyTargetUri(URI baseUri, JsonNode event, boolean isConnect,
-                                        Map<String, String> mappedQuery) {
+    /**
+     * The backend URI with the integration's {@code integration.request.querystring.*} mappings in its query
+     * string, and on {@code isConnect}, the handshake's query string parameters that {@code HTTP_PROXY} forwards.
+     */
+    private URI backendTargetUri(URI baseUri, JsonNode event, boolean isConnect,
+                                 Map<String, String> mappedQuery) {
         StringJoiner queryJoiner = new StringJoiner("&");
 
         String existingRawQuery = baseUri.getRawQuery();
@@ -751,7 +760,9 @@ public class WebSocketIntegrationInvoker {
     /**
      * Invoke an HTTP endpoint via HTTP integration with VTL template transformation.
      * Applies requestTemplates to transform the event before forwarding, and
-     * responseTemplates to transform the HTTP response before returning.
+     * responseTemplates to transform the HTTP response before returning, and sends the integration's
+     * {@code integration.request.header.*} and {@code integration.request.querystring.*} mappings as the request's
+     * headers and query string, as AWS does.
      * Stage variable substitution is applied to the integrationUri (Requirement 3.3).
      */
     private IntegrationResult invokeHttp(Integration integration, String eventJson,
@@ -781,8 +792,13 @@ public class WebSocketIntegrationInvoker {
         LOG.debugv("Forwarding transformed event to HTTP endpoint: {0}", uri);
 
         try {
-            URI target = URI.create(uri);
-            HttpBackendResponse response = postToHttpEndpoint(target, transformedPayload);
+            JsonNode event = readEvent(eventJson);
+            WebSocketRequestParameters.Mapped mapped = WebSocketRequestParameters.apply(
+                    integration.getRequestParameters(), event, stageVariables, valueResolver);
+            URI target = backendTargetUri(URI.create(uri), event, false, mapped.querystring());
+            HttpBackendResponse response = postToHttpEndpoint(target,
+                    transformedPayload.getBytes(StandardCharsets.UTF_8),
+                    backendHeaders(integration.getRequestParameters(), event, false, mapped));
             int statusCode = response.statusCode();
             String body = response.body();
 
@@ -797,12 +813,6 @@ public class WebSocketIntegrationInvoker {
             LOG.debugv("HTTP integration call failed: {0}", e.getMessage());
             return new IntegrationResult(500, null, "HTTP integration error: " + e.getMessage());
         }
-    }
-
-    private HttpBackendResponse postToHttpEndpoint(URI target, String payload)
-            throws IOException, InterruptedException {
-        return postToHttpEndpoint(target, payload.getBytes(StandardCharsets.UTF_8),
-                Map.of(CONTENT_TYPE_HEADER, List.of(APPLICATION_JSON)));
     }
 
     private HttpBackendResponse postToHttpEndpoint(URI target, byte[] payload, Map<String, List<String>> headers)

@@ -9,10 +9,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -26,6 +24,8 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -99,7 +99,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     static final String POSTGRES_ADMIN_ROLE = "rdsadmin";
 
     /** The extensions RDS supports that PostgreSQL does not mark trusted, which the master user may create. */
-    static final List<String> UNTRUSTED_EXTENSIONS = List.of("dblink", "pg_stat_statements", "vector");
+    static final List<String> UNTRUSTED_EXTENSIONS = List.of("dblink", "pg_cron", "pg_stat_statements", "vector");
 
     /** The bootstrap superuser of a PostgreSQL cluster, whatever initdb named it. */
     private static final String POSTGRES_SUPERUSER_SQL = "SELECT rolname FROM pg_catalog.pg_roles WHERE oid = 10";
@@ -753,6 +753,15 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         return controller != null ? controller.acquire(waitForResume) : Lease.NONE;
     }
 
+    /** Returns a running backend for passive observation without acquiring a client lease or waking it. */
+    public RdsContainerHandle postgresTelemetryBackend(String runtimeId) {
+        AutoPauseController controller = autoPauses.get(runtimeId);
+        if (controller != null && controller.state() != AutoPauseController.State.RUNNING) {
+            return null;
+        }
+        return activeContainers.get(runtimeId);
+    }
+
     /**
      * Runs a runtime's auto-pause idle check now instead of after SecondsUntilAutoPause, which
      * the API does not let drop below 300 seconds. Returns whether the container paused.
@@ -1310,6 +1319,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     depth text := current_setting('floci.extension_privilege', true);
                     actor name := COALESCE(NULLIF(current_setting('role'), 'none'), session_user);
                 BEGIN
+                    -- The trusted install script creates cron as the bootstrap user. Let RDS administrators
+                    -- delegate usage only on the schema that PostgreSQL records as part of this installation.
+                    IF TG_TAG = 'CREATE EXTENSION' AND EXISTS (
+                            SELECT FROM pg_event_trigger_ddl_commands() c JOIN pg_extension e
+                                ON c.classid = 'pg_extension'::regclass AND c.objid = e.oid
+                            JOIN pg_depend d ON d.refclassid = c.classid AND d.refobjid = e.oid AND d.deptype = 'e'
+                            JOIN pg_namespace n ON d.classid = 'pg_namespace'::regclass AND d.objid = n.oid
+                            WHERE e.extname = 'pg_cron' AND n.nspname = 'cron')
+                            AND EXISTS (SELECT FROM pg_roles WHERE rolname = 'rds_superuser') THEN
+                        GRANT USAGE ON SCHEMA cron TO rds_superuser WITH GRANT OPTION;
+                    END IF;
                     IF depth = '1' THEN
                         PERFORM set_config('floci.extension_privilege', '', true);
                         EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), actor);

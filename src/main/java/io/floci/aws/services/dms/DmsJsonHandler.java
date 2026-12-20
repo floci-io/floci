@@ -91,6 +91,36 @@ public class DmsJsonHandler {
                     service.startReplicationTask(request, region).getAttributes());
             case "StopReplicationTask" -> single("ReplicationTask",
                     service.stopReplicationTask(request, region).getAttributes());
+            case "CreateReplicationConfig" -> single("ReplicationConfig",
+                    config(service.createReplicationConfig(request, region)));
+            case "DescribeReplicationConfigs" -> page("ReplicationConfigs",
+                    service.describeReplicationConfigs(request, region), this::config);
+            case "ModifyReplicationConfig" -> single("ReplicationConfig",
+                    config(service.modifyReplicationConfig(request, region)));
+            case "DeleteReplicationConfig" -> single("ReplicationConfig",
+                    config(service.deleteReplicationConfig(request, region)));
+            case "DescribeReplications" -> page("Replications",
+                    service.describeReplications(request, region), this::replication);
+            case "StartReplication" -> single("Replication",
+                    replication(service.startReplication(request, region)));
+            case "StopReplication" -> single("Replication",
+                    replication(service.stopReplication(request, region)));
+            case "ReloadTables" -> {
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("ReplicationTaskArn", service.reloadTables(request, region));
+                yield Response.ok(response).build();
+            }
+            case "DescribeTableStatistics" -> {
+                PaginatedResult<ObjectNode> page = service.describeTableStatistics(request, region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("ReplicationTaskArn", JsonNodes.asText(request.path("ReplicationTaskArn")));
+                ArrayNode items = response.putArray("TableStatistics");
+                page.items().forEach(items::add);
+                if (page.nextToken() != null) {
+                    response.put("Marker", page.nextToken());
+                }
+                yield Response.ok(response).build();
+            }
             case "ImportCertificate" -> single("Certificate",
                     service.importCertificate(request, region).getAttributes());
             case "DescribeCertificates" -> page("Certificates",
@@ -128,6 +158,37 @@ public class DmsJsonHandler {
         if (groupId != null) {
             service.findReplicationSubnetGroup(region, groupId)
                     .ifPresent(group -> node.set("ReplicationSubnetGroup", subnetGroup(group)));
+        }
+        return node;
+    }
+
+    /** The stored config minus the replication state the service keeps alongside it. */
+    private ObjectNode config(DmsResource resource) {
+        ObjectNode node = resource.getAttributes().deepCopy();
+        node.remove("Replication");
+        return node;
+    }
+
+    /** The {@code Replication} view of a config: its identity and endpoints plus the replication state. */
+    private ObjectNode replication(DmsResource resource) {
+        ObjectNode attributes = resource.getAttributes();
+        ObjectNode node = objectMapper.createObjectNode();
+        for (String name : new String[] {"ReplicationConfigIdentifier", "ReplicationConfigArn",
+                "SourceEndpointArn", "TargetEndpointArn", "ReplicationType"}) {
+            if (attributes.hasNonNull(name)) {
+                node.set(name, attributes.get(name));
+            }
+        }
+        if (attributes.get("Replication") instanceof ObjectNode state) {
+            node.setAll(state.deepCopy());
+        }
+        boolean running = "running".equals(node.path("Status").asText());
+        ObjectNode provision = node.putObject("ProvisionData")
+                .put("ProvisionState", running ? "provisioned" : "deprovisioned")
+                .put("IsNewProvisioningAvailable", false);
+        JsonNode capacity = attributes.path("ComputeConfig").path("MaxCapacityUnits");
+        if (running && capacity.isInt()) {
+            provision.put("ProvisionedCapacityUnits", capacity.intValue());
         }
         return node;
     }

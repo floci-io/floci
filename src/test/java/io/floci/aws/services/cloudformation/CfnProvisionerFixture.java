@@ -86,6 +86,7 @@ import io.floci.aws.services.cloudformation.provisioners.EmrStudioCfnProvisioner
 import io.floci.aws.services.cloudformation.provisioners.EventsArchiveCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EventsV2ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.FirehoseCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyMalwareProtectionPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamAccessKeyCfnProvisioner;
@@ -132,6 +133,7 @@ import io.floci.aws.services.cloudformation.provisioners.SnsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SqsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsoInstanceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.StepFunctionsActivityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.TransferCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsCfnProvisioner;
@@ -385,6 +387,7 @@ final class CfnProvisionerFixture {
             }
             if (stepFunctionsService != null) {
                 discovered.add(new StepFunctionsCfnProvisioner(stepFunctionsService, s3Service, objectMapper));
+                discovered.add(new StepFunctionsActivityCfnProvisioner(stepFunctionsService));
             }
             if (lambdaService != null) {
                 discovered.add(new LambdaCfnProvisioner(lambdaService, lambdaLayerService, s3Service, config));
@@ -652,6 +655,7 @@ final class CfnProvisionerFixture {
             }
             if (eventBridgeV2Service != null) {
                 discovered.add(new EventsV2CfnProvisioner(eventBridgeV2Service));
+                discovered.add(new EventsV2ResourcePolicyCfnProvisioner(eventBridgeV2Service));
             }
             if (guardDutyService != null) {
                 discovered.add(new GuardDutyMalwareProtectionPlanCfnProvisioner(guardDutyService));

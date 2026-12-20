@@ -1,5 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
+import io.floci.aws.core.common.AwsArnShapes;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
@@ -10,6 +12,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.PackageEndpointCheck;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.TokenCreator;
+import io.floci.aws.services.iam.model.SessionCredential;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -17,6 +20,7 @@ import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -75,12 +79,34 @@ public class CodeArtifactPackageAuthorizer {
     }
 
     /**
-     * The caller a token issued for a request signed with {@code authorization} stands for, or null with IAM
-     * enforcement off, where its uses are not checked. {@code authorization} is the request's credential as
-     * {@link IamEnforcementFilter#requestAuthorization} gives it, whether the header or the query string signed it.
+     * Who signed a token request: {@code creator}, the caller the token stands for, null with IAM enforcement off,
+     * where its uses are not checked; and {@code roleSessionExpiration}, when the credentials of the role session that
+     * signed it expire, with enforcement on or off, null for any other credential. The user guide: "If login or
+     * get-authorization-token is called while assuming a role, you can configure the lifetime of the token to be equal
+     * to the remaining time in the session duration of the role by setting the value of --duration-seconds to 0."
      */
-    public TokenCreator creatorOf(String authorization) {
-        return iamEnforcement.enforces() ? iamEnforcement.signedCaller(authorization).orElse(null) : null;
+    public record TokenSigner(TokenCreator creator, Instant roleSessionExpiration) {
+    }
+
+    /**
+     * The {@link TokenSigner} of a request signed with {@code authorization}, its caller read once.
+     * {@code authorization} is the request's credential as {@link IamEnforcementFilter#requestAuthorization} gives it,
+     * whether the header or the query string signed it.
+     */
+    public TokenSigner tokenSigner(String authorization) {
+        Optional<TokenCreator> signed = iamEnforcement.signedCaller(authorization);
+        return new TokenSigner(iamEnforcement.enforces() ? signed.orElse(null) : null,
+                signed.map(TokenCreator::session).filter(CodeArtifactPackageAuthorizer::isRoleSession)
+                        .map(SessionCredential::getExpiration).orElse(null));
+    }
+
+    /**
+     * Whether {@code session} is a role's, its ARN naming an IAM role. A federated user's session holds its
+     * {@code federated-user} ARN there instead, and a session of a user's own keys none.
+     */
+    private static boolean isRoleSession(SessionCredential session) {
+        String arn = session.getRoleArn();
+        return AwsArnUtils.isArn(arn) && AwsArnShapes.isIamRole(AwsArnUtils.parse(arn));
     }
 
     /**

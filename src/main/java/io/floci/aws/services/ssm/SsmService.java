@@ -50,9 +50,20 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.*;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -82,6 +93,9 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
     private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
     private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
+    private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
+            "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
+            "ipv4-address", "ipv6-address", "url", "json", "jsonc");
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
     private static final long ALLOWED_PATTERN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(1);
@@ -290,6 +304,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     public long putParameter(String name, String value, String type, String description,
                              boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                              String tier, List<JsonNode> policies, String lastModifiedUser, String region) {
+        return putParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern, tier, policies,
+                null, lastModifiedUser, region);
+    }
+
+    /** As above, with the {@code DataType} of the request, null when it names none so an overwrite keeps the stored one. */
+    public long putParameter(String name, String value, String type, String description,
+                             boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
+                             String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
+                             String region) {
         // Validation reads only the request, so it runs before the lock: an AllowedPattern match can take up
         // to ALLOWED_PATTERN_TIMEOUT_NANOS and must not stall other SSM writers.
         if (tier != null && !PARAMETER_TIERS.contains(tier)) {
@@ -297,11 +320,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                     "Value '" + tier + "' at 'tier' failed to satisfy constraint: "
                             + "Member must satisfy enum value set: [Standard, Advanced, Intelligent-Tiering]");
         }
+        if (dataType != null && !PARAMETER_DATA_TYPES.contains(dataType)) {
+            throw new AwsException("ValidationException", "The following data type is not supported: " + dataType
+                    + " (Data type names are all lowercase.)", 400);
+        }
         validateTagKeys(tags);
         name = withoutSurroundingSpaces(name);
         rejectInvalidName(name);
         return writeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern, tier, policies,
-                lastModifiedUser, region);
+                dataType, lastModifiedUser, region);
     }
 
     /**
@@ -312,12 +339,13 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     public long restoreParameter(String name, String value, String type, String description, String keyId,
                                  String allowedPattern, String tier, List<JsonNode> policies, String region) {
         return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, tier, policies,
-                null, region);
+                null, null, region);
     }
 
     private long writeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
-                                String tier, List<JsonNode> policies, String lastModifiedUser, String region) {
+                                String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
+                                String region) {
         if (overwrite && tags != null && !tags.isEmpty()) {
             throw new AwsException("ValidationException",
                     "Invalid request: tags and overwrite can't be used together. To create a "
@@ -362,7 +390,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         // Same monitor as the other synchronized SSM writers: the version read and the write are one step.
         synchronized (this) {
             stored = storeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern,
-                    tier, policies, lastModifiedUser, region);
+                    tier, policies, dataType, lastModifiedUser, region);
         }
         // A new parameter starts at version 1, an overwrite never does.
         eventPublisher.parameterChanged(stored.getVersion() == 1 ? "Create" : "Update", stored, region);
@@ -371,7 +399,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     private Parameter storeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
-                                String tier, List<JsonNode> policies, String lastModifiedUser, String region) {
+                                String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
+                                String region) {
         String storageKey = regionKey(region, name);
         Parameter existing = parameterStore.get(storageKey).orElse(null);
 
@@ -389,6 +418,11 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         }
         Parameter parameter = new Parameter(name, value, type);
         parameter.setVersion(version);
+        if (dataType != null) {
+            parameter.setDataType(dataType);
+        } else if (existing != null && existing.getDataType() != null) {
+            parameter.setDataType(existing.getDataType());
+        }
         parameter.setDescription(description);
         parameter.setKeyId(keyIdOf(parameter.getType(), keyId));
         parameter.setAllowedPattern(allowedPattern);
@@ -674,7 +708,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         parameter.setKeyId(history.getKeyId() != null ? history.getKeyId()
                 : history.getVersion() == current.getVersion() ? current.getKeyId() : null);
         parameter.setArn(current.getArn());
-        parameter.setDataType(current.getDataType());
+        parameter.setDataType(history.getDataType() != null ? history.getDataType() : current.getDataType());
         return parameter;
     }
 
@@ -841,7 +875,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         boolean tag = key != null && key.startsWith("tag:") && key.length() > "tag:".length();
         // Set.of rejects a null lookup, so an absent key is checked before the membership test.
         if (!tag && (key == null || !DESCRIBE_PARAMETERS_FILTER_KEYS.contains(key))) {
-            throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
+            throw invalidFilterKey();
         }
         if (filter.option() != null) {
             Set<String> options = "Path".equals(key) ? Set.of("Recursive", "OneLevel")
@@ -863,7 +897,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static void validateGetParametersByPathFilter(ParameterStringFilter filter) {
         String key = filter.key();
         if (key == null || !GET_PARAMETERS_BY_PATH_FILTER_KEYS.contains(key)) {
-            throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
+            throw invalidFilterKey();
         }
         if (!"Label".equals(key)) {
             validateDescribeParametersFilter(filter);
@@ -876,6 +910,11 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             throw new AwsException("InvalidFilterValue",
                     "The filter value isn't valid. Verify the value and try again.", 400);
         }
+    }
+
+    /** The refusal of a filter key an SSM list operation does not take. */
+    static AwsException invalidFilterKey() {
+        return new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
     }
 
     private static AwsException invalidFilterOption() {
@@ -2412,12 +2451,6 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 ? Optional.of(regionResolver.buildArn("ssm", region,
                         DOCUMENT_PREFIX + SessionDocumentResolver.DEFAULT_DOCUMENT_NAME))
                 : Optional.empty();
-    }
-
-    @Override
-    public Optional<String> findImplicitDefault(String type, String region) {
-        // Only a request with a declared default can select the shell document by omitting its name.
-        return Optional.empty();
     }
 
     @Override

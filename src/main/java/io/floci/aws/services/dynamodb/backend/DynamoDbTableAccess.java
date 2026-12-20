@@ -58,6 +58,9 @@ public interface DynamoDbTableAccess {
      */
     TableDefinition enableServerSideEncryption(Scope scope, String tableName, String sseType, String kmsMasterKeyId);
 
+    /** One UpdateTable that turns deletion protection on or off. */
+    TableDefinition setDeletionProtection(Scope scope, String tableName, boolean enabled);
+
     TableDefinition createOnDemandTable(Scope scope, String tableName, List<KeySchemaElement> keySchema,
                                         List<AttributeDefinition> attributeDefinitions,
                                         List<GlobalSecondaryIndex> globalSecondaryIndexes,
@@ -88,6 +91,15 @@ public interface DynamoDbTableAccess {
     TimeToLive timeToLive(Scope scope, String tableName);
 
     void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled);
+
+    /** The resource-based policy attached to the table, empty when it has none. */
+    Optional<String> resourcePolicy(Scope scope, String tableName);
+
+    /** Attaches {@code policy} to the table, replacing the one it has. */
+    void putResourcePolicy(Scope scope, String tableName, String policy);
+
+    /** Detaches the table's resource-based policy; a table with none is left as it is. */
+    void deleteResourcePolicy(Scope scope, String tableName);
 
     Map<String, String> listTagsOfResource(Scope scope, String resourceArn);
 

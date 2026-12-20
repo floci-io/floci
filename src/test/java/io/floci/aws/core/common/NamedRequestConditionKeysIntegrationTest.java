@@ -29,6 +29,7 @@ import software.amazon.awssdk.services.kms.model.KeyMetadata;
 import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
 import software.amazon.awssdk.services.kms.model.OriginType;
+import software.amazon.awssdk.services.kms.model.Tag;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -875,6 +876,42 @@ class NamedRequestConditionKeysIntegrationTest {
                 denied(() -> caller.describeKey(r -> r.keyId(bySpec)));
             } finally {
                 aliases.forEach(made -> admin.deleteAlias(r -> r.aliasName(made)));
+                scheduleDeletion(admin, created);
+            }
+        }
+    }
+
+    /**
+     * A key policy gives {@code aws:ResourceTag/tag-key} no value: the KMS developer guide says it "is supported only
+     * in IAM policies. It isn't supported in key policies", so a key policy denying the caller on the key's tag leaves
+     * the request to its identity policies, while an identity policy denying it on the same tag refuses it.
+     */
+    @Test
+    void aKmsKeyPolicyReadsNoResourceTag() {
+        String name = "named-keys-" + suffix();
+        String authorization = auth(ACCOUNT, "iam");
+        UserCredentials user = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "named-keys", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}""");
+        String onTag = "{\"StringEquals\":{\"aws:ResourceTag/team\":\"finance\"}}";
+        UserCredentials identityDenied = deniedWhen("kms:DescribeKey", onTag);
+        String keyPolicy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"},
+                {"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::%s:user/%s"},"Action":"kms:DescribeKey",
+                "Resource":"*","Condition":%s}]}""".formatted(ACCOUNT, ACCOUNT, name, onTag);
+        List<String> created = new ArrayList<>();
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient caller = kms(user);
+             KmsClient identityCaller = kms(identityDenied)) {
+            try {
+                String tagged = admin.createKey(r -> r.policy(keyPolicy)
+                        .tags(Tag.builder().tagKey("team").tagValue("finance").build())).keyMetadata().keyId();
+                created.add(tagged);
+
+                caller.describeKey(r -> r.keyId(tagged));
+                denied(() -> identityCaller.describeKey(r -> r.keyId(tagged)));
+            } finally {
                 scheduleDeletion(admin, created);
             }
         }

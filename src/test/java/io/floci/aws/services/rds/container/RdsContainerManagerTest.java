@@ -21,15 +21,15 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Assumptions;
@@ -475,6 +475,7 @@ class RdsContainerManagerTest {
         Files.writeString(extension.resolve("dblink.control"), "comment = 'x'\nrelocatable = true");
         Files.writeString(extension.resolve("dblink--1.1.control"), "trusted = false\nrelocatable = true\n");
         Files.writeString(extension.resolve("dblink--1.2.control"), "relocatable = true\n");
+        Files.writeString(extension.resolve("pg_cron.control"), "relocatable = false\n");
         Files.writeString(extension.resolve("pg_stat_statements.control"), "trusted = false\ntrusted = false\n");
         Files.writeString(extension.resolve("file_fdw.control"), "comment = 'y'\n");
         writeStubPsql("printf '160004\\n'\n");
@@ -487,11 +488,12 @@ class RdsContainerManagerTest {
                 Files.readString(extension.resolve("dblink.control")));
         assertEquals("trusted = true\nrelocatable = true\n", Files.readString(extension.resolve("dblink--1.1.control")));
         assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink--1.2.control")));
+        assertEquals("relocatable = false\ntrusted = true\n", Files.readString(extension.resolve("pg_cron.control")));
         assertEquals("trusted = true\n", Files.readString(extension.resolve("pg_stat_statements.control")));
         assertEquals("comment = 'y'\n", Files.readString(extension.resolve("file_fdw.control")));
         assertFalse(Files.exists(extension.resolve("vector.control")));
         try (Stream<Path> files = Files.list(extension)) {
-            assertEquals(5, files.count());
+            assertEquals(6, files.count());
         }
     }
 
@@ -1373,7 +1375,7 @@ class RdsContainerManagerTest {
     @Test
     void resolveBackendEndpointUsesTheGlobalDockerNetworkFallback() {
         EmulatorConfig config = config(tempDir.resolve("global-network-root"));
-        when(config.services().dockerNetwork()).thenReturn(Optional.of("global-network"));
+        when(config.docker().network()).thenReturn(Optional.of("global-network"));
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         stubStarts(lifecycleManager, new ContainerLifecycleManager.ContainerInfo(
                 "container-a", Map.of(3306,
@@ -2069,7 +2071,7 @@ class RdsContainerManagerTest {
         EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
         when(config.services()).thenReturn(services);
         when(services.rds()).thenReturn(rds);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
+        when(docker.network()).thenReturn(Optional.empty());
         when(rds.dockerNetwork()).thenReturn(Optional.empty());
         when(config.docker()).thenReturn(docker);
         when(docker.resourceNamespace()).thenReturn(Optional.empty());

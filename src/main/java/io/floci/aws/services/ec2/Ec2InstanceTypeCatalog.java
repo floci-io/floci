@@ -195,6 +195,8 @@ public class Ec2InstanceTypeCatalog {
                         "EC2 instance type catalog entry is missing encryptionInTransitSupported: " + name);
             }
             validateNetworkInfo(instanceType, name);
+            // Keep the total available to catalog callers for both per-disk and total-only entries.
+            instanceType.localStorageGiB = instanceType.instanceStorageSizeInGB();
             CatalogInstanceType previous = index.putIfAbsent(name, instanceType);
             if (previous != null) {
                 throw new IllegalStateException("Duplicate EC2 instance type catalog entry: " + name);
@@ -273,13 +275,33 @@ public class Ec2InstanceTypeCatalog {
         public Integer ipv4AddressesPerInterface;
         public List<CatalogNetworkCard> networkCards = List.of();
 
+        int instanceStorageSizeInGB() {
+            return disks.isEmpty() ? localStorageGiB
+                    : disks.stream().mapToInt(disk -> disk.count() * disk.sizeInGB()).sum();
+        }
+
+        int maximumNetworkCards() {
+            return networkCards.size();
+        }
+
+        int maximumNetworkInterfaces() {
+            return networkCards.stream().mapToInt(card -> card.maximumNetworkInterfaces).sum();
+        }
+
+        boolean isCurrentGeneration() {
+            return currentGeneration == null || currentGeneration;
+        }
+
+        boolean supportsBurstablePerformance() {
+            return isBurstablePerformanceType(instanceType);
+        }
+
         public Map<String, Object> toResponseMap() {
             Map<String, Object> type = new LinkedHashMap<>();
             type.put("instanceType", instanceType);
             type.put("vcpu", vcpu);
             type.put("memoryMib", memoryMib);
-            int storageGB = disks.isEmpty() ? localStorageGiB
-                    : disks.stream().mapToInt(disk -> disk.count() * disk.sizeInGB()).sum();
+            int storageGB = instanceStorageSizeInGB();
             type.put("instanceStorageSupported", storageGB > 0);
             type.put("localStorageGiB", storageGB);
             type.put("instanceStoreNvmeSupport", instanceStoreNvmeSupport);
@@ -287,12 +309,14 @@ public class Ec2InstanceTypeCatalog {
             type.put("supportedArchitectures", List.copyOf(supportedArchitectures));
             type.put("processorManufacturer", processorManufacturer);
             type.put("supportedUsageClasses", List.copyOf(supportedUsageClasses));
-            type.put("currentGeneration", currentGeneration == null || currentGeneration);
-            type.put("burstablePerformanceSupported", isBurstablePerformanceType(instanceType));
+            type.put("currentGeneration", isCurrentGeneration());
+            type.put("burstablePerformanceSupported", supportsBurstablePerformance());
             Map<String, Object> networkInfo = new LinkedHashMap<>();
             networkInfo.put("encryptionInTransitSupported", encryptionInTransitSupported);
             networkInfo.put("defaultNetworkCardIndex", defaultNetworkCardIndex);
             networkInfo.put("ipv4AddressesPerInterface", ipv4AddressesPerInterface);
+            networkInfo.put("maximumNetworkCards", maximumNetworkCards());
+            networkInfo.put("maximumNetworkInterfaces", maximumNetworkInterfaces());
             networkInfo.put("networkCards", networkCards.stream()
                     .map(CatalogNetworkCard::toResponseMap)
                     .toList());

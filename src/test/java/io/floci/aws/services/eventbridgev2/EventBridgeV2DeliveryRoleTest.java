@@ -2,7 +2,9 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +17,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -27,6 +30,8 @@ class EventBridgeV2DeliveryRoleTest {
     private static final String ROLE_ARN = "arn:aws:iam::111122223333:role/Delivery";
     private static final String QUEUE_ARN = "arn:aws:sqs:eu-west-1:111122223333:target";
     private static final String OPERATION = "sqs:SendMessageBatch";
+    private static final String DEAD_LETTER_ARN = "arn:aws:sqs:eu-west-1:111122223333:dead";
+    private static final String DEAD_LETTER_ACTION = IamAuthorizedActions.subscriberDelivery().deadLetter();
     private static final ObjectNode REQUEST = JacksonConfig.jsonMapper().createObjectNode()
             .put("QueueUrl", "https://sqs.eu-west-1.amazonaws.com/111122223333/target");
 
@@ -72,6 +77,16 @@ class EventBridgeV2DeliveryRoleTest {
     }
 
     @Test
+    void mayCallWithRequestKeys_asksWithTheKeysTheRequestCarries() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(roleAccess.requestRefusal(any(), any(), any(), any(), any(), any(), isNull()))
+                .thenReturn(Optional.of("no access"));
+
+        assertFalse(role.mayCallWithRequestKeys(subscriber, OPERATION, REQUEST, "us-east-1"));
+        assertTrue(role.mayCall(subscriber, OPERATION, REQUEST, "us-east-1"));
+    }
+
+    @Test
     void mayCall_accessRefused_answersFalse() {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         when(roleAccess.requestRefusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.of("no access"));
@@ -86,7 +101,8 @@ class EventBridgeV2DeliveryRoleTest {
         assertTrue(role.mayCall(subscriber, OPERATION, REQUEST));
 
         verify(serviceRoles).refusal(ROLE_ARN, "111122223333", "events.amazonaws.com", SUBSCRIBER_ARN, List.of());
-        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, REQUEST, "aws", "eu-west-1", "111122223333");
+        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, SentRequest.json(REQUEST), "aws", "eu-west-1",
+                "111122223333");
     }
 
     @Test
@@ -96,6 +112,38 @@ class EventBridgeV2DeliveryRoleTest {
         assertTrue(role.mayCall(subscriber, OPERATION, REQUEST, "ap-northeast-1"));
 
         verify(serviceRoles).refusal(ROLE_ARN, "111122223333", "events.amazonaws.com", SUBSCRIBER_ARN, List.of());
-        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, REQUEST, "aws", "ap-northeast-1", "111122223333");
+        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, SentRequest.json(REQUEST), "aws", "ap-northeast-1",
+                "111122223333");
+    }
+
+    @Test
+    void mayPerform_asksAboutTheActionOnTheResourceInTheSubscribersRegionAfterTheTrustCheck() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(roleAccess.resourceRefusal(any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        assertTrue(role.mayPerform(subscriber, DEAD_LETTER_ACTION, DEAD_LETTER_ARN));
+
+        verify(serviceRoles).refusal(ROLE_ARN, "111122223333", "events.amazonaws.com", SUBSCRIBER_ARN, List.of());
+        verify(roleAccess).resourceRefusal(ROLE_ARN, DEAD_LETTER_ACTION, DEAD_LETTER_ARN, "eu-west-1");
+    }
+
+    @Test
+    void mayPerform_refusedOrUntrusted_answersFalse() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(roleAccess.resourceRefusal(any(), any(), any(), any())).thenReturn(Optional.of("no access"));
+
+        assertFalse(role.mayPerform(subscriber, DEAD_LETTER_ACTION, DEAD_LETTER_ARN));
+
+        when(serviceRoles.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.of("no trust"));
+        assertFalse(role.mayPerform(subscriber, DEAD_LETTER_ACTION, DEAD_LETTER_ARN));
+    }
+
+    @Test
+    void mayPerform_enforcementOff_answersTrueAndAsksNeither() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+
+        assertTrue(role.mayPerform(subscriber, DEAD_LETTER_ACTION, DEAD_LETTER_ARN));
+
+        verifyNoInteractions(serviceRoles, roleAccess);
     }
 }

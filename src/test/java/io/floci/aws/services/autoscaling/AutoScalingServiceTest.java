@@ -18,9 +18,12 @@ import io.floci.aws.services.autoscaling.model.ScheduledAction;
 import io.floci.aws.services.autoscaling.model.WarmPoolConfiguration;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
+import io.floci.aws.services.ec2.model.Image;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.core.storage.InMemoryStorage;
@@ -123,6 +126,196 @@ class AutoScalingServiceTest {
         ScalingActivity activity = service.recordActivity(region, groupName, "Scaling activity", "Test", "Successful");
         activity.setStartTime(Instant.ofEpochSecond(seconds));
         return activity;
+    }
+
+    @Test
+    void aGroupCreatedFromAnInstanceTakesALaunchConfigurationNamedAfterTheGroupDerivedFromTheInstance() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        stubSourceInstance(ec2, sourceInstance());
+
+        AutoScalingGroup group = service.createAutoScalingGroup(REGION, "asg-from-instance", null, "i-source",
+                null, null, null, null, 0, 1, 0, 300, List.of("us-east-1a"), List.of(), List.of(), List.of(),
+                "EC2", 0, List.of(), Map.of(), Map.of(), AsgOptionalFields.none());
+
+        assertEquals("asg-from-instance", group.getLaunchConfigurationName());
+        LaunchConfiguration derived = service.describeLaunchConfigurations(REGION, List.of("asg-from-instance")).getFirst();
+        assertAll(
+                () -> assertEquals("ami-source", derived.getImageId()),
+                () -> assertEquals("t3.small", derived.getInstanceType()),
+                () -> assertEquals("source-key", derived.getKeyName()));
+    }
+
+    @Test
+    void aGroupFromAnInstanceLeavesNoLaunchConfigurationBehindWhenItIsRefused() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        when(ec2.describeInstances(REGION, List.of("i-missing"), Map.of()))
+                .thenThrow(new AwsException("InvalidInstanceID.NotFound", "The instance ID 'i-missing' does not exist", 400));
+        stubSourceInstance(ec2, sourceInstance());
+
+        AwsException unknown = assertThrows(AwsException.class, () -> service.createAutoScalingGroup(REGION, "from-missing",
+                null, "i-missing", null, null, null, null, 0, 1, 0, 300, List.of("us-east-1a"), List.of(), List.of(),
+                List.of(), "EC2", 0, List.of(), Map.of(), Map.of(), AsgOptionalFields.none()));
+        assertEquals("InvalidInstanceID.NotFound", unknown.getErrorCode());
+
+        AwsException invalid = assertThrows(AwsException.class, () -> service.createAutoScalingGroup(REGION,
+                "refused-from-instance", null, "i-source", null, null, null, null, 0, 1, 0, 300, List.of("us-east-1a"),
+                List.of(), List.of(), List.of(), "EC2", 0, List.of(), Map.of(), Map.of(),
+                new AsgOptionalFields("gpu", null, null, null)));
+        assertEquals(AutoScalingService.INVALID_DESIRED_CAPACITY_TYPE_MESSAGE, invalid.getMessage());
+
+        assertTrue(service.describeLaunchConfigurations(REGION,
+                List.of("from-missing", "refused-from-instance")).isEmpty());
+    }
+
+    @Test
+    void anInstanceIdIsRefusedAlongsideAnotherLaunchSource() {
+        AwsException withLaunchConfiguration = assertThrows(AwsException.class, () -> service.createAutoScalingGroup(
+                REGION, "both-lc", "lc-named", "i-source", null, null, null, null, 0, 1, 0, 300,
+                List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0, List.of(), Map.of(), Map.of(),
+                AsgOptionalFields.none()));
+        assertEquals("ValidationError", withLaunchConfiguration.getErrorCode());
+
+        AwsException withLaunchTemplate = assertThrows(AwsException.class, () -> service.createAutoScalingGroup(
+                REGION, "both-lt", null, "i-source", "lt-web", null, null, null, 0, 1, 0, 300,
+                List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0, List.of(), Map.of(), Map.of(),
+                AsgOptionalFields.none()));
+        assertEquals("ValidationError", withLaunchTemplate.getErrorCode());
+    }
+
+    @Test
+    void aGroupFromAnInstanceTakesTheSubnetAndZoneOfTheInstanceWhenTheRequestNamesNeither() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        Instance source = sourceInstance();
+        source.setSubnetId("subnet-source");
+        source.setPlacement(placementIn("us-east-1b"));
+        stubSourceInstance(ec2, source);
+
+        AutoScalingGroup group = service.createAutoScalingGroup(REGION, "placed-from-instance", null, "i-source",
+                null, null, null, null, 0, 1, 0, 300, List.of(), List.of(), List.of(), List.of(), "EC2", 0,
+                List.of(), Map.of(), Map.of(), AsgOptionalFields.none());
+
+        assertAll(
+                () -> assertEquals(List.of("subnet-source"), group.getSubnetIds()),
+                () -> assertEquals(List.of("us-east-1b"), group.getAvailabilityZones()));
+    }
+
+    @Test
+    void aGroupFromAnInstanceKeepsTheSubnetAndZoneTheRequestNames() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        Instance source = sourceInstance();
+        source.setSubnetId("subnet-source");
+        source.setPlacement(placementIn("us-east-1b"));
+        stubSourceInstance(ec2, source);
+
+        AutoScalingGroup group = service.createAutoScalingGroup(REGION, "placed-by-caller", null, "i-source",
+                null, null, null, null, 0, 1, 0, 300, List.of("us-east-1a"), List.of("subnet-caller"), List.of(),
+                List.of(), "EC2", 0, List.of(), Map.of(), Map.of(), AsgOptionalFields.none());
+
+        assertAll(
+                () -> assertEquals(List.of("subnet-caller"), group.getSubnetIds()),
+                () -> assertEquals(List.of("us-east-1a"), group.getAvailabilityZones()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theInstancePublicIpSettingIsCopiedToTheDerivedLaunchConfiguration(boolean publicIp) {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        Instance source = sourceInstance();
+        source.setAssociatePublicIp(publicIp);
+        stubSourceInstance(ec2, source);
+
+        service.createAutoScalingGroup(REGION, "public-from-instance", null, "i-source", null, null, null, null, 0,
+                1, 0, 300, List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0, List.of(), Map.of(),
+                Map.of(), AsgOptionalFields.none());
+
+        assertEquals(Boolean.valueOf(publicIp), service.describeLaunchConfigurations(REGION,
+                List.of("public-from-instance")).getFirst().getAssociatePublicIpAddress());
+    }
+
+    @Test
+    void aStoppedInstanceIsRefusedBeforeAnythingIsCreated() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        Instance source = sourceInstance();
+        source.setState(InstanceState.stopped());
+        stubSourceInstance(ec2, source);
+
+        assertRefusedWithoutCreating("stopped-from-instance", "i-source");
+    }
+
+    @Test
+    void anInstanceAlreadyInAGroupIsRefusedBeforeAnythingIsCreated() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        stubSourceInstance(ec2, sourceInstance());
+        service.createLaunchConfiguration(REGION, "owner-lc", null, "ami-12345678", "t3.micro", null, null, null,
+                null, null);
+        service.createAutoScalingGroup(REGION, "owner-group", "owner-lc", null, null, null, null, 0, 1, 0, 300,
+                List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0, List.of(), Map.of(), Map.of(),
+                AsgOptionalFields.none());
+        AsgInstance member = new AsgInstance();
+        member.setInstanceId("i-source");
+        member.setLifecycleState("InService");
+        member.setHealthStatus("Healthy");
+        service.describeAutoScalingGroups(REGION, List.of("owner-group")).getFirst().getInstances().add(member);
+
+        assertRefusedWithoutCreating("second-from-instance", "i-source");
+    }
+
+    @Test
+    void anInstanceWhoseImageIsGoneIsRefusedBeforeAnythingIsCreated() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        Instance source = sourceInstance();
+        when(ec2.describeInstances(REGION, List.of("i-source"), Map.of())).thenReturn(List.of(reservationOf(source)));
+        when(ec2.describeImages(REGION, List.of("ami-source"), null)).thenReturn(List.of());
+
+        assertRefusedWithoutCreating("image-gone-from-instance", "i-source");
+    }
+
+    private void assertRefusedWithoutCreating(String name, String instanceId) {
+        AwsException refused = assertThrows(AwsException.class, () -> service.createAutoScalingGroup(REGION, name,
+                null, instanceId, null, null, null, null, 0, 1, 0, 300, List.of("us-east-1a"), List.of(), List.of(),
+                List.of(), "EC2", 0, List.of(), Map.of(), Map.of(), AsgOptionalFields.none()));
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains(instanceId), refused.getMessage());
+        assertTrue(service.describeAutoScalingGroups(REGION, List.of(name)).isEmpty());
+        assertTrue(service.describeLaunchConfigurations(REGION, List.of(name)).isEmpty());
+    }
+
+    private static void stubSourceInstance(Ec2Service ec2, Instance source) {
+        when(ec2.describeInstances(REGION, List.of(source.getInstanceId()), Map.of()))
+                .thenReturn(List.of(reservationOf(source)));
+        Image image = new Image();
+        image.setImageId(source.getImageId());
+        when(ec2.describeImages(REGION, List.of(source.getImageId()), null)).thenReturn(List.of(image));
+    }
+
+    private static Placement placementIn(String zone) {
+        Placement placement = new Placement();
+        placement.setAvailabilityZone(zone);
+        return placement;
+    }
+
+    private static Instance sourceInstance() {
+        Instance source = new Instance();
+        source.setInstanceId("i-source");
+        source.setImageId("ami-source");
+        source.setInstanceType("t3.small");
+        source.setKeyName("source-key");
+        source.setState(InstanceState.running());
+        return source;
+    }
+
+    private static Reservation reservationOf(Instance instance) {
+        Reservation reservation = new Reservation();
+        reservation.setInstances(List.of(instance));
+        return reservation;
     }
 
     @Test

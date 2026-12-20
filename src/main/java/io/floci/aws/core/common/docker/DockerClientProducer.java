@@ -482,8 +482,12 @@ public class DockerClientProducer {
         return timeout;
     }
 
-    static int validateApiTimeoutSeconds(int seconds) {
-        return requireAtLeastOne(seconds, "floci.docker.api-timeout-seconds", "FLOCI_DOCKER_API_TIMEOUT_SECONDS");
+    static Duration validateApiTimeout(Duration timeout) {
+        if (timeout == null || timeout.compareTo(Duration.ofMillis(1)) < 0) {
+            throw new IllegalArgumentException("floci.docker.api-timeout (FLOCI_DOCKER_API_TIMEOUT)"
+                    + " must be at least 1ms, got: " + timeout);
+        }
+        return timeout;
     }
 
     /** At 0 every pull would be given up at once, so a launch that needs an image could never start. */
@@ -555,7 +559,7 @@ public class DockerClientProducer {
     @ApplicationScoped
     public DockerHttpClient controlPlaneHttpClient() {
         DefaultDockerClientConfig clientConfig = buildClientConfig();
-        Duration apiTimeout = Duration.ofSeconds(validateApiTimeoutSeconds(config.docker().apiTimeoutSeconds()));
+        Duration apiTimeout = validateApiTimeout(config.docker().apiTimeout());
         FlociDockerHttpClient transport = newHttpClient(clientConfig, STAT_POOL_MAX_CONNECTIONS, connectTimeout(),
                 apiTimeout, Duration.ofSeconds(validateConnectionRequestTimeoutSeconds(
                         config.docker().connectionRequestTimeoutSeconds())));
@@ -669,7 +673,7 @@ public class DockerClientProducer {
         LOG.infov("Creating {0} DockerClient pool (maxConnections={1}) for host: {2}",
                 role, maxConnections, clientConfig.getDockerHost());
 
-        Duration apiTimeout = Duration.ofSeconds(validateApiTimeoutSeconds(config.docker().apiTimeoutSeconds()));
+        Duration apiTimeout = validateApiTimeout(config.docker().apiTimeout());
         FlociDockerHttpClient transport = newHttpClient(clientConfig, maxConnections, connectTimeout(), apiTimeout,
                 Duration.ofSeconds(validateConnectionRequestTimeoutSeconds(
                         config.docker().connectionRequestTimeoutSeconds())));

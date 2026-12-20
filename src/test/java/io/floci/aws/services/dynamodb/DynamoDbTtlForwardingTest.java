@@ -349,8 +349,7 @@ class DynamoDbTtlForwardingTest {
 
         seedTtlTable(svc, 2);
         TableDefinition table = tableStore.get("us-east-1::TtlTable").orElseThrow();
-        StreamDescription sd = streamService.enableStream(
-                table.getTableName(), table.getTableArn(), "NEW_AND_OLD_IMAGES", REGION);
+        StreamDescription sd = streamService.enableStream(table, "NEW_AND_OLD_IMAGES", REGION);
         KinesisStream stream = kinesis.createStream("ttl-race-stream", 1, REGION);
         table.getKinesisStreamingDestinations().add(new KinesisStreamingDestination(stream.getStreamArn()));
 
@@ -436,8 +435,7 @@ class DynamoDbTtlForwardingTest {
                 tableStore, new InMemoryStorage<>(), regionResolver, streamService, null);
         seedTtlTable(svc, 1);
         TableDefinition table = tableStore.get("us-east-1::TtlTable").orElseThrow();
-        StreamDescription sd = streamService.enableStream(
-                table.getTableName(), table.getTableArn(), "NEW_AND_OLD_IMAGES", REGION);
+        StreamDescription sd = streamService.enableStream(table, "NEW_AND_OLD_IMAGES", REGION);
         return new StreamedTtlTable(svc,
                 new NativeDynamoDbStreamsJsonHandler(streamService, svc, regionResolver, mapper), sd.getStreamArn());
     }

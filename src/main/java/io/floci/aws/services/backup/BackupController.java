@@ -6,9 +6,25 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.backup.model.*;
+import io.floci.aws.services.backup.model.BackupJob;
+import io.floci.aws.services.backup.model.BackupPlan;
+import io.floci.aws.services.backup.model.BackupRule;
+import io.floci.aws.services.backup.model.BackupSelection;
+import io.floci.aws.services.backup.model.BackupVault;
+import io.floci.aws.services.backup.model.BackupVaultNotifications;
+import io.floci.aws.services.backup.model.Lifecycle;
+import io.floci.aws.services.backup.model.RecoveryPoint;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.DefaultValue;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -494,10 +510,13 @@ public class BackupController {
     @Path("/backup-vaults/{backupVaultName}/recovery-points/")
     public Response listRecoveryPointsByBackupVault(@Context HttpHeaders headers,
                                                      @PathParam("backupVaultName") String vaultName,
+                                                     @QueryParam("resourceArn") String byResourceArn,
+                                                     @QueryParam("resourceType") String byResourceType,
                                                      @QueryParam("maxResults") String maxResults,
                                                      @QueryParam("nextToken") String nextToken) {
         String region = regionResolver.resolveRegion(headers);
         PaginatedResult<RecoveryPoint> page = service.listRecoveryPointsByBackupVault(vaultName, region,
+                byResourceArn, byResourceType,
                 Pagination.parseMaxResults(maxResults, "InvalidParameterValueException"), nextToken);
         ObjectNode out = objectMapper.createObjectNode();
         ArrayNode list = out.putArray("RecoveryPoints");

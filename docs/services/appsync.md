@@ -9,7 +9,10 @@ Floci implements the AWS AppSync Management API, providing local emulation of Gr
 
 GraphQL APIs and custom domain names are Regional, as on AWS: each is listed and reached only in the Region it was
 created in, and so are an API's data sources, resolvers, functions, types, API keys, channel namespaces and merged-API
-associations. Another Region's is answered for as one that doesn't exist. A domain name stays unique across the account's Regions:
+associations. Another Region's is answered for as one that doesn't exist. `ListDataSources`, `ListResolvers`,
+`ListResolversByFunction`, `ListFunctions`, `ListTypes`, `ListApiKeys` and `ListChannelNamespaces` refuse an `apiId`
+that names no API in the request's Region with `NotFoundException` (404), as the API reference declares, rather than
+answering an empty list. A domain name stays unique across the account's Regions:
 creating one that another Region holds is refused. An API's endpoint, `/v1/apis/{apiId}/graphql`, names no
 Region, so a query reaches the API whatever Region it is signed for, or none with an API key, and runs in the API's.
 

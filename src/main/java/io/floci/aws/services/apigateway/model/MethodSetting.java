@@ -10,28 +10,32 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  *
  * <p>Mirrors the fields documented at
  * <a href="https://docs.aws.amazon.com/apigateway/latest/api/API_MethodSetting.html">AWS
- * MethodSetting</a>; the defaults match the values real API Gateway returns
- * when the method has never been configured (throttling limits {@code -1}
- * mean "no override").
+ * MethodSetting</a>. The defaults are what API Gateway reads back for a method setting created on a
+ * stage without a stage-wide one (measured, us-east-1, 2026-12-11): throttling 5000 and 10000.0,
+ * cache-control authorization required, and no logging level until one is set. A setting created
+ * beside a stage-wide one starts as a copy of it instead.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public class MethodSetting {
 
-    private static final int UNSET_THROTTLING_BURST_LIMIT = -1;
-    private static final double UNSET_THROTTLING_RATE_LIMIT = -1.0d;
+    /** The key of the stage-wide setting, which applies to every method without its own. */
+    public static final String STAGE_WIDE_KEY = "*/*";
+
+    private static final int DEFAULT_THROTTLING_BURST_LIMIT = 5000;
+    private static final double DEFAULT_THROTTLING_RATE_LIMIT = 10000.0d;
     /** The TTL a method's cache gets when none is set, as AWS reads it back (measured). */
     private static final int DEFAULT_CACHE_TTL_SECONDS = 300;
 
     private boolean metricsEnabled;
-    private String loggingLevel = "OFF";
+    private String loggingLevel;
     private boolean dataTraceEnabled;
-    private int throttlingBurstLimit = UNSET_THROTTLING_BURST_LIMIT;
-    private double throttlingRateLimit = UNSET_THROTTLING_RATE_LIMIT;
+    private int throttlingBurstLimit = DEFAULT_THROTTLING_BURST_LIMIT;
+    private double throttlingRateLimit = DEFAULT_THROTTLING_RATE_LIMIT;
     private boolean cachingEnabled;
     private int cacheTtlInSeconds = DEFAULT_CACHE_TTL_SECONDS;
     private boolean cacheDataEncrypted;
-    private boolean requireAuthorizationForCacheControl;
+    private boolean requireAuthorizationForCacheControl = true;
     private String unauthorizedCacheControlHeaderStrategy = "SUCCEED_WITH_RESPONSE_HEADER";
 
     public boolean isMetricsEnabled() { return metricsEnabled; }

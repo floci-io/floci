@@ -69,9 +69,9 @@ table of that name, the one DynamoDB acts on.
 | `TagResource` | Tag a table |
 | `UntagResource` | Remove tags |
 | `ListTagsOfResource` | List tags |
-| `PutResourcePolicy` | Attach or replace a table's resource-based policy, optionally only at an `ExpectedRevisionId` |
-| `GetResourcePolicy` | Get a table's resource-based policy and its revision ID |
-| `DeleteResourcePolicy` | Delete a table's resource-based policy, optionally only at an `ExpectedRevisionId` |
+| `PutResourcePolicy` | Attach or replace a table's or a stream's resource-based policy, optionally only at an `ExpectedRevisionId` |
+| `GetResourcePolicy` | Get a table's or a stream's resource-based policy and its revision ID |
+| `DeleteResourcePolicy` | Delete a table's or a stream's resource-based policy, optionally only at an `ExpectedRevisionId` |
 | `DescribeContinuousBackups` | Get the point-in-time recovery status and restore window |
 | `UpdateContinuousBackups` | Enable or disable point-in-time recovery |
 | `UpdateContributorInsights` | Enable or disable CloudWatch Contributor Insights on a table or global secondary index |
@@ -92,6 +92,8 @@ table of that name, the one DynamoDB acts on.
 | `DescribeGlobalTable` | Read a global table's replication group |
 | `UpdateGlobalTable` | Add or remove replica regions |
 | `ListGlobalTables` | List global tables, optionally filtered by region |
+| `DescribeTableReplicaAutoScaling` | Read the auto scaling settings of every replica and its global secondary indexes |
+| `UpdateTableReplicaAutoScaling` | Set write auto scaling for every replica and read auto scaling for one replica |
 | `DescribeExport` | Get export status and metadata |
 | `ListExports` | List exports, optionally filtered by table ARN |
 | `ImportTable` | Create a table and load DynamoDB JSON from S3 into it |
@@ -182,9 +184,10 @@ the reset.
 
 ### Shards, iterators and retention
 
-By default a stream has one shard, `shardId-0000000001-00000000001`, which stays open until the
-stream is disabled, and keeps its latest 1,000 records. Shard iterators do not expire and records do
-not age out. Four settings bring a stream closer to AWS. Each is off unless you set it:
+By default a stream has one shard, which stays open until the stream is disabled, and keeps its
+latest 1,000 records. A table's first stream names it `shardId-0000000001-00000000001`, and each
+later stream of the table numbers its shards after the last one's. Shard iterators do not expire and
+records do not age out. Four settings bring a stream closer to AWS. Each is off unless you set it:
 
 - `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT` gives each stream that many open shards. An item's
   changes go to the shard its partition key picks, so they stay in order, as on AWS, where each table
@@ -197,14 +200,20 @@ not age out. Four settings bring a stream closer to AWS. Each is off unless you 
   it is returned, as AWS does, and `GetRecords` then answers `ExpiredIteratorException`. The
   `NextShardIterator` of each `GetRecords` call has 15 minutes of its own.
 - `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` trims records 24 hours after they are written and
-  drops a closed shard 24 hours after it closes, as AWS does. `GetShardIterator` then refuses a
+  drops a closed shard 24 hours after it closes, as AWS does. A disabled stream goes 24 hours after it
+  is disabled, when AWS has deleted its records. `GetShardIterator` then refuses a
   sequence number the shard has trimmed with `TrimmedDataAccessException`, and one it never held with
   `ValidationException`, as AWS does.
 
 Disabling a stream closes its open shards, each with an `EndingSequenceNumber`, and what they hold
 stays readable. A `GetRecords` call that reaches the end of a closed shard returns no
 `NextShardIterator`. `GetShardIterator` for a shard the stream does not have answers
-`ResourceNotFoundException`. The 1,000-record limit is for the whole stream: the oldest record goes
+`ResourceNotFoundException`. A table keeps its earlier streams, as on AWS. Enabling its stream
+again, or deleting the table, leaves the stream it had `DISABLED` and readable, and `ListStreams`
+lists the streams of a table newest first. Each stream keeps its own resource-based policy. After
+the table is deleted, that policy can still be read and deleted, but not replaced. While its stream
+is disabled, a table's description leaves out `StreamSpecification` and keeps `LatestStreamArn`.
+The 1,000-record limit is for the whole stream: the oldest record goes
 first, whichever shard holds it. AWS has no such limit, so if a consumer can fall more than 1,000
 records behind, for example one that starts at `LATEST` before a large seed, raise it with
 `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS`. A closed shard that holds no records is dropped once
@@ -709,6 +718,30 @@ size and total size quotas are not enforced, and global tables are not refused. 
 own `s3:GetObject`, `s3:ListBucket` and `s3:PutObject` permissions are not checked, as `ImportTable` does not check
 them. Reports are written once, when the
 operation ends, instead of while it runs.
+
+## Replica auto scaling
+
+`DescribeTableReplicaAutoScaling` and `UpdateTableReplicaAutoScaling` read and write
+[Application Auto Scaling](applicationautoscaling.md), as AWS does: DynamoDB keeps no auto scaling
+settings of its own. Each replica's settings are the scalable targets and target tracking policies on
+`table/<name>` and `table/<name>/index/<index>` in that replica's region, so the
+Application Auto Scaling APIs show what these operations set, and the reverse.
+
+- **Replicas.** A global table lists its home region and every replica, in region name order. A table
+  with no replicas is its own single replica, in the region it is in.
+- **Write capacity** is kept the same on every replica, so `ProvisionedWriteCapacityAutoScalingUpdate`
+  and `GlobalSecondaryIndexUpdates` apply in every replica's region. **Read capacity** is set per
+  replica, so `ReplicaUpdates` apply to the region they name, which must be a replica of the table.
+- **Scalable targets.** An update registers the target. Application Auto Scaling uses the DynamoDB
+  service linked role for it, as it does for every namespace that has one, whatever `AutoScalingRoleArn`
+  says. A target that does not exist yet needs both `MinimumUnits` and `MaximumUnits`.
+  `AutoScalingDisabled` suspends or resumes the target's dynamic scaling in and out.
+- **Policies.** `ScalingPolicyUpdate` puts a target tracking policy on the predefined metric
+  `DynamoDBReadCapacityUtilization` or `DynamoDBWriteCapacityUtilization`, named
+  `<metric>:<resource id>` when no `PolicyName` is given. The description lists the target tracking
+  policies of each target.
+- **All or nothing.** Every change is checked before any is applied, so a refused request leaves
+  every replica's settings as they were.
 
 ## On-demand backups
 

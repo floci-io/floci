@@ -6,16 +6,25 @@ import software.amazon.awssdk.services.databasemigration.DatabaseMigrationClient
 import software.amazon.awssdk.services.databasemigration.model.Certificate;
 import software.amazon.awssdk.services.databasemigration.model.DatabaseMigrationException;
 import software.amazon.awssdk.services.databasemigration.model.DescribeReplicationSubnetGroupsResponse;
+import software.amazon.awssdk.services.databasemigration.model.DescribeTableStatisticsResponse;
 import software.amazon.awssdk.services.databasemigration.model.DmsSslModeValue;
+import software.amazon.awssdk.services.databasemigration.model.MigrationTypeValue;
+import software.amazon.awssdk.services.databasemigration.model.RedshiftSettings;
+import software.amazon.awssdk.services.databasemigration.model.ReloadOptionValue;
+import software.amazon.awssdk.services.databasemigration.model.Replication;
 import software.amazon.awssdk.services.databasemigration.model.ReplicationEndpointTypeValue;
 import software.amazon.awssdk.services.databasemigration.model.ReplicationSubnetGroup;
+import software.amazon.awssdk.services.databasemigration.model.ReplicationTask;
+import software.amazon.awssdk.services.databasemigration.model.StartReplicationTaskTypeValue;
 import software.amazon.awssdk.services.databasemigration.model.Tag;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Subnet;
 import software.amazon.awssdk.services.sts.StsClient;
 
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -34,6 +43,11 @@ class DmsTest {
     private static final String CERTIFICATE_ID = "sdk-compat-certificate";
     private static final String WALLET_ID = "sdk-compat-wallet";
     private static final String CERTIFICATE_ENDPOINT_ID = "sdk-compat-certificate-target";
+    private static final String TASK_SOURCE_ID = "sdk-compat-task-source";
+    private static final String TASK_TARGET_ID = "sdk-compat-task-target";
+    private static final String TASK_INSTANCE_ID = "sdk-compat-task-instance";
+    private static final String TASK_ID = "sdk-compat-task";
+    private static final String CONFIG_ID = "sdk-compat-replication-config";
     /** Self-signed RSA 2048 / SHA-256, valid from 2026-12-04T09:52:48Z to 2126-11-10T09:52:48Z. */
     private static final String CERTIFICATE_PEM = String.join("\n",
             "-----BEGIN CERTIFICATE-----",
@@ -241,6 +255,124 @@ class DmsTest {
     }
 
     @Test
+    void replicationConfigRunsAndStopsItsReplicationAndRejectsBothCdcSelectors() {
+        String suffix = "-" + System.nanoTime();
+        Deque<Runnable> cleanup = new ArrayDeque<>();
+        try (DatabaseMigrationClient dms = TestFixtures.databaseMigrationClient()) {
+            try {
+                String source = dms.createEndpoint(request -> request.endpointIdentifier(TASK_SOURCE_ID + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.SOURCE).engineName("mysql")
+                        .serverName("db.example").port(3306).username("admin").password("secret"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(source)));
+                String target = dms.createEndpoint(request -> request.endpointIdentifier(TASK_TARGET_ID + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.TARGET).engineName("s3"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(target)));
+                String config = dms.createReplicationConfig(request -> request
+                        .replicationConfigIdentifier(CONFIG_ID + suffix)
+                        .sourceEndpointArn(source).targetEndpointArn(target)
+                        .replicationType(MigrationTypeValue.FULL_LOAD)
+                        .tableMappings("{\"rules\":[]}")
+                        .computeConfig(compute -> compute.replicationSubnetGroupId("default").maxCapacityUnits(4)))
+                        .replicationConfig().replicationConfigArn();
+                cleanup.push(() -> dms.deleteReplicationConfig(request -> request.replicationConfigArn(config)));
+
+                assertEquals(4, dms.describeReplicationConfigs(request -> request
+                                .filters(filter -> filter.name("replication-config-arn").values(config)))
+                        .replicationConfigs().get(0).computeConfig().maxCapacityUnits());
+
+                DatabaseMigrationException both = assertThrows(DatabaseMigrationException.class,
+                        () -> dms.startReplication(request -> request.replicationConfigArn(config)
+                                .startReplicationType("start-replication")
+                                .cdcStartPosition("checkpoint:V1#1").cdcStartTime(Instant.now())));
+                assertEquals("InvalidParameterValueException", both.awsErrorDetails().errorCode());
+
+                dms.startReplication(request -> request.replicationConfigArn(config)
+                        .startReplicationType("start-replication"));
+                cleanup.push(() -> dms.stopReplication(request -> request.replicationConfigArn(config)));
+                Replication running = dms.describeReplications(request -> request
+                                .filters(filter -> filter.name("replication-config-arn").values(config)))
+                        .replications().get(0);
+                assertEquals("running", running.status());
+            } finally {
+                while (!cleanup.isEmpty()) {
+                    cleanup.pop().run();
+                }
+            }
+        }
+    }
+
+    /**
+     * No worker moves data from MySQL to S3, so a started task stays running until stopped, stops with the reason
+     * DMS gives a stop it was asked for, and has no table statistics. ReloadTables is accepted only while it runs.
+     */
+    @Test
+    void replicationTaskStopsNormallyAndDescribesItsTableStatistics() {
+        String suffix = "-" + System.nanoTime();
+        Deque<Runnable> cleanup = new ArrayDeque<>();
+        try (DatabaseMigrationClient dms = TestFixtures.databaseMigrationClient()) {
+            try {
+                String source = dms.createEndpoint(request -> request.endpointIdentifier(TASK_SOURCE_ID + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.SOURCE).engineName("mysql")
+                        .serverName("db.example").port(3306).username("admin").password("secret"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(source)));
+                String target = dms.createEndpoint(request -> request.endpointIdentifier(TASK_TARGET_ID + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.TARGET).engineName("s3"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(target)));
+                String instance = dms.createReplicationInstance(request -> request
+                        .replicationInstanceIdentifier(TASK_INSTANCE_ID + suffix)
+                        .replicationInstanceClass("dms.t3.micro"))
+                        .replicationInstance().replicationInstanceArn();
+                cleanup.push(() -> dms.deleteReplicationInstance(request -> request.replicationInstanceArn(instance)));
+                String taskArn = dms.createReplicationTask(request -> request.replicationTaskIdentifier(TASK_ID + suffix)
+                        .sourceEndpointArn(source).targetEndpointArn(target).replicationInstanceArn(instance)
+                        .migrationType(MigrationTypeValue.FULL_LOAD)
+                        .tableMappings("{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\","
+                                + "\"rule-name\":\"1\",\"object-locator\":{\"schema-name\":\"app\","
+                                + "\"table-name\":\"%\"},\"rule-action\":\"include\"}]}"))
+                        .replicationTask().replicationTaskArn();
+                cleanup.push(() -> dms.deleteReplicationTask(request -> request.replicationTaskArn(taskArn)));
+
+                dms.startReplicationTask(request -> request.replicationTaskArn(taskArn)
+                        .startReplicationTaskType(StartReplicationTaskTypeValue.START_REPLICATION));
+                ReplicationTask running = dms.describeReplicationTasks(request -> request
+                                .filters(filter -> filter.name("replication-task-arn").values(taskArn)))
+                        .replicationTasks().get(0);
+                assertEquals("running", running.status());
+                DescribeTableStatisticsResponse statistics =
+                        dms.describeTableStatistics(request -> request.replicationTaskArn(taskArn));
+                assertEquals(taskArn, statistics.replicationTaskArn());
+                assertTrue(statistics.tableStatistics().isEmpty());
+                assertEquals(taskArn, dms.reloadTables(request -> request.replicationTaskArn(taskArn)
+                        .reloadOption(ReloadOptionValue.DATA_RELOAD)
+                        .tablesToReload(table -> table.schemaName("app").tableName("orders")))
+                        .replicationTaskArn());
+
+                ReplicationTask stopped = dms.stopReplicationTask(request -> request.replicationTaskArn(taskArn))
+                        .replicationTask();
+                assertEquals("stopped", stopped.status());
+                assertEquals("Stop Reason NORMAL", stopped.stopReason());
+                DatabaseMigrationException notRunning = assertThrows(DatabaseMigrationException.class,
+                        () -> dms.reloadTables(request -> request.replicationTaskArn(taskArn)
+                                .tablesToReload(table -> table.schemaName("app").tableName("orders"))));
+                assertEquals("InvalidResourceStateFault", notRunning.awsErrorDetails().errorCode());
+
+                DatabaseMigrationException tooMany = assertThrows(DatabaseMigrationException.class,
+                        () -> dms.describeTableStatistics(request -> request.replicationTaskArn(taskArn)
+                                .maxRecords(501)));
+                assertEquals("InvalidParameterValueException", tooMany.awsErrorDetails().errorCode());
+            } finally {
+                while (!cleanup.isEmpty()) {
+                    cleanup.pop().run();
+                }
+            }
+        }
+    }
+
+    @Test
     void importCertificateRoundTripsAWalletAndRejectsAnInvalidPem() {
         try (DatabaseMigrationClient dms = TestFixtures.databaseMigrationClient()) {
             SdkBytes wallet = SdkBytes.fromByteArray(new byte[] {1, 2, 3, 4});
@@ -261,6 +393,113 @@ class DmsTest {
                             .certificateIdentifier(WALLET_ID)
                             .certificatePem("not a certificate")));
             assertEquals("InvalidCertificateFault", invalid.awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
+    void redshiftEndpointSettingsRoundTripAndPostgresToRedshiftWorkerRuns() {
+        String suffix = "-" + System.nanoTime();
+        Deque<Runnable> cleanup = new ArrayDeque<>();
+        try (DatabaseMigrationClient dms = TestFixtures.databaseMigrationClient()) {
+            try {
+                String source = dms.createEndpoint(request -> request
+                        .endpointIdentifier("sdk-pg-src" + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.SOURCE)
+                        .engineName("postgres")
+                        .serverName("missing-pg.example")
+                        .port(5432)
+                        .databaseName("appdb")
+                        .username("master")
+                        .password("secret"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(source)));
+
+                String roleArn = TestFixtures.arn("iam", callerAccountId(), "role/dms-redshift");
+                String target = dms.createEndpoint(request -> request
+                        .endpointIdentifier("sdk-rs-tgt" + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.TARGET)
+                        .engineName("redshift")
+                        .serverName("missing-dw.example")
+                        .port(5439)
+                        .databaseName("dev")
+                        .username("admin")
+                        .password("secret")
+                        .redshiftSettings(settings -> settings
+                                .bucketName("dms-stage-bucket")
+                                .bucketFolder("compat")
+                                .maxFileSize(1024)
+                                .emptyAsNull(true)
+                                .truncateColumns(true)
+                                .trimBlanks(true)
+                                .acceptAnyDate(true)
+                                .dateFormat("YYYY-MM-DD")
+                                .timeFormat("HH:MI:SS")
+                                .serviceAccessRoleArn(roleArn)))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(target)));
+
+                RedshiftSettings describedRedshift = dms.describeEndpoints(request -> request
+                                .filters(filter -> filter.name("endpoint-arn").values(target)))
+                        .endpoints().get(0).redshiftSettings();
+                assertEquals("dms-stage-bucket", describedRedshift.bucketName());
+                assertEquals("compat", describedRedshift.bucketFolder());
+                assertEquals(1024, describedRedshift.maxFileSize());
+                assertTrue(describedRedshift.emptyAsNull());
+                assertTrue(describedRedshift.truncateColumns());
+                assertTrue(describedRedshift.trimBlanks());
+                assertTrue(describedRedshift.acceptAnyDate());
+                assertEquals("YYYY-MM-DD", describedRedshift.dateFormat());
+                assertEquals("HH:MI:SS", describedRedshift.timeFormat());
+                assertEquals(roleArn, describedRedshift.serviceAccessRoleArn());
+
+                String instance = dms.createReplicationInstance(request -> request
+                        .replicationInstanceIdentifier("sdk-rs-inst" + suffix)
+                        .replicationInstanceClass("dms.t3.micro"))
+                        .replicationInstance().replicationInstanceArn();
+                cleanup.push(() -> dms.deleteReplicationInstance(request -> request.replicationInstanceArn(instance)));
+
+                String taskArn = dms.createReplicationTask(request -> request
+                        .replicationTaskIdentifier("sdk-rs-task" + suffix)
+                        .sourceEndpointArn(source)
+                        .targetEndpointArn(target)
+                        .replicationInstanceArn(instance)
+                        .migrationType(MigrationTypeValue.FULL_LOAD)
+                        .tableMappings("{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\","
+                                + "\"rule-name\":\"1\",\"object-locator\":{\"schema-name\":\"public\","
+                                + "\"table-name\":\"%\"},\"rule-action\":\"include\"}]}"))
+                        .replicationTask().replicationTaskArn();
+                cleanup.push(() -> dms.deleteReplicationTask(request -> request.replicationTaskArn(taskArn)));
+
+                dms.startReplicationTask(request -> request
+                        .replicationTaskArn(taskArn)
+                        .startReplicationTaskType(StartReplicationTaskTypeValue.START_REPLICATION));
+
+                long deadline = System.currentTimeMillis() + 15_000L;
+                ReplicationTask task = null;
+                while (System.currentTimeMillis() < deadline) {
+                    task = dms.describeReplicationTasks(request -> request
+                                    .filters(filter -> filter.name("replication-task-arn").values(taskArn)))
+                            .replicationTasks().get(0);
+                    if ("failed".equals(task.status()) || "stopped".equals(task.status())) {
+                        break;
+                    }
+                    try {
+                        Thread.sleep(100L);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                assertNotNull(task);
+                assertEquals("failed", task.status());
+                assertEquals("Stop Reason FATAL_ERROR", task.stopReason());
+                assertNotNull(task.lastFailureMessage());
+                assertFalse(task.lastFailureMessage().isBlank());
+            } finally {
+                while (!cleanup.isEmpty()) {
+                    cleanup.pop().run();
+                }
+            }
         }
     }
 

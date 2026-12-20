@@ -1,6 +1,5 @@
 package io.floci.aws.services.bedrockruntime.backend;
 
-import io.floci.aws.core.common.AwsException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -12,6 +11,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
+
 /**
  * Validation and Converse building blocks shared by the InvokeModel body formats in
  * {@link AnthropicMessages} and {@link OpenAiChatCompletions}. Values are moved into the Converse
@@ -20,11 +21,6 @@ import java.util.UUID;
 final class InvokeModelBodies {
 
     private InvokeModelBodies() {
-    }
-
-    /** The 400 {@code ValidationException} for a malformed InvokeModel body. */
-    static AwsException invalid(String message) {
-        return new AwsException("ValidationException", message, 400);
     }
 
     /** Whether {@code body} has {@code field} with a value other than JSON null. */

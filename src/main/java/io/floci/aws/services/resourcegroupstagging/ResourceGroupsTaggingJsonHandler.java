@@ -12,7 +12,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 @ApplicationScoped
 public class ResourceGroupsTaggingJsonHandler {
@@ -114,7 +117,8 @@ public class ResourceGroupsTaggingJsonHandler {
     // ─── GetTagValues ──────────────────────────────────────────────────────────
 
     private Response handleGetTagValues(JsonNode request, String region) {
-        String key = JsonNodes.asText(request.path("Key"));
+        // An explicit JSON null is how the x-amz-json protocols send a member the caller left unset.
+        String key = JsonNodes.asText(request.path("Key"), null);
         String paginationToken = JsonNodes.asText(request.path("PaginationToken"), null);
         int maxResults = JsonNodes.asInt(request.path("MaxResults"), 0);
 

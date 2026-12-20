@@ -132,4 +132,12 @@ class ServiceCatalogProvisionedProductQueryConsumerTest {
             .statusCode(200)
             .body("ProvisionedProducts.Id", hasItem(provisionedId));
     }
+
+    @Test
+    void scanProvisionedProducts_negativePageToken_returnsInvalidParameters() {
+        call("ScanProvisionedProducts", "{\"PageToken\":\"-1\"}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParametersException"));
+    }
 }

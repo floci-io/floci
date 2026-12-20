@@ -106,6 +106,34 @@ class CodeArtifactNuGetControllerLeaseTest {
         verify(bagetter).endUse(REPO_ID);
     }
 
+    /**
+     * A version a status change hid is left out of the version index a version range resolves against (the User
+     * Guide's packages overview: "not included in the list of versions returned to package managers"), whatever the
+     * case of the version the status change named.
+     */
+    @Test
+    void packageVersionsLeavesOutAVersionAStatusChangeHid() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        controller = new CodeArtifactNuGetController(service, bagetter,
+                mock(CodeArtifactNuGetExternalConnectionImporter.class),
+                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http,
+                mock(CodeArtifactPackageAuthorizer.class));
+        @SuppressWarnings("unchecked")
+        HttpResponse<byte[]> reply = mock(HttpResponse.class);
+        when(reply.statusCode()).thenReturn(200);
+        when(reply.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of(), (name, value) -> true));
+        when(reply.body()).thenReturn("{\"versions\":[\"1.0.0\",\"2.0.0-beta\"]}".getBytes(StandardCharsets.UTF_8));
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(reply);
+        when(service.containerBackedVersionsLeftOffPackageLists(OWNER, REGION, DOMAIN, REPOSITORY, "nuget", null,
+                "pkg")).thenReturn(Set.of("2.0.0-Beta"));
+
+        Response response = controller.packageVersions(headers, DOMAIN, REPOSITORY, "pkg");
+
+        assertEquals(200, response.getStatus());
+        assertEquals("{\"versions\":[\"1.0.0\"]}", new String((byte[]) response.getEntity(), StandardCharsets.UTF_8));
+        verify(bagetter).endUse(REPO_ID);
+    }
+
     @Test
     void packageContentReleasesItsLeaseOnAnEarlyNotFound() {
         doThrow(mock(AwsException.class)).when(service).requireContainerBackedVersionDownloadable(

@@ -19,7 +19,7 @@
 | `CreateResolverRule` | Creates a resolver rule, returned immediately as `COMPLETE`; `ResolverEndpointId` is not validated against an existing endpoint. |
 | `DeleteResolverRule` | Deletes a resolver rule and returns its final description. |
 | `GetResolverRule` | Returns a resolver rule by id. |
-| `ListResolverRules` | Lists all resolver rules. |
+| `ListResolverRules` | Lists the region's resolver rules, filtered by `Filters` and paginated by `MaxResults` (default and maximum 100) and `NextToken`. |
 | `UpdateResolverRule` | Updates a resolver rule's mutable configuration. |
 | `AssociateResolverRule` | Associates a resolver rule with a VPC, returned immediately as `COMPLETE`. |
 | `DisassociateResolverRule` | Removes the association between a resolver rule and a VPC. |

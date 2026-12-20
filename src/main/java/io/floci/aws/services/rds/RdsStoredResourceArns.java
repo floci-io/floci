@@ -6,6 +6,7 @@ import io.floci.aws.services.rds.export.RdsExportTaskService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -13,6 +14,8 @@ import java.util.Optional;
 /** The RDS ARN namespace is shared by RDS and DocumentDB. */
 @ApplicationScoped
 public class RdsStoredResourceArns implements StoredResourceArns {
+    private static final String CLUSTER_MEMBERS = "DBClusterMembers.DBInstanceIdentifier";
+
     private final RdsService rds;
     private final DocDbService documentDb;
     private final RdsExportTaskService exports;
@@ -42,6 +45,13 @@ public class RdsStoredResourceArns implements StoredResourceArns {
     public List<String> through(String member, String value, String region) {
         return "ExportTaskIdentifier".equals(member)
                 ? exports.storedSourceArn(value, region).stream().toList() : List.of();
+    }
+
+    @Override
+    public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+        // The DB instances a cluster holds, as DeleteDBCluster's response describes it.
+        List<String> held = members.contains(CLUSTER_MEMBERS) ? rds.storedClusterMembers(arn) : List.of();
+        return held.isEmpty() ? Map.of() : Map.of(CLUSTER_MEMBERS, held);
     }
 
     @Override

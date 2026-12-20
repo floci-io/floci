@@ -398,8 +398,9 @@ class Ec2KeyPairCfnProvisionerTest {
         provisioner.provision(r, props(template), ctx(null));
 
         // Tags are a set: the same tags in another order are no change.
-        provisioner.provision(r, props("{\"KeyName\": \"deploy\", \"KeyType\": \"ed25519\","
-                + " \"Tags\": [{\"Key\": \"b\", \"Value\": \"2\"}, {\"Key\": \"a\", \"Value\": \"1\"}]}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"KeyName\": \"deploy\", \"KeyType\": \"ed25519\","
+                        + " \"Tags\": [{\"Key\": \"b\", \"Value\": \"2\"}, {\"Key\": \"a\", \"Value\": \"1\"}]}"),
                 ctx("deploy"));
 
         assertEquals("deploy", r.getPhysicalId());
@@ -631,7 +632,7 @@ class Ec2KeyPairCfnProvisionerTest {
         when(ec2.createKeyPair(REGION, "next", null, null)).thenReturn(created("next", "key-2"));
         StackResource r = resource();
         provisioner.provision(r, props("{\"KeyName\": \"first\", \"PublicKeyMaterial\": \"ssh-ed25519 AAAA\"}"), ctx(null));
-        provisioner.provision(r, props("{\"KeyName\": \"next\"}"), ctx("first"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"KeyName\": \"next\"}"), ctx("first"));
         when(ec2.describeKeyPairs(REGION, List.of("first"), List.of()))
                 .thenThrow(new AwsException("InvalidKeyPair.NotFound", "The key pair 'first' does not exist", 400));
 
@@ -757,7 +758,8 @@ class Ec2KeyPairCfnProvisionerTest {
         verifyNoInteractions(ec2, ssm);
 
         when(ec2.createKeyPair(REGION, "deploy", null, null)).thenReturn(created("deploy", "key-1"));
-        provisioner.provision(stub, props("{\"KeyName\": \"deploy\"}"), ctx("Key-0a1b2c3d"));
+        stub = ProvisionContexts.provisionUpdate(provisioner, stub, props("{\"KeyName\": \"deploy\"}"),
+                ctx("Key-0a1b2c3d"));
 
         assertEquals("deploy", stub.getPhysicalId());
         assertEquals("key-1", stub.getAttributes().get("KeyPairId"));
@@ -770,7 +772,8 @@ class Ec2KeyPairCfnProvisionerTest {
         stub.setPhysicalId("Key-0a1b2c3d");
         stub.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Key"));
         when(ec2.createKeyPair(REGION, "deploy", null, null)).thenReturn(created("deploy", "key-1"));
-        provisioner.provision(stub, props("{\"KeyName\": \"deploy\"}"), ctx("Key-0a1b2c3d"));
+        stub = ProvisionContexts.provisionUpdate(provisioner, stub, props("{\"KeyName\": \"deploy\"}"),
+                ctx("Key-0a1b2c3d"));
         when(ec2.describeKeyPairs(REGION, List.of("deploy"), List.of()))
                 .thenReturn(List.of(created("deploy", "key-1")));
 
@@ -797,8 +800,7 @@ class Ec2KeyPairCfnProvisionerTest {
         when(ec2.createKeyPair(REGION, "next", null, null)).thenReturn(created("next", "key-2"));
         StackResource r = resource();
         provisioner.provision(r, props("{\"KeyName\": \"first\"}"), ctx(null));
-        provisioner.provision(r, props("{\"KeyName\": \"next\"}"), ctx("first"));
-        return r;
+        return ProvisionContexts.provisionUpdate(provisioner, r, props("{\"KeyName\": \"next\"}"), ctx("first"));
     }
 
     private static KeyPair created(String name, String id) {

@@ -55,6 +55,55 @@ RDS Data API (`rds-data`) is documented separately because it uses REST JSON rou
 
 RDS endpoints return the us-east-1 hosted zone ID `Z2R2ITUGPM61AM` in all regions until regional values are captured. Floci Route 53 resolves aliases by DNS name and does not check this ID. The us-east-1 value is shown in the [AWS CLI RDS example](https://docs.aws.amazon.com/cli/v1/reference/rds/describe-db-instances.html).
 
+## PostgreSQL load sampling
+
+Use `--enable-performance-insights` or `--no-enable-performance-insights` with the AWS CLI's
+`create-db-instance` and `modify-db-instance` for RDS PostgreSQL, or with `create-db-cluster`
+and `modify-db-cluster` for Aurora PostgreSQL. Floci reads the effective enablement, retention
+period and Database Insights mode from the RDS configuration on each sampling interval, including
+after a restart. An Aurora cluster that explicitly controls Performance Insights applies its
+settings to existing and new members. Members inherit the Database Insights mode from the
+cluster. Disablement stops new samples, and stored samples expire on their existing schedule.
+
+Enable Performance Insights on an RDS PostgreSQL instance or Aurora PostgreSQL cluster to collect
+local database activity. Floci samples active client sessions from
+[`pg_stat_activity`](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY)
+every second by default, opening a short-lived connection per backend for each poll. Set
+`FLOCI_SERVICES_RDS_POSTGRES_TELEMETRY_INTERVAL_SECONDS` to change the interval. Idle snapshots
+contain zero active sessions. Very short queries may finish between samples. A session with no
+reported wait may be running or runnable on the CPU. Each snapshot counts all active client
+sessions and keeps details for up to 32, ordered by query start. SQL text is capped at 1,024 characters.
+
+| Dimension | PostgreSQL source |
+| --- | --- |
+| SQL | Query ID when available, and normalized SQL or the current query text |
+| Wait | Wait event type and name, including PostgreSQL lock waits |
+| Database | Database name |
+| User | Session user |
+| Host | Client IP as the engine sees it, which can be the proxy address. Unix socket sessions have no client IP. |
+
+Keep `track_activities` enabled. To get normalized SQL on PostgreSQL 14 or later, preload
+[`pg_stat_statements`](https://www.postgresql.org/docs/16/pgstatstatements.html) through the backend
+startup configuration, enable query ID calculation (`compute_query_id = auto` or `on`), and run `CREATE EXTENSION pg_stat_statements` in the
+configured initial database, or in `postgres` when no initial database was configured. PostgreSQL
+must report the active query ID and have previously recorded a matching statement to supply normalized
+text. PostgreSQL can omit the ID for queries sent over the extended protocol. The fallback uses current
+query text, which can contain literals and is subject to `track_activity_query_size`. Use synthetic
+workloads and treat the local history as sensitive. The collector uses the master login and its `pg_monitor`
+privileges to see activity across users and databases. A shared extension needs schema `USAGE` and
+view `SELECT` grants for the collector. The view must be owned by the master login or a PostgreSQL
+superuser because querying a view can run SQL functions with the caller's privileges.
+
+Floci keys history by AWS account, Region, and `DbiResourceId`. Aurora members share a PostgreSQL
+backend, so its load is attributed to the current writer's resource ID. Collection leaves paused
+backends asleep. Each sample expires according to the retention setting in effect when it was
+recorded. History also has estimated storage budgets of 64 MiB per resource, 256 MiB per account,
+and 512 MiB across the emulator. The oldest samples in a scope are evicted when its budget is reached.
+Use the `persistent`, `hybrid`, or `wal` RDS storage mode to retain history across a normal
+emulator restart. The Performance Insights API and dashboard are tracked in
+[#11395](https://github.com/floci-io/floci/issues/11395) and
+[floci-ui #676](https://github.com/floci-io/floci-ui/issues/676).
+
 ## Supported Management Actions
 
 <!-- floci:actions:start -->
@@ -231,7 +280,8 @@ interval is one of 0, 1, 5, 10, 15, 30 or 60 and needs a `MonitoringRoleArn` whe
 retention period is 7, 731 or a multiple of 31 up to 713 (7 when Performance Insights is turned on
 without one), and `advanced` Database Insights needs Performance Insights with a retention period of
 at least 465 days. A refused create leaves no cluster behind, and a refused modify stores none of its
-changes. Floci collects no Enhanced Monitoring or Performance Insights data.
+changes. See [PostgreSQL load sampling](#postgresql-load-sampling) for the data collected when
+Performance Insights is enabled.
 `DescribeDBClusterAutomatedBackups` reports the backup window of the cluster a backup was taken from.
 
 !!! note "Stopping and starting"
@@ -440,7 +490,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      FLOCI_SERVICES_DOCKER_NETWORK: my-project_default
+      FLOCI_DOCKER_NETWORK: my-project_default
       FLOCI_SERVICES_RDS_PROXY_BASE_PORT: "7001"
 ```
 
@@ -505,7 +555,10 @@ services:
     data-plane behaviors. `SessionPinningFilters` is accepted and stored on every engine family; AWS
     documents it as effective only for the MySQL engine family. `DefaultAuthScheme=IAM_AUTH` is
     supported for control-plane workflows, but a real-mode proxy using that scheme cannot register a
-    target until backend IAM authentication is implemented.
+    target until backend IAM authentication is implemented. `SQLSERVER` proxies register RDS for
+    SQL Server instance targets, but a real-mode `SQLSERVER` proxy with `IAMAuth` `REQUIRED` or
+    `ENABLED` cannot register a target because the relay does not implement IAM authentication for
+    SQL Server.
     Requests to `RegisterDBProxyTargets`, `DeregisterDBProxyTargets`, and
     `DescribeDBProxyTargets` use the `default` target group when `TargetGroupName` is omitted,
     matching the RDS API contract.
@@ -637,10 +690,14 @@ sharing Floci's address on a proxy port:
   example, so that shape is Floci's reading.
 - A relay container at the address forwards each connection to the instance's auth proxy, so IAM authentication,
   TLS and the master login work as they do on the proxy port. The relay is on the VPC's network and on RDS's Docker
-  network (`FLOCI_SERVICES_RDS_DOCKER_NETWORK`, else `FLOCI_SERVICES_DOCKER_NETWORK`, else Floci's own), and reaches
+  network (`FLOCI_SERVICES_RDS_DOCKER_NETWORK`, else `FLOCI_DOCKER_NETWORK`, else Floci's own), and reaches
   Floci there: with Floci in a container, at its address on that network, which Floci is on as RDS's database
   containers need it to be. IAM authentication tokens bind to the name and port,
   and the managed master-user secret carries them.
+- The relay gets the routes of its subnet's route table, as an EC2 instance does
+  (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, on by default), and again whenever a route or an association of its
+  VPC changes, or a router its routes go through does, so a client in a peered VPC, or one behind a transit gateway,
+  reaches the endpoint.
 - A stop removes the relay and a start serves the instance again at the address it had; a restart of Floci does the
   same. A `ModifyDBInstance` that names another `DBSubnetGroupName` serves the instance in a subnet of that group;
   a running instance keeps its old address until the new subnet serves it, and keeps it when that subnet has no
@@ -1488,7 +1545,7 @@ in as `rdsadmin`, and the `rdsadmin` database refuses everyone else, as on RDS.
 On RDS, `rds_superuser` can do some things that stock PostgreSQL leaves to a superuser alone. In Floci the master
 cannot:
 
-- create an extension PostgreSQL does not mark trusted other than `dblink`, `pg_stat_statements` and `vector`
+- create an extension PostgreSQL does not mark trusted other than `dblink`, `pg_cron`, `pg_stat_statements` and `vector`
   (below), such as `postgres_fdw`, `postgis` or `file_fdw`. An image's init scripts still install theirs in the
   instance's database, as PostGIS's do;
 - run `CREATE PUBLICATION ... FOR ALL TABLES` or `ALTER SYSTEM`. Turn logical replication on with
@@ -1510,18 +1567,22 @@ the command ends, through the event triggers
 in one created from `template0` the first time a client connects to it, and makes them members of `plpgsql`, so
 `pg_dump` leaves them out.
 
-The master and the other members of `rds_superuser` can also create `dblink`, `pg_stat_statements` and `vector`,
+The master and the other members of `rds_superuser` can also create `dblink`, `pg_cron`, `pg_stat_statements` and `vector`,
 which PostgreSQL does not mark trusted, on PostgreSQL 13 and later, as on RDS. The master stays a role without
 `SUPERUSER` (`is_superuser` is `off`) and still cannot run `CREATE ROLE ... SUPERUSER`, `ALTER SYSTEM` or
-`COPY ... PROGRAM`. Floci marks the control files of those three extensions trusted when the container starts, so
+`COPY ... PROGRAM`. Floci marks the control files of those extensions trusted when the container starts, so
 PostgreSQL runs their script as the bootstrap superuser, which differs from AWS, where the catalog does not report
 them trusted. The event trigger `floci_extension_guard`, installed in every database beside the two above, refuses
 `CREATE EXTENSION` and `ALTER EXTENSION` of them with `42501` and rolls the command back for a role that is neither
 a superuser nor a member of `rds_superuser`, so such a role gets no more than the trusted-extension rules give it. A
 session that cannot be given the guard is refused at login. The guard checks the current role, as PostgreSQL has
 restored it when the command ends, so a role set with `SET ROLE` or the owner of a `SECURITY DEFINER` function that
-runs the command is the one judged. `vector` only where the image ships it, and
-`pg_stat_statements` only collects statistics with `shared_preload_libraries` set in the DB parameter group. An image
+runs the command is the one judged. The backend image must ship the extension. To use `pg_cron`, configure PostgreSQL at
+startup to include `pg_cron` in `shared_preload_libraries`. Install it in the database named by
+`cron.database_name` (set this in the same startup configuration to select a different database).
+The master can then grant other users `USAGE` on the `cron` schema. To collect statistics with
+`pg_stat_statements`, preload it through the backend startup configuration as well. Floci does not apply either of these
+settings from DB or DB cluster parameter groups to PostgreSQL. An image
 without `pg_config`, or with read-only control files, still starts: the control files stay untrusted, Floci logs a
 warning with the script's output, and the master gets PostgreSQL's own `must be superuser` refusal for these
 extensions.

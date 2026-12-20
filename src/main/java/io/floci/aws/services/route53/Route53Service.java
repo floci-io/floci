@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConditionSpelling;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,6 +19,7 @@ import io.floci.aws.services.route53.model.HostedZone;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -765,11 +765,13 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     // ── Tags ──────────────────────────────────────────────────────────────────
 
     public Map<String, String> listTagsForResource(String resourceType, String resourceId) {
+        requireTaggedResource(resourceType, resourceId);
         return tagStore.get(resourceType + "/" + resourceId).orElse(Collections.emptyMap());
     }
 
     public void changeTagsForResource(String resourceType, String resourceId,
                                       List<Map<String, String>> addTags, List<String> removeTagKeys) {
+        requireTaggedResource(resourceType, resourceId);
         String key = resourceType + "/" + resourceId;
         Map<String, String> tags = new LinkedHashMap<>(tagStore.get(key).orElse(new LinkedHashMap<>()));
         if (removeTagKeys != null) {
@@ -786,9 +788,22 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     /**
+     * A hosted zone or health check the tag operations name must exist, as {@code NoSuchHostedZone} and
+     * {@code NoSuchHealthCheck} in the API reference of {@code ChangeTagsForResource} and {@code ListTagsForResource}.
+     * Any other resource type keeps its tags unchecked.
+     */
+    private void requireTaggedResource(String resourceType, String resourceId) {
+        Object ignored = switch (resourceType) {
+            case "hostedzone" -> getHostedZoneOwnedByCaller(resourceId);
+            case "healthcheck" -> getHealthCheck(resourceId);
+            default -> null;
+        };
+    }
+
+    /**
      * The tags Route 53 keeps on the resource of {@code accountId} an ARN names as {@code <type>/<id>}, the key
      * {@code ChangeTagsForResource} keeps them under, read in place; empty for a type Route 53 holds no resource of, or
-     * an id naming none. {@code ChangeTagsForResource} keeps tags under any type and id, a resource behind them or
+     * an id naming none. {@code ChangeTagsForResource} keeps tags under any other type, a resource behind it or
      * not, so they count only for a resource this service holds: a hosted zone or a health check. A health check
      * source, a type the tag operations already take, has its tags read here once this service holds one.
      */

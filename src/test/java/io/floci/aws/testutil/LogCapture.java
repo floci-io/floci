@@ -47,6 +47,14 @@ public final class LogCapture {
     }
 
     /**
+     * The text of each record {@code source} logged from this thread while {@code action} ran, as {@link #formatted}
+     * reads it.
+     */
+    public static List<String> formattedFromThisThread(Class<?> source, Runnable action) {
+        return captureFromThisThread(source, action).stream().map(LogCapture::formatted).toList();
+    }
+
+    /**
      * Like {@link #captureFromThisThread}, handing each record to {@code listener} as it is logged rather than
      * collecting them, so a test can interleave the log lines with the other events it records.
      */

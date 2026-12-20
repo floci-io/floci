@@ -62,12 +62,12 @@ class ResourcePolicyProvidersTest {
         String otherKey = "arn:aws:kms:us-east-1:444455556666:key/1234abcd-12ab-34cd-56ef-1234567890ab";
         when(kms.grantees(anyString(), anyString(), any(), any())).thenReturn(List.of(alice));
 
-        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, ResourcePolicyProviders.withGrants(providers,
-                evaluator, ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, RequestPrincipal.iam(alice), "kms:Decrypt",
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, ResourcePolicyProviders.withGrants(providers,
+                evaluator, ResourcePolicyDecision.ALLOW_DIRECT, RequestPrincipal.iam(alice), "kms:Decrypt",
                 KEY, Map.of(), null));
         // Across accounts the key policy needs the caller's own policies too, and a grant does not.
         assertEquals(ResourcePolicyDecision.GRANT, ResourcePolicyProviders.withGrants(providers, evaluator,
-                ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, RequestPrincipal.iam(alice), "kms:Decrypt", otherKey,
+                ResourcePolicyDecision.ALLOW_DIRECT, RequestPrincipal.iam(alice), "kms:Decrypt", otherKey,
                 Map.of(), null));
     }
 
@@ -107,6 +107,17 @@ class ResourcePolicyProvidersTest {
         assertEquals(ACCOUNT, retiring.ownerAccountId());
         assertEquals(POLICY, ResourcePolicyProviders.policiesFor(providers, "kms", "kms:RevokeGrant", KEY).getFirst()
                 .policyDocument());
+    }
+
+    @Test
+    void aResourceIsInTheRegionItsArnNamesElseInTheOneAProviderKeepsForIt() {
+        String key = "arn:aws:kms:us-west-2:" + ACCOUNT + ":key/k";
+        when(kms.resourceRegion("s3", "arn:aws:s3:::bucket/key")).thenReturn("eu-west-1");
+
+        assertEquals("us-west-2", ResourcePolicyProviders.resourceRegion(providers, "kms", key));
+        assertEquals("eu-west-1", ResourcePolicyProviders.resourceRegion(providers, "s3", "arn:aws:s3:::bucket/key"));
+        assertNull(ResourcePolicyProviders.resourceRegion(providers, "s3", "*"));
+        verify(kms, never()).resourceRegion("kms", key);
     }
 
     private ResourcePolicyDecision granted(ResourcePolicyDecision decision, String resource) {

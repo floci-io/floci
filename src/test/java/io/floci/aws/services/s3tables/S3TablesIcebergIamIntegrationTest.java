@@ -149,6 +149,35 @@ class S3TablesIcebergIamIntegrationTest {
         response.then().body(not(containsString("not authorized to perform")));
     }
 
+    @Test
+    void aPutTableDataDenialKeepsTheIcebergErrorModel() throws Exception {
+        String bucket = createBucket();
+        String tables = "/iceberg/v1/" + arnPrefix(bucket) + "/namespaces/analytics/tables";
+        try {
+            createTable(bucket, "analytics", "events");
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iceberg-", "access",
+                    allow("[\"s3tables:CreateTable\",\"s3tables:UpdateTableMetadataLocation\"]", "*"))) {
+                AwsRequestSigner signer = user.signer("s3tables");
+                assertIcebergPutTableDataDenied(send(signer, "POST", tables, "{\"name\":\"orders\"}"));
+                assertIcebergPutTableDataDenied(send(signer, "POST", tables + "/events",
+                        "{\"requirements\":[],\"updates\":[]}"));
+            }
+        } finally {
+            send(admin, "DELETE", "/tables/" + encoded(bucket) + "/analytics/events", null);
+            send(admin, "DELETE", "/namespaces/" + encoded(bucket) + "/analytics", null);
+            send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
+        }
+    }
+
+    private static void assertIcebergPutTableDataDenied(Response response) {
+        response.then().statusCode(403)
+                .header("x-amzn-ErrorType", nullValue())
+                .body("size()", equalTo(1))
+                .body("error.code", equalTo(403))
+                .body("error.type", equalTo("AccessDeniedException"))
+                .body("error.message", containsString("not authorized to perform: s3tables:PutTableData"));
+    }
+
     /** Creates a table through the Iceberg endpoint, so it holds metadata a load reads, and answers its ARN. */
     private String createTable(String bucket, String namespace, String name) throws Exception {
         send(admin, "PUT", "/namespaces/" + encoded(bucket), "{\"namespace\":[\"" + namespace + "\"]}");

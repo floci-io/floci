@@ -47,7 +47,7 @@
 definition, role, logging, tracing, encryption, and tags without replacing the state machine;
 changes to `StateMachineName` or `StateMachineType` use replacement semantics.
 
-`ListExecutions` honors `statusFilter` when listing a state machine's executions.
+`ListExecutions` honors `statusFilter` when listing a state machine's executions. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
 Omitting the filter returns all statuses. Invalid filter values or types return
 `ValidationException`. Map Run execution listing and `PENDING_REDRIVE` filtering are not
 supported; `PENDING_REDRIVE` returns `ValidationException` even when a `mapRunArn` is supplied.
@@ -526,6 +526,14 @@ An execution recorded by an earlier Floci version kept no such record. It is ans
 it ran, or else from the state machine as it is now, which may have changed since, and with
 `ExecutionDoesNotExist` when that is gone.
 
+## Execution input
+
+`StartExecution` and `StartSyncExecution` refuse an `input` that is not valid JSON with a 400
+`InvalidExecutionInput` and start nothing. Any JSON value is accepted, not only an object. The message
+is the API reference's description of the error; AWS's own wording is not documented, so match on
+the code. An empty input and text after the JSON value are refused too. Floci does not check the
+input's size.
+
 ## Execution names
 
 A Standard execution name is unique per account, Region and state machine. Starting a Standard
@@ -864,9 +872,10 @@ role's policy and the bucket's have to allow. A DynamoDB table named by an ARN o
 refused, since no table policy can grant it here.
 
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
-AWS. Apart from `dynamodb:EnclosingOperation`, only global condition keys are available to the
-policies: `dynamodb:LeadingKeys`, `dynamodb:Attributes` and the like are absent. Global tables are not
-treated apart. With enforcement off nothing here is evaluated.
+AWS. A DynamoDB task's policies see the keys a direct request gives: `dynamodb:LeadingKeys` by the
+table's partition key, `dynamodb:Attributes`, `dynamodb:Select` and `dynamodb:ReturnValues`, and
+`dynamodb:EnclosingOperation` for a transaction's items. The other tasks here see only global condition keys.
+Global tables are not treated apart. With enforcement off nothing here is evaluated.
 
 ## Job tasks under IAM enforcement
 
@@ -938,10 +947,11 @@ its answer: `.waitForTaskToken` on EMR and EMR Serverless and `.sync` on an EMR 
 
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
 AWS; the prefix is the one each integration's other errors carry. EMR's own errors reach a task as
-`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Apart from
-`iam:PassedToService`, the tag keys and `ecs:CreateAction` above, only global condition keys are available to the
-policies: `ecs:cluster` and the like are absent, so an Allow conditioned on them does not apply. With
-enforcement off nothing here is evaluated.
+`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Each call is
+checked with the condition keys the same request made directly carries, from the generated request condition key
+table, such as the cluster a `runTask` runs on as `ecs:cluster` and the role an `addStep`'s step runs as, its
+`ExecutionRoleArn`, as `elasticmapreduce:ExecutionRoleArn`, beside `iam:PassedToService`, the tag keys and
+`ecs:CreateAction` above. With enforcement off nothing here is evaluated.
 
 ## Control tasks under IAM enforcement
 
@@ -1016,8 +1026,9 @@ An activity task is not evaluated: the CDK's own task needs no permission for it
 `<prefix>.AccessDeniedException` and `States.Http.AccessDeniedException` are Floci's reading and have not
 been verified against AWS; a nested task with `Credentials` reports a refused action as
 `StepFunctions.AWSStepFunctionsException` or `Sfn.SfnException` instead, so a state machine catching this should
-name both. Only the condition keys above, `iam:PassedToService` and global ones are available to the policies. With enforcement off nothing here is
-evaluated.
+name both. Each call is checked with the condition keys the same request made directly carries, from the generated
+request condition key table, such as the service role a `createStack` names as `cloudformation:RoleArn`, beside the
+condition keys above, `iam:PassedToService` and global ones. With enforcement off nothing here is evaluated.
 
 ## Distributed Map S3 calls under IAM enforcement
 
@@ -1078,7 +1089,7 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 | `arn:aws:states:::aws-sdk:ecs:updateService` | `{Service}` | `Ecs.ServiceNotFoundException` |
 | `arn:aws:states:::aws-sdk:ecs:listServices` | `{ServiceArns, NextToken?}` | `Ecs.ClusterNotFoundException` |
 | `arn:aws:states:::aws-sdk:ecs:describeServices` | `{Services, Failures}` | Missing services appear in `Failures` |
-| `arn:aws:states:::aws-sdk:lambda:listEventSourceMappings` | `{EventSourceMappings}` | `Lambda.InvalidParameterValueException` |
+| `arn:aws:states:::aws-sdk:lambda:listEventSourceMappings` | `{EventSourceMappings, NextMarker?}`, paged by `MaxItems` and `Marker` | `Lambda.InvalidParameterValueException` |
 | `arn:aws:states:::aws-sdk:lambda:updateEventSourceMapping` | mapping metadata, including `UUID` | `Lambda.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:secretsmanager:describeSecret` | secret metadata, including `VersionIdsToStages` | `SecretsManager.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:sfn:startExecution` | `{ExecutionArn, StartDate}` | `Sfn.ExecutionAlreadyExistsException` when `Name` is reused on a Standard child |
@@ -1112,9 +1123,9 @@ parameter spelling. The direct Lambda API and existing task-result fields retain
 their `UUID` spelling.
 
 ECS `listServices` supports the same `MaxResults` and opaque `NextToken` as the
-direct ECS API. Lambda mapping tasks currently return an unpaginated list;
-`Marker` and `MaxItems` are rejected with `Lambda.InvalidParameterValueException`
-instead of being silently ignored. Under IAM enforcement the [ECS](#job-tasks-under-iam-enforcement)
+direct ECS API. Lambda `listEventSourceMappings` tasks page like the direct Lambda API:
+`MaxItems` from 1 to 10,000, at most 100 mappings per result, and `NextMarker` to pass back as
+`Marker`. Under IAM enforcement the [ECS](#job-tasks-under-iam-enforcement)
 and [Lambda and Secrets Manager](#control-tasks-under-iam-enforcement) ones evaluate the
 state-machine execution role's per-action IAM policies. Name-based lookups use the
 execution scope; explicit ARNs retain the underlying service's cross-account lookup

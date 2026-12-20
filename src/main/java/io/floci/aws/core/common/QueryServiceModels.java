@@ -24,7 +24,7 @@ import java.util.Set;
  * with {@link IllegalStateException} rather than degrading to no services, which would route every
  * request without a credential scope to SQS.
  */
-final class QueryServiceModels {
+public final class QueryServiceModels {
 
     static final String RESOURCE_NAME = "aws/query-services.json";
 
@@ -51,6 +51,14 @@ final class QueryServiceModels {
             throw new IllegalStateException(RESOURCE_NAME + " has no service " + service);
         }
         return model;
+    }
+
+    /**
+     * The operations of {@code service}, as the credential scope names it, that its model's latest version defines: its
+     * API operations, where an IAM action of the same namespace may name a permission alone.
+     */
+    public static Set<String> operations(String service) {
+        return of(service).operations();
     }
 
     /** The file's services, keyed by the name the credential scope uses. */

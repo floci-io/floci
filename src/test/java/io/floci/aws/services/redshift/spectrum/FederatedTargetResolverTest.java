@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.rds.RdsEndpointLocator;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
@@ -15,7 +16,9 @@ import io.floci.aws.services.rds.model.DbClusterEndpoint;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.redshift.spectrum.FederatedTargetResolver.ResolvedBackend;
+import io.floci.aws.services.secretsmanager.RoleSecretReader;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -67,11 +70,14 @@ class FederatedTargetResolverTest {
         SecretVersion secret = new SecretVersion();
         secret.setSecretString("{\"username\":\"pguser\",\"password\":\"pgpass\"}");
         when(secretsManager.getSecretValue(eq(SECRET_ARN), isNull(), isNull(), eq(REGION))).thenReturn(secret);
+        Secret described = new Secret();
+        described.setArn(SECRET_ARN);
+        when(secretsManager.describeSecret(SECRET_ARN, REGION)).thenReturn(described);
         when(rdsService.listDbInstances(isNull(), eq(REGION))).thenReturn(List.of());
         when(rdsService.listDbClusters(isNull(), eq(REGION))).thenReturn(List.of());
 
-        resolver = new FederatedTargetResolver(rdsService, backendGate, endpointResolver, secretsManager,
-                authorizer, JacksonConfig.jsonMapper(), REGION, (String url, Properties props) -> {
+        resolver = new FederatedTargetResolver(new RdsEndpointLocator(rdsService), backendGate, endpointResolver,
+                new RoleSecretReader(secretsManager, authorizer, JacksonConfig.jsonMapper()), REGION, (String url, Properties props) -> {
                     openedUrl.set(url);
                     openedProps.set(props);
                     return mock(Connection.class);
@@ -111,6 +117,37 @@ class FederatedTargetResolverTest {
             assertThat(openedUrl.get(), equalTo("jdbc:postgresql://pg-backend.internal:55432/orders?sslmode=disable"));
             assertThat(openedProps.get().getProperty("connectTimeout"), equalTo("5"));
             assertThat(openedProps.get().getProperty("socketTimeout"), equalTo("30"));
+        }
+        verify(lease).close();
+    }
+
+    @Test
+    void resolvesAuroraMysqlClusterAndOpensConnectionWithMillisecondTimeouts() throws Exception {
+        DbCluster cluster = new DbCluster();
+        cluster.setDbClusterIdentifier("aurora-my");
+        cluster.setDbClusterArn("arn:aws:rds:us-east-1:000000000000:cluster:aurora-my");
+        cluster.setEngine(DatabaseEngine.MYSQL);
+        cluster.setEndpoint(new DbEndpoint("aurora-my.local", 13306));
+        cluster.setContainerHost("my-backend.internal");
+        cluster.setContainerPort(53306);
+        when(rdsService.listDbInstances(isNull(), eq(REGION))).thenReturn(List.of());
+        when(rdsService.listDbClusters(isNull(), eq(REGION))).thenReturn(List.of(cluster));
+        when(rdsService.connectablePort(cluster)).thenReturn(13306);
+
+        RdsBackendGate.Lease lease = mock(RdsBackendGate.Lease.class);
+        when(backendGate.enterRuntime(cluster.getDbClusterArn(), true)).thenReturn(lease);
+        when(endpointResolver.resolveBackendEndpoint(cluster.getDbClusterArn(), DatabaseEngine.MYSQL))
+                .thenReturn(new EndpointInfo("my-backend.internal", 53306));
+
+        ResolvedBackend resolved = resolver.resolve(binding(FederatedEngine.MYSQL, "aurora-my.local", 13306),
+                ACCOUNT, REGION);
+        assertThat(resolved.engine(), equalTo(DatabaseEngine.MYSQL));
+
+        try (RdsBackendConnector.BackendConnection handle = resolver.openConnection(resolved)) {
+            assertThat(openedUrl.get(), equalTo(
+                    "jdbc:mysql://my-backend.internal:53306/orders?sslMode=REQUIRED&allowPublicKeyRetrieval=false"));
+            assertThat(openedProps.get().getProperty("connectTimeout"), equalTo("5000"));
+            assertThat(openedProps.get().getProperty("socketTimeout"), equalTo("30000"));
         }
         verify(lease).close();
     }

@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-11",
+    "retrieved": "2026-12-18",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -25,6 +25,7 @@
     "AWS::EMRServerless::Application": "AWS::EMRServerless::Application",
     "AWS::Events::Connection": "AWS::Events::Connection",
     "AWS::Events::Rule": "AWS::Events::Rule",
+    "AWS::EventsV2::ResourcePolicy": "AWS::EventsV2::ResourcePolicy",
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
@@ -249,7 +250,8 @@
       "type": "structure",
       "members": {
         "WitnessRegion": "String",
-        "Clusters": "AWS::DSQL::Cluster.MultiRegionProperties.Clusters"
+        "Clusters": "AWS::DSQL::Cluster.MultiRegionProperties.Clusters",
+        "MultiRegionEnabled": "Boolean"
       }
     },
     "AWS::DSQL::Cluster.MultiRegionProperties.Clusters": {
@@ -4284,6 +4286,29 @@
         "Id",
         "Arn"
       ]
+    },
+    "AWS::EventsV2::ResourcePolicy": {
+      "type": "structure",
+      "members": {
+        "EventBusArn": "AWS::EventsV2::ResourcePolicy.EventBusArn",
+        "PolicyDocument": "Json",
+        "RevisionId": "AWS::EventsV2::ResourcePolicy.RevisionId"
+      },
+      "required": [
+        "EventBusArn",
+        "PolicyDocument"
+      ]
+    },
+    "AWS::EventsV2::ResourcePolicy.EventBusArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011,
+      "pattern": "^arn:aws(-[a-z0-9]+)*:events:[a-z][a-z0-9]*(-[a-z0-9]+)*:([0-9]{12}):event-busv2\\/[A-Za-z0-9][\\.\\-_A-Za-z0-9]{0,255}\\/[a-z0-9]{25}$"
+    },
+    "AWS::EventsV2::ResourcePolicy.RevisionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
     },
     "AWS::Lambda::Function": {
       "type": "structure",

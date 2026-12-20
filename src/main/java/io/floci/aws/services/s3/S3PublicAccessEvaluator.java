@@ -72,7 +72,7 @@ final class S3PublicAccessEvaluator {
         return switch (evaluator.evaluateResourcePolicyFor(List.of(policy), principal, action, resourceArn,
                 context)) {
             case EXPLICIT_DENY -> PublicAccessDecision.DENY;
-            case ALLOW, ALLOW_DIRECT_IAM_USER, ALLOW_ACCOUNT -> PublicAccessDecision.ALLOW;
+            case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT -> PublicAccessDecision.ALLOW;
             case NEUTRAL, MISSING_REQUIRED_ALLOW, GRANT -> PublicAccessDecision.NEUTRAL;
         };
     }
