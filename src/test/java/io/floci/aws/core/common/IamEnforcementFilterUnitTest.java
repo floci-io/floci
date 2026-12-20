@@ -23,6 +23,7 @@ class IamEnforcementFilterUnitTest {
     private static final String PLAIN_DOMAIN = "arn:aws:apigateway:us-east-1::/domainnames/plain.example.com";
     private static final String PORTAL = "arn:aws:apigateway:us-east-1:123456789012:/portals/p1";
     private static final String PRODUCT = "arn:aws:apigateway:us-east-1:123456789012:/portalproducts/pp1";
+    private static final String CLUSTER = "arn:aws:rds:eu-west-1:123456789012:cluster:c1";
 
     /** API Gateway as it would keep a domain holding mutual TLS settings and a portal including a product. */
     private static final StoredResourceArns RECORDS = new StoredResourceArns() {
@@ -44,8 +45,26 @@ class IamEnforcementFilterUnitTest {
             return PORTAL.equals(arn) ? Map.of("includedPortalProductArns", List.of(PRODUCT, PLAIN_DOMAIN)) : Map.of();
         }
     };
+    /** RDS as it would keep a cluster holding two DB instances, named by their identifiers. */
+    private static final StoredResourceArns CLUSTERS = new StoredResourceArns() {
+        @Override
+        public String namespace() {
+            return "rds";
+        }
+
+        @Override
+        public Optional<String> find(String type, List<String> names, String region) {
+            return Optional.empty();
+        }
+
+        @Override
+        public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+            return CLUSTER.equals(arn) ? Map.of("DBClusterMembers.DBInstanceIdentifier", List.of("i1", "i2"))
+                    : Map.of();
+        }
+    };
     private static final Function<String, StoredResourceArns> SERVICES =
-            namespace -> "apigateway".equals(namespace) ? RECORDS : null;
+            namespace -> "apigateway".equals(namespace) ? RECORDS : "rds".equals(namespace) ? CLUSTERS : null;
 
     // --- heldBy ---
 
@@ -64,6 +83,14 @@ class IamEnforcementFilterUnitTest {
                 "apigateway:GetPortalProduct");
         assertEquals(List.of(PRODUCT), IamEnforcementFilter.heldBy(products, List.of(PORTAL), SERVICES));
         assertEquals(List.of(), IamEnforcementFilter.heldBy(products, List.of(MTLS_DOMAIN), SERVICES));
+    }
+
+    @Test
+    void aCompanionARecordCallsForByIdentifiersIsCheckedOnTheResourcesTheyNameInTheHoldersRegionAndAccount() {
+        IamAuthorizedActions.Companion instances = companion("rds:DeleteDBCluster", "rds:DeleteDBInstance");
+        assertEquals("DeleteDBInstances", instances.member());
+        assertEquals(List.of("arn:aws:rds:eu-west-1:123456789012:db:i1", "arn:aws:rds:eu-west-1:123456789012:db:i2"),
+                IamEnforcementFilter.heldBy(instances, List.of(CLUSTER), SERVICES));
     }
 
     private static IamAuthorizedActions.Companion companion(String operation, String action) {

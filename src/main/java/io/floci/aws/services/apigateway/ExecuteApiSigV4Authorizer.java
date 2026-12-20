@@ -45,9 +45,9 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_
  *       access key is accepted here; {@code execute-api:Invoke} is not evaluated against the caller's
  *       IAM policies or a resource policy. Floci's IAM policy evaluation is opt-in and off by
  *       default, so gating the data plane on it would make the common case unusable. With IAM
- *       enforcement on, a REST API that has a resource policy authorizes the verified caller
- *       afterwards, in {@link ExecuteApiResourcePolicy}; an API without one, and an HTTP API, still
- *       authorize nobody.</li>
+ *       enforcement on, the verified caller of a REST API method or an HTTP API route is authorized
+ *       afterwards, in {@link ExecuteApiResourcePolicy}, by its own policies and the REST API's
+ *       resource policy, where it has one.</li>
  *   <li><strong>The credential scope's region is not pinned</strong> to the API's region. Floci
  *       resolves a request's region <em>from</em> that scope, so pinning it would be circular.</li>
  *   <li>The well-known local-dev {@code test}/{@code test} credential pair is honoured, mirroring

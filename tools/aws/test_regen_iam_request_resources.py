@@ -1606,9 +1606,11 @@ def test_redshift_serverless_account_inference_preserves_the_generated_resources
     for operation, entry in document["operations"].items():
         if not operation.startswith("redshift-serverless:"):
             continue
-        derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
-                                               document["arnFormats"]["redshift-serverless"], models, None,
-                                               document["forwardedActions"]), operation, models)
+        # An operation checked as several actions is read, as the file is built, with the ones it is checked as.
+        upstream = {"action": entry["action"], "types": entry["types"], **(
+            {"actions": entry["actions"], "authorized": sorted(entry["actions"])} if "actions" in entry else {})}
+        derived = r.with_read_apis(r.entry_for(operation, upstream, document["arnFormats"]["redshift-serverless"],
+                                               models, None, document["forwardedActions"]), operation, models)
         assert derived == entry, operation
         if any(resource.get("account") == "ownerAccount" for resource in entry["resources"]):
             account_operations.add(operation.split(":", 1)[1])
@@ -5318,9 +5320,12 @@ def test_an_operation_checked_as_several_actions_checks_each_resource_as_one_of_
     unchecked = dict(entry, resources=[{"type": "key", "fill": {"KeyId": "SourceKeyId"}}])
     document["operations"]["svc:ReEncrypt"] = unchecked
     assert any("none of the actions" in problem for problem in r.validate(document))
-    isolated.setattr(r, "PERMISSION_SOURCES", {})
-    document["operations"]["svc:ReEncrypt"] = entry
-    assert any("vendored permissions" in problem for problem in r.validate(document))
+    # Which operations are so checked --check reads again from what says so; the file only gives each action of the
+    # operation's namespace with types it holds ARNs of.
+    for several in ({"other:ReEncryptFrom": ["key"], "svc:ReEncryptTo": ["key"]},
+                    {"svc:ReEncryptFrom": ["bucket"], "svc:ReEncryptTo": ["key"]}, {}):
+        document["operations"]["svc:ReEncrypt"] = dict(entry, actions=several)
+        assert any("not several actions of its namespace" in problem for problem in r.validate(document))
 
 
 def test_every_permission_source_is_written_by_its_own_fetcher():
@@ -6064,6 +6069,118 @@ def test_an_operation_its_own_action_authorizes_alone_or_a_group_does_not_cover_
         [], None)
 
 
+def test_a_task_its_handle_names_is_read_from_the_description_its_service_answers_with():
+    model = {"operations": {
+        "CancelMessageMoveTask": {"input": {"shape": "CancelRequest"}},
+        "ListMessageMoveTasks": {"input": {"shape": "ListRequest"}, "output": {"shape": "ListResult"}}},
+        "shapes": {
+            "String": {"type": "string"},
+            "CancelRequest": {"type": "structure", "members": {"TaskHandle": {"shape": "String"}}},
+            "ListRequest": {"type": "structure", "members": {"SourceArn": {"shape": "String"}}},
+            "ListResult": {"type": "structure", "members": {"Results": {"shape": "Entries"}}},
+            "Entries": {"type": "list", "member": {"shape": "Entry"}},
+            "Entry": {"type": "structure", "members": {
+                "TaskHandle": {"shape": "String", "documentation": "<p>An identifier of a message movement task.</p>"},
+                "SourceArn": {"shape": "String", "documentation": "<p>The ARN of the queue that contains the "
+                                                                  "messages to be moved to another queue.</p>"},
+                "DestinationArn": {"shape": "String", "documentation": "<p>The ARN of the destination queue if it "
+                                                                       "has been specified.</p>"}}}}}
+    formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
+    described = r.described_resources({"sqs": model}, "svc:CancelMessageMoveTask", ["queue"], formats)
+    # The destination's documentation names no type by its words, and a member holding an ARN names its own.
+    assert described == [{"types": ["queue"], "through": "TaskHandle", "described": "SourceArn"}]
+    assert r.described_resources({"sqs": model}, "svc:CancelMessageMoveTask", ["topic"], formats) == []
+    assert r.described_resources({"sqs": model}, "svc:ListMessageMoveTasks", ["queue"], formats) == []
+    # The group's words pick the source queue among what the description holds.
+    assert r.group_permission_resources("svc:CancelMessageMoveTask", "svc:CancelMessageMoveTask", described,
+                                        REDRIVE, QUEUE_ACTIONS,
+                                        {"svc:CancelMessageMoveTask", "svc:ReceiveMessage"}) == (
+        [{"types": ["queue"], "through": "TaskHandle", "described": "SourceArn",
+          "action": "svc:CancelMessageMoveTask"},
+         {"types": ["queue"], "through": "TaskHandle", "described": "SourceArn", "action": "svc:ReceiveMessage"}],
+        {"svc:CancelMessageMoveTask": ["queue"], "svc:ReceiveMessage": ["queue"]})
+
+
+def test_a_resource_read_from_a_description_names_a_member_holding_an_arn():
+    formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
+    resource = {"types": ["queue"], "through": "TaskHandle", "described": "SourceArn"}
+    assert r._resource_problems("svc:CancelMessageMoveTask", resource, {"queue"}, formats) == []
+    for described in ("Source", "Source Arn", 7):
+        assert any("which is no member holding an ARN" in problem for problem in r._resource_problems(
+            "svc:CancelMessageMoveTask", {**resource, "described": described}, {"queue"}, formats)), described
+
+
+MINIMUM_VIEWS = {"minimumPermissions": [{"operation": "BatchGetView", "permissions": [
+    {"action": "svc:BatchGetView", "resource": "No specific resource (*)."},
+    {"action": "svc:GetView", "resource": "the ARN of each view you want to retrieve."}]}]}
+
+
+def views_model(member: str = "ViewArns", shape: dict | None = None) -> dict:
+    return {"svc": {"operations": {"BatchGetView": {"input": {"shape": "Request"}}}, "shapes": {
+        "String": {"type": "string"}, "Arns": shape or {"type": "list", "member": {"shape": "String"}},
+        "Request": {"type": "structure", "members": {member: {"shape": "Arns"}}}}}}
+
+
+def test_an_action_the_minimum_permissions_need_on_each_arn_is_checked_on_each_the_request_gives():
+    known = {"svc:BatchGetView": [], "svc:GetView": ["view"]}
+    authorized = {"svc:BatchGetView", "svc:GetView"}
+    assert r.minimum_permission_resources("svc:BatchGetView", "svc:BatchGetView", [], MINIMUM_VIEWS, known, authorized,
+                                          views_model()) == (
+        [{"types": ["view"], "arn": "ViewArns[]", "action": "svc:GetView"}], known)
+    # An operation listed with its own action alone, or none, keeps the rules' reading.
+    assert r.minimum_permission_resources("svc:BatchGetView", "svc:BatchGetView", [], MINIMUM_VIEWS, known,
+                                          {"svc:BatchGetView"}, views_model()) == ([], None)
+    assert r.minimum_permission_resources("svc:ListViews", "svc:ListViews", [], MINIMUM_VIEWS, known, authorized,
+                                          views_model()) == ([], None)
+    with pytest.raises(ValueError, match="which 0 members of its request hold"):
+        r.minimum_permission_resources("svc:BatchGetView", "svc:BatchGetView", [], MINIMUM_VIEWS, known, authorized,
+                                       views_model("Views"))
+    with pytest.raises(ValueError, match="no type the Service Reference gives that action"):
+        r.minimum_permission_resources("svc:BatchGetView", "svc:BatchGetView", [], MINIMUM_VIEWS,
+                                       {**known, "svc:GetView": ["index"]}, authorized, views_model())
+
+
+def test_an_action_an_operation_is_listed_as_authorized_by_that_no_table_checks_is_listed_unread():
+    documents = [{"Name": "svc", "Operations": [
+        {"Name": "Create", "AuthorizedActions": [{"Name": name, "Service": service} for service, name in (
+            ("svc", "Create"), ("svc", "Flagged"), ("svc", "Grouped"), ("svc", "TagResource"), ("svc", "Unread"),
+            ("svc", "Token"), ("svc", "Untag"), ("svc", "Make"), ("iam", "PassRole"))]},
+        {"Name": "Routed", "AuthorizedActions": [{"Name": "POST", "Service": "svc"}, {"Name": "GET", "Service": "svc"},
+                                                 {"Name": "Other", "Service": "svc"}]},
+        {"Name": "Unknown", "AuthorizedActions": [{"Name": "Elsewhere", "Service": "svc"}]}],
+        "Actions": [{"Name": "Untag", "Annotations": {"Properties": {"IsTaggingOnly": True}}}]},
+        {"Name": "lambda", "Operations": [{"Name": "CreateWebFunction", "AuthorizedActions": [
+            {"Name": "CreateWebFunction", "Service": "lambda"},
+            {"Name": "PassNetworkConnector", "Service": "lambda"}]}]}]
+    operations = {"svc:Create": {"action": "svc:Create", "actions": {"svc:Create": [], "svc:Grouped": []}},
+                  "svc:Routed": {"action": "svc:Routed"},
+                  "lambda:CreateWebFunction": {"action": "lambda:CreateWebFunction"}}
+    table = {"companions": {"svc": {"Create": [{"action": "svc:Flagged", "member": "flag"}]}},
+             "bearerTokens": {"svc": {"action": "svc:Token"}}, "authorizedByMethod": {"svc": ["Routed"]}}
+    connectors = {"operations": {"lambda:CreateWebFunction": {"connectors": [{"member": "egressNetworkConnectorArn"}]}}}
+    # A tagging action the tag-on-create table checks the operation as and one the reference marks tagging only are
+    # none of them either; an action named as another operation that table reads (svc:Make) still is.
+    tagging = {"operations": {"svc:Create": {"tagging": ["svc:TagResource"]}, "svc:Make": {"tagging": []}}}
+    smithy = {"requiredActions": {"svc:Create": ["svc:Unread", "svc:Flagged"]}}
+    # Another namespace's action, an operation this file reads nothing of and the route's method are none of them; one
+    # AWS's Smithy model requires is marked so.
+    # The route's method is the one its vendored routes give it; another method is not its own.
+    methods = {"svc": {"Routed": ["POST"]}}
+    assert r.unread_actions(documents, operations, table, tagging, connectors, smithy, methods) == {
+        "svc:Create": {"svc:Make": "listed", "svc:Unread": "required"},
+        "svc:Routed": {"svc:GET": "listed", "svc:Other": "listed"}}
+    formats = {"svc": {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}"}}
+    document = {"namespaces": {"svc": ["svc"]}, "arnFormats": formats, "pathFormats": {},
+                "operations": {"svc:Create": {"action": "svc:Create", "types": [], "resources": []}}}
+    assert not any(problem.startswith("unreadActions is not") for problem in r.validate(
+        {**document, "unreadActions": {"svc:Create": {"svc:A": "listed", "svc:B": "required"}}}))
+    for unread in ({"svc:Create": {"svc:Create": "listed"}}, {"svc:Create": {"other:Unread": "listed"}},
+                   {"svc:Gone": {"svc:Unread": "listed"}}, {"svc:Create": {"svc:Z": "listed", "svc:A": "listed"}},
+                   {"svc:Create": {}}, {"svc:Create": {"svc:A": "maybe"}}, {"svc:Create": ["svc:A"]}):
+        assert any(problem.startswith("unreadActions is not") for problem in r.validate(
+            {**document, "unreadActions": unread})), unread
+
+
 def test_groups_the_reference_does_not_bear_out_are_refused():
     read = [{"types": ["queue"], "arn": "DestinationArn"}, {"types": ["queue"], "arn": "SourceArn"}]
     split = {"groups": REDRIVE["groups"] + [{"resource": "destination queue", "actions": ["svc:ReceiveMessage"]}]}
@@ -6108,6 +6225,96 @@ def test_an_always_needed_action_the_reference_does_not_list_is_refused():
     with pytest.raises(ValueError, match="does not list the operation as authorized by"):
         r.required_permission_resources("svc:ValidateResourcePolicy", "svc:ValidateResourcePolicy", read, VALIDATE,
                                         SECRET_ACTIONS, {"svc:ValidateResourcePolicy"})
+
+
+CREDENTIALS_DOC = ("<p>Returns credentials. If the <code>DbGroups</code> parameter is specified, the IAM policy must "
+                   "allow the <code>redshift:JoinGroup</code> action with access to the listed <code>dbgroups</code>."
+                   "</p> <p>In addition, if the <code>AutoCreate</code> parameter is set to <code>True</code>, then "
+                   "the policy must include the <code>redshift:CreateClusterUser</code> permission.</p>")
+CREDENTIALS_FORMATS = {
+    "dbuser": "arn:${Partition}:redshift:${Region}:${Account}:dbuser:${ClusterName}/${DbUser}",
+    "dbgroup": "arn:${Partition}:redshift:${Region}:${Account}:dbgroup:${ClusterName}/${DbGroup}",
+}
+CREDENTIALS_ACTIONS = {"redshift:GetClusterCredentials": ["dbuser"], "redshift:JoinGroup": ["dbgroup"],
+                       "redshift:CreateClusterUser": ["dbuser"]}
+CREDENTIALS_READ = [{"type": "dbuser", "fill": {"ClusterName": "ClusterIdentifier", "DbUser": "DbUser"}}]
+
+
+def credentials_models(documentation: str = CREDENTIALS_DOC) -> dict:
+    found = model({"GetClusterCredentials": {"ClusterIdentifier": "String", "DbUser": "String",
+                                             "DbGroups": "Strings", "AutoCreate": "Boolean"}}, protocol="query")
+    found["shapes"]["Boolean"] = {"type": "boolean"}
+    found["operations"]["GetClusterCredentials"]["documentation"] = documentation
+    return {"redshift": found}
+
+
+def test_botocore_documentation_clauses_give_their_member_action_and_resources():
+    assert r.documented_clauses(credentials_models(), "GetClusterCredentials") == [
+        {"member": "DbGroups", "action": "redshift:JoinGroup", "words": "dbgroups"},
+        {"member": "AutoCreate", "value": "True", "action": "redshift:CreateClusterUser"}]
+    # A sentence saying something else about the member is none.
+    assert r.documented_clauses(credentials_models("<p>The <code>DbGroups</code> to join.</p>"),
+                                "GetClusterCredentials") == []
+
+
+def test_an_action_a_clause_needs_is_checked_on_what_the_member_names_and_only_when_it_is_given():
+    models = credentials_models()
+    clauses = r.documented_clauses(models, "GetClusterCredentials")
+    assert r.documented_clause_resources("redshift:GetClusterCredentials", "redshift:GetClusterCredentials",
+                                         CREDENTIALS_READ, clauses, CREDENTIALS_ACTIONS, set(CREDENTIALS_ACTIONS),
+                                         CREDENTIALS_FORMATS, models) == (
+        [{"type": "dbuser", "fill": {"ClusterName": "ClusterIdentifier", "DbUser": "DbUser"},
+          "action": "redshift:GetClusterCredentials"},
+         # Each listed group, in the cluster the rules read the user's in, and none where the request lists none.
+         {"type": "dbgroup", "fill": {"ClusterName": "ClusterIdentifier", "DbGroup": "DbGroups[]"},
+          "unless": {"DbGroups[]": [None]}, "action": "redshift:JoinGroup"},
+         # The user the rules read, when the member is set to the value, as a boolean is sent.
+         {"type": "dbuser", "fill": {"ClusterName": "ClusterIdentifier", "DbUser": "DbUser"},
+          "when": {"AutoCreate": ["true"]}, "action": "redshift:CreateClusterUser"}],
+        CREDENTIALS_ACTIONS)
+    # An operation whose documentation gives no clause keeps its resources and is checked as its own action.
+    assert r.documented_clause_resources("redshift:GetClusterCredentials", "redshift:GetClusterCredentials",
+                                         CREDENTIALS_READ, [], CREDENTIALS_ACTIONS, set(CREDENTIALS_ACTIONS),
+                                         CREDENTIALS_FORMATS, models) == (CREDENTIALS_READ, None)
+
+
+def test_a_clause_the_reference_or_the_request_does_not_bear_out_is_refused():
+    models = credentials_models()
+    clauses = r.documented_clauses(models, "GetClusterCredentials")
+    with pytest.raises(ValueError, match="does not list it as authorized by"):
+        r.documented_clause_resources("redshift:GetClusterCredentials", "redshift:GetClusterCredentials",
+                                      CREDENTIALS_READ, clauses, CREDENTIALS_ACTIONS,
+                                      {"redshift:GetClusterCredentials", "redshift:CreateClusterUser"},
+                                      CREDENTIALS_FORMATS, models)
+    with pytest.raises(ValueError, match="of no type the Service Reference gives it"):
+        r.documented_clause_resources("redshift:GetClusterCredentials", "redshift:GetClusterCredentials",
+                                      CREDENTIALS_READ, clauses,
+                                      {**CREDENTIALS_ACTIONS, "redshift:JoinGroup": ["dbuser"]},
+                                      set(CREDENTIALS_ACTIONS), CREDENTIALS_FORMATS, models)
+    with pytest.raises(ValueError, match="on no resource the rules read"):
+        r.documented_clause_resources("redshift:GetClusterCredentials", "redshift:GetClusterCredentials", [],
+                                      clauses[1:], CREDENTIALS_ACTIONS, set(CREDENTIALS_ACTIONS),
+                                      CREDENTIALS_FORMATS, models)
+
+
+def test_a_query_list_whose_members_botocore_names_is_read_under_that_name():
+    shapes = {"String": {"type": "string"},
+              "DbGroupList": {"type": "list", "member": {"shape": "String", "locationName": "DbGroup"}},
+              "Plain": {"type": "list", "member": {"shape": "String"}},
+              "Node": {"type": "structure", "members": {"Outposts": {"shape": "OutpostList"}}},
+              "NodeList": {"type": "list", "member": {"shape": "Node", "locationName": "NodeGroup"}},
+              "OutpostList": {"type": "list", "member": {"shape": "String", "locationName": "OutpostArn"}},
+              "In": {"type": "structure", "members": {"DbGroups": {"shape": "DbGroupList"}, "Ids": {"shape": "Plain"},
+                                                      "Nodes": {"shape": "NodeList"}}}}
+    query = {"metadata": {"apiVersion": "2020-01-01", "protocol": "query"},
+             "operations": {"Get": {"input": {"shape": "In"}}}, "shapes": shapes}
+    assert r.query_list_members("svc:Get", {"svc": query}, {"DbGroups[]", "Ids[]", "Nodes[].Outposts[]"}) == {
+        "DbGroups": "DbGroup", "Nodes": "NodeGroup", "Nodes[].Outposts": "OutpostArn"}
+    # A JSON request sends a list as an array, whatever botocore names its members.
+    assert r.query_list_members("svc:Get", {"svc": {**query, "metadata": {"apiVersion": "2020-01-01",
+                                                                         "protocol": "json"}}}, {"DbGroups[]"}) == {}
+    assert r._list_paths([{"fill": {"DbGroup": "DbGroups[]", "ClusterName": "ClusterIdentifier"},
+                           "unless": {"DbGroups[]": [None]}}]) == {"DbGroups[]"}
 
 
 LAYERS = {"apiPermissions": [{"sentence": "Make sure that you have permission to call the GetLayerVersion API on the "

@@ -1,6 +1,8 @@
 package io.floci.aws.testing;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Totp;
+import io.floci.aws.testutil.ExecuteApiRequestSigner;
 import io.restassured.filter.Filter;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
@@ -14,7 +16,9 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -260,6 +264,36 @@ public final class EnforcementFixtures {
         String prefix = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
         return new SignedSession(credentials.getString(prefix + "AccessKeyId"),
                 credentials.getString(prefix + "SecretAccessKey"), credentials.getString(prefix + "SessionToken"));
+    }
+
+    /** As above, assumed by the root of the role's own account. */
+    public static SignedSession assumeRoleForSigning(int port, String roleArn, String sessionName) {
+        return assumeRoleForSigning(port, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName);
+    }
+
+    /**
+     * A GET of {@code path} on an API Gateway execute endpoint, signed for {@code execute-api} in {@code region} by
+     * {@code session} for real, with its session token.
+     */
+    public static ValidatableResponse executeApiGet(int port, String path, SignedSession session, String region)
+            throws Exception {
+        return given().headers(executeApiHeaders("localhost:" + port, path, session, region)).when().get(path).then();
+    }
+
+    /** As above, on the execute-api host {@code host}, which the request names in its {@code Host} header. */
+    public static ValidatableResponse executeApiGetOnHost(String host, String path, SignedSession session,
+                                                          String region) throws Exception {
+        return given().headers(executeApiHeaders(host, path, session, region)).header("Host", host)
+                .when().get(path).then();
+    }
+
+    /** The headers a GET of {@code path} sent to {@code host} carries, signed by {@code session} for real. */
+    private static Map<String, String> executeApiHeaders(String host, String path, SignedSession session,
+                                                         String region) throws Exception {
+        Map<String, String> headers = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders("GET", path, Map.of(),
+                host, null, session.accessKeyId(), session.secretAccessKey(), region, Instant.now()));
+        headers.put("X-Amz-Security-Token", session.sessionToken());
+        return headers;
     }
 
     /**
@@ -590,6 +624,16 @@ public final class EnforcementFixtures {
             request = request.formParam(params[i], params[i + 1]);
         }
         return request.when().post("/").then();
+    }
+
+    /** A name for one test's resource or user: {@code prefix} and eight characters of a random UUID. */
+    public static String uniqueName(String prefix) {
+        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    /** An IAM policy document of {@code statements}, each as {@link #statement} gives one, joined by commas. */
+    public static String policyOf(String statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
     }
 
     /** A single-action, single-resource IAM statement, ready to place in a policy's Statement array. */

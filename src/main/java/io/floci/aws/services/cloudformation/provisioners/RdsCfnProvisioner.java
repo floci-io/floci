@@ -125,9 +125,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final CreateOnlyInputs DB_INSTANCE_STORAGE_ENCRYPTED = new CreateOnlyInputs(
             "__FlociDbInstanceStorageEncrypted", "__FlociDbInstanceStorageEncryptedPrior");
     /**
-     * What an update that kept a DB instance or cluster needs for {@link #rollbackUpdate}: the region,
-     * the VPC security groups it had when the update changed them, and whether it changed anything
-     * else, which has no rollback here.
+     * What an update that kept a DB instance or cluster needs for {@link #rollbackUpdate}: the region
+     * and whether it changed anything else, which has no rollback here. An instance's record holds the
+     * VPC security groups it had when the update changed them; a cluster's holds all it can change
+     * (see {@link DbClusterInPlaceState}).
+     * A cluster's record holds its previous master password, a secret, so the update's commit clears
+     * it: only a rollback needs it, and {@link #completeUpdate} drops it on every committed update.
      */
     static final String DB_INSTANCE_PRIOR_IN_PLACE_ATTR = "__FlociDbInstancePriorInPlaceUpdate";
 
@@ -221,9 +224,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * or instance again and the replacement is deleted. The createOnly and roles records follow it
      * back, since {@link ReplacementCleanup} leaves {@code __Floci} attributes alone, even when the
      * replacement's delete fails, as the resource names the displaced one from then on. Without a
-     * record the update was in place: an instance's VPC security groups are put back, and the
-     * rollback counts as done when the update changed nothing else. Any other in-place change needs
-     * a snapshot this provisioner does not keep, so the engine keeps reporting it as not rolled back.
+     * record the update was in place: a cluster's settings are put back from its snapshot, and an
+     * instance's VPC security groups, and the rollback counts as done when the update changed nothing
+     * else. A record carrying the {@code cluster} flag puts back a DB cluster's settings and its roles;
+     * a role that cannot be put back fails the rollback and keeps the record, so a retry tries again.
+     * Any other in-place change to an instance needs a snapshot this provisioner does not keep, so
+     * the engine keeps reporting it as not rolled back.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -257,7 +263,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * Puts back the VPC security groups an update that kept the instance changed, and answers whether
      * that undid the whole update. The saved record is dropped only once the groups are back, so an
      * instance gone since the update fails the rollback, and a retried one tries again. A record
-     * carrying the {@code cluster} flag puts back a DB cluster's groups the same way.
+     * carrying the {@code cluster} flag puts back a DB cluster's settings the same way, and is kept
+     * too when a role could not be put back.
      */
     private boolean restoreDbInstanceInPlaceUpdate(StackResource resource) {
         String saved = resource.getAttributes().get(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
@@ -272,19 +279,24 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     + resource.getLogicalId(), e);
         }
         JsonNode groups = prior.path("vpcSecurityGroups");
-        if (groups.isArray()) {
+        boolean otherChanges = JsonNodes.asBoolean(prior.path("otherChanges"), true);
+        if (JsonNodes.asBoolean(prior.path("cluster"), false) && !prior.path("httpEndpoint").isMissingNode()) {
+            if (!DbClusterInPlaceState.restore(rdsService, resource.getPhysicalId(), prior)) {
+                return false;
+            }
+        } else if (groups.isArray()) {
             List<String> groupIds = new ArrayList<>();
             groups.forEach(group -> groupIds.add(JsonNodes.asText(group)));
+            String region = JsonNodes.asText(prior.path("region"));
             if (JsonNodes.asBoolean(prior.path("cluster"), false)) {
-                rdsService.setDbClusterRequestSettings(resource.getPhysicalId(), JsonNodes.asText(prior.path("region")),
-                        groupIds, null, null);
+                // a cluster record from before the settings were kept holds only the groups
+                rdsService.setDbClusterRequestSettings(resource.getPhysicalId(), region, groupIds, null, null);
             } else {
-                rdsService.setDbInstanceVpcSecurityGroups(JsonNodes.asText(prior.path("region")),
-                        resource.getPhysicalId(), groupIds);
+                rdsService.setDbInstanceVpcSecurityGroups(region, resource.getPhysicalId(), groupIds);
             }
         }
         resource.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
-        return !JsonNodes.asBoolean(prior.path("otherChanges"), true);
+        return !otherChanges;
     }
 
     private void provisionDbSubnetGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
@@ -620,6 +632,137 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * What an update that keeps a DB cluster can change on it, copied so the cluster's later changes
+     * do not reach it, and put back by {@link #restore}, as CloudFormation sends the previous
+     * template's declared values on rollback. The master password is saved too: rollback has the
+     * resource and not the previous template to resolve it from, so the record holds it as the
+     * cluster does. Scaling a cluster did not have is left in place, as CloudFormation sends nothing
+     * for it.
+     */
+    private record DbClusterInPlaceState(String masterPassword, boolean iamAuthentication, Double minCapacity,
+                                         Double maxCapacity, Integer secondsUntilAutoPause,
+                                         List<String> vpcSecurityGroups, String backupWindow,
+                                         String maintenanceWindow, boolean deletionProtection,
+                                         boolean httpEndpoint, String liveBackupWindow,
+                                         String liveMaintenanceWindow) {
+
+        private static final List<String> DECLARED_RESTORED = List.of("MasterUserPassword",
+                "EnableIAMDatabaseAuthentication", "DeletionProtection", "PreferredBackupWindow", "PreferredMaintenanceWindow");
+
+        static DbClusterInPlaceState of(DbCluster c) {
+            return new DbClusterInPlaceState(c.getMasterPassword(), c.isIamDatabaseAuthenticationEnabled(),
+                    c.getServerlessV2MinCapacity(), c.getServerlessV2MaxCapacity(),
+                    c.getServerlessV2SecondsUntilAutoPause(), List.copyOf(c.getVpcSecurityGroupIds()),
+                    c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
+                    c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow());
+        }
+
+        /**
+         * This state with the settings the previous template declared taken from it, as resolved by
+         * the caller, instead of from the live cluster: an operator's change made outside the stack
+         * is not what CloudFormation sends back on rollback. The live windows stay in the record to
+         * settle an overlap (see {@link #restore}).
+         */
+        DbClusterInPlaceState declaring(String password, Boolean iam, String backup, String maintenance,
+                                        Boolean protection, boolean endpoint) {
+            return new DbClusterInPlaceState(password != null ? password : masterPassword,
+                    iam != null ? iam : iamAuthentication, minCapacity, maxCapacity, secondsUntilAutoPause,
+                    vpcSecurityGroups, backup != null ? backup : backupWindow,
+                    maintenance != null ? maintenance : maintenanceWindow,
+                    protection != null ? protection : deletionProtection, endpoint,
+                    liveBackupWindow, liveMaintenanceWindow);
+        }
+
+        ObjectNode record(String region, ProvisionContext ctx, List<DbRoleAssociation> rolesAdded,
+                          List<DbRoleAssociation> rolesRemoved) {
+            ObjectNode n = MAPPER.createObjectNode().put("region", region).put("cluster", true)
+                    .put("otherChanges", false).put("password", masterPassword)
+                    .put("iam", iamAuthentication).put("deletionProtection", deletionProtection)
+                    .put("httpEndpoint", httpEndpoint);
+            // A property the previous template did not declare is not sent back on rollback.
+            for (String property : DECLARED_RESTORED) {
+                n.put("declared" + property, ctx.previouslyDeclared(property));
+            }
+            n.put("min", minCapacity).put("max", maxCapacity).put("autoPause", secondsUntilAutoPause)
+                    .put("backupWindow", backupWindow).put("maintenanceWindow", maintenanceWindow)
+                    .put("liveBackupWindow", liveBackupWindow).put("liveMaintenanceWindow", liveMaintenanceWindow);
+            ArrayNode groups = n.putArray("vpcSecurityGroups");
+            vpcSecurityGroups.forEach(groups::add);
+            // What this update itself added or removed, not a before-snapshot: restore() undoes
+            // exactly that, so a role a third party associates while a sibling resource's failure
+            // is still unwinding the stack is left alone rather than read as "not in the snapshot".
+            ArrayNode added = n.putArray("rolesAdded");
+            rolesAdded.forEach(role -> added.addObject().put("RoleArn", role.getRoleArn())
+                    .put("FeatureName", role.getFeatureName()));
+            ArrayNode removed = n.putArray("rolesRemoved");
+            rolesRemoved.forEach(role -> removed.addObject().put("RoleArn", role.getRoleArn())
+                    .put("FeatureName", role.getFeatureName()));
+            return n;
+        }
+
+        /** Puts the settings and roles back; false when a role could not be, so the rollback has not completed. */
+        static boolean restore(RdsService rds, String id, JsonNode p) {
+            String region = JsonNodes.asText(p.path("region"));
+            Double min = p.path("min").isNull() || p.path("min").isMissingNode() ? null : JsonNodes.doubleValue(p.path("min"));
+            Double max = p.path("max").isNull() || p.path("max").isMissingNode() ? null : JsonNodes.doubleValue(p.path("max"));
+            Integer autoPause = p.path("autoPause").isNull() || p.path("autoPause").isMissingNode() ? null : JsonNodes.intValue(p.path("autoPause"));
+            // an unset scaling is skipped: modifyDbCluster rejects one on a cluster without Serverless v2
+            boolean scaling = min != null && max != null;
+            rds.modifyDbCluster(id, declared(p, "MasterUserPassword") ? textOrNull(p.path("password")) : null,
+                    declared(p, "EnableIAMDatabaseAuthentication") ? JsonNodes.asBoolean(p.path("iam"), false) : null,
+                    scaling ? min : null, scaling ? max : null, scaling ? autoPause : null, region);
+            List<String> groups = new ArrayList<>();
+            p.path("vpcSecurityGroups").forEach(g -> groups.add(JsonNodes.asText(g)));
+            String backup = declared(p, "PreferredBackupWindow") ? textOrNull(p.path("backupWindow")) : null;
+            String maintenance = declared(p, "PreferredMaintenanceWindow")
+                    ? textOrNull(p.path("maintenanceWindow")) : null;
+            DbCluster live = rds.getDbCluster(id, region);
+            // Declared values return and undeclared ones stay, but a declared window that overlaps the
+            // other one the update left behind cannot be set: the other goes back to what it was
+            // before the update, which is what the update changed.
+            if (maintenance == null && overlap(backup, live.getPreferredMaintenanceWindow())) {
+                maintenance = textOrNull(p.path("liveMaintenanceWindow"));
+            } else if (backup == null && overlap(live.getPreferredBackupWindow(), maintenance)) {
+                backup = textOrNull(p.path("liveBackupWindow"));
+            }
+            rds.setDbClusterRequestSettings(id, region, groups, backup, maintenance);
+            // a template that dropped DeletionProtection kept the stored value, so only a declared one is put back
+            if (declared(p, "DeletionProtection")) {
+                rds.setDeletionProtection(region, id, JsonNodes.asBoolean(p.path("deletionProtection"), false));
+            }
+            if (rds.getDbCluster(id, region).isHttpEndpointEnabled() != JsonNodes.asBoolean(p.path("httpEndpoint"), false)) {
+                rds.setHttpEndpoint(region, id, JsonNodes.asBoolean(p.path("httpEndpoint"), false));
+            }
+            // the roles this update itself added come off and the ones it removed go back; a role
+            // a third party associates or drops while a sibling resource's failure is still
+            // unwinding the stack is left alone, as it was never this update's to touch
+            boolean restored = true;
+            for (DbRoleAssociation role : readAssociatedRoles(p.path("rolesAdded").toString())) {
+                if (containsRole(rds.getDbCluster(id, region).getAssociatedRoles(), role)) {
+                    restored &= undoStep(() -> rds.removeRoleFromDbCluster(region, id, role.getRoleArn(),
+                            role.getFeatureName()), "remove", role, "DB cluster", id);
+                }
+            }
+            for (DbRoleAssociation role : readAssociatedRoles(p.path("rolesRemoved").toString())) {
+                if (!containsRole(rds.getDbCluster(id, region).getAssociatedRoles(), role)) {
+                    restored &= undoStep(() -> rds.addRoleToDbCluster(region, id, role.getRoleArn(),
+                            role.getFeatureName()), "restore", role, "DB cluster", id);
+                }
+            }
+            return restored;
+        }
+
+        // a record from before the flags were kept restores, as it did
+        private static boolean declared(JsonNode p, String property) {
+            return JsonNodes.asBoolean(p.path("declared" + property), true);
+        }
+
+        private static boolean overlap(String backup, String maintenance) {
+            return backup != null && maintenance != null && BackupWindows.overlap(backup, maintenance);
+        }
+    }
+
+    /**
      * A DB cluster follows CloudFormation's replacement lifecycle. A change to any of the
      * createOnlyProperties in the {@code AWS::RDS::DBCluster} schema ({@code DBClusterIdentifier},
      * {@code EngineMode}, {@code StorageEncrypted} and {@code DatabaseName} against the cluster on
@@ -701,69 +844,80 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     cluster.getPreferredBackupWindow(), cluster.getPreferredMaintenanceWindow());
         }
         List<String> securityGroupIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
-        if (cluster != null) {
-            cluster = rdsService.modifyDbCluster(
-                    id,
-                    resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
-                    parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
-                    parseServerlessV2Capacity(props, "MinCapacity", engine),
-                    parseServerlessV2Capacity(props, "MaxCapacity", engine),
-                    parseServerlessV2SecondsUntilAutoPause(props, engine), region);
-        } else {
-            Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
-            Double serverlessV2MaxCapacity = parseServerlessV2Capacity(props, "MaxCapacity", engine);
-            Integer serverlessV2SecondsUntilAutoPause =
-                    parseServerlessV2SecondsUntilAutoPause(props, engine);
-            String engineName = resolveOptional(props, "Engine", engine);
-            String engineVersion = resolveOptional(props, "EngineVersion", engine);
-            String masterUsername = resolveDynamicReferences(
-                    resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false);
-            String masterPassword = resolveDynamicReferences(
-                    resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true);
-            boolean iamEnabled = parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
-            String parameterGroup = resolveOptional(props, "DBClusterParameterGroupName", engine);
-            String subnetGroup = resolveOptional(props, "DBSubnetGroupName", engine);
-            // checked before the cluster exists, so a zone outside the subnet group leaves none behind
-            List<String> zones = rdsService.requireClusterAvailabilityZones(region, subnetGroup, null,
-                    availabilityZones);
-            cluster = rdsService.createDbCluster(id, engineName, engineVersion, masterUsername,
-                    masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
-                    RdsService.clusterWriterZone(null, false, zones), false, region,
-                    serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
-                    false, null, engineMode, storageEncrypted, null, deletionProtection);
-            if (!zones.isEmpty()) {
-                cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
+        // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
+        DbClusterInPlaceState stateBefore = cluster == null ? null
+                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster), ctx, region);
+        // the role changes the update made and has not undone, so a failed update puts them back
+        RoleReconcile roleChanges = new RoleReconcile(null, new ArrayList<>(), new ArrayList<>());
+        try {
+            if (cluster != null) {
+                cluster = rdsService.modifyDbCluster(
+                        id,
+                        resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
+                        parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
+                        parseServerlessV2Capacity(props, "MinCapacity", engine),
+                        parseServerlessV2Capacity(props, "MaxCapacity", engine),
+                        parseServerlessV2SecondsUntilAutoPause(props, engine), region);
+            } else {
+                Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
+                Double serverlessV2MaxCapacity = parseServerlessV2Capacity(props, "MaxCapacity", engine);
+                Integer serverlessV2SecondsUntilAutoPause =
+                        parseServerlessV2SecondsUntilAutoPause(props, engine);
+                String engineName = resolveOptional(props, "Engine", engine);
+                String engineVersion = resolveOptional(props, "EngineVersion", engine);
+                String masterUsername = resolveDynamicReferences(
+                        resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false);
+                String masterPassword = resolveDynamicReferences(
+                        resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true);
+                boolean iamEnabled = parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
+                String parameterGroup = resolveOptional(props, "DBClusterParameterGroupName", engine);
+                String subnetGroup = resolveOptional(props, "DBSubnetGroupName", engine);
+                // checked before the cluster exists, so a zone outside the subnet group leaves none behind
+                List<String> zones = rdsService.requireClusterAvailabilityZones(region, subnetGroup, null,
+                        availabilityZones);
+                cluster = rdsService.createDbCluster(id, engineName, engineVersion, masterUsername,
+                        masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
+                        RdsService.clusterWriterZone(null, false, zones), false, region,
+                        serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
+                        false, null, engineMode, storageEncrypted, null, deletionProtection);
+                if (!zones.isEmpty()) {
+                    cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
+                }
             }
-        }
-        if (securityGroupIds.isEmpty()) {
-            // A list the previous template declared and this one drops puts the cluster on its VPC's
-            // default group, as AWS's handler does, and leaves them when there is none. Groups the
-            // stack never declared, and the other settings, keep what is stored.
-            List<String> defaultGroup = !created && ctx.previouslyDeclared("VpcSecurityGroupIds")
-                    ? rdsService.defaultClusterVpcSecurityGroupIds(region, cluster.getDbClusterIdentifier())
-                    : List.of();
-            securityGroupIds = defaultGroup.isEmpty() ? null : defaultGroup;
-        }
-        // The groups an in-place update changes are saved, for rollbackUpdate, as an instance's are.
-        r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
-        if (!created && securityGroupIds != null
-                && !Set.copyOf(securityGroupIds).equals(Set.copyOf(cluster.getVpcSecurityGroupIds()))) {
-            ObjectNode saved = MAPPER.createObjectNode().put("region", region).put("cluster", true)
-                    .put("otherChanges", true);
-            ArrayNode priorGroups = saved.putArray("vpcSecurityGroups");
-            cluster.getVpcSecurityGroupIds().forEach(priorGroups::add);
-            r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, saved.toString());
-        }
-        rdsService.setDbClusterRequestSettings(cluster.getDbClusterIdentifier(), region,
-                securityGroupIds, backupWindow, maintenanceWindow);
-        cluster = reconcileClusterRoles(r, cluster, roles, created, region);
-        ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
-        // EnableHttpEndpoint updates with no interruption; a template that leaves it out wants it off.
-        if (httpEndpoint != cluster.isHttpEndpointEnabled()) {
-            cluster = rdsService.setHttpEndpoint(region, cluster.getDbClusterIdentifier(), httpEndpoint);
-        }
-        if (requestedDeletionProtection != null && deletionProtection != cluster.isDeletionProtection()) {
-            cluster = rdsService.setDeletionProtection(region, cluster.getDbClusterIdentifier(), deletionProtection);
+            r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
+            if (securityGroupIds.isEmpty()) {
+                // A list the previous template declared and this one drops puts the cluster on its VPC's
+                // default group, as AWS's handler does, and leaves them when there is none. Groups the
+                // stack never declared, and the other settings, keep what is stored.
+                List<String> defaultGroup = !created && ctx.previouslyDeclared("VpcSecurityGroupIds")
+                        ? rdsService.defaultClusterVpcSecurityGroupIds(region, cluster.getDbClusterIdentifier())
+                        : List.of();
+                securityGroupIds = defaultGroup.isEmpty() ? null : defaultGroup;
+            }
+            rdsService.setDbClusterRequestSettings(cluster.getDbClusterIdentifier(), region,
+                    securityGroupIds, backupWindow, maintenanceWindow);
+            RoleReconcile roleChange = reconcileClusterRoles(r, cluster, roles, created, region, roleChanges);
+            cluster = roleChange.cluster();
+            if (!created) {
+                // Recorded after the roles settle, not before: restore() undoes exactly what this
+                // update added or removed, not a diff against a prior snapshot a third party could
+                // have changed by the time a sibling resource's failure triggers a stack rollback.
+                r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR,
+                        stateBefore.record(region, ctx, roleChange.added(), roleChange.removed()).toString());
+            }
+            ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
+            // EnableHttpEndpoint updates with no interruption; a template that leaves it out wants it off.
+            if (httpEndpoint != cluster.isHttpEndpointEnabled()) {
+                cluster = rdsService.setHttpEndpoint(region, cluster.getDbClusterIdentifier(), httpEndpoint);
+            }
+            if (requestedDeletionProtection != null && deletionProtection != cluster.isDeletionProtection()) {
+                cluster = rdsService.setDeletionProtection(region, cluster.getDbClusterIdentifier(), deletionProtection);
+            }
+        } catch (RuntimeException e) {
+            if (!created) {
+                restoreFailedClusterUpdate(r, stateBefore, ctx, region, id, roleChanges, e);
+            }
+            throw e;
         }
         r.setPhysicalId(cluster.getDbClusterIdentifier());
         r.getAttributes().put("DBClusterIdentifier", cluster.getDbClusterIdentifier());
@@ -784,6 +938,49 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // A provision that left the resource with a new physical id replaced the cluster: the
         // displaced one is deleted once the update commits, or restored if the update rolls back.
         ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /**
+     * {@code live} with the settings the previous template declared taken from that template, resolved
+     * with the previous deployment's parameters, so a rollback puts back what CloudFormation sends and
+     * not a value changed outside the stack. A setting it did not declare keeps the live value.
+     */
+    private DbClusterInPlaceState declaredByPreviousTemplate(DbClusterInPlaceState live, ProvisionContext ctx,
+                                                             String region) {
+        JsonNode prior = ctx.priorProperties();
+        CloudFormationTemplateEngine priorEngine = ctx.priorEngine();
+        if (prior == null) {
+            return live;
+        }
+        return live.declaring(
+                ctx.previouslyDeclared("MasterUserPassword")
+                        ? previousPassword(prior, priorEngine, region) : null,
+                ctx.previouslyDeclared("EnableIAMDatabaseAuthentication")
+                        ? parseBoolProp(prior, "EnableIAMDatabaseAuthentication", priorEngine) : null,
+                ctx.previouslyDeclared("PreferredBackupWindow")
+                        ? resolveOptional(prior, "PreferredBackupWindow", priorEngine) : null,
+                ctx.previouslyDeclared("PreferredMaintenanceWindow")
+                        ? resolveOptional(prior, "PreferredMaintenanceWindow", priorEngine) : null,
+                ctx.previouslyDeclared("DeletionProtection")
+                        ? parseOptionalStrictBoolProp(prior, "DeletionProtection", priorEngine) : null,
+                // provisioning reads an omitted EnableHttpEndpoint as off, so that is what rolls back
+                ctx.previouslyDeclared("EnableHttpEndpoint")
+                        && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine));
+    }
+
+    /**
+     * The previous template's password, or null when its reference no longer resolves: this update
+     * does not touch that password, so an unresolvable one keeps the live value instead of failing it.
+     */
+    private String previousPassword(JsonNode prior, CloudFormationTemplateEngine priorEngine, String region) {
+        try {
+            return resolveDynamicReferences(
+                    resolveOptionalWithoutDynamicReferences(prior, "MasterUserPassword", priorEngine), region, true);
+        } catch (AwsException | IllegalStateException ignored) {
+            // an unresolvable reference (gone secret, lost JSON key, binary-only) is not this
+            // update's to fail: the live password stays
+            return null;
+        }
     }
 
     /**
@@ -827,8 +1024,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * update the roles the last template declared and this one does not are removed, and the ones
      * this template adds are associated.
      */
-    private DbCluster reconcileClusterRoles(StackResource r, DbCluster cluster, List<DbRoleAssociation> roles,
-                                            boolean created, String region) {
+    private RoleReconcile reconcileClusterRoles(StackResource r, DbCluster cluster, List<DbRoleAssociation> roles,
+                                                boolean created, String region, RoleReconcile changes) {
         String id = cluster.getDbClusterIdentifier();
         if (created) {
             if (!roles.isEmpty()) {
@@ -839,34 +1036,38 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     throw e;
                 }
             }
-        } else {
-            List<DbRoleAssociation> removed = new ArrayList<>();
-            List<DbRoleAssociation> added = new ArrayList<>();
-            try {
-                List<DbRoleAssociation> current = cluster.getAssociatedRoles();
-                for (DbRoleAssociation dropped : droppedRoles(r, roles)) {
-                    if (containsRole(current, dropped)) {
-                        cluster = rdsService.removeRoleFromDbCluster(region, id, dropped.getRoleArn(),
-                                dropped.getFeatureName());
-                        removed.add(dropped);
-                    }
-                }
-                // A role the last template already declared is left as it is. One the template newly
-                // declares is always added, so a role attached by hand first fails the update with
-                // DBClusterRoleAlreadyExists, as it does on AWS.
-                List<DbRoleAssociation> declared = readAssociatedRoles(ASSOCIATED_ROLES.read(r.getAttributes()));
-                for (DbRoleAssociation role : roles) {
-                    if (!containsRole(declared, role) || !containsRole(cluster.getAssociatedRoles(), role)) {
-                        cluster = rdsService.addRoleToDbCluster(region, id, role.getRoleArn(), role.getFeatureName());
-                        added.add(role);
-                    }
-                }
-            } catch (AwsException e) {
-                undoClusterRoleChanges(id, region, added, removed);
-                throw e;
-            }
+            return new RoleReconcile(cluster, List.of(), List.of());
         }
-        return cluster;
+        List<DbRoleAssociation> removed = changes.removed();
+        List<DbRoleAssociation> added = changes.added();
+        try {
+            List<DbRoleAssociation> current = cluster.getAssociatedRoles();
+            for (DbRoleAssociation dropped : droppedRoles(r, roles)) {
+                if (containsRole(current, dropped)) {
+                    cluster = rdsService.removeRoleFromDbCluster(region, id, dropped.getRoleArn(),
+                            dropped.getFeatureName());
+                    removed.add(dropped);
+                }
+            }
+            // A role the last template already declared is left as it is. One the template newly
+            // declares is always added, so a role attached by hand first fails the update with
+            // DBClusterRoleAlreadyExists, as it does on AWS.
+            List<DbRoleAssociation> declared = readAssociatedRoles(ASSOCIATED_ROLES.read(r.getAttributes()));
+            for (DbRoleAssociation role : roles) {
+                if (!containsRole(declared, role) || !containsRole(cluster.getAssociatedRoles(), role)) {
+                    cluster = rdsService.addRoleToDbCluster(region, id, role.getRoleArn(), role.getFeatureName());
+                    added.add(role);
+                }
+            }
+        } catch (AwsException e) {
+            undoClusterRoleChanges(id, region, added, removed);
+            throw e;
+        }
+        return new RoleReconcile(cluster, added, removed);
+    }
+
+    /** What {@link #reconcileClusterRoles} actually did: the roles it added and the ones it removed. */
+    private record RoleReconcile(DbCluster cluster, List<DbRoleAssociation> added, List<DbRoleAssociation> removed) {
     }
 
     /** As {@link #reconcileClusterRoles}, for an instance; each role is added on its own. */
@@ -918,14 +1119,40 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private void undoClusterRoleChanges(String id, String region, List<DbRoleAssociation> added,
                                         List<DbRoleAssociation> removed) {
-        for (DbRoleAssociation role : added) {
-            undoStep(() -> rdsService.removeRoleFromDbCluster(region, id, role.getRoleArn(), role.getFeatureName()),
-                    "remove", role, "DB cluster", id);
+        added.removeIf(role -> undoStep(() -> rdsService.removeRoleFromDbCluster(region, id, role.getRoleArn(),
+                role.getFeatureName()), "remove", role, "DB cluster", id));
+        removed.removeIf(role -> undoStep(() -> rdsService.addRoleToDbCluster(region, id, role.getRoleArn(),
+                role.getFeatureName()), "restore", role, "DB cluster", id));
+    }
+
+    /**
+     * Puts a failed in-place cluster update back at once, because the engine drops a failed attempt's
+     * record: the settings from {@code stateBefore} and the role changes not yet undone. A cluster
+     * that cannot be put back fails the rollback, as {@code UPDATE_ROLLBACK_FAILED}, and its record is
+     * carried to the restored resource for a retry.
+     */
+    private void restoreFailedClusterUpdate(StackResource r, DbClusterInPlaceState stateBefore, ProvisionContext ctx,
+                                            String region, String id, RoleReconcile roleChanges, RuntimeException failure) {
+        ObjectNode record = stateBefore.record(region, ctx, roleChanges.added(), roleChanges.removed());
+        boolean restored;
+        try {
+            restored = DbClusterInPlaceState.restore(rdsService, id, record);
+        } catch (RuntimeException restoreFailure) {
+            LOG.warnv("Could not restore DB cluster {0} after a failed update: {1}", id, restoreFailure.getMessage());
+            restored = false;
         }
-        for (DbRoleAssociation role : removed) {
-            undoStep(() -> rdsService.addRoleToDbCluster(region, id, role.getRoleArn(), role.getFeatureName()),
-                    "restore", role, "DB cluster", id);
+        if (!restored) {
+            // kept, and carried to the restored resource, so ContinueUpdateRollback can try again
+            r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, record.toString());
+            r.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
+            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
+                    "Could not restore DB cluster after failed update: " + failure.getMessage());
         }
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
     }
 
     /** As {@link #undoClusterRoleChanges}, for an instance. */
@@ -941,12 +1168,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static void undoStep(Runnable step, String verb, DbRoleAssociation role, String kind, String id) {
+    private static boolean undoStep(Runnable step, String verb, DbRoleAssociation role, String kind, String id) {
         try {
             step.run();
+            return true;
         } catch (AwsException e) {
             LOG.warnv("Could not {0} role {1} on {2} {3} while undoing a failed update: {4}",
                     verb, role.getRoleArn(), kind, id, e.getMessage());
+            return false;
         }
     }
 

@@ -654,10 +654,12 @@ public class ApiGatewayExecuteController {
     }
 
     /**
-     * The message the REST API's resource policy refuses this call with, or null when it may run. The policy is
-     * asked about a method that authenticated its caller by signature, and about one that authenticates nobody,
-     * whose caller is anonymous even when the request is signed; a method behind a Lambda or Cognito authorizer is
-     * left to that authorizer. The method's ARN names the verb of the request, also on an {@code ANY} method.
+     * The message this call is refused with, or null when it may run: by the REST API's resource policy, and on a
+     * method that authenticated its caller by signature by the caller's own policies as well, which alone decide for
+     * an API without a resource policy. The policy is asked about a method that authenticated its caller by
+     * signature, and about one that authenticates nobody, whose caller is anonymous even when the request is signed;
+     * a method behind a Lambda or Cognito authorizer is left to that authorizer. The method's ARN names the verb of
+     * the request, also on an {@code ANY} method.
      * {@code verifiedCredential} is the credential the signature check of an {@code AWS_IAM} method verified, the
      * only caller the policy is asked about: the request is not read for one again.
      */
@@ -3131,6 +3133,15 @@ public class ApiGatewayExecuteController {
             if (!iamResult.authorized()) {
                 return httpApiIamRejection(iamResult);
             }
+            // "API Gateway invokes your API route only if the client has execute-api permission for the route":
+            // the verified caller's own policies are asked, an HTTP API holding no resource policy.
+            String refusal = resourcePolicy == null ? null : resourcePolicy.routeRefusal(
+                    buildMethodArn(region, apiId, stageName, httpMethod, path),
+                    AccountResolver.SIGV4_SCHEME + " Credential=" + iamResult.credential());
+            if (refusal != null) {
+                LOG.debugv("execute-api AWS_IAM refused an HTTP API request: {0}", refusal);
+                return httpApiForbidden();
+            }
             iamIdentity = iamResult.identity();
         }
 
@@ -3718,6 +3729,11 @@ public class ApiGatewayExecuteController {
     private Response httpApiIamRejection(ExecuteApiSigV4Authorizer.Result result) {
         LOG.debugv("execute-api AWS_IAM rejected an HTTP API request: {0} ({1})",
                 result.failure(), result.detail());
+        return httpApiForbidden();
+    }
+
+    /** An HTTP API's answer to a call IAM authorization refuses, whatever the reason. */
+    private Response httpApiForbidden() {
         return Response.status(403)
                 .entity(jsonMessage("Forbidden"))
                 .type(MediaType.APPLICATION_JSON).build();

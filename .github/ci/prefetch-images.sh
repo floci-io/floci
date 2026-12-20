@@ -258,6 +258,8 @@ fi
 starts ElastiCacheOTelMetricsDockerNightlyIntegrationTest && pull valkey/valkey:8
 grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
 grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
+# EcrRegistryAuthenticationDockerNightlyIntegrationTest runs the backing registry, and its probes on the same image.
+starts EcrRegistryAuthenticationDockerNightlyIntegrationTest && pull registry:2
 grep -q '/ecr/'         "$SHARD_FILE" && pull registry:2
 grep -q '/ec2/'         "$SHARD_FILE" && { pull busybox:stable; pull alpine:latest; }
 # The Cedar sidecar pin lives in application.yml; read it rather than duplicate it.

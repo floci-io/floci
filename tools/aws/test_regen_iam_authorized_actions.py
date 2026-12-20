@@ -32,6 +32,9 @@ BILLING_CONSOLE = {"Name": "aws-portal", "ServiceName": "Billing Console",
 
 
 # Lambda's two invocation actions with the keys the reference lists for them, which a function URL's invocation reads.
+# The execute-api reference's actions, which an API invocation's action must be among.
+EXECUTE_API = {"Name": "execute-api", "Operations": [], "Actions": [
+    {"Name": "InvalidateCache"}, {"Name": "Invoke"}, {"Name": "ManageConnections"}]}
 LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
     {"Name": "InvokeFunction", "ActionConditionKeys": ["lambda:EventSourceToken", "lambda:InvokedViaFunctionUrl"]},
     {"Name": "InvokeFunctionUrl", "ActionConditionKeys": ["aws:ResourceTag/${TagKey}", "lambda:EventSourceToken",
@@ -159,6 +162,7 @@ ANCHOR_SERVICES = [
     with_resource({**copy.deepcopy(LAMBDA_INVOKE), "Operations": [
         {"Name": "Invoke", "AuthorizedActions": [{"Service": "lambda", "Name": "InvokeFunction"}]}]},
         "InvokeFunction", "function", "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"),
+    EXECUTE_API,
     EC_CONNECT,
     MDB_CONNECT,
     RDS_CONNECT,
@@ -1805,6 +1809,62 @@ def test_a_malformed_function_url_invocation_is_rejected(invocation):
     document = anchored()
     document["functionUrlInvocation"] = invocation
     assert any(problem.startswith("functionUrlInvocation") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# execute_api_invocation: what calling an API Gateway API under IAM authorization is checked for
+# --------------------------------------------------------------------------- #
+def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = None,
+                            uses: dict[str, str] | None = None, namespace: str = "execute-api") -> dict:
+    listed = {"*": "which represents all of the following actions.",
+              "Invoke": "used to invoke an API upon a client request.",
+              "InvalidateCache": "used to invalidate API cache upon a client request."} if uses is None else uses
+    return {"rest": {"paragraph": f"... permit a specified API caller to {verb} the API method ...", "verb": verb,
+                     "authorizationType": "AWS_IAM", "actionsParagraph": "These actions include ...",
+                     "actions": ["execute-api:Invoke", "execute-api:InvalidateCache"] if actions is None else actions},
+            "actionFormat": {"actions": [{"action": action, "use": use} for action, use in listed.items()]},
+            "http": {"sentence": f"... only if the client has {namespace} permission for the route.",
+                     "namespace": namespace, "resourcePolicies": "Resource policies aren't currently supported ..."}}
+
+
+def test_calling_an_api_needs_the_action_the_guide_says_is_used_to_invoke_it():
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions()) == {"action": "execute-api:Invoke"}
+
+
+def test_no_guide_or_no_execute_api_reference_gives_no_api_invocation():
+    assert r.execute_api_invocation([EXECUTE_API], None) == {}
+    assert r.execute_api_invocation([CLOUDWATCH], execute_api_permissions()) == {}
+
+
+@pytest.mark.parametrize(("permissions", "message"), [
+    # The permissions model's verb names no action the format lists, or two.
+    (execute_api_permissions(verb="call"), "names 0 actions used to call an API, not one"),
+    (execute_api_permissions(uses={"Invoke": "used to invoke an API.", "Call": "used to invoke an API."}),
+     "names 2 actions used to invoke an API, not one"),
+    # The model's policies hold no such action, or the HTTP page names another namespace.
+    (execute_api_permissions(actions=["execute-api:InvalidateCache"]), "names .*, not execute-api:Invoke"),
+    (execute_api_permissions(namespace="apigateway"), "names .*, not apigateway:Invoke"),
+    # An action the reference does not list.
+    (execute_api_permissions(uses={"Call": "used to invoke an API upon a client request."},
+                             actions=["execute-api:Call"]), "name execute-api:Call, which the reference does not"),
+])
+def test_execute_api_permissions_that_no_longer_say_one_thing_fail_the_generation(permissions, message):
+    with pytest.raises(ValueError, match=message):
+        r.execute_api_invocation([EXECUTE_API], permissions)
+
+
+@pytest.mark.parametrize("invocation", [
+    None,
+    # The server refuses a table without the action, so a missing guide or reference is no table.
+    {},
+    {"action": "Invoke"},
+    {"action": "execute-api:Invoke", "keys": {}},
+    {"actions": ["execute-api:Invoke"]},
+])
+def test_a_malformed_api_invocation_is_rejected(invocation):
+    document = anchored()
+    document["executeApiInvocation"] = invocation
+    assert any(problem.startswith("executeApiInvocation") for problem in r.validate(document, []))
 
 
 # --------------------------------------------------------------------------- #
@@ -3466,6 +3526,214 @@ def bedrock_actions(without: str | None = None, **resources: list[str]) -> dict:
         for action in BEDROCK_ANCHOR["Actions"] if action["Name"] != without]}
 
 
+CLUSTER_DOCUMENTATION = (
+    "<p>Creates a cluster.</p> <p> <b>Required permissions</b> </p> <dl> <dt>dsql:CreateCluster</dt> <dd> <p>Required "
+    "to create a cluster.</p> </dd> <dt>dsql:PutMultiRegionProperties</dt> <dd> <p>Permission to configure "
+    "multi-Region properties for a cluster.</p> </dd> <dt>dsql:AddPeerCluster</dt> <dd> <p>When specifying "
+    "<code>multiRegionProperties.clusters</code>, permission to add peer clusters.</p> <p>Resources:</p> <ul> <li> "
+    "<p>Local cluster: <code>arn:aws:dsql:region:account-id:cluster/*</code> </p> </li> <li> <p>Each peer cluster: "
+    "exact ARN of each specified peer cluster</p> </li> </ul> </dd> <dt>dsql:PutWitnessRegion</dt> <dd> <p>When "
+    "specifying <code>multiRegionProperties.witnessRegion</code>, permission to set a witness Region.</p> </dd> </dl>")
+
+
+def cluster_document(*extra: str, documentation: str = CLUSTER_DOCUMENTATION) -> tuple[dict, dict]:
+    """Aurora DSQL's reference listing CreateCluster as authorized by its own action and `extra`, each acting on a
+    cluster, and botocore's model of its client documenting the operation as `documentation` says."""
+    document = {"Name": "dsql", "Operations": [{"Name": "CreateCluster", "SDK": [{"Name": "dsql"}],
+                                                "AuthorizedActions": [{"Service": "dsql", "Name": name}
+                                                                      for name in ("CreateCluster", *extra)]}],
+        "Actions": [{"Name": name, "Resources": [{"Name": "Cluster"}]} for name in ("CreateCluster", *extra)]}
+    model = {"operations": {"CreateCluster": {"input": {"shape": "CreateClusterInput"},
+                                              "documentation": documentation}},
+             "shapes": {"CreateClusterInput": {"type": "structure", "members": {
+                 "multiRegionProperties": {"shape": "MultiRegionProperties"}}},
+                 "MultiRegionProperties": {"type": "structure", "members": {
+                     "witnessRegion": {"shape": "Region"}, "clusters": {"shape": "ClusterArnList"}}},
+                 "Region": {"type": "string"}, "ClusterArn": {"type": "string"},
+                 "ClusterArnList": {"type": "list", "member": {"shape": "ClusterArn"}}}}
+    return document, {"dsql": model}
+
+
+def test_botocore_documentation_needing_an_action_for_a_member_gives_it_where_the_request_gives_the_member():
+    document, models = cluster_document("AddPeerCluster", "PutWitnessRegion", "PutMultiRegionProperties")
+    peers = "multiRegionProperties.clusters.*"
+    found = r.documented_companions([document], models)
+    assert found == {"dsql": {"CreateCluster": [
+        {"action": "dsql:AddPeerCluster", "member": peers, "types": ["Cluster"], "callerPolicyWhenChained": False},
+        {"action": "dsql:AddPeerCluster", "member": peers, "on": [peers], "types": ["Cluster"],
+         "callerPolicyWhenChained": False},
+        {"action": "dsql:PutWitnessRegion", "member": "multiRegionProperties.witnessRegion", "types": ["Cluster"],
+         "callerPolicyWhenChained": False}]}}
+    built = anchored()
+    built["companions"] = found
+    assert r.validate(built, []) == []
+    # A sentence needing the action for each thing a member lists gives it too, and one another reading gives the
+    # operation is left to it.
+    listed = ("<p>Updates a cluster.</p> <important> <p>When you list peer clusters in "
+              "<code>multiRegionProperties.clusters</code>, you need dsql:AddPeerCluster for every peer cluster in "
+              "your request.</p> </important>")
+    document, models = cluster_document("AddPeerCluster", documentation=listed)
+    assert r.documented_companions([document], models)["dsql"]["CreateCluster"][1]["on"] == [peers]
+    assert r.documented_companions([document], models, {"dsql": {"CreateCluster": [
+        {"action": "dsql:AddPeerCluster"}]}}) == {}
+
+
+def test_words_after_the_verb_of_a_required_permission_name_the_member_it_is_needed_for():
+    document = {"Name": "elasticache", "Operations": [{"Name": "DeleteReplicationGroup", "SDK": [
+        {"Name": "elasticache"}], "AuthorizedActions": [{"Service": "elasticache", "Name": "DeleteReplicationGroup"},
+                                                        {"Service": "elasticache", "Name": "CreateSnapshot"}]}],
+                "Actions": [{"Name": "DeleteReplicationGroup", "Resources": [{"Name": "replicationgroup"}]},
+                            {"Name": "CreateSnapshot", "Resources": [{"Name": "replicationgroup"},
+                                                                     {"Name": "cluster"}]}]}
+    model = {"operations": {"DeleteReplicationGroup": {
+        "input": {"shape": "DeleteReplicationGroupMessage"},
+        "documentation": "<p>Deletes a group.</p> <note> <p>CreateSnapshot permission is required to create a final "
+                         "snapshot. Without this permission, the API call will fail.</p> </note>"}},
+        "shapes": {"String": {"type": "string"}, "DeleteReplicationGroupMessage": {"type": "structure", "members": {
+            "ReplicationGroupId": {"shape": "String"}, "FinalSnapshotIdentifier": {"shape": "String"}}}}}
+    assert r.documented_companions([document], {"elasticache": model}) == {"elasticache": {"DeleteReplicationGroup": [
+        {"action": "elasticache:CreateSnapshot", "member": "FinalSnapshotIdentifier", "types": ["replicationgroup"],
+         "callerPolicyWhenChained": False}]}}
+
+
+@pytest.mark.parametrize("extra, documentation", [
+    # An entry saying no when, an action the reference does not list for the operation, or a tagging one.
+    ("PutMultiRegionProperties", CLUSTER_DOCUMENTATION),
+    ("TagResource", CLUSTER_DOCUMENTATION.replace("dsql:AddPeerCluster", "dsql:TagResource")),
+])
+def test_an_entry_saying_no_when_or_of_an_action_not_listed_or_tagging_gives_none(extra, documentation):
+    document, models = cluster_document(extra, documentation=documentation)
+    if extra == "TagResource":
+        document["Actions"][1]["Annotations"] = {"Properties": {"IsTaggingOnly": True}}
+    assert r.documented_companions([document], models) == {}
+
+
+def test_documentation_naming_a_member_its_request_does_not_hold_fails_the_generation():
+    document, models = cluster_document("AddPeerCluster", documentation=CLUSTER_DOCUMENTATION.replace(
+        "multiRegionProperties.clusters", "multiRegionProperties.peers"))
+    with pytest.raises(ValueError, match="does not hold as one member"):
+        r.documented_companions([document], models)
+
+
+def flag_document(namespace: str, operation: str, action: str, client: str, types: list[str],
+                  tagging: bool = False, own: list[str] | None = None) -> dict:
+    """`namespace`'s reference listing `operation` for `client` as authorized by its own action, which acts on `own`
+    (`types` unless given), and `action`, which acts on `types`, a tagging action where `tagging` says so."""
+    return {"Name": namespace, "Operations": [
+        {"Name": operation, "SDK": [{"Name": client}], "AuthorizedActions": [
+            {"Service": namespace, "Name": operation}, {"Service": namespace, "Name": action}]}],
+        "Actions": [{"Name": operation, "Resources": [{"Name": kind} for kind in (types if own is None else own)]},
+                    {"Name": action, "Resources": [{"Name": kind} for kind in types],
+                     **({"Annotations": {"Properties": {"IsTaggingOnly": True}}} if tagging else {})}]}
+
+
+def flag_model(operation: str, member: str, shape: str = "Boolean", **held: str) -> dict:
+    """botocore's model of a client whose `operation`'s request holds `member` of `shape`, located as `held` says."""
+    return {"operations": {operation: {"input": {"shape": f"{operation}Request"}}},
+            "shapes": {"Boolean": {"type": "boolean"}, "String": {"type": "string"},
+                       f"{operation}Request": {"type": "structure", "members": {
+                           member: {"shape": shape, **held}, "logGroupName": {"shape": "String"}}}}}
+
+
+def test_a_boolean_member_named_after_an_action_the_reference_lists_asks_for_it_when_set():
+    documents = [flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"],
+                               own=["log-group", "log-stream"]),
+                 flag_document("states", "TestState", "RevealSecrets", "stepfunctions", []),
+                 flag_document("emr-serverless", "GetDashboardForJobRun", "AccessSystemProfileLogs", "emr-serverless",
+                               ["jobRun"])]
+    models = {"logs": flag_model("GetLogEvents", "unmask"), "stepfunctions": flag_model("TestState", "revealSecrets"),
+              "emr-serverless": flag_model("GetDashboardForJobRun", "accessSystemProfileLogs",
+                                           location="querystring", locationName="accessSystemProfileLogs")}
+    found = r.member_flag_companions(documents, models)
+    assert found == {
+        "logs": {"GetLogEvents": [{"action": "logs:Unmask", "member": "unmask", "values": ["true"],
+                                   "types": ["log-group"], "callerPolicyWhenChained": False}]},
+        "states": {"TestState": [{"action": "states:RevealSecrets", "member": "revealSecrets", "values": ["true"],
+                                  "anyResource": True, "keys": {}, "callerPolicyWhenChained": False}]},
+        "emr-serverless": {"GetDashboardForJobRun": [
+            {"action": "emr-serverless:AccessSystemProfileLogs", "member": "?accessSystemProfileLogs",
+             "values": ["true"], "types": ["jobRun"], "callerPolicyWhenChained": False}]}}
+    document = anchored()
+    document["companions"] = found
+    assert r.validate(document, []) == []
+
+
+@pytest.mark.parametrize("document, models, given", [
+    # A member of the action's name that is no flag, or a flag the request sends in a header.
+    (flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"]),
+     {"logs": flag_model("GetLogEvents", "unmask", "String")}, None),
+    (flag_document("s3", "DeleteObject", "BypassGovernanceRetention", "s3", ["object"]),
+     {"s3": flag_model("DeleteObject", "BypassGovernanceRetention", location="header",
+                       locationName="x-amz-bypass-governance-retention")}, None),
+    # A tagging action, which a request's tags ask for.
+    (flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"], tagging=True),
+     {"logs": flag_model("GetLogEvents", "unmask")}, None),
+    # An action another reading already gives the operation.
+    (flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"]),
+     {"logs": flag_model("GetLogEvents", "unmask")},
+     {"logs": {"GetLogEvents": [{"action": "logs:Unmask", "member": "unmask"}]}}),
+    # A client the pinned botocore does not model.
+    (flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"]), {"logs": None}, None),
+    # An action of a type the operation's own action does not act on: GetLogEvents names a log stream.
+    (flag_document("logs", "GetLogEvents", "Unmask", "logs", ["log-group"], own=["log-stream"]),
+     {"logs": flag_model("GetLogEvents", "unmask")}, None),
+])
+def test_a_member_that_is_no_flag_of_the_action_or_an_action_given_otherwise_gives_none(document, models, given):
+    assert r.member_flag_companions([document], models, given) == {}
+
+
+def cluster_delete_model(member: str = "DeleteDBInstances", entry: str = "DBInstanceIdentifier") -> dict:
+    """botocore's model of RDS's DeleteDBCluster, whose response describes the cluster with the instances in it."""
+    model = flag_model("DeleteDBCluster", member)
+    model["operations"]["DeleteDBCluster"]["output"] = {"shape": "DeleteDBClusterResult"}
+    model["shapes"].update({
+        "DeleteDBClusterResult": {"type": "structure", "members": {"DBCluster": {"shape": "DBCluster"}}},
+        "DBCluster": {"type": "structure", "members": {"DBClusterMembers": {"shape": "DBClusterMemberList"},
+                                                       "DBClusterIdentifier": {"shape": "String"}}},
+        "DBClusterMemberList": {"type": "list", "member": {"shape": "DBClusterMember"}},
+        "DBClusterMember": {"type": "structure", "members": {entry: {"shape": "String"},
+                                                             "IsClusterWriter": {"shape": "Boolean"}}}})
+    return model
+
+
+def test_a_flag_named_after_an_actions_plural_asks_for_it_on_each_such_thing_the_resource_describes():
+    documents = [flag_document("rds", "DeleteDBCluster", "DeleteDBInstance", "rds", ["db"], own=["cluster"])]
+    assert r.member_flag_companions(documents, {"rds": cluster_delete_model()}) == {"rds": {"DeleteDBCluster": [
+        {"action": "rds:DeleteDBInstance", "member": "DeleteDBInstances", "values": ["true"],
+         "held": "DBClusterMembers.DBInstanceIdentifier", "types": ["db"], "callerPolicyWhenChained": False}]}}
+    # A description naming no such thing, or a plural that is no flag, gives none.
+    assert r.member_flag_companions(documents, {"rds": cluster_delete_model(entry="ClusterName")}) == {}
+    unflagged = cluster_delete_model()
+    unflagged["shapes"]["DeleteDBClusterRequest"]["members"]["DeleteDBInstances"]["shape"] = "String"
+    assert r.member_flag_companions(documents, {"rds": unflagged}) == {}
+    companion = {"action": "rds:DeleteDBInstance", "member": "DeleteDBInstances", "values": ["true"],
+                 "held": "DBClusterMembers.DBInstanceIdentifier", "types": ["db"]}
+    assert r._companion_source_holds("rds", companion)
+    for broken in ({"values": ["false"]}, {"held": "A.B.C"}, {"member": "Delete.Instances"}, {"types": []}):
+        assert not r._companion_source_holds("rds", {**companion, **broken}), broken
+
+
+def test_a_member_one_client_of_the_operation_holds_as_no_flag_gives_none():
+    document = flag_document("rds", "CreateDBCluster", "EnableVpcNetworking", "rds", ["cluster"])
+    document["Operations"][0]["SDK"].append({"Name": "neptune"})
+    models = {"rds": flag_model("CreateDBCluster", "EnableVPCNetworking"),
+              "neptune": flag_model("CreateDBCluster", "logGroupName")}
+    assert r.member_flag_companions([document], models)["rds"]["CreateDBCluster"][0]["member"] == "EnableVPCNetworking"
+    models["neptune"] = flag_model("CreateDBCluster", "EnableVPCNetworking", "String")
+    assert r.member_flag_companions([document], models) == {}
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "logs:Unmask", "member": "?unmask", "callerPolicyWhenChained": False},
+    {"action": "logs:Unmask", "member": "?unmask", "header": "x-unmask", "values": ["true"],
+     "callerPolicyWhenChained": False},
+])
+def test_a_flag_companion_naming_no_values_or_a_header_beside_a_query_member_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"logs": {"GetLogEvents": [companion]}}
+    assert r.validate(document, []) != []
+
+
 @pytest.mark.parametrize("documents, source, model, message", [
     ([bedrock_actions(RenderPrompt=[])], prompt_source(), prompt_runtime_model(), "gives it no resource type"),
     ([bedrock_actions("RenderPrompt")], prompt_source(), prompt_runtime_model(), "does not list"),
@@ -3580,9 +3848,9 @@ def test_scope_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_ge
 
 
 @pytest.mark.parametrize("companion", [
-    # A member on its own, or no keys, for one checked on *.
-    {"action": "organizations:DescribeOrganization", "member": "modelProvider", "values": ["openai"],
-     "anyResource": True, "keys": {}, "callerPolicyWhenChained": False},
+    # A member on its own any value of which calls for it, or no keys, for one checked on *.
+    {"action": "organizations:DescribeOrganization", "member": "modelProvider", "anyResource": True, "keys": {},
+     "callerPolicyWhenChained": False},
     {"action": "organizations:DescribeOrganization", "member": "/modelProvider", "values": ["openai"],
      "anyResource": True, "callerPolicyWhenChained": False},
     {"action": "organizations:DescribeOrganization", "member": "/modelProvider", "values": [],
