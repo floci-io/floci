@@ -1128,23 +1128,31 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts a failed in-place cluster update back at once, because the engine drops a failed attempt's
      * record: the settings from {@code stateBefore} and the role changes not yet undone. A cluster
-     * that cannot be put back fails the rollback, as {@code UPDATE_ROLLBACK_FAILED}.
+     * that cannot be put back fails the rollback, as {@code UPDATE_ROLLBACK_FAILED}, and its record is
+     * carried to the restored resource for a retry.
      */
     private void restoreFailedClusterUpdate(StackResource r, DbClusterInPlaceState stateBefore, ProvisionContext ctx,
                                             String region, String id, RoleReconcile roleChanges, RuntimeException failure) {
+        ObjectNode record = stateBefore.record(region, ctx, roleChanges.added(), roleChanges.removed());
         boolean restored;
         try {
-            restored = DbClusterInPlaceState.restore(rdsService, id,
-                    stateBefore.record(region, ctx, roleChanges.added(), roleChanges.removed()));
+            restored = DbClusterInPlaceState.restore(rdsService, id, record);
         } catch (RuntimeException restoreFailure) {
             LOG.warnv("Could not restore DB cluster {0} after a failed update: {1}", id, restoreFailure.getMessage());
             restored = false;
         }
         if (!restored) {
+            // kept, and carried to the restored resource, so ContinueUpdateRollback can try again
+            r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, record.toString());
             r.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
             r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
                     "Could not restore DB cluster after failed update: " + failure.getMessage());
         }
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
     }
 
     /** As {@link #undoClusterRoleChanges}, for an instance. */

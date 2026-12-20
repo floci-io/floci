@@ -2702,6 +2702,31 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void aFailedUpdateWhoseOwnRestoreFailsLeavesTheRecordForContinueUpdateRollback() {
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(mock(DbCluster.class));
+        DbCluster reconciled = mock(DbCluster.class);
+        when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.modifyDbCluster(eq("mycluster"), any(), any(), any(), any(), any(), any()))
+                .thenReturn(reconciled)
+                .thenThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400));
+        when(rdsService.addRoleToDbCluster("us-east-1", "mycluster", "arn:role/a", null))
+                .thenThrow(new AwsException("DBClusterRoleAlreadyExists", "attached", 400));
+
+        StackResource attempted = provisioner.provision("Cluster", "AWS::RDS::DBCluster",
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\","
+                        + "\"AssociatedRoles\":[{\"RoleArn\":\"arn:role/a\"}]}"),
+                engine(), "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine());
+
+        assertTrue(attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        StackResource previous = new StackResource();
+        previous.setResourceType("AWS::RDS::DBCluster");
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        assertEquals(attempted.getAttributes().get(IN_PLACE_ATTR), previous.getAttributes().get(IN_PLACE_ATTR));
+        assertTrue(previous.getAttributes().get(IN_PLACE_ATTR).contains("\"declared\""));
+    }
+
+    @Test
     void aClusterRecordFromBeforeItsSettingsWereKeptRestoresOnlyTheGroups() {
         StackResource r = new StackResource();
         r.setLogicalId("Cluster");
