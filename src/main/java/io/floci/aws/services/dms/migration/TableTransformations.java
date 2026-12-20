@@ -5,6 +5,7 @@ import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * The transformation rules of a replication task's {@code TableMappings}, as the DMS User Guide defines them, and
@@ -83,6 +85,9 @@ public final class TableTransformations {
     private static final Set<String> TARGETS = Set.of("schema", "table", "column", "table-tablespace",
             "index-tablespace");
     private static final Set<String> TABLESPACE_TARGETS = Set.of("table-tablespace", "index-tablespace");
+    private static final Set<String> DATA_TYPE_NAMES = Arrays.stream(Name.values())
+            .map(Name::name)
+            .collect(Collectors.toUnmodifiableSet());
     private static final Comparator<Rule> HIGHEST_ID_FIRST = Comparator.comparingLong(Rule::id).reversed();
 
     private final List<Rule> rules;
@@ -149,48 +154,43 @@ public final class TableTransformations {
                 .anyMatch(rule -> "include-column".equals(rule.action()) && rule.matchesTable(schema, table));
 
         List<TargetColumn> result = new ArrayList<>();
+        Map<String, String> claimants = new HashMap<>();
         for (TargetColumn column : columns) {
             if (removed(schema, table, column, includeOnly)) {
                 continue;
             }
-            String name = rename(column.name(), "column", rule -> rule.matchesColumn(schema, table, column));
+            Optional<Rule> renaming = nameRule("column", rule -> rule.matchesColumn(schema, table, column));
+            String name = renaming.map(rule -> renamed(column.name(), rule)).orElse(column.name());
+            claim(claimants, schema, table, name, renaming
+                    .map(rule -> "source column " + column.sourceName() + ", renamed by rule " + rule.label())
+                    .orElse("source column " + column.sourceName()));
             DmsDataType type = first("change-data-type", rule -> rule.matchesColumn(schema, table, column))
                     .map(Rule::dataType)
                     .orElse(column.type());
             result.add(new TargetColumn(column.sourceName(), name, type, column.nullable(),
                     column.primaryKeyPosition(), column.expression()));
         }
-        Map<String, String> names = new HashMap<>();
-        for (TargetColumn column : result) {
-            String previous = names.putIfAbsent(column.name().toLowerCase(Locale.ROOT), column.name());
-            if (previous != null) {
-                throw new IllegalArgumentException("Transformation rules give two columns of " + schema + "."
-                        + table + " the name " + column.name() + ".");
-            }
-        }
         List<Rule> additions = rules.stream()
                 .filter(rule -> "add-column".equals(rule.action()) && rule.matchesTable(schema, table))
                 .sorted(Comparator.comparingLong(Rule::id))
                 .toList();
         for (Rule rule : additions) {
-            if (names.putIfAbsent(rule.value().toLowerCase(Locale.ROOT), rule.value()) != null) {
-                throw new IllegalArgumentException("Transformation rule " + rule.label() + " adds the column "
-                        + rule.value() + " to " + schema + "." + table + ", which already has a column of that name.");
-            }
+            claim(claimants, schema, table, rule.value(), "the column rule " + rule.label() + " adds");
             result.add(new TargetColumn(null, rule.value(), rule.dataType(), true, 0, rule.expression()));
         }
         return new TargetTable(targetSchema, targetTable, List.copyOf(result));
     }
 
     /**
-     * Refuses two source tables that load into one target table, which DMS does not support.
+     * Refuses two source tables that load into one target table, which DMS does not support. Names are compared
+     * ignoring case, as column names are, since Redshift folds identifiers to lower case.
      *
      * @throws IllegalArgumentException naming the target table two source tables share
      */
     public static void requireDistinctTargets(Collection<TargetTable> tables) {
         Set<List<String>> seen = new HashSet<>();
         for (TargetTable table : tables) {
-            if (!seen.add(List.of(table.schema(), table.table()))) {
+            if (!seen.add(List.of(fold(table.schema()), fold(table.table())))) {
                 throw new IllegalArgumentException("Two source tables map to the target table " + table.schema()
                         + "." + table.table() + "; DMS does not replicate two source tables into one table.");
             }
@@ -209,12 +209,32 @@ public final class TableTransformations {
     }
 
     private String rename(String name, String target, Predicate<Rule> matches) {
+        return nameRule(target, matches).map(rule -> renamed(name, rule)).orElse(name);
+    }
+
+    private Optional<Rule> nameRule(String target, Predicate<Rule> matches) {
         return rules.stream()
                 .filter(rule -> target.equals(rule.target()) && NAME_ACTIONS.contains(rule.action())
                         && matches.test(rule))
-                .findFirst()
-                .map(rule -> renamed(name, rule))
-                .orElse(name);
+                .findFirst();
+    }
+
+    /**
+     * Records that {@code claimant} gives a column of {@code schema.table} the name {@code name}.
+     *
+     * @throws IllegalArgumentException naming both claimants, when another already has that name
+     */
+    private static void claim(Map<String, String> claimants, String schema, String table, String name,
+                              String claimant) {
+        String previous = claimants.putIfAbsent(fold(name), claimant);
+        if (previous != null) {
+            throw new IllegalArgumentException("Transformation rules give two columns of " + schema + "." + table
+                    + " the name " + name + ": " + previous + ", and " + claimant + ".");
+        }
+    }
+
+    private static String fold(String name) {
+        return name.toLowerCase(Locale.ROOT);
     }
 
     private Optional<Rule> first(String action, Predicate<Rule> matches) {
@@ -255,9 +275,10 @@ public final class TableTransformations {
             throw new IllegalArgumentException(owner + " has rule-action \"" + action
                     + "\", which is not a transformation rule action.");
         }
-        if (COLUMN_ACTIONS.contains(action) && !"column".equals(target)) {
-            throw new IllegalArgumentException(owner + " has rule-action " + action
-                    + ", which applies only to a column rule-target.");
+        String actionTarget = actionTarget(action);
+        if (actionTarget != null && !actionTarget.equals(target)) {
+            throw new IllegalArgumentException(owner + " has rule-action " + action + ", which applies only to a "
+                    + actionTarget + " rule-target.");
         }
         JsonNode locator = JsonMembers.optionalObject(node, "object-locator", owner);
         if (locator == null) {
@@ -267,10 +288,26 @@ public final class TableTransformations {
         boolean needsTable = !"schema".equals(target) && !TABLESPACE_TARGETS.contains(target);
         String tableName = needsTable ? required(locator, "table-name", owner)
                 : JsonMembers.optionalText(locator, "table-name", owner);
-        boolean needsColumn = "column".equals(target) && !"add-column".equals(action);
+        boolean needsColumn = "column".equals(target) && !"add-column".equals(action)
+                && !"add-before-image-columns".equals(action);
         String columnName = needsColumn ? required(locator, "column-name", owner)
                 : JsonMembers.optionalText(locator, "column-name", owner);
+        if (TABLESPACE_TARGETS.contains(target)) {
+            required(locator, target + "-name", owner);
+        }
         String dataTypeName = JsonMembers.optionalText(locator, "data-type", owner);
+        if (dataTypeName != null && !DATA_TYPE_NAMES.contains(dataTypeName.toUpperCase(Locale.ROOT))) {
+            throw new IllegalArgumentException(owner + " has object-locator data-type \"" + dataTypeName
+                    + "\", which is not a DMS data type.");
+        }
+        if ("define-primary-key".equals(action)) {
+            requirePrimaryKeyDef(node, owner);
+        }
+        if ("add-before-image-columns".equals(action)
+                && JsonMembers.optionalObject(node, "before-image-def", owner) == null) {
+            throw new IllegalArgumentException(owner + " has rule-action add-before-image-columns, which needs a "
+                    + "before-image-def.");
+        }
 
         String value = JsonMembers.optionalText(node, "value", owner);
         String oldValue = JsonMembers.optionalText(node, "old-value", owner);
@@ -291,6 +328,36 @@ public final class TableTransformations {
         String expression = JsonMembers.optionalText(node, "expression", owner);
         return new Rule(id, label, target, action, schemaName, tableName, columnName, dataTypeName, value, oldValue,
                 dataType, expression);
+    }
+
+    /** The only rule-target {@code action} applies to, or {@code null} when it applies to several. */
+    private static String actionTarget(String action) {
+        if (COLUMN_ACTIONS.contains(action) || "add-before-image-columns".equals(action)
+                || action.startsWith("data-masking-")) {
+            return "column";
+        }
+        return "define-primary-key".equals(action) ? "table" : null;
+    }
+
+    /** A {@code primary-key-def} needs a {@code name} and a non-empty {@code columns} array of column names. */
+    private static void requirePrimaryKeyDef(JsonNode node, String owner) {
+        JsonNode definition = JsonMembers.optionalObject(node, "primary-key-def", owner);
+        if (definition == null) {
+            throw new IllegalArgumentException(owner + " has rule-action define-primary-key, which needs a "
+                    + "primary-key-def.");
+        }
+        required(definition, "name", owner + " primary-key-def");
+        JsonNode columns = definition.get("columns");
+        boolean named = columns != null && columns.isArray() && !columns.isEmpty();
+        if (named) {
+            for (JsonNode column : columns) {
+                named &= column.isString() && !column.stringValue("").isEmpty();
+            }
+        }
+        if (!named) {
+            throw new IllegalArgumentException(owner + " primary-key-def must have a columns array of column "
+                    + "names.");
+        }
     }
 
     private static boolean needsValue(String action) {
@@ -331,6 +398,10 @@ public final class TableTransformations {
                     throw new IllegalArgumentException(owner + " has data-type numeric, which needs a precision.");
                 }
                 int scale = JsonMembers.boundedInt(node, "scale", 0, 0, 1000, context);
+                if (scale > precision) {
+                    throw new IllegalArgumentException(owner + " has data-type numeric with scale " + scale
+                            + ", which is greater than its precision " + precision + ".");
+                }
                 yield DmsDataType.numeric(precision, scale);
             }
             case DATETIME -> {

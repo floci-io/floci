@@ -189,12 +189,14 @@ class TableTransformationsTest {
         TableTransformations clash = transformations(transformation("2", "column", "rename",
                 locator("%", "%", "col_b"), ",\"value\":\"COL_A\""));
         IllegalArgumentException renamed = assertThrows(IllegalArgumentException.class, () -> actor(clash));
-        assertTrue(renamed.getMessage().contains("two columns"), renamed.getMessage());
+        assertEquals("Transformation rules give two columns of Test.Actor the name COL_A: source column col_a, "
+                + "and source column col_b, renamed by rule \"2\".", renamed.getMessage());
 
         TableTransformations added = transformations(transformation("2", "column", "add-column",
                 locator("%", "%", null), ",\"value\":\"ACTOR_ID\",\"data-type\":{\"type\":\"int4\"}"));
         IllegalArgumentException duplicate = assertThrows(IllegalArgumentException.class, () -> actor(added));
-        assertTrue(duplicate.getMessage().contains("already has a column"), duplicate.getMessage());
+        assertEquals("Transformation rules give two columns of Test.Actor the name ACTOR_ID: source column actor_id, "
+                + "and the column rule \"2\" adds.", duplicate.getMessage());
     }
 
     @Test
@@ -210,14 +212,26 @@ class TableTransformationsTest {
     }
 
     @Test
+    void targetTablesWhoseNamesDifferOnlyByCaseAreOneTable() {
+        TargetTable lower = new TargetTable("sales", "orders", ACTOR_COLUMNS);
+        TargetTable upper = new TargetTable("SALES", "Orders", ACTOR_COLUMNS);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> TableTransformations.requireDistinctTargets(List.of(lower, upper)));
+    }
+
+    @Test
     void rulesForFeaturesAFullLoadDoesNotWriteAreKeptAsIgnored() {
         TableTransformations transformations = transformations(
                 transformation("2", "table-tablespace", "rename",
                         "\"schema-name\":\"%\",\"table-tablespace-name\":\"SetSpace\"", ",\"value\":\"Scene\""),
                 transformation("3", "table", "define-primary-key", locator("inventory", "ITEM", null),
-                        ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[\"a\"]}"));
+                        ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[\"a\"]}"),
+                transformation("4", "column", "add-before-image-columns", locator("%", "%", null),
+                        ",\"before-image-def\":{\"column-prefix\":\"BI_\",\"column-filter\":\"pk-only\"}"),
+                transformation("5", "column", "data-masking-hash-mask", locator("%", "%", "ssn"), ""));
 
-        assertEquals(2, transformations.ignoredRules().size());
+        assertEquals(4, transformations.ignoredRules().size());
         assertTrue(transformations.isEmpty());
     }
 
@@ -247,6 +261,24 @@ class TableTransformationsTest {
                 locator("%", "%", "a"), ",\"data-type\":{\"type\":\"wstring\"}"));
         assertRefused("needs a precision", transformation("2", "column", "change-data-type",
                 locator("%", "%", "a"), ",\"data-type\":{\"type\":\"numeric\"}"));
+        assertRefused("greater than its precision", transformation("2", "column", "change-data-type",
+                locator("%", "%", "a"), ",\"data-type\":{\"type\":\"numeric\",\"precision\":2,\"scale\":10}"));
+        assertRefused("object-locator data-type \"map\"", transformation("2", "column", "remove-column",
+                locator("%", "%", "a") + ",\"data-type\":\"map\"", ""));
+        assertRefused("must have a table-tablespace-name", transformation("2", "table-tablespace", "rename",
+                "\"schema-name\":\"%\"", ",\"value\":\"Scene\""));
+        assertRefused("applies only to a table rule-target", transformation("2", "schema", "define-primary-key",
+                locator("%", null, null), ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[\"a\"]}"));
+        assertRefused("needs a primary-key-def", transformation("2", "table", "define-primary-key",
+                locator("%", "%", null), ""));
+        assertRefused("primary-key-def that is not an object",transformation("2", "table", "define-primary-key",
+                locator("%", "%", null), ",\"primary-key-def\":42"));
+        assertRefused("columns array", transformation("2", "table", "define-primary-key",
+                locator("%", "%", null), ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[]}"));
+        assertRefused("needs a before-image-def", transformation("2", "column", "add-before-image-columns",
+                locator("%", "%", null), ""));
+        assertRefused("applies only to a column rule-target", transformation("2", "table",
+                "data-masking-digits-mask", locator("%", "%", null), ""));
         assertRefused("which another rule already has", transformation("2", "table", "convert-lowercase",
                 locator("%", "%", null), ""), transformation("2", "schema", "convert-lowercase",
                 locator("%", null, null), ""));
