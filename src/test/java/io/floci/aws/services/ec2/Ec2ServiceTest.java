@@ -7409,6 +7409,28 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void aDisabledEc2LeavesAPreviousRunsRunningInstanceAloneAtShutdown() {
+        // The shutdown's teardown creates the service even with EC2 disabled.
+        EmulatorConfig config = mockConfig(false);
+        when(config.services().ec2().enabled()).thenReturn(false);
+        AccountAwareStorageBackend<Instance> instanceStore = AccountAwareStorageBackend.inMemory("000000000000");
+        Instance instance = persistedInstance("i-alive", "10.0.1.10", InstanceState.running());
+        instance.setDockerContainerId("container-alive");
+        instanceStore.put("us-east-1::i-alive", instance);
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Ec2Service service = new Ec2Service(config, containerManager,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory(Map.of("ec2-instances.json", instanceStore)), mock(VpcNetworkManager.class));
+
+        service.stopManagedContainers();
+
+        verify(containerManager, never()).stopForShutdown(any());
+        assertEquals(List.of("running"), instanceStore.scanAllAccountEntries(key -> key.endsWith("i-alive")).stream()
+                .map(entry -> entry.value().getState().getName()).toList());
+    }
+
+    @Test
     void restoreSurvivesAnAddressItCannotReserve() {
         AccountAwareStorageBackend<Instance> instanceStore = AccountAwareStorageBackend.inMemory("000000000000");
         instanceStore.put("us-east-1::i-one", persistedInstance("i-one", "10.0.1.10", InstanceState.running()));
