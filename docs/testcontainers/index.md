@@ -1,22 +1,22 @@
 # Testcontainers
 
-Floci has first-class Testcontainers modules for every major SDK language. Each module starts a real Floci container before your tests run and tears it down after — no running daemon, no shared state, no port conflicts.
+Floci has first-class Testcontainers modules for every major SDK language. Each module starts a real Floci container before your tests run and tears it down after — without manually starting a shared emulator. A working Docker environment is required.
 
 ## Available modules
 
-For Testcontainers 1.x, use the versions as indicated in the table below.
+The Java version below targets Testcontainers 1.x; the other language modules have independent release histories.
 
 | Language | Package | Version | Registry | Source |
 |---|---|---|---|---|
 | Java | `io.floci:testcontainers-floci` | `1.14.0` | [Maven Central](https://mvnrepository.com/artifact/io.floci/testcontainers-floci) | [GitHub](https://github.com/floci-io/testcontainers-floci) |
 | Node.js | `@floci/testcontainers` | `0.1.0` | [npm](https://www.npmjs.com/package/@floci/testcontainers) | [GitHub](https://github.com/floci-io/testcontainers-floci-node) |
 | Python | `testcontainers-floci` | `0.1.1` | [PyPI](https://pypi.org/project/testcontainers-floci/) | [GitHub](https://github.com/floci-io/testcontainers-floci-python) |
-| .NET | `Testcontainers.Floci` | see releases | [GitHub Packages](https://github.com/orgs/floci-io/packages?repo_name=testcontainers-floci-dotnet) | [GitHub](https://github.com/floci-io/testcontainers-floci-dotnet) |
-| Go | — | 🚧 In progress | — | [GitHub](https://github.com/floci-io/testcontainers-floci-go) |
+| .NET | `Floci.Testcontainers.Aws` and cloud-specific packages | see releases | [nuget.org](https://www.nuget.org/packages/Floci.Testcontainers.Aws) | [GitHub](https://github.com/floci-io/testcontainers-floci-dotnet) |
+| Go | `github.com/floci-io/testcontainers-floci-go` | see releases | [Go packages](https://pkg.go.dev/github.com/floci-io/testcontainers-floci-go) | [GitHub](https://github.com/floci-io/testcontainers-floci-go) |
 
 For Testcontainers 2.x / Spring Boot 4.x, use version `2.15.0`.
 
-## How it works
+## How the AWS containers work
 
 Every module exposes a `FlociContainer` class that wraps the official `floci/floci:latest` Docker image. When the container starts it waits for port 4566 to be ready, then exposes:
 
@@ -35,4 +35,10 @@ You pass these values directly into any AWS SDK client — no manual configurati
 - [Node.js / TypeScript](nodejs.md) — Jest, Vitest
 - [Python](python.md) — pytest
 - [.NET](dotnet.md): xUnit
-- [Go](go.md) — in progress
+- [Go](go.md) — Go SDK and cloud-specific packages
+
+## Cloud-specific service configuration
+
+The .NET, Go, Node.js and Python modules provide AWS, Azure, GCP and OCI containers with typed service configuration. Their language guides show Azure management service switches, GCP Cloud Billing and OCI PostgreSQL configuration, including explicit environment overrides and resource cleanup.
+
+The expanded configuration examples are intended for the next module releases. Check each module's release notes for availability in an installed package. Service behavior also depends on the emulator image used by the test; a matching configuration surface does not establish complete SDK or emulator API coverage.
