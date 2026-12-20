@@ -336,9 +336,9 @@ func TestCloudConfiguration(t *testing.T) {
 
 	postgres := flocioci.DefaultPsqlConfig()
 	postgres.Mock = true
-	postgres.BasePort = 18432
-	postgres.PortsCount = 3
-	postgres.ReadyTimeoutSeconds = 90
+	*postgres.BasePort = 18432
+	*postgres.PortsCount = 3
+	*postgres.ReadyTimeoutSeconds = 90
 	oracle, err := flocioci.Run(ctx, "floci/floci-oci:latest",
 		flocioci.WithPsqlConfig(postgres),
 	)
