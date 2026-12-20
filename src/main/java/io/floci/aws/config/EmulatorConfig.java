@@ -1093,6 +1093,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String cortexImage();
 
         /**
+         * The Prometheus image each scraper's collector runs, in agent mode, started when the scraper is created. An
+         * exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_SCRAPER_IMAGE
+         */
+        @WithDefault("prom/prometheus:v3.17.0")
+        String scraperImage();
+
+        /**
          * Shape of the {@code prometheusEndpoint} that DescribeWorkspace reports.
          * <ul>
          *   <li>{@code floci}: an aps-workspaces host Floci serves, named like load balancer DNS

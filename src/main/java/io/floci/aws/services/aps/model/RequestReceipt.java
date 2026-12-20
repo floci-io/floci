@@ -4,9 +4,9 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
- * What a workspace request answered: the status, its reason and the revision it made, as far as the operation answers
- * them. Kept under the request's client token, with what it asked, so a retry of it answers the same and changes
- * nothing, however late it comes.
+ * What a workspace or scraper request answered: the status, its reason, the revision it made and the resource it
+ * created, as far as the operation answers them. Kept under the request's client token, with what it asked, so a retry
+ * of it answers the same and changes nothing, however late it comes.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -16,6 +16,7 @@ public class RequestReceipt {
     private String status;
     private String statusReason;
     private String revisionId;
+    private String resourceId;
 
     public RequestReceipt() {
     }
@@ -38,4 +39,8 @@ public class RequestReceipt {
 
     public String getRevisionId() { return revisionId; }
     public void setRevisionId(String revisionId) { this.revisionId = revisionId; }
+
+    /** The ID of the resource the request created, for a create. */
+    public String getResourceId() { return resourceId; }
+    public void setResourceId(String resourceId) { this.resourceId = resourceId; }
 }
