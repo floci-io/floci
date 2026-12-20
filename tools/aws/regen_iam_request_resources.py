@@ -258,7 +258,9 @@ request gives the whole ARN; string identifiers retain their spelling. `withoutL
 member fills without one leading `/`, where the member's botocore documentation gives an example ARN of the type
 whose variable holds an id it lists with that `/` (SSM's `SettingId`: the example
 `arn:aws:ssm:us-east-1:111122223333:servicesetting/ssm/parameter-store/high-throughput-enabled` and the id
-`/ssm/parameter-store/high-throughput-enabled`).
+`/ssm/parameter-store/high-throughput-enabled`). `lowercasedVariables` records the variables whose member's botocore
+documentation says the value is stored as a lowercase string (RDS's `DBSubnetGroupName`), which a request's name fills
+in lower case, as the service finds the resource it stored; a whole ARN a request gives keeps its spelling.
 What a request names, this file alone says. A service only looks up what it holds where an entry asks it to
 (`StoredResourceArns`): the resource the members a `find` gives name, the ones a `through` member reaches, the
 resource its handler uses for a member left out (Athena's `primary` workgroup, EventBridge's `default` bus, ECS's
@@ -8909,6 +8911,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "mintedSuffixes": suffixes,
         "integerVariables": integer_variables(operations, namespaces, data),
         "withoutLeadingSlash": without_leading_slash(operations, namespaces, data, formats),
+        "lowercasedVariables": lowercased_variables(operations, namespaces, data, formats),
         "alternateFormats": alternates,
         "narrowerFormats": narrower_formats(formats, path_formats, alternates),
         "tagParents": tag_parents(formats, path_formats),
@@ -8944,6 +8947,9 @@ def integer_variables(operations: dict[str, dict], namespaces: dict[str, list[st
     return result
 
 
+# The wording botocore gives a member whose value a service stores in lower case.
+LOWERCASED_RE = re.compile(r"\bstored as a lowercase string\b")
+
 # An ARN a member's botocore documentation gives as an example.
 EXAMPLE_ARN_RE = re.compile(r"\barn:[^\s\"'<>,;()]+")
 
@@ -8967,6 +8973,30 @@ def without_leading_slash(operations: dict[str, dict], namespaces: dict[str, lis
                 if namespace not in loaded:
                     loaded[namespace] = load_models(data, set(namespaces[namespace]))
                 if _slashed(_member_documentation(loaded[namespace], name, member) or "", arn, variable):
+                    found.setdefault(namespace, {}).setdefault(resource["type"], set()).add(variable)
+    return {namespace: {kind: sorted(variables) for kind, variables in sorted(types.items())}
+            for namespace, types in sorted(found.items())}
+
+
+def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path,
+                         formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
+    """The ARN variables of each type a member fills in lower case: those whose member's botocore documentation says
+    the value "is stored as a lowercase string", as RDS's `CreateDBSubnetGroup` does of `DBSubnetGroupName`, so a
+    request naming `PROD` names the group stored as `prod`."""
+    found: dict[str, dict[str, set[str]]] = {}
+    loaded: dict[str, dict[str, dict]] = {}
+    for operation, entry in operations.items():
+        namespace, name = operation.split(":", 1)
+        for resource in entry["resources"]:
+            arn = formats.get(namespace, {}).get(resource.get("type", ""))
+            for variable, member in resource.get("fill", {}).items():
+                if arn is None or variable in KNOWN_VARIABLES or not re.fullmatch(r"\w+", member):
+                    continue
+                if namespace not in loaded:
+                    loaded[namespace] = load_models(data, set(namespaces[namespace]))
+                text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _member_documentation(
+                    loaded[namespace], name, member) or ""))
+                if LOWERCASED_RE.search(text):
                     found.setdefault(namespace, {}).setdefault(resource["type"], set()).add(variable)
     return {namespace: {kind: sorted(variables) for kind, variables in sorted(types.items())}
             for namespace, types in sorted(found.items())}
@@ -9125,7 +9155,7 @@ def render(document: dict) -> str:
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "unqualified",
                 "mintedIds", "mintedSuffixes",
-                "integerVariables", "withoutLeadingSlash",
+                "integerVariables", "withoutLeadingSlash", "lowercasedVariables",
                 "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
@@ -9227,7 +9257,7 @@ def validate(document: dict) -> list[str]:
             for operation, actions in unread.items()):
         problems.append("unreadActions is not, for operations the file reads in order, the sorted actions of their "
                         "namespace beside the ones they are checked as, each required or listed")
-    for section in ("integerVariables", "withoutLeadingSlash"):
+    for section in ("integerVariables", "withoutLeadingSlash", "lowercasedVariables"):
         named = document.get(section, {})
         if not isinstance(named, dict):
             return [f"{section} is not an object"]
@@ -9721,6 +9751,9 @@ def derive(document: dict, data: Path) -> list[str]:
     slashed = without_leading_slash(document["operations"], document["namespaces"], data, document["arnFormats"])
     if document.get("withoutLeadingSlash", {}) != slashed:
         problems.append(f"withoutLeadingSlash differs from botocore: expected {json.dumps(slashed)}")
+    lowered = lowercased_variables(document["operations"], document["namespaces"], data, document["arnFormats"])
+    if document.get("lowercasedVariables", {}) != lowered:
+        problems.append(f"lowercasedVariables differs from botocore: expected {json.dumps(lowered)}")
     alternates = alternate_formats(document["arnFormats"])
     if document.get("alternateFormats", {}) != alternates:
         problems.append(f"alternateFormats differ from the ARN format sources: expected {json.dumps(alternates)}")

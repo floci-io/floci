@@ -937,6 +937,24 @@ def test_a_create_making_a_type_nested_under_its_parent_names_it_from_the_parent
                       "arn:${Partition}:svc:${Region}:${Account}:thing/${ThingName}") is None
 
 
+def test_a_member_documented_as_stored_as_a_lowercase_string_fills_its_variable_in_lower_case(isolated, tmp_path):
+    formats = {"group": "arn:${Partition}:svc:${Region}:${Account}:group:${GroupName}",
+               "thing": "arn:${Partition}:svc:${Region}:${Account}:thing:${ThingId}"}
+    api = model({"CreateGroup": {"GroupName": "String"}, "GetThing": {"ThingId": "String"}})
+    api["shapes"]["CreateGroupIn"]["members"]["GroupName"]["documentation"] = (
+        "<p>The name of the group. This value is stored as a lowercase string.</p>")
+    api["shapes"]["GetThingIn"]["members"]["ThingId"]["documentation"] = "<p>The id of the thing.</p>"
+    write_models(tmp_path, {"svc": api})
+    document = r.build([reference("svc", {"CreateGroup": ["group"], "GetThing": ["thing"]}, formats)], "test",
+                       tmp_path, "botocore test")
+    assert document["lowercasedVariables"] == {"svc": {"group": ["GroupName"]}}
+    assert r.derive(document, tmp_path) == []
+    document["lowercasedVariables"] = {}
+    assert any("lowercasedVariables differs from botocore" in problem for problem in r.derive(document, tmp_path))
+    document["lowercasedVariables"] = {"svc": {"group": ["Account"]}}
+    assert r.validate(document) == ["lowercasedVariables names no ARN variables for svc:group"]
+
+
 def test_a_member_whose_documented_example_arn_drops_the_ids_leading_slash_fills_its_variable_without_it(isolated,
                                                                                                         tmp_path):
     # SSM's SettingId gives an example ARN and lists the same setting's id with one more leading slash.
