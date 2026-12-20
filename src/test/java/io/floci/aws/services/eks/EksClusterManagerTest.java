@@ -3246,6 +3246,166 @@ class EksClusterManagerTest {
             assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(0));
         }
 
+        /**
+         * A node that stands for EKS Auto Mode's nodes answers without the add-on, as AWS pre-installs the agent on Auto
+         * Mode clusters. Once compute is off it stops answering when it next starts, as after a preserved add-on.
+         */
+        @Test
+        void anAutoModeNodeForwardsWithoutTheAgentAddonAndStopsAtItsNextStartOnceComputeIsOff() {
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+            Cluster cluster = autoModeCluster(true);
+
+            manager.configurePodIdentityForward(cluster, "cid-1");
+            cluster.setComputeConfig(new ComputeConfig(false, List.of(), null));
+            manager.configurePodIdentityForward(cluster, "cid-1");
+
+            assertEquals(2, capturedCmds.size());
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+                    capturedCmds.get(0));
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(1));
+        }
+
+        /** Turning compute on reaches the node that stands for Auto Mode's nodes, and no worker: their state is the same. */
+        @Test
+        void turningComputeOnForwardsTheAutoModeNodeAndLeavesWorkersAlone() {
+            runningCluster();
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+            manager.instanceNetworkReady(workerNode("i-mng", "test-cluster", "000000000000", "eu-central-1"),
+                    "10.10.0.2");
+            awaitCommands(1);
+            capturedCmds.clear();
+            Cluster cluster = autoModeCluster(true);
+            cluster.setContainerId("cid-1");
+
+            manager.autoModeComputeTurnedOn(cluster);
+
+            assertEquals(1, capturedCmds.size());
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+                    capturedCmds.get(0));
+            verify(dockerClient, times(1)).execCreateCmd("worker-i-mng");
+        }
+
+        /**
+         * Turning compute on leaves a node kept from before compute as it is: the forward the add-on set up, left by a
+         * {@code DeleteAddon} with {@code preserve}, stays, as the agent EKS leaves running does.
+         */
+        @Test
+        void turningComputeOnLeavesTheForwardAPreservedAddonLeftOnANodeKeptFromBeforeCompute() {
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(true);
+            Cluster cluster = autoModeCluster(false);
+            cluster.setCreatedWithAutoModeCompute(false);
+            cluster.setContainerId("cid-1");
+            manager.configurePodIdentityForward(cluster, "cid-1");
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+            cluster.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"),
+                    "arn:aws:iam::000000000000:role/auto-node"));
+
+            manager.autoModeComputeTurnedOn(cluster);
+
+            assertEquals(1, capturedCmds.size());
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+                    capturedCmds.get(0));
+        }
+
+        /** A failed read of the stored cluster leaves the node as it is rather than deciding from a stale copy. */
+        @Test
+        void aFailedReadOfTheStoredClusterLeavesTheForwardAsItIs() {
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+            Cluster stale = autoModeCluster(false);
+            stale.setContainerId("cid-1");
+            EksService eksService = Mockito.mock(EksService.class);
+            when(eksService.findAuthenticationCluster(any(), any(), eq("test-cluster")))
+                    .thenThrow(new IllegalStateException("store unavailable"));
+            @SuppressWarnings("unchecked")
+            jakarta.enterprise.inject.Instance<EksService> eksServiceInstance =
+                    Mockito.mock(jakarta.enterprise.inject.Instance.class);
+            when(eksServiceInstance.get()).thenReturn(eksService);
+            manager.eksServiceInstance = eksServiceInstance;
+
+            manager.podIdentityAgentChanged(stale);
+
+            assertEquals(List.of(), capturedCmds);
+        }
+
+        /** The add-on alone decides when it is stored: a failed read of the stored cluster doesn't hold the forward back. */
+        @Test
+        void aStoredAddonForwardsEvenWhenTheStoredClusterCantBeRead() {
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(true);
+            Cluster cluster = autoModeCluster(false);
+            cluster.setContainerId("cid-1");
+            EksService eksService = Mockito.mock(EksService.class);
+            when(eksService.findAuthenticationCluster(any(), any(), eq("test-cluster")))
+                    .thenThrow(new IllegalStateException("store unavailable"));
+            @SuppressWarnings("unchecked")
+            jakarta.enterprise.inject.Instance<EksService> eksServiceInstance =
+                    Mockito.mock(jakarta.enterprise.inject.Instance.class);
+            when(eksServiceInstance.get()).thenReturn(eksService);
+            manager.eksServiceInstance = eksServiceInstance;
+
+            manager.configurePodIdentityForward(cluster, "cid-1");
+
+            assertEquals(1, capturedCmds.size());
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+                    capturedCmds.get(0));
+        }
+
+        /** A worker carrying the node-pool tag but not Auto Mode's launch tag follows the add-on. */
+        @Test
+        void aWorkerWithOnlyTheNodePoolTagNeedsTheAgentAddon() {
+            Instance instance = new Instance();
+            instance.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose")));
+            assertFalse(EksClusterManager.autoModeNode(instance));
+            instance.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose"),
+                    new Tag(EksAutoModeCompute.MANAGED_LAUNCH_TAG, EksAutoModeCompute.MANAGED_LAUNCH)));
+            assertTrue(EksClusterManager.autoModeNode(instance));
+        }
+
+        /**
+         * The node follows the cluster as stored, not the copy a caller read before a concurrent UpdateClusterConfig
+         * turned compute on: a DeleteAddon racing it doesn't take the forward away.
+         */
+        @Test
+        void theForwardFollowsTheClusterAsStoredNotAStaleCopy() {
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+            Cluster stale = autoModeCluster(false);
+            stale.setContainerId("cid-1");
+            Cluster stored = autoModeCluster(true);
+            EksService eksService = Mockito.mock(EksService.class);
+            when(eksService.findAuthenticationCluster(any(), any(), eq("test-cluster"))).thenReturn(Optional.of(stored));
+            @SuppressWarnings("unchecked")
+            jakarta.enterprise.inject.Instance<EksService> eksServiceInstance =
+                    Mockito.mock(jakarta.enterprise.inject.Instance.class);
+            when(eksServiceInstance.get()).thenReturn(eksService);
+            manager.eksServiceInstance = eksServiceInstance;
+
+            manager.podIdentityAgentChanged(stale);
+
+            assertEquals(1, capturedCmds.size());
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", 4566),
+                    capturedCmds.get(0));
+        }
+
+        /** A cluster that turned compute on later keeps its node as it was, so that node still needs the add-on. */
+        @Test
+        void aNodeKeptFromBeforeComputeWasTurnedOnNeedsTheAgentAddon() {
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+            Cluster cluster = autoModeCluster(true);
+            cluster.setCreatedWithAutoModeCompute(false);
+
+            manager.configurePodIdentityForward(cluster, "cid-1");
+
+            assertEquals(1, capturedCmds.size());
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityRemoveCommand(), capturedCmds.get(0));
+        }
+
+        private Cluster autoModeCluster(boolean compute) {
+            Cluster cluster = cluster();
+            cluster.setComputeConfig(new ComputeConfig(compute, List.of("general-purpose"),
+                    "arn:aws:iam::000000000000:role/auto-node"));
+            cluster.setCreatedWithAutoModeCompute(true);
+            return cluster;
+        }
+
         @Test
         void creatingTheAgentForwardsAndDeletingItRemovesTheForward() {
             Cluster cluster = cluster();
@@ -3369,6 +3529,22 @@ class EksClusterManagerTest {
             assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566),
                     capturedCmds.get(0));
             verify(dockerClient).execCreateCmd("worker-i-worker1");
+        }
+
+        /** A node EKS Auto Mode launched runs the agent built in: it answers without the add-on. */
+        @Test
+        void aWorkerAutoModeLaunchedForwardsWithoutTheAgentAddon() {
+            runningCluster();
+            when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+            Instance autoModeNode = workerNode("i-auto", "test-cluster", "000000000000", "eu-central-1");
+            autoModeNode.getTags().add(new Tag(EksAutoModeCompute.MANAGED_LAUNCH_TAG, EksAutoModeCompute.MANAGED_LAUNCH));
+
+            manager.instanceNetworkReady(autoModeNode, "10.10.0.2");
+
+            awaitCommands(1);
+            assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "10.10.0.2", 4566),
+                    capturedCmds.get(0));
+            verify(dockerClient).execCreateCmd("worker-i-auto");
         }
 
         /** Instances of another cluster, account or Region, shared ones, or nodes without the agent get no forward. */

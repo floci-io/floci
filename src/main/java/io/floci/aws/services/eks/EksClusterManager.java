@@ -340,6 +340,9 @@ public class EksClusterManager
     /** Looked up on use, as {@link #ec2ServiceInstance} is, since the add-ons are read only then. */
     @Inject
     jakarta.enterprise.inject.Instance<EksAddonService> addonServiceInstance;
+    /** Reads a cluster as stored; looked up on use, as {@link #ec2ServiceInstance} is, since EksService holds this. */
+    @Inject
+    jakarta.enterprise.inject.Instance<EksService> eksServiceInstance;
     /** Runs the route script in a server container's namespace; looked up on use, as {@link #ec2ServiceInstance} is. */
     @Inject
     // CDI's Instance shares its simple name with the imported EC2 model Instance.
@@ -619,6 +622,25 @@ public class EksClusterManager
 
     void setAddonService(EksAddonService addonService) {
         this.addonService = addonService;
+    }
+
+    /**
+     * {@code cluster} as stored now, since a caller may hold a copy read before a concurrent UpdateClusterConfig; the
+     * copy given when there is no EKS service to read it from (unit tests) or it is no longer stored (deleted). Empty
+     * when the read fails: the node is then left as it is rather than decided from a copy that may be stale.
+     */
+    private Optional<Cluster> storedCluster(Cluster cluster) {
+        if (eksServiceInstance == null || eksServiceInstance.isUnsatisfied() || cluster.getName() == null) {
+            return Optional.of(cluster);
+        }
+        try {
+            return Optional.of(eksServiceInstance.get().findAuthenticationCluster(resolveClusterAccountId(cluster),
+                    clusterRegion(cluster), cluster.getName()).orElse(cluster));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not read EKS cluster {0} as stored, leaving its Pod Identity address as it is",
+                    cluster.getName());
+            return Optional.empty();
+        }
     }
 
     private EksAddonService addonService() {
@@ -4327,10 +4349,11 @@ public class EksClusterManager
     /**
      * Makes the EKS Pod Identity address, {@code 169.254.170.23:80}, answer in the node while the
      * {@code eks-pod-identity-agent} add-on is stored, as the agent's DaemonSet answers it on EKS
-     * while the add-on is installed, and removes the forward otherwise, including one an earlier
-     * Floci left. Runs whenever the node starts or is adopted, so a restart forwards only while the
-     * add-on is stored: one deleted with {@code preserve}, whose agent EKS would leave running,
-     * keeps its forward until then.
+     * while the add-on is installed, or while the node stands for EKS Auto Mode's nodes
+     * ({@link #nodeIsAutoMode}), which run the agent built in, and removes the forward otherwise,
+     * including one an earlier Floci left. Runs whenever the node starts or is adopted, so a restart
+     * forwards only while one of them holds: an add-on deleted with {@code preserve}, whose agent EKS
+     * would leave running, keeps its forward until then.
      *
      * <p>NAT rules send pod and node requests for the address straight to Floci's credentials
      * endpoint (see {@link EksPodNetworkRouting#buildPodIdentityForwardCommand}). No relay process
@@ -4349,9 +4372,9 @@ public class EksClusterManager
 
     /**
      * CreateAddon stored, or DeleteAddon without {@code preserve} removed, the
-     * {@code eks-pod-identity-agent} add-on of {@code cluster}: its node answers on the Pod Identity
-     * address while the add-on is stored. A cluster without a node, as when EKS is mocked, is left
-     * alone.
+     * {@code eks-pod-identity-agent} add-on of {@code cluster}: its node answers on the Pod Identity address while the
+     * add-on is stored or the node stands for Auto Mode's ({@link #configurePodIdentityForward}). A cluster without a
+     * node, as when EKS is mocked, is left alone.
      */
     public void podIdentityAgentChanged(Cluster cluster) {
         if (!podIdentityForwardEnabled()) {
@@ -4363,6 +4386,25 @@ public class EksClusterManager
             reconcilePodIdentityForward(cluster, cluster.getContainerId());
         }
         reconcileWorkersPodIdentityForward(cluster);
+    }
+
+    /**
+     * UpdateClusterConfig turned {@code cluster}'s Auto Mode compute on: its node answers on the Pod Identity address if
+     * it stands for Auto Mode's nodes ({@link #nodeIsAutoMode}), which run the agent built in. Only that node's status
+     * changes: the nodes Auto Mode launches answer whatever compute is, and other workers follow the add-on. Nothing is
+     * removed here, nor when compute is turned off: the address stays as it is until the node next starts or is adopted,
+     * as a {@code DeleteAddon} with {@code preserve} leaves it, since the add-on store can't tell a preserved agent from
+     * none.
+     */
+    public void autoModeComputeTurnedOn(Cluster cluster) {
+        if (!podIdentityForwardEnabled() || cluster.getContainerId() == null || !guestReachable(cluster.getContainerId())) {
+            return;
+        }
+        synchronized (podIdentityForwardLocks.lockFor(clusterResourceName(cluster))) {
+            if (storedCluster(cluster).map(EksClusterManager::nodeIsAutoMode).orElse(false)) {
+                forwardPodIdentityAddress(cluster, cluster.getContainerId());
+            }
+        }
     }
 
     /** The worker nodes of {@code cluster} Floci knows running, each queued as {@link #queueWorkerPodIdentityForward}. */
@@ -4400,7 +4442,8 @@ public class EksClusterManager
      * {@code kubernetes.io/cluster/<name>=owned}, as Auto Mode and managed node groups launch them): while its cluster
      * runs in the instance's account and Region, it answers on the Pod Identity address while the
      * {@code eks-pod-identity-agent} add-on is stored, as every node of the cluster does on EKS, the cluster's own node
-     * included ({@link #configurePodIdentityForward}). A new namespace holds no forward, so a node that starts again or
+     * included ({@link #configurePodIdentityForward}), and always if Auto Mode launched it ({@link #autoModeNode}), as
+     * its nodes run the agent built in. A new namespace holds no forward, so a node that starts again or
      * reboots gets it again. A cluster not running yet sets it up when its node starts or is adopted.
      */
     @Override
@@ -4499,7 +4542,7 @@ public class EksClusterManager
             }
             boolean installed;
             try {
-                installed = podIdentityAgentInstalled(cluster);
+                installed = autoModeNode(worker.instance()) || podIdentityAgentInstalled(cluster);
             } catch (RuntimeException e) {
                 LOG.warnv("Could not read the {0} add-on of EKS cluster {1}, leaving the Pod Identity address of its"
                                 + " node {2} as it is: {3}",
@@ -4583,8 +4626,8 @@ public class EksClusterManager
 
 
     /**
-     * Forwards the address while the add-on is stored and removes the forward otherwise, reading the
-     * store under the cluster's lock: of a CreateAddon and a DeleteAddon racing, or of either and a
+     * Forwards the address while the add-on is stored or the node stands for Auto Mode's, and removes the forward
+     * otherwise, reading the store under the cluster's lock: of a CreateAddon and a DeleteAddon racing, or of either and a
      * restart's adoption, the later waits for the earlier's exec and then reads the store, so the node
      * ends as the store does. A store that can't be read leaves the node as it is.
      */
@@ -4592,7 +4635,15 @@ public class EksClusterManager
         synchronized (podIdentityForwardLocks.lockFor(clusterResourceName(cluster))) {
             boolean installed;
             try {
-                installed = podIdentityAgentInstalled(cluster);
+                if (podIdentityAgentInstalled(cluster)) {
+                    installed = true;
+                } else {
+                    Optional<Cluster> stored = storedCluster(cluster);
+                    if (stored.isEmpty()) {
+                        return;
+                    }
+                    installed = nodeIsAutoMode(stored.get());
+                }
             } catch (RuntimeException e) {
                 LOG.warnv("Could not read the {0} add-on of EKS cluster {1}, leaving its Pod Identity address as it is: {2}",
                         EksPodIdentityWebhook.POD_IDENTITY_ADDON, cluster.getName(), e.getMessage());
@@ -4609,6 +4660,17 @@ public class EksClusterManager
     /** Pods only get the Pod Identity credentials URL through the webhook, which needs TLS. */
     private boolean podIdentityForwardEnabled() {
         return config.services().eks().podIdentityWebhook() && config.tls().enabled();
+    }
+
+    /**
+     * Whether {@code instance} is a node EKS Auto Mode launched, which runs the EKS Pod Identity Agent built in, as AWS
+     * pre-installs it on Auto Mode clusters: Auto Mode tags its instances {@code aws:ec2:managed-launch=eks-auto} when it
+     * launches them, a key no caller can set ({@link Ec2Service#validateUserTagKeys}).
+     */
+    static boolean autoModeNode(Instance instance) {
+        return instance.getTags() != null && instance.getTags().stream()
+                .anyMatch(tag -> EksAutoModeCompute.MANAGED_LAUNCH_TAG.equals(tag.getKey())
+                        && EksAutoModeCompute.MANAGED_LAUNCH.equals(tag.getValue()));
     }
 
     private boolean podIdentityAgentInstalled(Cluster cluster) {

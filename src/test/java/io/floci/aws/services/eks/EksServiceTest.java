@@ -736,7 +736,7 @@ class EksServiceTest {
     }
 
     @Test
-    void turningAutoModeOnGivesTheRunningNodeBlockStorageAndReplacesItForLoadBalancingAndAPoolChangeDoesNeither() {
+    void turningAutoModeOnGivesTheRunningNodeBlockStorageAndPodIdentityAndReplacesItForLoadBalancingAndAPoolChangeDoesNone() {
         StorageBackend<String, Cluster> rawClusters = new InMemoryStorage<>();
         AccountAwareStorageBackend<Cluster> clusterStore = new AccountAwareStorageBackend<>(rawClusters, null, "000000000000");
         Cluster running = new Cluster();
@@ -770,6 +770,8 @@ class EksServiceTest {
         // ServiceLB is a k3s server flag, so turning load balancing on replaces the node, which the poller verifies.
         verify(clusterManager).replaceNodeForServiceLb(running);
         assertTrue(running.isFinalizePending());
+        // Auto Mode runs the EKS Pod Identity Agent built in, so turning compute on reaches the node's forward.
+        verify(clusterManager).autoModeComputeTurnedOn(running);
 
         service.updateClusterConfig("auto-running", new UpdateClusterConfigRequest(null, null, null, null, null,
                 new ComputeConfig(true, List.of("general-purpose"), nodeRole),
@@ -777,6 +779,7 @@ class EksServiceTest {
 
         verify(clusterManager, times(1)).applyBlockStorage(anyString(), any());
         verify(clusterManager, times(1)).replaceNodeForServiceLb(any());
+        verify(clusterManager, times(1)).autoModeComputeTurnedOn(any());
 
         KubernetesNetworkConfig off = new KubernetesNetworkConfig();
         off.setElasticLoadBalancing(new ElasticLoadBalancing(false));
@@ -788,6 +791,9 @@ class EksServiceTest {
         verify(clusterManager, times(3)).applyCompute(eq("k3s-auto-running"), eq(running));
         // And sets its control plane taint again, as Auto Mode's nodes may now run its pods, or no longer.
         verify(clusterManager, times(3)).applyControlPlaneTaint(running, "k3s-auto-running");
+        // Turning it off leaves the address until the node next starts, as a preserved add-on does.
+        verify(clusterManager, times(1)).autoModeComputeTurnedOn(any());
+        verify(clusterManager, never()).podIdentityAgentChanged(any());
     }
 
     /** An authentication change whose node entry failed makes it on the retry the client token returns. */
