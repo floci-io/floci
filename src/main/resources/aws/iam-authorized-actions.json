@@ -4486,6 +4486,9 @@
       }
     ]
   },
+  "executeApiInvocation": {
+    "action": "execute-api:Invoke"
+  },
   "authTokens": {
     "dsql": {
       "action": "dsql:DbConnect",

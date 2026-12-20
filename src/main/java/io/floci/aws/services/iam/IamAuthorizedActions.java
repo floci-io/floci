@@ -76,6 +76,8 @@ public final class IamAuthorizedActions {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
+    /** An action as the generator writes one: {@code <namespace>:<Action>}. */
+    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z]+");
     private static final Pattern SESSION_CLAIM = Pattern.compile("https://aws\\.amazon\\.com/[a-z][a-z0-9_]*");
     /**
      * A label of a request's URI a companion's {@code on} reads, as the generator writes one: botocore's name of it,
@@ -95,7 +97,8 @@ public final class IamAuthorizedActions {
      * sets a precondition, keyed by {@code <namespace>:<Operation>}, the condition keys a web identity token's
      * claims are read as, the claims it names, limits and authorizes its session with, null where the file gives
      * none, the namespace each name a client signs or is routed under that is no namespace is authorized under, the
-     * actions invoking a function URL needs, what an IAM authentication token needs and carries to connect, keyed by
+     * actions invoking a function URL needs, the action calling an API Gateway API under IAM authorization is checked
+     * for, null where the file gives none, what an IAM authentication token needs and carries to connect, keyed by
      * its namespace, and what a call made with a bearer token is checked for, keyed by its namespace, and what an
      * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}, what a read of a parameter
      * referencing another service's resource needs on it, keyed by {@code <namespace>:<Operation>}, what a bucket
@@ -108,7 +111,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
                  WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
-                 List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens,
+                 List<UrlInvocationAction> functionUrlInvocation, String executeApiInvocation,
+                 Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
                  Map<String, List<SettingHeaders>> settingHeaders,
@@ -640,7 +644,8 @@ public final class IamAuthorizedActions {
     /**
      * The vendored file's entries, which must give the names clients sign under that are no namespace: without them a
      * request signed {@code iotdata} would be checked under a namespace no action is listed under, and let through.
-     * They must also give the actions invoking a function URL needs, without which every invocation would be, and the
+     * They must also give the actions invoking a function URL needs, without which every invocation would be, the
+     * action calling an API under IAM authorization is checked for, without which every such call would be, and the
      * action an IAM authentication token needs, without which every token connection would be.
      */
     static Table vendored(InputStream in) throws IOException {
@@ -650,6 +655,9 @@ public final class IamAuthorizedActions {
         }
         if (table.functionUrlInvocation().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no functionUrlInvocation");
+        }
+        if (table.executeApiInvocation() == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no executeApiInvocation");
         }
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
@@ -945,6 +953,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The action calling a deployed API Gateway API is checked for when the call is under IAM authorization: a REST
+     * API method whose authorization type is {@code AWS_IAM}, or an HTTP API route under IAM authorization.
+     */
+    public static String executeApiInvocation() {
+        return Holder.TABLE.executeApiInvocation();
+    }
+
+    /**
      * The actions a package manager's read of a repository's endpoint of {@code namespace} is checked for, each with
      * the resource type it is checked on; none where the file gives none.
      */
@@ -1124,7 +1140,8 @@ public final class IamAuthorizedActions {
                 webIdentityClaims(document.path("webIdentityClaims")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
-                functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")),
+                functionUrlInvocation(document.path("functionUrlInvocation")),
+                executeApiInvocation(document.path("executeApiInvocation")), authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
                 conditionallyRequired(document.path("conditionallyRequired")),
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
@@ -1591,6 +1608,19 @@ public final class IamAuthorizedActions {
             found.add(new UrlInvocationAction(action, Collections.unmodifiableMap(keys)));
         }
         return List.copyOf(found);
+    }
+
+    /** The action calling an API Gateway API under IAM authorization is checked for; null where the file gives none. */
+    private static String executeApiInvocation(JsonNode invocation) {
+        if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
+            return null;
+        }
+        String action = JsonNodes.asText(invocation.path("action"), "");
+        if (!invocation.isObject() || invocation.size() != 1 || !ACTION.matcher(action).matches()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives executeApiInvocation " + invocation
+                    + ", which is no one action");
+        }
+        return action;
     }
 
     /** Each name a client signs or is routed under that is no namespace, with the namespace it is authorized under. */

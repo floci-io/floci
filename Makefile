@@ -895,6 +895,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_cloudwatch_promql_permissions.py \
 	tools/aws/sources/lambda-function-url-permissions.json tools/aws/fetch_lambda_function_url_permissions.py \
 	tools/aws/test_fetch_lambda_function_url_permissions.py \
+	tools/aws/sources/apigateway-invoke-permissions.json tools/aws/fetch_apigateway_invoke_permissions.py \
+	tools/aws/test_fetch_apigateway_invoke_permissions.py \
 	tools/aws/sources/iam-auth-token-permissions.json tools/aws/fetch_iam_auth_token_permissions.py \
 	tools/aws/test_fetch_iam_auth_token_permissions.py \
 	tools/aws/sources/iam-bearer-token-permissions.json tools/aws/fetch_iam_bearer_token_permissions.py \
