@@ -3754,10 +3754,13 @@ def test_a_field_of_a_structure_each_element_holds_names_a_type_nothing_else_nam
     model_["shapes"]["In"]["members"]["Config"] = {"shape": "Config"}
     model_["shapes"]["In"]["members"]["Placement"] = {"shape": "Placement"}
     fields = r.held_fields({"ec2": model_}, "RunInstances")
-    # Not the element's own fields (`map_fields`' of a top-level list, a launch's `ImageId`), a field of a structure
-    # no element holds (`Placement.GroupName`), nor a field holding no string.
+    # The own fields of each element of a list inside the request, a spot fleet launch's `ImageId` and each of its
+    # mappings' `DeviceName`; not those of a top-level list's elements (`map_fields`'), a field of a structure no
+    # element holds (`Placement.GroupName`), nor a field holding no string.
     assert fields == {"BlockDeviceMappings[].Ebs.SnapshotId": "SnapshotId",
-                      "Config.LaunchSpecifications[].BlockDeviceMappings[].Ebs.SnapshotId": "SnapshotId"}
+                      "Config.LaunchSpecifications[].BlockDeviceMappings[].DeviceName": "DeviceName",
+                      "Config.LaunchSpecifications[].BlockDeviceMappings[].Ebs.SnapshotId": "SnapshotId",
+                      "Config.LaunchSpecifications[].ImageId": "ImageId"}
     formats = {"snapshot": "arn:${Partition}:ec2:${Region}::snapshot/${SnapshotId}"}
     one = {"BlockDeviceMappings[].Ebs.SnapshotId": "SnapshotId"}
     assert r.with_map_fields([], ["snapshot"], formats, one) == [
@@ -3768,6 +3771,27 @@ def test_a_field_of_a_structure_each_element_holds_names_a_type_nothing_else_nam
     # A shape holding itself is walked once.
     model_["shapes"]["Ebs"]["members"]["Inner"] = {"shape": "Mappings"}
     assert r.held_fields({"ec2": model_}, "RunInstances") == fields
+
+
+def test_each_field_named_after_a_type_names_one_of_its_resources_in_a_list_at_any_depth():
+    # CreateApplicationStatusCheck: each health check path's source subnet, and the subnet of each of its
+    # destinations, an element of a list inside each element of the top-level list.
+    model_ = documented("CreateApplicationStatusCheck", {})
+    model_["shapes"]["Source"] = {"type": "structure", "members": {"SubnetId": {"shape": "String"}}}
+    model_["shapes"]["Destination"] = {"type": "structure", "members": {"SubnetId": {"shape": "String"}}}
+    model_["shapes"]["Destinations"] = {"type": "list", "member": {"shape": "Destination"}}
+    model_["shapes"]["Path"] = {"type": "structure", "members": {"Source": {"shape": "Source"},
+                                                                 "Destinations": {"shape": "Destinations"}}}
+    model_["shapes"]["Paths"] = {"type": "list", "member": {"shape": "Path"}}
+    model_["shapes"]["In"]["members"]["HealthCheckPaths"] = {"shape": "Paths"}
+    fields = r.held_fields({"ec2": model_}, "CreateApplicationStatusCheck")
+    assert fields == {"HealthCheckPaths[].Destinations[].SubnetId": "SubnetId",
+                      "HealthCheckPaths[].Source.SubnetId": "SubnetId"}
+    formats = {"subnet": "arn:${Partition}:ec2:${Region}:${Account}:subnet/${SubnetId}"}
+    # One resource for each field, as for two members naming one type.
+    assert r.with_map_fields([], ["subnet"], formats, fields) == [
+        {"type": "subnet", "fill": {"SubnetId": "HealthCheckPaths[].Destinations[].SubnetId"}},
+        {"type": "subnet", "fill": {"SubnetId": "HealthCheckPaths[].Source.SubnetId"}}]
 
 
 LAUNCH_FORMATS = {"security-group": "arn:${Partition}:ec2:${Region}:${Account}:security-group/${SecurityGroupId}",
