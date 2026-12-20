@@ -242,8 +242,10 @@ Redshift target (see the sections below). Every other pair takes the first path 
     `FullLoadReloaded` `true` at once. Tables named while the full load runs are loaded after
     it; once it is over, the reload runs on its own and the task stays `running`. A stop
     before a table is reloaded leaves it `Table cancelled`. Tables the mappings do not select
-    are not loaded. `ReloadOption` `validate-only` changes nothing, as data validation is not
-    run, and a task no worker supports accepts `ReloadTables` without loading anything.
+    are not loaded. A table with statistics that its reload pass does not load, such as one the
+    source no longer has, reports `Table error`. `TablesToReload` must name at least one table.
+    `ReloadOption` `validate-only` changes nothing, as data validation is not run, and a task no
+    worker supports accepts `ReloadTables` without loading anything.
   - A task that a restart of Floci leaves `starting` or `running` runs again as
     `resume-processing` would run it, and one left `stopping` is `stopped`, with the table it
     was loading reported as `Table cancelled`. A reload the restart interrupted runs again.

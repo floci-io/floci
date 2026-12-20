@@ -55,6 +55,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -681,7 +682,7 @@ public class DmsService implements Resettable {
         }
         ObjectNode attributes = found.resource().getAttributes().deepCopy();
         Optional<DmsMigrationWorker> worker = workerFor(attributes, region);
-        if ("validate-only".equals(option) || worker.isEmpty() || reloads.isEmpty()) {
+        if ("validate-only".equals(option) || worker.isEmpty()) {
             return taskArn;
         }
         if (taskRunner.isActive(taskArn) && !taskRunner.requestReload(taskArn, reloads)) {
@@ -714,13 +715,16 @@ public class DmsService implements Resettable {
 
     private static Set<TableName> tablesToReload(JsonNode request) {
         JsonNode list = request.get("TablesToReload");
-        if (list == null || !list.isArray()) {
-            throw invalidParameter("TablesToReload must be provided as a list.");
+        if (list == null || !list.isArray() || list.isEmpty()) {
+            throw invalidParameter("TablesToReload must be provided as a list of at least one table.");
         }
         Set<TableName> tables = new LinkedHashSet<>();
         for (JsonNode table : list) {
-            String schema = JsonNodes.asText(table.path("SchemaName"), null);
-            String name = JsonNodes.asText(table.path("TableName"), null);
+            if (!table.isObject()) {
+                throw serialization("Each entry of TablesToReload must be an object.");
+            }
+            String schema = text(table, "SchemaName");
+            String name = text(table, "TableName");
             if (schema == null || schema.isEmpty() || name == null || name.isEmpty()) {
                 throw invalidParameter("Each entry of TablesToReload must have a SchemaName and a TableName.");
             }
@@ -793,14 +797,9 @@ public class DmsService implements Resettable {
         if (worker.isEmpty() || taskRunner.isActive(arnOf(tasks, found.resource()))) {
             return;
         }
-        if (fullLoadDone) {
-            Set<TableName> reloads = new LinkedHashSet<>();
-            for (ObjectNode table : storedTables(key)) {
-                if (DmsTaskRunner.TABLE_RELOADING.equals(JsonNodes.asText(table.path("TableState"), null))) {
-                    reloads.add(new TableName(JsonNodes.asText(table.path("SchemaName")),
-                            JsonNodes.asText(table.path("TableName"))));
-                }
-            }
+        Set<TableName> reloads = reloadingTables(key);
+        // A cdc task has no full load to finish, so only its reloading tables show a reload was cut off.
+        if (fullLoadDone || "cdc".equals(member(found.resource(), "MigrationType")) && !reloads.isEmpty()) {
             if (!reloads.isEmpty()) {
                 LOG.infov("Reloading {0} table(s) of replication task {1}, which a restart interrupted",
                         reloads.size(), arnOf(tasks, found.resource()));
@@ -812,6 +811,17 @@ public class DmsService implements Resettable {
         attributes.put("Status", TASK_STARTING);
         DmsResource saved = save(found, attributes);
         submitRun(key, region, saved, worker.get(), storedTables(key));
+    }
+
+    private Set<TableName> reloadingTables(String key) {
+        Set<TableName> reloading = new LinkedHashSet<>();
+        for (ObjectNode table : storedTables(key)) {
+            if (DmsTaskRunner.TABLE_RELOADING.equals(JsonNodes.asText(table.path("TableState"), null))) {
+                reloading.add(new TableName(JsonNodes.asText(table.path("SchemaName")),
+                        JsonNodes.asText(table.path("TableName"))));
+            }
+        }
+        return reloading;
     }
 
     private void submitRun(String key, String region, DmsResource task, DmsMigrationWorker worker,
@@ -891,7 +901,8 @@ public class DmsService implements Resettable {
     private List<ObjectNode> cancelLoadingTables(String key) {
         List<ObjectNode> tables = storedTables(key);
         for (ObjectNode table : tables) {
-            if (DmsTaskRunner.FULL_LOAD.equals(JsonNodes.asText(table.path("TableState"), null))) {
+            String state = JsonNodes.asText(table.path("TableState"), "");
+            if (DmsTaskRunner.FULL_LOAD.equals(state) || DmsTaskRunner.TABLE_RELOADING.equals(state)) {
                 table.put("TableState", DmsTaskRunner.TABLE_CANCELLED);
                 table.put("LastUpdateTime", now());
                 putTableStatistics(key, table);
@@ -1048,8 +1059,9 @@ public class DmsService implements Resettable {
         }
 
         @Override
-        public void table(DmsTaskRunner.Submission run, BooleanSupplier current, ObjectNode table) {
+        public void table(DmsTaskRunner.Submission run, BooleanSupplier current, Supplier<ObjectNode> report) {
             update(run, current, attributes -> {
+                ObjectNode table = report.get();
                 String key = run.key();
                 String previousState = tableStatistics.get(tableStatisticsKey(key,
                                 JsonNodes.asText(table.path("SchemaName")), JsonNodes.asText(table.path("TableName"))))

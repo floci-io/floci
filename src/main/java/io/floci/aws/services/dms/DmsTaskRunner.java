@@ -68,8 +68,12 @@ public class DmsTaskRunner {
         /** The run has begun: the task goes from {@code starting} to {@code running}. */
         void running(Submission run, BooleanSupplier current);
 
-        /** The statistics of one table, which the run has just selected or moved to another state. */
-        void table(Submission run, BooleanSupplier current, ObjectNode table);
+        /**
+         * The statistics of one table, which the run has just selected or moved to another state. The journal
+         * takes them from {@code table} under the lock {@code ReloadTables} holds, so a reload it accepted
+         * before the write still shows.
+         */
+        void table(Submission run, BooleanSupplier current, Supplier<ObjectNode> table);
 
         /**
          * The run is over; {@code failure} is the reason for {@link Outcome#FAILED}, else {@code null}. The journal
@@ -295,6 +299,36 @@ public class DmsTaskRunner {
                 }
             }
             worker.fullLoad(this);
+            settleReloads();
+        }
+
+        /**
+         * Ends the reload of each table the worker reported no end for, such as one the source no longer has:
+         * {@code Table cancelled} on a stop, else {@code Table error}.
+         */
+        private synchronized void settleReloads() {
+            for (TableName table : reloading) {
+                ObjectNode node = tables.get(table);
+                if (node == null || !TABLE_RELOADING.equals(node.path("TableState").asString(null))) {
+                    continue;
+                }
+                if (stopRequested) {
+                    tableCancelled(table);
+                } else {
+                    tableFailed(table, "the reload did not load it");
+                }
+            }
+        }
+
+        /** {@code node} as it is journaled: a table still waiting for a reload stays reloading. */
+        private ObjectNode reported(TableName table, ObjectNode node) {
+            synchronized (reloadLock) {
+                if (pendingReloads.contains(table)) {
+                    node.put("TableState", TABLE_RELOADING);
+                    node.put("FullLoadReloaded", true);
+                }
+            }
+            return node;
         }
 
         private void execute() {
@@ -314,6 +348,7 @@ public class DmsTaskRunner {
                     reloadPass(submission.reloadTables());
                 } else if (!"cdc".equals(submission.migrationType())) {
                     worker.fullLoad(this);
+                    settleReloads();
                 }
                 Set<TableName> reloads;
                 while ((reloads = takeReloads()) != null) {
@@ -341,6 +376,7 @@ public class DmsTaskRunner {
                     fatal = error;
                 }
             }
+            settleReloads();
             closeReloads();
             Runnable release = () -> active.remove(submission.taskArn(), this);
             try {
@@ -464,7 +500,8 @@ public class DmsTaskRunner {
             change.accept(node);
             node.put("LastUpdateTime", now());
             if (current()) {
-                journal.table(submission, current, node.deepCopy());
+                ObjectNode copy = node.deepCopy();
+                journal.table(submission, current, () -> reported(table, copy));
             }
         }
     }

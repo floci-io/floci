@@ -591,6 +591,143 @@ class DmsTaskRunnerTest {
     }
 
     @Test
+    void reloadTablesRejectsAnEmptyListAndNamesThatAreNotStrings() {
+        String task = createTask("reload-input", "full-load-and-cdc", sourceArn);
+        start(task, "start-replication");
+        runQueued();
+
+        ObjectNode empty = arnRequest(task);
+        empty.putArray("TablesToReload");
+        assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                () -> service.reloadTables(empty, REGION)).getErrorCode());
+        ObjectNode numbered = arnRequest(task);
+        numbered.putArray("TablesToReload").addObject().put("SchemaName", 123).put("TableName", true);
+        assertEquals("SerializationException", assertThrows(AwsException.class,
+                () -> service.reloadTables(numbered, REGION)).getErrorCode());
+        ObjectNode scalar = arnRequest(task);
+        scalar.putArray("TablesToReload").add("app.orders");
+        assertEquals("SerializationException", assertThrows(AwsException.class,
+                () -> service.reloadTables(scalar, REGION)).getErrorCode());
+        assertTrue(queued.isEmpty());
+    }
+
+    @Test
+    void reloadedTableTheSourceNoLongerHasEndsInError() {
+        String task = loadOrders("reload-gone", "full-load-and-cdc");
+        script = run -> { };
+
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        runQueued();
+
+        assertEquals("running", status(task));
+        assertEquals("Table error", tableStatistics(task, null).getFirst().path("TableState").asString());
+        assertEquals(0, stats(task).path("TablesLoading").asInt());
+        assertEquals(1, stats(task).path("TablesErrored").asInt());
+    }
+
+    @Test
+    void reloadThatFailsBeforeAnyTableLeavesNoneLoading() {
+        String task = loadOrders("reload-fails", "full-load-and-cdc");
+        script = run -> {
+            throw new IllegalStateException("source went away");
+        };
+
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        runQueued();
+
+        assertEquals("failed", status(task));
+        assertEquals("Table error", tableStatistics(task, null).getFirst().path("TableState").asString());
+        assertEquals(0, stats(task).path("TablesLoading").asInt());
+    }
+
+    @Test
+    void reloadAskedWhileTheTableLoadsSurvivesARestart() {
+        String task = createTask("reload-lost", "full-load", sourceArn);
+        script = run -> {
+            run.tableLoading(ORDERS);
+            service.reloadTables(reloadRequest(task, ORDERS), REGION);
+            run.tableCompleted(ORDERS, 10);
+            assertEquals("Table is being reloaded",
+                    tableStatistics(task, null).getFirst().path("TableState").asString());
+            assertEquals(1, stats(task).path("TablesLoading").asInt());
+            runner.cancelAll();
+        };
+        start(task, "start-replication");
+        runQueued();
+
+        restart();
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 11);
+        };
+        service.resumeInterruptedTasks();
+        runQueued();
+
+        assertEquals(Set.of(), completedSeen.getLast());
+        assertEquals("stopped", status(task));
+        ObjectNode orders = tableStatistics(task, null).getFirst();
+        assertEquals("Table completed", orders.path("TableState").asString());
+        assertEquals(11L, orders.path("FullLoadRows").asLong());
+        assertTrue(orders.path("FullLoadReloaded").asBoolean());
+    }
+
+    @Test
+    void restartResumesAnInterruptedReloadOfACdcTask() {
+        String task = createTask("reload-cdc", "cdc", sourceArn);
+        start(task, "start-replication");
+        runQueued();
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+        };
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        runQueued();
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        queued.clear();
+
+        restart();
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 11);
+        };
+        service.resumeInterruptedTasks();
+        runQueued();
+
+        assertEquals("running", status(task));
+        ObjectNode orders = tableStatistics(task, null).getFirst();
+        assertEquals("Table completed", orders.path("TableState").asString());
+        assertEquals(11L, orders.path("FullLoadRows").asLong());
+        assertEquals(0, stats(task).path("TablesLoading").asInt());
+    }
+
+    @Test
+    void restartCancelsTheReloadOfAStoppingTask() {
+        String task = loadOrders("reload-stopping", "full-load-and-cdc");
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        service.stopReplicationTask(arnRequest(task), REGION);
+        queued.clear();
+
+        restart();
+        service.resumeInterruptedTasks();
+
+        assertEquals("stopped", status(task));
+        assertEquals("Table cancelled", tableStatistics(task, null).getFirst().path("TableState").asString());
+        assertEquals(0, stats(task).path("TablesLoading").asInt());
+    }
+
+    /** A task whose first run loaded {@code app.orders}. */
+    private String loadOrders(String identifier, String migrationType) {
+        String task = createTask(identifier, migrationType, sourceArn);
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+        };
+        start(task, "start-replication");
+        runQueued();
+        return task;
+    }
+
+    @Test
     void fullLoadAndCdcTaskKeepsRunningAfterItsFullLoad() {
         String task = createTask("cdc-after", "full-load-and-cdc", sourceArn);
         script = run -> {
