@@ -1020,6 +1020,7 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_verifiedpermissions_required_actions.py \
 	tools/aws/sources/apigateway-arn-formats.json tools/aws/fetch_apigateway_arn_formats.py \
 	tools/aws/test_fetch_apigateway_arn_formats.py src/main/resources/aws/iam-authorized-actions.json \
+	src/main/resources/aws/iam-tag-on-create.json src/main/resources/aws/iam-passed-network-connectors.json \
 	tools/aws/sources/kms-api-permissions.json tools/aws/fetch_kms_api_permissions.py \
 	tools/aws/test_fetch_kms_api_permissions.py tools/aws/sources/dynamodb-permissions.json \
 	tools/aws/fetch_dynamodb_permissions.py tools/aws/test_fetch_dynamodb_permissions.py \
@@ -1033,6 +1034,10 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ssm_session_permissions.py \
 	tools/aws/sources/sqs-redrive-permissions.json tools/aws/fetch_sqs_redrive_permissions.py \
 	tools/aws/test_fetch_sqs_redrive_permissions.py \
+	tools/aws/sources/resource-explorer-permissions.json tools/aws/fetch_resource_explorer_permissions.py \
+	tools/aws/test_fetch_resource_explorer_permissions.py \
+	tools/aws/sources/smithy-required-actions.json tools/aws/fetch_smithy_required_actions.py \
+	tools/aws/test_fetch_smithy_required_actions.py \
 	tools/aws/sources/sqs-owner-accounts.json tools/aws/fetch_sqs_owner_accounts.py \
 	tools/aws/test_fetch_sqs_owner_accounts.py \
 	tools/aws/sources/eks-access-entry-principals.json tools/aws/fetch_eks_access_entry_principals.py \

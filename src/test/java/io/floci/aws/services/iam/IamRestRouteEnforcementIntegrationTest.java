@@ -2327,6 +2327,29 @@ class IamRestRouteEnforcementIntegrationTest {
                 "resource-explorer-2:GetView");
     }
 
+    /**
+     * BatchGetView needs resource-explorer-2:GetView on each view it names, as its API reference's minimum permissions
+     * say ("Resource: the ARN of each view you want to retrieve"), beside its own action on {@code *}.
+     */
+    @Test
+    void batchGetViewIsCheckedAsGetViewOnEachViewItNames() {
+        String service = "resource-explorer-2";
+        String view = adminOf(service).body("{\"ViewName\":\"route-batch-" + suffix() + "\"}").post("/CreateView")
+                .then().statusCode(200).extract().path("View.ViewArn");
+        cleanup.register(() -> adminOf(service).body("{\"ViewArn\":\"" + view + "\"}").post("/DeleteView"));
+        String other = "arn:aws:resource-explorer-2:us-east-1:" + ACCOUNT + ":view/other/1";
+        String user = user("route-re2-batch");
+
+        policy(user, allow("resource-explorer-2:BatchGetView", "*"));
+        refused(request(user, service, "POST", "/BatchGetView", "{\"ViewArns\":[\"" + view + "\"]}"),
+                "resource-explorer-2:GetView");
+        policy(user, allow("resource-explorer-2:BatchGetView", "*") + "," + allow("resource-explorer-2:GetView", view));
+        request(user, service, "POST", "/BatchGetView", "{\"ViewArns\":[\"" + view + "\"]}")
+                .statusCode(200).body("Views[0].ViewArn", equalTo(view));
+        refused(request(user, service, "POST", "/BatchGetView",
+                "{\"ViewArns\":[\"" + view + "\",\"" + other + "\"]}"), "resource-explorer-2:GetView");
+    }
+
     @Test
     void createsActingOnNoResourceTypeAreCheckedForTheirTagsOnWhatTheyMake() {
         String service = "resource-explorer-2";

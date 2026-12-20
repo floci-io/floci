@@ -3244,7 +3244,49 @@ you must also have secretsmanager:ListSecrets") when it carries the member the w
 always needs ("secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy") on what it names; one it
 needs for each thing ("you must have secretsmanager:GetSecretValue for each secret") is an action the authorized-actions
 table gives the operation on each entry of the type the words name (`perEntry`), which its handler checks on each
-secret it reads, answering a denied one in the response's `Errors`. A response member an operation's API reference
+secret it reads, answering a denied one in the response's `Errors`. An operation the Service Reference lists as
+authorized by another action of its namespace is also checked as that action where botocore says when. A member of its
+request named after the action, by its name or by its name past the operation's, calls for it when the request sets
+it. A structure so named is checked as the action on what it names, read as the action's own operation reads its
+request: Redshift's `CreateScheduledAction` whose `TargetAction.PauseCluster` names a cluster needs
+`redshift:PauseCluster` on it, and Redshift Serverless's whose `targetAction.createSnapshot` names a namespace needs
+`redshift-serverless:CreateSnapshot` on it. A boolean so named, set to true in any letter case, calls for the action on
+the operation's own resource of the action's types: CloudWatch Logs' `FilterLogEvents` setting `unmask` needs
+`logs:Unmask` on its log group, RDS's cluster operations setting `EnableVPCNetworking` or `EnableInternetAccessGateway`
+need `rds:EnableVpcNetworking` or `rds:EnableInternetAccessGateway` on the cluster, and EMR Serverless's
+`GetDashboardForJobRun` setting `?accessSystemProfileLogs` needs `emr-serverless:AccessSystemProfileLogs` on the job
+run. An action of no resource type is checked on `*` (Step Functions' `TestState` setting `revealSecrets` needs
+`states:RevealSecrets`). One whose types the operation's own action does not act on is not checked, as nothing the
+request names is of them: `GetLogEvents` names a log stream, and `logs:Unmask` acts on a log group. A boolean named
+after the action's plural calls for it on each thing of the action's type the operation's resource holds, as botocore
+describes that resource in the operation's response: RDS's `DeleteDBCluster` setting `DeleteDBInstances` needs
+`rds:DeleteDBInstance` on each DB instance its cluster's `DBClusterMembers` name, as the Amazon RDS user guide says
+("you must have permission for rds:DeleteDBInstance on every DB instance in the DB cluster"). botocore's
+documentation of an operation gives the rest: `GetClusterCredentials` needs `redshift:JoinGroup` on each `dbgroup` its
+`DbGroups` lists ("If the DbGroups parameter is specified, the IAM policy must allow the redshift:JoinGroup action
+with access to the listed dbgroups"), read as the handler reads the list: every number the request sends, past a
+missing one, under the member name botocore gives the list's entries (`DbGroups.DbGroup.N`), `DbGroups.member.N` and
+the bare `DbGroups.N`, so no group the handler takes escapes the check, and `redshift:CreateClusterUser` on its
+`dbuser` when its `AutoCreate` is `true`, which the handler reads in any letter case and not with blanks around it. A
+required-permissions entry naming the member it is for gives the action when the
+request gives that member: Aurora DSQL's `CreateCluster` and `UpdateCluster` need `dsql:AddPeerCluster` on the cluster
+and on each peer `multiRegionProperties.clusters` lists ("When specifying multiRegionProperties.clusters"), and
+`CreateCluster` needs `dsql:PutWitnessRegion` where `multiRegionProperties.witnessRegion` sets one. A sentence saying
+what the action is required to do names the member by its words: ElastiCache's `DeleteReplicationGroup` and
+`DeleteServerlessCache` and MemoryDB's `DeleteCluster` need their snapshot action where the request names a final
+snapshot ("CreateSnapshot permission is required to create a final snapshot"). An entry saying neither is not read: the
+Aurora DSQL guide's policy allowing a user to create clusters grants `dsql:CreateCluster` without the actions such
+entries list beside it. A resource the request names only through a thing of its service's own is the one the
+description botocore gives of that thing holds: `CancelMessageMoveTask` names its task by its `TaskHandle`, and the
+Amazon SQS developer guide's actions on the dead-letter queue are each checked on the task's `SourceArn`, as
+`ListMessageMoveTasks` describes it. An API reference's minimum permissions give an action on each resource a request
+names: AWS Resource Explorer's `BatchGetView` needs `resource-explorer-2:GetView` on each view its `ViewArns` gives
+("Resource: the ARN of each view you want to retrieve"), which its own script vendors
+(`tools/aws/fetch_resource_explorer_permissions.py`). An action the Service Reference lists for an operation that no
+source says when to check is not checked: the request-resource table lists each such action of the operation's
+namespace under `unreadActions`, marked `required` where AWS's Smithy model of the operation requires it
+(`tools/aws/fetch_smithy_required_actions.py`) and `listed` otherwise, and the generators read it as soon as a source
+says when. A response member an operation's API reference
 page says is returned only with a permission ("Lambda returns tag data only if you have explicit allow permissions
 for lambda:ListTags"), which its own script vendors (`tools/aws/fetch_lambda_response_permissions.py`), is in the
 authorized-actions table's `returnedOnlyIf`, where botocore's response has a member of that name and the Service

@@ -3718,6 +3718,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return handle == null ? Map.of() : new LinkedHashMap<>(handle.tags());
     }
 
+    /**
+     * The identifiers of the DB instances in the stored cluster {@code clusterArn} names, as its
+     * {@code DBClusterMembers} give them, read by exact ARN without creating or migrating a record; none for another
+     * resource or a cluster not stored. The members are read under the cluster's monitor, which a member's creation
+     * holds while it adds itself.
+     */
+    public List<String> storedClusterMembers(String clusterArn) {
+        if (!AwsArnUtils.isArnFor(clusterArn, "rds", "cluster")) {
+            return List.of();
+        }
+        String id = AwsArnUtils.parse(clusterArn).resourceId();
+        Optional<DbCluster> stored = readTagResource(clusters, clusterArn, id, DbCluster::getDbClusterArn);
+        if (stored.isEmpty()) {
+            return List.of();
+        }
+        DbCluster cluster = stored.get();
+        synchronized (cluster) {
+            return List.copyOf(cluster.getDbClusterMembers());
+        }
+    }
+
     /** Finds generated identities by the names supplied in the generated request-resource table. */
     public Optional<String> findStoredArn(String type, List<String> names, String region) {
         if (names.isEmpty() || names.stream().anyMatch(name -> name == null || name.isBlank())) {

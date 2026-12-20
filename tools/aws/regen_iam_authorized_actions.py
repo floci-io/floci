@@ -449,6 +449,8 @@ CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 _MEMBER_STEP = r"[A-Za-z][A-Za-z0-9]*(?:\[[A-Za-z][A-Za-z0-9]*=/[A-Za-z][A-Za-z0-9]*])?"
 COMPANION_MEMBER_RE = re.compile(rf"^(?:/[A-Za-z][A-Za-z0-9_-]*|{_MEMBER_STEP}(?:\.(?:\*|{_MEMBER_STEP}))*)$")
 URI_LABEL_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_-]*$")
+# A member of a request's URI query, spelled as the request condition key table spells it (`?accessSystemProfileLogs`).
+QUERY_MEMBER_RE = re.compile(r"^\?[A-Za-z][A-Za-z0-9_-]*$")
 # A key of an OpenAPI definition its specification reserves for extensions (`x-amazon-apigateway-policy`).
 OPENAPI_EXTENSION_RE = re.compile(r"^x-[a-z][a-z0-9-]*$")
 # A resource type of the Service Reference's.
@@ -3155,8 +3157,10 @@ def companions(documents: list[dict], page: dict | None,
     prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`). And
     the actions an API Gateway operation needs beside the one its route's method names, each with the member it guards
     (`apigateway`, `APIGATEWAY_AUTHORIZATION`, with `apigateway_roles`, `APIGATEWAY_ROLES`, and the authorized actions
-    `renamed`: `apigateway_companions`). Each request is read in botocore's model of its client (`models` by client,
-    botocore's own unless given)."""
+    `renamed`: `apigateway_companions`). And the actions botocore's documentation of an operation says it needs for a
+    member (`documented_companions`), and those a request asks for by a boolean member named after them, where it sets
+    it to true (`member_flag_companions`). Each request is read in botocore's model of its client
+    (`models` by client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
         for operation, needed in operations.items():
@@ -3174,6 +3178,10 @@ def companions(documents: list[dict], page: dict | None,
                                                          models)[0].items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
+    for reading in (documented_companions, member_flag_companions):
+        for namespace, operations in reading(documents, models, found).items():
+            for operation, needed in operations.items():
+                found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     if not page:
         return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
     action = page["permission"]["action"]
@@ -3211,6 +3219,247 @@ def companions(documents: list[dict], page: dict | None,
                 {"action": action, **source, "key": entry["key"], "carried": page["sessionKey"]["key"],
                  "callerPolicyWhenChained": False})
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
+def _extra_requests(documents: list[dict], models: dict[str, dict] | None):
+    """Each operation the reference lists as authorized by an action of its namespace beside its own, as (namespace,
+    the namespace's actions by name, the operation's name, those actions' names, and for each client the reference
+    lists it for, botocore's model of the client's shapes and of the operation: `models` by client, botocore's own
+    unless given). A client the pinned botocore does not model has none; an operation none of whose clients botocore
+    models is left out."""
+    loaded: dict[str, dict | None] = {}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    for document in documents:
+        namespace = document.get("Name")
+        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+        for operation in document.get("Operations") or []:
+            name = operation.get("Name")
+            listed = sorted({each for service, each in _authorized_actions(namespace, operation)
+                             if service == namespace and each != name})
+            requests = []
+            for client in sorted(_sdk_clients(namespace, operation) if listed else set()):
+                if client not in loaded:
+                    loaded[client] = (models or {}).get(client) if data is None \
+                        else _client_model(client, None) if (data / client).is_dir() \
+                        and latest_version(data / client) is not None else None
+                spec = (loaded[client] or {}).get("operations", {}).get(name)
+                if spec is not None and "input" in spec:
+                    requests.append((loaded[client]["shapes"], spec))
+            if requests:
+                yield namespace, actions, name, listed, requests
+
+
+def _own_types(actions: dict[str, dict], action: str, operation: str) -> tuple[list[str], list[str]]:
+    """The resource types the reference gives `action`, and those of them it gives the operation's own action too,
+    which the operation's own resources are of (step 3.1: the action is checked on those)."""
+    types = {resource["Name"] for resource in (actions.get(action) or {}).get("Resources") or []}
+    return sorted(types), sorted(types & {resource["Name"] for resource
+                                          in (actions.get(operation) or {}).get("Resources") or []})
+
+
+def _held_path(requests: list[tuple[dict, dict]], action: str) -> str | None:
+    """Where botocore's description of an operation's own resource, in its response, names each thing the action acts
+    on: a list of the resource's whose entries hold the thing's identifier, a member named after the action's object
+    (the action's name past its verb) and its kind (`DBClusterMembers.DBInstanceIdentifier`, for rds:DeleteDBInstance
+    in a cluster's `DBCluster`), as `<list>.<member>`; None where no client's response, or more than one place in it,
+    gives such a list."""
+    words = re.findall(r"[A-Z][a-z0-9]*|[A-Z]+(?![a-z])", action)
+    thing = action[len(words[0]):] if len(words) > 1 else None
+    found = set()
+    for shapes, spec in requests:
+        if thing is None or "output" not in spec:
+            continue
+        for described in shapes[spec["output"]["shape"]].get("members", {}).values():
+            resource = shapes[described["shape"]]
+            for field, held in (resource.get("members", {}) if resource["type"] == "structure" else {}).items():
+                listed = shapes[held["shape"]]
+                entry = shapes[listed["member"]["shape"]] if listed["type"] == "list" else {}
+                found |= {f"{field}.{member}" for member in entry.get("members", {}) if entry["type"] == "structure"
+                          and re.fullmatch(rf"{thing}(?:Identifier|Id|Name|Arn)", member)}
+    return found.pop() if len(found) == 1 else None
+
+
+def _tagging(actions: dict[str, dict], action: str) -> bool:
+    """Whether the reference marks the action as tagging, which the tag-on-create table checks."""
+    return ((actions.get(action) or {}).get("Annotations") or {}).get("Properties", {}).get("IsTaggingOnly") is True
+
+
+def member_flag_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                           given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a request asks for by a flag: for each operation the reference lists as authorized by an action of
+    its namespace beside its own, a boolean member of its request in botocore's model of its client (`models` by
+    client, botocore's own unless given), named after the action, by its name or by its name past the operation's
+    (CloudWatch Logs' FilterLogEvents' `unmask`, logs:Unmask; Step Functions' TestState's `revealSecrets`,
+    states:RevealSecrets; RDS's CreateDBCluster's `EnableVPCNetworking`, rds:EnableVpcNetworking), needs the action
+    where the request sets the member to true, as its documentation says ("To use this operation with this parameter,
+    you must be signed into an account with the logs:Unmask permission"): on the operation's own resources of the types
+    the reference gives both the action and the operation's own action, none where they share no type, or on `*` for
+    an action of no type. A member the request carries in its body or its Query form is
+    named as such, one in its URI's query as a request condition key names it (EMR Serverless's GetDashboardForJobRun's
+    `?accessSystemProfileLogs`); one in a header is none. A flag named after the action's plural asks for it on each
+    thing of the action's one type the operation's own resource holds, read from botocore's description of that
+    resource in the operation's response (`_held_path`, step 3.4): RDS's DeleteDBCluster setting `DeleteDBInstances`
+    needs rds:DeleteDBInstance on each DB instance its cluster's `DBClusterMembers` name. A tagging action, a member
+    some client's request holds otherwise, and an action another reading already gives the operation (`given`) give
+    none."""
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+        already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+        for each in listed:
+            if _tagging(actions, each) or f"{namespace}:{each}" in already:
+                continue
+            singular = {each.lower()} | ({each[len(name):].lower()} if each.startswith(name) else set())
+            names = singular | {word + "s" for word in singular}
+            # Each client's request holding a member of that name holds it as such a flag (RDS's CreateDBCluster,
+            # listed for the clients of Neptune and DocumentDB too, whose requests have no EnableVPCNetworking).
+            # A flag in the URI's query is read as a request condition key reads one (`?name`); one in a header
+            # is no member a companion reads by name (S3's BypassGovernanceRetention, which `governance_bypass`
+            # reads).
+            named = {("?" + held.get("locationName", member) if held.get("location") == "querystring" else member,
+                      shapes[held["shape"]]["type"] == "boolean" and held.get("location") in (None, "querystring"))
+                     for shapes, spec in requests
+                     for member, held in shapes[spec["input"]["shape"]].get("members", {}).items()
+                     if member.lower() in singular}
+            plurals = {("?" + held.get("locationName", member) if held.get("location") == "querystring" else member,
+                        shapes[held["shape"]]["type"] == "boolean" and held.get("location") in (None, "querystring"))
+                       for shapes, spec in requests
+                       for member, held in shapes[spec["input"]["shape"]].get("members", {}).items()
+                       if member.lower() in names - singular}
+            if plurals and not named:
+                flags = sorted({member for member, flag in plurals})
+                types, _ = _own_types(actions, each, name)
+                held = _held_path(requests, each)
+                if len(flags) == 1 and all(flag for _, flag in plurals) and len(types) == 1 and held is not None:
+                    found.setdefault(namespace, {}).setdefault(name, []).append(
+                        {"action": f"{namespace}:{each}", "member": flags[0], "values": ["true"], "held": held,
+                         "types": types, "callerPolicyWhenChained": False})
+                continue
+            flags = sorted({member for member, flag in named})
+            if len(flags) != 1 or not all(flag for _, flag in named):
+                continue
+            # The action is checked on the operation's own resources of its types; it acts on nothing the operation
+            # names otherwise (CloudWatch Logs' GetLogEvents names a log stream, logs:Unmask acts on its log group),
+            # which leaves it unread.
+            types, own = _own_types(actions, each, name)
+            if types and not own:
+                continue
+            found.setdefault(namespace, {}).setdefault(name, []).append(
+                {"action": f"{namespace}:{each}", "member": flags[0], "values": ["true"],
+                 **({"types": own} if types else {"anyResource": True, "keys": {}}),
+                 "callerPolicyWhenChained": False})
+    return found
+
+
+# botocore's documentation of an operation, read for when it needs an action the reference lists for it beside its own
+# (`documented_companions`): an entry of its required permissions ("<dt>dsql:AddPeerCluster</dt> <dd> <p>When
+# specifying <code>multiRegionProperties.clusters</code>, permission to add peer clusters.</p> ..."), the member path
+# that entry is needed for, and the resource line naming each thing that member gives ("Each peer cluster: exact ARN
+# of each specified peer cluster").
+REQUIRED_ENTRY_RE = re.compile(r"<dt>\s*(?P<action>[a-z0-9-]+:[A-Za-z]+)\s*</dt>\s*<dd>(?P<body>.*?)</dd>", re.S)
+MEMBER_PATH = r"[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*"
+WHEN_SPECIFYING_RE = re.compile(rf"^When specifying (?P<path>{MEMBER_PATH}) ?,")
+EACH_SPECIFIED_RE = re.compile(r"exact ARN of each specified (?P<words>[a-z]+(?: [a-z]+)*)")
+# A sentence of the operation's saying the action is needed for each thing a member lists ("When you list peer
+# clusters in multiRegionProperties.clusters, you need dsql:AddPeerCluster for every peer cluster in your request."),
+# or for what the words after its verb name ("CreateSnapshot permission is required to create a final snapshot.").
+LISTED_RE = re.compile(rf"When you list [^.]+? in (?P<path>{MEMBER_PATH}) ?, you need (?P<action>[a-z0-9-]+:[A-Za-z]+) "
+                       r"for every (?P<words>[a-z]+(?: [a-z]+)*) in your request\.")
+REQUIRED_TO_RE = re.compile(r"(?:^|\. )(?P<action>[A-Z][A-Za-z]+) permission is required to [a-z]+ (?:an? |the )?"
+                            r"(?P<words>[a-z]+(?: [a-z]+)*)\.")
+
+
+def _plain(html: str) -> str:
+    """Documentation's text, its markup a space and its spaces one."""
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip()
+
+
+def _request_path(shapes: dict, spec: dict, path: str) -> str | None:
+    """The member at `path` of the operation's request, as a companion's member reads it: the path itself for a
+    scalar, `.*` after it for a list of scalars, whose entries a request names; None where the request has no such
+    member or holds a structure or a map there."""
+    shape = shapes[spec["input"]["shape"]]
+    for step in path.split("."):
+        held = (shape.get("members") or {}).get(step) if shape.get("type") == "structure" else None
+        if held is None or held.get("location") not in (None, "querystring"):
+            return None
+        shape = shapes[held["shape"]]
+    if shape["type"] == "list" and shapes[shape["member"]["shape"]]["type"] not in ("structure", "list", "map"):
+        return path + ".*"
+    return None if shape["type"] in ("structure", "list", "map") else path
+
+
+def _arn_entries(shapes: dict, spec: dict, path: str) -> bool:
+    """Whether the member at `path` lists ARNs, by botocore's name of its entries' shape (`ClusterArn`)."""
+    shape = shapes[spec["input"]["shape"]]
+    for step in path.split("."):
+        shape = shapes[shape["members"][step]["shape"]]
+    return shape["type"] == "list" and shape["member"]["shape"].endswith("Arn")
+
+
+def documented_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                          given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions botocore's documentation of an operation (step 2.2) says it needs beside its own, for each action
+    the reference lists for the operation, not tagging, which the tag-on-create table checks, nor given by another
+    reading (`given`), in botocore's model of each client the reference lists the operation for (`models` by client,
+    botocore's own unless given): an entry of its required permissions needed "When specifying" a member path (Aurora
+    DSQL's CreateCluster: dsql:AddPeerCluster for `multiRegionProperties.clusters`, dsql:PutWitnessRegion for
+    `multiRegionProperties.witnessRegion`); a sentence needing it for each thing a member lists ("When you list peer
+    clusters in multiRegionProperties.clusters, you need dsql:AddPeerCluster for every peer cluster in your request");
+    and one needing it for what the words after its verb name, the member of the request they name as the generators'
+    names go (`stem`: ElastiCache's DeleteReplicationGroup "CreateSnapshot permission is required to create a final
+    snapshot", `FinalSnapshotIdentifier`). The action is needed where the request gives the member: on the operation's
+    own resources of the types the reference gives both it and the operation's own action (step 3.1), and on each ARN
+    the member lists where the words name what it lists ("exact ARN of each specified peer cluster", "every peer
+    cluster": step 3.2). An entry naming no member ("Permission to retrieve cluster information") says no when, and
+    one placed on neither is left unread. A path the request does not hold fails the generation: botocore's
+    documentation names a member its model does not."""
+    from regen_iam_request_resources import related, stem
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+        already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+        triggers: dict[str, set[tuple[str, str | None]]] = {}
+        for shapes, spec in requests:
+            text = spec.get("documentation") or ""
+            plain = _plain(text)
+            for entry in REQUIRED_ENTRY_RE.finditer(text):
+                body = _plain(entry["body"])
+                when = WHEN_SPECIFYING_RE.match(body)
+                each = EACH_SPECIFIED_RE.search(body)
+                if when:
+                    triggers.setdefault(entry["action"], set()).add((when["path"], each["words"] if each else None))
+            for sentence in LISTED_RE.finditer(plain):
+                triggers.setdefault(sentence["action"], set()).add((sentence["path"], sentence["words"]))
+            members = shapes[spec["input"]["shape"]].get("members", {})
+            for sentence in REQUIRED_TO_RE.finditer(plain):
+                named = [member for member in members if stem(member) == stem(sentence["words"])]
+                if len(named) == 1:
+                    triggers.setdefault(f"{namespace}:{sentence['action']}", set()).add((named[0], None))
+        for action, paths in sorted(triggers.items()):
+            service, each = action.split(":", 1)
+            if service != namespace or each not in listed or _tagging(actions, each) or action in already:
+                continue
+            types, own = _own_types(actions, each, name)
+            for path, words in sorted(paths, key=lambda pair: (pair[0], pair[1] or "")):
+                held = {_request_path(shapes, spec, path) for shapes, spec in requests} - {None}
+                if len(held) != 1:
+                    raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action} for {path}, which "
+                                     f"its request does not hold as one member")
+                member = held.pop()
+                listing = words is not None and types and related(stem(words), stem(path.rsplit(".", 1)[-1])) \
+                    and all(_arn_entries(shapes, spec, path) for shapes, spec in requests
+                            if _request_path(shapes, spec, path) is not None)
+                needed = found.setdefault(namespace, {}).setdefault(name, [])
+                if own:
+                    needed.append({"action": action, "member": member, "types": own,
+                                   "callerPolicyWhenChained": False})
+                if listing:
+                    needed.append({"action": action, "member": member, "on": [member], "types": types,
+                                   "callerPolicyWhenChained": False})
+                if not needed:
+                    del found[namespace][name]
+            if not found.get(namespace):
+                found.pop(namespace, None)
+    return found
 
 
 def vendored_companions(documents: list[dict], source_identity: dict | None, requests: dict | None,
@@ -4051,7 +4300,9 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     if fields in ({"member", "anyResource", "keys"}, {"member", "values", "anyResource", "keys"}):
         values = companion.get("values", [""])
         member = str(companion["member"])
-        return bool(COMPANION_MEMBER_RE.match(member)) and (member.startswith("/") or "." in member) \
+        return bool(COMPANION_MEMBER_RE.match(member) or QUERY_MEMBER_RE.match(member) and "values" in companion) \
+            and (member.startswith(("/", "?")) or "." in member
+                 or "values" in companion and bool(NAME_RE.match(member))) \
             and _anywhere_holds(companion) \
             and isinstance(values, list) and bool(values) and all(isinstance(value, str) for value in values)
     if fields == {"member", "on", "types"}:
@@ -4065,10 +4316,17 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     # apigateway:RemoveCertificateFromDomain where the domain name holds a truststore), checked on the resource, or
     # with `types` on what the member names of those types (a PublishPortal needs apigateway:GetPortalProduct on the
     # products its portal includes).
-    if fields in ({"held"}, {"held", "types"}):
+    # A flag of the request may call for it on what the record holds there (an RDS DeleteDBCluster setting
+    # DeleteDBInstances needs rds:DeleteDBInstance on each instance its cluster's DBClusterMembers name), the held
+    # member one of each of a list's entries.
+    if fields in ({"held"}, {"held", "types"}, {"held", "types", "member", "values"}):
         types = companion.get("types", ["Held"])
-        return bool(NAME_RE.match(str(companion["held"]))) and isinstance(types, list) and bool(types) \
-            and types == sorted(set(types)) \
+        values = companion.get("values", ["true"])
+        held = str(companion["held"]).split(".")
+        return len(held) <= 2 and all(NAME_RE.match(part) for part in held) \
+            and ("member" not in fields or bool(NAME_RE.match(str(companion["member"])))) \
+            and isinstance(values, list) and values == ["true"] \
+            and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
     if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied", "types"}:
         if "types" in fields:
@@ -4082,8 +4340,10 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
         # A path into the request, or a key of the OpenAPI definition it imports, names no header, nor what a session
         # carries, which is a member of its own.
         paths = "header" not in fields and "carried" not in companion
-        return bool(NAME_RE.match(member) or paths and (COMPANION_MEMBER_RE.match(member)
-                                                        or OPENAPI_EXTENSION_RE.match(member))) \
+        # A member of the URI's query, as a request condition key names it, is read for its values only.
+        query = paths and "values" in fields and bool(QUERY_MEMBER_RE.match(member))
+        return bool(NAME_RE.match(member) or query or paths and (COMPANION_MEMBER_RE.match(member)
+                                                                 or OPENAPI_EXTENSION_RE.match(member))) \
             and ("header" not in fields or bool(HEADER_NAME_RE.match(str(companion["header"])))) \
             and isinstance(values, list) and bool(values) and all(isinstance(value, str) for value in values) \
             and ("default" not in fields or "values" in fields and isinstance(companion["default"], str)

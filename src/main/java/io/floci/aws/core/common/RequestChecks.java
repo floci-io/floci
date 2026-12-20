@@ -154,7 +154,8 @@ public final class RequestChecks {
      * where it takes types of its own, and what the request names at its paths where it reads them, none being none to
      * check; with {@code contexts}, the keys the request's tags give the operation's own action. One the table checks
      * on {@code *} is so checked, with the keys the request gives it. A member sent in a header, a query parameter or a
-     * label of a URI is none the request sets, and a value only a copy's source or the caller carries is none either.
+     * label of a URI is none the request sets, and a value only a copy's source or the caller carries is none either,
+     * nor is one a resource's record holds ({@link IamAuthorizedActions.Companion#held}), which only the filter reads.
      */
     private static List<Check> companionChecks(String operation, SentRequest request,
                                                List<Map<String, List<String>>> contexts, List<String> resources,
@@ -162,7 +163,7 @@ public final class RequestChecks {
         List<Check> checks = new ArrayList<>();
         for (IamAuthorizedActions.Companion companion : IamAuthorizedActions.companions(operation)) {
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
-                    || !setIn(companion, request)) {
+                    || companion.held() != null || !setIn(companion, request)) {
                 continue;
             }
             if (companion.anyResource()) {
@@ -198,6 +199,7 @@ public final class RequestChecks {
             return true;
         }
         return companion.readsPath() ? companion.givenIn(request.values(companion.member()))
+                : !companion.values().isEmpty() ? companion.setTo(request.values(companion.member()))
                 : request.names(companion.member());
     }
 

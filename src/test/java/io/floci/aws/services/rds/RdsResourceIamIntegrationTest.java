@@ -9,6 +9,8 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -23,6 +25,8 @@ import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -385,6 +389,60 @@ class RdsResourceIamIntegrationTest {
                 delete(root, "cluster", name);
             }
         }
+    }
+
+    /**
+     * A DeleteDBCluster setting {@code DeleteDBInstances} needs rds:DeleteDBInstance on each DB instance in the
+     * cluster, as the RDS user guide says ("In addition to rds:DeleteDBCluster on the DB cluster, you must have permission for
+     * rds:DeleteDBInstance on every DB instance in the DB cluster"); one leaving it unset needs only its own action. A
+     * caller the checks allow reaches the cluster, which still holds its instance.
+     */
+    @Test
+    void deletingAClusterWithItsInstancesNeedsDeleteDBInstanceOnEachOfThem() {
+        String name = "iam-members-" + UUID.randomUUID().toString().substring(0, 8);
+        String member = name + "-1";
+        String clusterArn = "arn:aws:rds:us-east-1:" + ACCOUNT + ":cluster:" + name;
+        String user = "rds-members-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            create(root, "cluster", name, "us-east-1", "team-a");
+            root.createDBInstance(r -> r.dbInstanceIdentifier(member).dbClusterIdentifier(name)
+                    .engine("aurora-postgresql").dbInstanceClass("db.serverless"));
+            try {
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:DeleteDBCluster","Resource":"%s"},
+                         {"Effect":"Allow","Action":"rds:DeleteDBInstance","Resource":"%s-other"}]
+                        """.formatted(clusterArn, clusterArn.replace(":cluster:", ":db:")));
+                deleteCluster(credentials, name, "true").statusCode(403).body(containsString("AccessDenied"));
+                deleteCluster(credentials, name, null).statusCode(400)
+                        .body(containsString("InvalidDBClusterStateFault"));
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:DeleteDBCluster","Resource":"%s"},
+                         {"Effect":"Allow","Action":"rds:DeleteDBInstance","Resource":"%s"}]
+                        """.formatted(clusterArn, "arn:aws:rds:us-east-1:" + ACCOUNT + ":db:" + member));
+                deleteCluster(credentials, name, "true").statusCode(400)
+                        .body(containsString("InvalidDBClusterStateFault"));
+            } finally {
+                delete(root, "db", member);
+                delete(root, "cluster", name);
+            }
+        }
+    }
+
+    private static ValidatableResponse deleteCluster(EnforcementFixtures.UserCredentials credentials, String name,
+                                                     String deleteInstances) {
+        RequestSpecification request = given()
+                .header("Authorization", auth(credentials.accessKeyId(), "rds"))
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteDBCluster")
+                .formParam("Version", "2014-10-31")
+                .formParam("DBClusterIdentifier", name)
+                .formParam("SkipFinalSnapshot", "true");
+        if (deleteInstances != null) {
+            request.formParam("DeleteDBInstances", deleteInstances);
+        }
+        return request.when().post("/").then();
     }
 
     private static String create(RdsClient client, String type, String name, String region, String owner) {

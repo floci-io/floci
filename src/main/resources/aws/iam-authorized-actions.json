@@ -3079,11 +3079,254 @@
         }
       ]
     },
+    "dsql": {
+      "CreateCluster": [
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "on": [
+            "multiRegionProperties.clusters.*"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutWitnessRegion",
+          "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateCluster": [
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "on": [
+            "multiRegionProperties.clusters.*"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "dynamodb": {
       "CreateTable": [
         {
           "action": "dynamodb:PutResourcePolicy",
           "member": "ResourcePolicy",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "elasticache": {
+      "DeleteReplicationGroup": [
+        {
+          "action": "elasticache:CreateSnapshot",
+          "member": "FinalSnapshotIdentifier",
+          "types": [
+            "replicationgroup",
+            "snapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteServerlessCache": [
+        {
+          "action": "elasticache:CreateServerlessCacheSnapshot",
+          "member": "FinalSnapshotName",
+          "types": [
+            "serverlesscache",
+            "serverlesscachesnapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "emr-serverless": {
+      "GetDashboardForJobRun": [
+        {
+          "action": "emr-serverless:AccessSystemProfileLogs",
+          "member": "?accessSystemProfileLogs",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "jobRun"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "logs": {
+      "FilterLogEvents": [
+        {
+          "action": "logs:Unmask",
+          "member": "unmask",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "log-group"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetLogRecord": [
+        {
+          "action": "logs:Unmask",
+          "member": "unmask",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "log-group"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "memorydb": {
+      "DeleteCluster": [
+        {
+          "action": "memorydb:CreateSnapshot",
+          "member": "FinalSnapshotName",
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "rds": {
+      "CreateDBCluster": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteDBCluster": [
+        {
+          "action": "rds:DeleteDBInstance",
+          "member": "DeleteDBInstances",
+          "values": [
+            "true"
+          ],
+          "held": "DBClusterMembers.DBInstanceIdentifier",
+          "types": [
+            "db"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ModifyDBCluster": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RestoreDBClusterFromSnapshot": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RestoreDBClusterToPointInTime": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
           "callerPolicyWhenChained": false
         }
       ]
@@ -3228,6 +3471,35 @@
         {
           "action": "secretsmanager:ReplicateSecretToRegions",
           "member": "AddReplicaRegions",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "states": {
+      "TestState": [
+        {
+          "action": "states:RevealSecrets",
+          "member": "revealSecrets",
+          "values": [
+            "true"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "storagegateway": {
+      "AssignTapePool": [
+        {
+          "action": "storagegateway:BypassGovernanceRetention",
+          "member": "BypassGovernanceRetention",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "tapepool"
+          ],
           "callerPolicyWhenChained": false
         }
       ]

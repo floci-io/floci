@@ -723,11 +723,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // (Companion#readsDefinition): an ImportRestApi giving a resource policy needs apigateway:UpdateRestApiPolicy.
         // One a resource's record calls for (Companion#held) is checked on each resource the request acts on whose
         // record, as its service keeps it, holds a value there, or with types on what it holds there of them: a
-        // PublishPortal needs apigateway:GetPortalProduct on the products its portal includes.
+        // PublishPortal needs apigateway:GetPortalProduct on the products its portal includes. One a flag of the
+        // request calls for as well is so checked only where the request sets it: an RDS DeleteDBCluster setting
+        // DeleteDBInstances needs rds:DeleteDBInstance on each DB instance its cluster holds.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
             if (companion.held() != null) {
+                if (companion.member() != null && !companion.setTo(IamConditionContextResolver.requestValues(
+                        credentialScope, companion.member(), ctx))) {
+                    continue;
+                }
                 List<String> heldOn = heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
                 if (!heldOn.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
                         credentialScope, heldOn, targetContexts, region, accountId, akid)) {
@@ -743,6 +749,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                             resolvedOperation.operation(), companion.member(), credentialScope, ctx))
                     : companion.readsDefinition() ? PassedRoles.importedDefinitionHolds(resolvedOperation.operation(),
                             companion.member(), ctx, lookupsFor(accountId, region))
+                    : !companion.values().isEmpty() ? companion.setTo(IamConditionContextResolver.requestValues(
+                            credentialScope, companion.member(), ctx))
                     : IamConditionContextResolver.namesMember(ctx, companion.member()))
                     || (conditionContext != null && companion.carried() != null
                     && conditionContext.containsKey(companion.carried()));
@@ -1332,8 +1340,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * The resources among {@code checkedOn} whose record, as the service holding them keeps it ({@code services}, by
      * namespace, null for one keeping none), holds a value in the member {@code companion} names
-     * ({@link Companion#held}), or with {@link Companion#types} the ARNs of those types the records hold there: none
-     * where the service keeps no such record.
+     * ({@link Companion#held}), or with {@link Companion#types} the resources of those types the records hold there,
+     * by their ARNs or their identifiers ({@link RequestResources#heldOfTypes}): none where the service keeps no such
+     * record.
      */
     static List<String> heldBy(Companion companion, List<String> checkedOn,
                                Function<String, StoredResourceArns> services) {
@@ -1351,7 +1360,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     found.add(resource);
                 }
             } else {
-                found.addAll(RequestResources.arnsOfTypes(companion.action(), companion.types(), values));
+                found.addAll(RequestResources.heldOfTypes(companion.action(), companion.types(), values, resource));
             }
         }
         return found.stream().distinct().toList();

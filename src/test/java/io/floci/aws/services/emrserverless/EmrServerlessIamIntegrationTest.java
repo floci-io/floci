@@ -129,6 +129,33 @@ class EmrServerlessIamIntegrationTest {
         }
     }
 
+    /**
+     * A GetDashboardForJobRun setting {@code accessSystemProfileLogs} needs emr-serverless:AccessSystemProfileLogs on
+     * the job run beside its own action, as the Service Reference lists the action for the operation and botocore names
+     * the query's flag after it; one leaving it unset needs only its own. The checks run before the run is looked up,
+     * so a caller they allow is told the run does not exist.
+     */
+    @Test
+    void aDashboardWithSystemProfileLogsNeedsAccessSystemProfileLogs() throws Exception {
+        String application = createApplication();
+        String dashboard = "/applications/" + application + "/jobruns/00missing/dashboard";
+        String profile = dashboard + "?accessSystemProfileLogs=true";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "emrs-iam-", "dashboard",
+                allow("\"emr-serverless:GetDashboardForJobRun\"", "*"));
+             SignedIamUsers.User profiled = SignedIamUsers.createUser(endpoint, "emrs-iam-", "dashboard",
+                allow("[\"emr-serverless:GetDashboardForJobRun\",\"emr-serverless:AccessSystemProfileLogs\"]",
+                        applicationArn(application) + "/jobruns/*"))) {
+            denied(send(user.signer("emr-serverless"), "GET", profile, null),
+                    "emr-serverless:AccessSystemProfileLogs");
+            send(user.signer("emr-serverless"), "GET", dashboard, null).then().statusCode(404)
+                    .body(containsString("ResourceNotFoundException"));
+            send(profiled.signer("emr-serverless"), "GET", profile, null).then().statusCode(404)
+                    .body(containsString("ResourceNotFoundException"));
+        } finally {
+            send(admin, "DELETE", "/applications/" + application, null).then().statusCode(200);
+        }
+    }
+
     private String createApplication() throws Exception {
         String name = "iam-" + UUID.randomUUID().toString().substring(0, 8);
         return send(admin, "POST", "/applications", application(name)).then().statusCode(200)
