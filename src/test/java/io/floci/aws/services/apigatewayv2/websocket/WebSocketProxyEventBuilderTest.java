@@ -69,6 +69,21 @@ class WebSocketProxyEventBuilderTest {
         }
     }
 
+    @Test
+    void aConnectionThroughACustomDomainGivesItsNameAsEachEventsDomainName() {
+        ConnectionInfo connection = connection(null);
+        connection.setDomainName("ws.example.test");
+        JsonNode authorizerEvent = requestContext(builder.buildAuthorizerEvent(connection, Map.of(), Map.of(),
+                Map.of()));
+
+        for (JsonNode requestContext : new JsonNode[] {authorizerEvent, connect(connection, 0L), message(connection),
+                disconnect(connection)}) {
+            assertEquals("ws.example.test", requestContext.path("domainName").asString());
+        }
+        assertEquals("api.execute-api.us-east-1.amazonaws.com",
+                message(connection(null)).path("domainName").asString());
+    }
+
     /** A connection to API {@code api}'s {@code prod} stage, with what its authorizer returned. */
     private static ConnectionInfo connection(Map<String, String> authorizer) {
         ConnectionInfo connection = new ConnectionInfo("conn", "api", "prod", "us-east-1", 1L, 1L, "10.0.0.1", "agent");

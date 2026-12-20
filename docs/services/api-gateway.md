@@ -1436,7 +1436,7 @@ DELETE /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Disconn
   - `ws://{domain}:4566/{apiMappingKey}`: an API Gateway custom domain (`create-domain-name`) whose API mapping
     (`create-api-mapping`) names the WebSocket API's stage, by the domain's name or its regional hostname
     (`{domain}.regional.local`), as AWS serves `wss://{domain}/{apiMappingKey}`. Events of a connection made this
-    way still give the execute-api host as `requestContext.domainName`. An upgrade to a path no mapping of a WebSocket
+    way give the domain's name as `requestContext.domainName`, as AWS gives it. An upgrade to a path no mapping of a WebSocket
     domain covers is refused with `403 {"message":"Forbidden"}`, as AWS refuses it. The mapping is found in the domain owner's
     account, but a WebSocket API is served from the default account however it is reached, so an upgrade through a
     domain another account owns is refused with `403` unless the default account has that API.
