@@ -14,7 +14,7 @@
       "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html"
     ],
     "generator": "tools/aws/regen_iam_global_condition_keys.py",
-    "note": "Every AWS global condition key the IAM user guide describes. `always` marks one always included in the request context; `anonymous` says whether anonymous requests include it, where the guide says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; `valueFrom` is what the request gives its value, the requester's IP address, whether it was sent using TLS or the Region called; `forwardedCallValue` and `directCallValue` are its value on a call a service makes with forward access sessions and on one the principal makes directly. `principalTypes` is the aws:PrincipalType the principal key values table gives each principal, named as its row names it. `calledInResourceRegion` names the services that serve a resource only in its own Region. `throughEndpoint` says a key is in the context of a request made through a VPC endpoint `only`, or `never`; `supportedNamespaces` lists the services the guide says support one, and `exceptActions` the actions of them it says do not. `gatewayEndpointServiceNames` are the endpoint services the gateway endpoint pages name, by the IAM service namespace their last label names, the Region filled in at `{region}`, and `defaultEndpointPolicy` is the policy of an endpoint given none. `endpointArnTypes` is the resource type of the ARN each value an endpoint gives as an ARN is, the one ARN format its keys' example value matches."
+    "note": "Every AWS global condition key the IAM user guide describes. `always` marks one always included in the request context; `anonymous` says whether anonymous requests include it, where the guide says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; `valueFrom` is what gives its value: the request, the VPC endpoint it was made through, the principal that made it, the service principal calling on a resource's behalf, its temporary credentials or the resource it acts on; `tagKeyPrefix` is the name of the key of one tag before the tag's key; `forwardedCallValue` and `directCallValue` are its value on a call a service makes with forward access sessions and on one the principal makes directly. `principalTypes` is the aws:PrincipalType the principal key values table gives each principal, named as its row names it. `calledInResourceRegion` names the services that serve a resource only in its own Region. `throughEndpoint` says a key is in the context of a request made through a VPC endpoint `only`, or `never`; `supportedNamespaces` lists the services the guide says support one, and `exceptActions` the actions of them it says do not. `gatewayEndpointServiceNames` are the endpoint services the gateway endpoint pages name, by the IAM service namespace their last label names, the Region filled in at `{region}`, and `defaultEndpointPolicy` is the policy of an endpoint given none. `endpointArnTypes` is the resource type of the ARN each value an endpoint gives as an ARN is, the one ARN format its keys' example value matches."
   },
   "keys": {
     "aws:AssumedRoot": {
@@ -81,7 +81,8 @@
       "section": "Properties of the request",
       "type": "Date",
       "valueType": "Single-valued",
-      "always": true
+      "always": true,
+      "valueFrom": "requestTime"
     },
     "aws:Ec2InstanceSourcePrivateIPv4": {
       "section": "Properties of a role session",
@@ -97,7 +98,8 @@
       "section": "Properties of the request",
       "type": "Date, Numeric",
       "valueType": "Single-valued",
-      "always": true
+      "always": true,
+      "valueFrom": "requestEpochTime"
     },
     "aws:FederatedProvider": {
       "section": "Properties of a role session",
@@ -112,12 +114,14 @@
     "aws:MultiFactorAuthAge": {
       "section": "Properties of a role session",
       "type": "Numeric",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "valueFrom": "mfaAge"
     },
     "aws:MultiFactorAuthPresent": {
       "section": "Properties of a role session",
       "type": "Boolean",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "valueFrom": "mfaPresent"
     },
     "aws:OriginIdentity/IdentityProviderAccount": {
       "section": "Properties of an agent or workload identity",
@@ -159,59 +163,71 @@
       "type": "String",
       "valueType": "Single-valued",
       "anonymous": true,
-      "anonymousValue": "anonymous"
+      "anonymousValue": "anonymous",
+      "valueFrom": "principalAccount"
     },
     "aws:PrincipalArn": {
       "section": "Properties of the principal",
       "type": "ARN",
       "valueType": "Single-valued",
-      "anonymous": false
+      "anonymous": false,
+      "valueFrom": "principalArn"
     },
     "aws:PrincipalIsAWSService": {
       "section": "Properties of the principal",
       "type": "Boolean",
       "valueType": "Single-valued",
-      "anonymous": false
+      "anonymous": false,
+      "valueFrom": "servicePrincipal"
     },
     "aws:PrincipalOrgID": {
       "section": "Properties of the principal",
       "type": "String",
       "valueType": "Single-valued",
-      "anonymous": false
+      "anonymous": false,
+      "valueFrom": "principalOrgId"
     },
     "aws:PrincipalOrgPaths": {
       "section": "Properties of the principal",
       "type": "String (list)",
       "valueType": "Multivalued",
-      "anonymous": false
+      "anonymous": false,
+      "valueFrom": "principalOrgPaths"
     },
     "aws:PrincipalServiceName": {
       "section": "Properties of the principal",
       "type": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "valueFrom": "servicePrincipalName"
     },
     "aws:PrincipalServiceNamesList": {
       "section": "Properties of the principal",
       "type": "String (list)",
-      "valueType": "Multivalued"
+      "valueType": "Multivalued",
+      "valueFrom": "servicePrincipalNames"
     },
     "aws:PrincipalTag/tag-key": {
       "section": "Properties of the principal",
       "type": "String",
       "valueType": "Single-valued",
-      "anonymous": false
+      "anonymous": false,
+      "valueFrom": "principalTag",
+      "tagKeyPrefix": "aws:PrincipalTag/"
     },
     "aws:PrincipalType": {
       "section": "Properties of the principal",
       "type": "String",
       "valueType": "Single-valued",
       "anonymous": true,
-      "anonymousValue": "Anonymous"
+      "anonymousValue": "Anonymous",
+      "valueFrom": "principalType"
     },
     "aws:RequestTag/tag-key": {
       "section": "Properties of the request",
       "type": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "valueFrom": "requestTag",
+      "tagKeyPrefix": "aws:RequestTag/"
     },
     "aws:RequestedRegion": {
       "section": "Properties of the request",
@@ -223,7 +239,8 @@
     "aws:ResourceAccount": {
       "section": "Properties of the resource",
       "type": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "valueFrom": "resourceAccount"
     },
     "aws:ResourceOrgID": {
       "section": "Properties of the resource",
@@ -238,7 +255,9 @@
     "aws:ResourceTag/tag-key": {
       "section": "Properties of the resource",
       "type": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "valueFrom": "resourceTag",
+      "tagKeyPrefix": "aws:ResourceTag/"
     },
     "aws:SecureTransport": {
       "section": "Properties of the request",
@@ -255,17 +274,20 @@
     "aws:SourceAccount": {
       "section": "Properties of the request",
       "type": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "valueFrom": "sourceAccount"
     },
     "aws:SourceArn": {
       "section": "Properties of the request",
       "type": "ARN",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "valueFrom": "sourceArn"
     },
     "aws:SourceIdentity": {
       "section": "Properties of a role session",
       "type": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "valueFrom": "sourceIdentity"
     },
     "aws:SourceIp": {
       "section": "Properties of the network",
@@ -406,12 +428,14 @@
     "aws:TagKeys": {
       "section": "Properties of the request",
       "type": "String (list)",
-      "valueType": "Multivalued"
+      "valueType": "Multivalued",
+      "valueFrom": "requestTagKeys"
     },
     "aws:TokenIssueTime": {
       "section": "Properties of a role session",
       "type": "Date",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "valueFrom": "tokenIssueTime"
     },
     "aws:UserAgent": {
       "section": "Properties of the request",
@@ -767,13 +791,15 @@
       "type": "String",
       "valueType": "Single-valued",
       "anonymous": true,
-      "anonymousValue": "anonymous"
+      "anonymousValue": "anonymous",
+      "valueFrom": "principalId"
     },
     "aws:username": {
       "section": "Properties of the principal",
       "type": "String",
       "valueType": "Single-valued",
-      "anonymous": false
+      "anonymous": false,
+      "valueFrom": "userName"
     },
     "codebuild:BuildArn": {
       "section": "Properties of a role session",

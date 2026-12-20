@@ -14,6 +14,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -2190,7 +2191,7 @@ public class S3Service implements Resettable, ResourceProvider {
                                                                  Map<String, List<String>> requestConditions,
                                                                  RequestConnection connection) {
         Map<String, List<String>> context = requestContext(bucketOwner, action, requestConditions, connection);
-        context.put("aws:PrincipalIsAWSService", List.of("false"));
+        IamGlobalConditionKeys.put(context, ValueSource.SERVICE_PRINCIPAL, List.of("false"));
         if (caller != null) {
             caller.putPrincipalKeys(context);
         }

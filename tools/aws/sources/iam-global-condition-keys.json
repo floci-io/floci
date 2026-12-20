@@ -11,7 +11,7 @@
       "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html"
     ],
     "fetcher": "tools/aws/fetch_iam_global_condition_keys.py",
-    "retrieved": "2026-12-19",
+    "retrieved": "2026-12-20",
     "note": "Every key entry of the IAM user guide's global condition keys page, with its section, availability, data type and value type as they stand, and the sentence stating each fact the entry gives: always in the request context, included or not for anonymous requests, its value for one, redacted on a call a service makes on a caller's behalf, provided by the caller in an HTTP header and which one, taking the requester's IP address, whether the request was sent using TLS or the Region called, and its value on a call a service makes with forward access sessions and on one the principal makes directly. Then every row of the policy variables page's principal key values table, and the row of the anonymous caller; each header the Athena ODBC driver's release notes say a key is matched against; and the sentence of each granted service's page saying it serves a resource only at the endpoint of the Region the resource is in. Then, of the AWS PrivateLink guide, the endpoint service each gateway endpoint page names, with the sentences saying a gateway endpoint serves its own Region, sends the requests of the instances in the subnets of its route tables and has S3 see their addresses in the VPC; and the sentence saying an endpoint policy is checked beside the caller's policies, with the default one."
   },
   "keys": {
@@ -21,6 +21,7 @@
       "dataType": "ARN",
       "valueType": "Single-valued",
       "example": "The following list shows the request context value returned for different types of principals that you can specify in the aws:PrincipalArn condition key:",
+      "principalArn": "Use this key to compare the Amazon Resource Name (ARN) of the principal that made the request with the ARN that you specify in the policy.",
       "anonymous": {
         "included": false,
         "sentence": "Anonymous requests do not include this key."
@@ -31,6 +32,7 @@
       "availability": "This key is included in the request context for all requests, including anonymous requests.",
       "dataType": "String",
       "valueType": "Single-valued",
+      "principalAccount": "Use this key to compare the account to which the requesting principal belongs with the account identifier that you specify in the policy.",
       "anonymousValue": {
         "value": "anonymous",
         "sentence": "For anonymous requests, the request context returns anonymous."
@@ -45,6 +47,7 @@
       "availability": "This key is included in the request context only if the principal is a member of an organization. Anonymous requests do not include this key.",
       "dataType": "String (list)",
       "valueType": "Multivalued",
+      "principalOrgPaths": "Use this key to compare the AWS Organizations path for the principal who is making the request to the path in the policy.",
       "anonymous": {
         "included": false,
         "sentence": "Anonymous requests do not include this key."
@@ -55,6 +58,7 @@
       "availability": "This key is included in the request context only if the principal is a member of an organization. Anonymous requests do not include this key.",
       "dataType": "String",
       "valueType": "Single-valued",
+      "principalOrgId": "Use this key to compare the identifier of the organization in AWS Organizations to which the requesting principal belongs with the identifier specified in the policy.",
       "anonymous": {
         "included": false,
         "sentence": "Anonymous requests do not include this key."
@@ -65,6 +69,7 @@
       "availability": "This key is included in the request context if the principal is using an IAM user with attached tags. It is included for a principal using an IAM role with attached tags or session tags. Anonymous requests do not include this key.",
       "dataType": "String",
       "valueType": "Single-valued",
+      "principalTag": "Use this key to compare the tag attached to the principal making the request with the tag that you specify in the policy.",
       "anonymous": {
         "included": false,
         "sentence": "Anonymous requests do not include this key."
@@ -75,6 +80,7 @@
       "availability": "This key is present in the request context for all signed API requests that use AWS credentials. Anonymous requests do not include this key.",
       "dataType": "Boolean",
       "valueType": "Single-valued",
+      "servicePrincipal": "Use this key to check whether the call to your resource is being made directly by an AWS service principal.",
       "anonymous": {
         "included": false,
         "sentence": "Anonymous requests do not include this key."
@@ -84,19 +90,22 @@
       "section": "Properties of the principal",
       "availability": "This key is present in the request when the call is made by an AWS service principal. This key is not present in any other situation, including the following:",
       "dataType": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "servicePrincipalName": "Use this key to compare the service principal name in the policy with the service principal that is making requests to your resources."
     },
     "aws:PrincipalServiceNamesList": {
       "section": "Properties of the principal",
       "availability": "This key is present in the request when the call is made by an AWS service principal. This key is not present in any other situation, including the following:",
       "dataType": "String (list)",
-      "valueType": "Multivalued"
+      "valueType": "Multivalued",
+      "servicePrincipalNames": "This key provides a list of all service principal names that belong to the service."
     },
     "aws:PrincipalType": {
       "section": "Properties of the principal",
       "availability": "This key is included in the request context for all requests, including anonymous requests.",
       "dataType": "String",
       "valueType": "Single-valued",
+      "principalType": "Use this key to compare the type of principal making the request with the principal type that you specify in the policy.",
       "anonymous": {
         "included": true,
         "sentence": "This key is included in the request context for all requests, including anonymous requests."
@@ -107,6 +116,7 @@
       "availability": "This key is included in the request context for all requests, including anonymous requests.",
       "dataType": "String",
       "valueType": "Single-valued",
+      "principalId": "Use this key to compare the requester's principal identifier with the ID that you specify in the policy.",
       "anonymous": {
         "included": true,
         "sentence": "This key is included in the request context for all requests, including anonymous requests."
@@ -117,6 +127,7 @@
       "availability": "This key is always included in the request context for IAM users. Anonymous requests and requests that are made using the AWS account root user or IAM roles do not include this key. Requests made using IAM Identity Center credentials do not include this key in the context.",
       "dataType": "String",
       "valueType": "Single-valued",
+      "userName": "Use this key to compare the requester's user name with the user name that you specify in the policy.",
       "anonymous": {
         "included": false,
         "sentence": "Anonymous requests and requests that are made using the AWS account root user or IAM roles do not include this key."
@@ -144,7 +155,8 @@
       "section": "Properties of a role session",
       "availability": "This key is included in the request context only when the principal uses temporary credentials to make the request. The key is not present in AWS CLI, AWS API, or AWS SDK requests that are made using access keys.",
       "dataType": "Date",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "tokenIssueTime": "Use this key to compare the date and time that temporary security credentials were issued with the date and time that you specify in the policy."
     },
     "aws:SignInSessionArn": {
       "section": "Properties of a role session",
@@ -156,13 +168,15 @@
       "section": "Properties of a role session",
       "availability": "This key is included in the request context only when the principal uses temporary security credentials to make the request. Policies with MFA conditions can be attached to:",
       "dataType": "Numeric",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "mfaAge": "Use this key to compare the number of seconds since the requesting principal was authorized using MFA with the number that you specify in the policy."
     },
     "aws:MultiFactorAuthPresent": {
       "section": "Properties of a role session",
       "availability": "This key is included in the request context only when the principal uses temporary credentials to make the request. Policies with MFA conditions can be attached to:",
       "dataType": "Boolean",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "mfaPresent": "Use this key to check whether multi-factor authentication (MFA) was used to validate the temporary security credentials that made the request."
     },
     "aws:ChatbotSourceArn": {
       "section": "Properties of a role session",
@@ -187,7 +201,8 @@
       "section": "Properties of a role session",
       "availability": "This key is included in the request context after a source identity has been set when a role is assumed using any AWS STS assume-role CLI command, or AWS STS AssumeRole API operation.",
       "dataType": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "sourceIdentity": "Use this key to compare the source identity that was set by the principal with the source identity that you specify in the policy."
     },
     "aws:CodaOperatorEntity": {
       "section": "Properties of a role session",
@@ -2244,7 +2259,8 @@
       "section": "Properties of the resource",
       "availability": "This key is always included in the request context for most service actions. The following actions don't support this key:",
       "dataType": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "resourceAccount": "Use this key to compare the requested resource owner's AWS account ID with the resource account in the policy."
     },
     "aws:ResourceOrgPaths": {
       "section": "Properties of the resource",
@@ -2262,7 +2278,8 @@
       "section": "Properties of the resource",
       "availability": "This key is included in the request context when the requested resource already has attached tags or in requests that create a resource with an attached tag. This key is returned only for resources that support authorization based on tags. There is one context key for each tag key-value pair.",
       "dataType": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "resourceTag": "Use this key to compare the tag key-value pair that you specify in the policy with the key-value pair attached to the resource."
     },
     "aws:CalledVia": {
       "section": "Properties of the request",
@@ -2324,6 +2341,7 @@
       "availability": "This key is always included in the request context.",
       "dataType": "Date",
       "valueType": "Single-valued",
+      "requestTime": "Use this key to compare the date and time of the request with the date and time that you specify in the policy.",
       "always": "This key is always included in the request context."
     },
     "aws:EpochTime": {
@@ -2331,6 +2349,7 @@
       "availability": "This key is always included in the request context.",
       "dataType": "Date, Numeric",
       "valueType": "Single-valued",
+      "requestEpochTime": "Use this key to compare the date and time of the request in epoch or Unix time with the value that you specify in the policy.",
       "always": "This key is always included in the request context."
     },
     "aws:referer": {
@@ -2356,13 +2375,15 @@
       "section": "Properties of the request",
       "availability": "This key is included in the request context when tag key-value pairs are passed in the request. When multiple tags are passed in the request, there is one context key for each tag key-value pair.",
       "dataType": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "requestTag": "Use this key to compare the tag key-value pair that was passed in the request with the tag pair that you specify in the policy."
     },
     "aws:TagKeys": {
       "section": "Properties of the request",
       "availability": "This key is included in the request context if the operation supports passing tags in the request.",
       "dataType": "String (list)",
-      "valueType": "Multivalued"
+      "valueType": "Multivalued",
+      "requestTagKeys": "Use this key to compare the tag keys in a request with the keys that you specify in the policy."
     },
     "aws:SecureTransport": {
       "section": "Properties of the request",
@@ -2376,13 +2397,15 @@
       "section": "Properties of the request",
       "availability": "This key is included in the request context only when the call to your resource is being made directly by an AWS service principal on behalf of a resource for which the configuration triggered the service-to-service request. The calling service passes the account ID of the original resource to the called service.",
       "dataType": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "sourceAccount": "Use this key to compare the account ID of the resource making a service-to-service request with the account ID that you specify in the policy, but only when the request is made by an AWS service principal."
     },
     "aws:SourceArn": {
       "section": "Properties of the request",
       "availability": "This key is included in the request context only when the call to your resource is being made directly by an AWS service principal on behalf of a resource for which the configuration triggered the service-to-service request. The calling service passes the ARN of the original resource to the called service.",
       "dataType": "ARN",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "sourceArn": "Use this key to compare the Amazon Resource Name (ARN) of the resource making a service-to-service request with the ARN that you specify in the policy, but only when the request is made by an AWS service principal."
     },
     "aws:SourceOrgID": {
       "section": "Properties of the request",
@@ -2560,7 +2583,11 @@
     "request": {
       "requesterAddress": "Use this key to compare the requester's IP address with ",
       "sentOverTls": "Use this key to check whether the request was sent using TLS.",
-      "regionCalled": "Use this key to compare the AWS Region that was called in the request with "
+      "regionCalled": "Use this key to compare the AWS Region that was called in the request with ",
+      "requestTime": "Use this key to compare the date and time of the request with ",
+      "requestEpochTime": "Use this key to compare the date and time of the request in epoch or Unix time with ",
+      "requestTag": "Use this key to compare the tag key-value pair that was passed in the request with ",
+      "requestTagKeys": "Use this key to compare the tag keys in a request with "
     },
     "endpoint": {
       "endpointId": "Use this key to compare the VPC endpoint identifier of the request with ",
@@ -2570,6 +2597,33 @@
       "endpointOwner": "Use this key to compare the AWS account ID that owns the VPC endpoint through which the request was made with ",
       "endpointOwnerOrganization": "Use this key to compare the identifier of the organization in AWS Organizations that owns the VPC endpoint from which the request was made with ",
       "endpointOwnerOrganizationPath": "Use this key to compare the AWS Organizations path for the VPC endpoint from which the request was made with "
+    },
+    "principal": {
+      "principalArn": "Use this key to compare the Amazon Resource Name (ARN) of the principal that made the request with ",
+      "principalAccount": "Use this key to compare the account to which the requesting principal belongs with ",
+      "principalOrgId": "Use this key to compare the identifier of the organization in AWS Organizations to which the requesting principal belongs with ",
+      "principalOrgPaths": "Use this key to compare the AWS Organizations path for the principal who is making the request to ",
+      "principalTag": "Use this key to compare the tag attached to the principal making the request with ",
+      "principalType": "Use this key to compare the type of principal making the request with ",
+      "principalId": "Use this key to compare the requester's principal identifier with ",
+      "userName": "Use this key to compare the requester's user name with "
+    },
+    "serviceCall": {
+      "servicePrincipal": "Use this key to check whether the call to your resource is being made directly by an AWS service principal.",
+      "servicePrincipalName": "Use this key to compare the service principal name in the policy with the service principal that is making requests to your resources.",
+      "servicePrincipalNames": "This key provides a list of all service principal names that belong to the service.",
+      "sourceAccount": "Use this key to compare the account ID of the resource making a service-to-service request with ",
+      "sourceArn": "Use this key to compare the Amazon Resource Name (ARN) of the resource making a service-to-service request with "
+    },
+    "session": {
+      "tokenIssueTime": "Use this key to compare the date and time that temporary security credentials were issued with ",
+      "mfaAge": "Use this key to compare the number of seconds since the requesting principal was authorized using MFA with ",
+      "mfaPresent": "Use this key to check whether multi-factor authentication (MFA) was used to validate the temporary security credentials that made the request.",
+      "sourceIdentity": "Use this key to compare the source identity that was set by the principal with "
+    },
+    "resource": {
+      "resourceAccount": "Use this key to compare the requested resource owner's AWS account ID with ",
+      "resourceTag": "Use this key to compare the tag key-value pair that you specify in the policy with the key-value pair attached to the resource."
     }
   }
 }

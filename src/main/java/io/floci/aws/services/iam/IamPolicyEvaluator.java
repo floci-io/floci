@@ -6,6 +6,8 @@ import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -536,7 +538,8 @@ public class IamPolicyEvaluator {
             Map<String, List<String>> conditionCtx) {
         String callerArn = principalArn;
         if (callerArn == null) {
-            List<String> principalArns = normalizeConditionContext(conditionCtx).get("aws:principalarn");
+            List<String> principalArns = normalizeConditionContext(conditionCtx)
+                    .get(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ARN).toLowerCase(Locale.ROOT));
             if (principalArns != null && !principalArns.isEmpty()) {
                 callerArn = principalArns.getFirst();
             }
@@ -1654,7 +1657,7 @@ public class IamPolicyEvaluator {
                 Map<String, List<String>> fieldMap = opEntry.getValue();
                 if (fieldMap != null) {
                     for (Map.Entry<String, List<String>> field : fieldMap.entrySet()) {
-                        if ("aws:PrincipalArn".equalsIgnoreCase(field.getKey())) {
+                        if (IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ARN).equalsIgnoreCase(field.getKey())) {
                             List<String> values = field.getValue();
                             if (values != null && values.contains(principalArn)) {
                                 return true;
