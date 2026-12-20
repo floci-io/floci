@@ -68,7 +68,7 @@ public class SidecarSchemaCompiler {
     private static final Pattern TOKEN = Pattern.compile("[_A-Za-z][_0-9A-Za-z]*|[^\\s,\\uFEFF]");
     private static final Set<String> DECLARATIONS = Set.of("type", "input", "interface", "enum", "union",
             "scalar", "schema", "directive", "extend");
-    private static final Set<String> NAME_PREFIXES = Set.of("@", "=", "|", "&", "implements");
+    private static final Set<String> NAME_PREFIXES = Set.of("@", "=", "|", "&");
     private static final String INTROSPECTION = """
             {
               __schema {
@@ -208,7 +208,7 @@ public class SidecarSchemaCompiler {
                 printed.append("}\n");
                 start = tokens.end();
             } else if (depth == 1 && !previous.equals("@")
-                    && (enumeration && Character.isJavaIdentifierStart(token.charAt(0)) || isField(tokens, fieldSuffix))) {
+                    && isMember(tokens, fieldSuffix, enumeration)) {
                 appendMember(printed, definition.substring(start, tokens.start()));
                 start = tokens.start();
             }
@@ -221,9 +221,9 @@ public class SidecarSchemaCompiler {
         return printed.toString();
     }
 
-    private boolean isField(Matcher tokens, Matcher suffix) {
+    private boolean isMember(Matcher tokens, Matcher suffix, boolean enumeration) {
         return Character.isJavaIdentifierStart(tokens.group().charAt(0))
-                && suffix.region(tokens.end(), tokens.regionEnd()).lookingAt();
+                && (enumeration || suffix.region(tokens.end(), tokens.regionEnd()).lookingAt());
     }
 
     private void appendMember(StringBuilder printed, String member) {
@@ -238,6 +238,7 @@ public class SidecarSchemaCompiler {
         String clean = stripIgnoredTokens(sdl);
         Matcher tokens = TOKEN.matcher(clean);
         Matcher fieldSuffix = FIELD_SUFFIX.matcher(clean);
+        boolean enumeration = "ENUM".equals(node.path("kind").asString());
         String field = "";
         String previous = "";
         int depth = 0;
@@ -246,7 +247,7 @@ public class SidecarSchemaCompiler {
             if (previous.equals("@") && depth <= 1) {
                 directives.computeIfAbsent(field, ignored -> JsonNodeFactory.instance.arrayNode())
                         .addObject().put("name", token);
-            } else if (depth == 1 && isField(tokens, fieldSuffix)) {
+            } else if (depth == 1 && isMember(tokens, fieldSuffix, enumeration)) {
                 field = token;
             }
             depth += depthChange(token);
@@ -257,7 +258,7 @@ public class SidecarSchemaCompiler {
         }
         ObjectNode type = compact(node);
         type.set("directives", directives.getOrDefault("", JsonNodeFactory.instance.arrayNode()));
-        for (JsonNode member : type.path("fields")) {
+        for (JsonNode member : type.path(enumeration ? "enumValues" : "fields")) {
             if (member instanceof ObjectNode object) {
                 object.set("directives", directives.getOrDefault(member.path("name").asString(),
                         JsonNodeFactory.instance.arrayNode()));
@@ -320,11 +321,13 @@ public class SidecarSchemaCompiler {
                     description = tokens.start();
                     continue;
                 }
+                boolean interfaceName = "implements".equals(previous)
+                        && ("type".equals(kind) || "interface".equals(kind));
                 if ("extend".equals(kind)) {
                     kind = token;
                 } else if (kind != null && name == null) {
                     name = token;
-                } else if (!NAME_PREFIXES.contains(previous) && DECLARATIONS.contains(token)) {
+                } else if (DECLARATIONS.contains(token) && !NAME_PREFIXES.contains(previous) && !interfaceName) {
                     if (name != null) {
                         declarations.add(new Declaration(kind, name, start, end));
                     }

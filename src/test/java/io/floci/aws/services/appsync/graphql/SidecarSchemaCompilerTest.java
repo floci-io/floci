@@ -57,6 +57,15 @@ class SidecarSchemaCompilerTest {
     }
 
     @Test
+    void scalarNamedImplementsDoesNotHideTheNextDeclaration() {
+        String sdl = "scalar implements\nscalar AWSURL\ntype Query { link: AWSURL }";
+        assertEquals(1, count(compiler.withDirectivesAndScalars(sdl), "scalar AWSURL"));
+        assertEquals("scalar AWSURL", compiler.typeDefinitions(sdl).get("AWSURL"));
+        String object = "type Page implements type { id: ID }";
+        assertEquals(Map.of("Page", object), compiler.typeDefinitions(object));
+    }
+
+    @Test
     void commaBetweenScalarKeywordAndNameIsIgnored() {
         String sdl = "scalar, AWSDateTime\ntype Query { time: AWSDateTime }";
 

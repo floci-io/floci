@@ -4189,7 +4189,8 @@ class AppSyncIntegrationTest {
                     .authenticationType("API_KEY")).graphqlApi().apiId();
             try {
                 String query = "\"Forecast data\" type Query { readings(old: Int @deprecated, filter: Filter): [[Float!]!]! }";
-                String input = "input Filter { legacy: String @deprecated current: String }";
+                String input = "input Filter { legacy: String @deprecated current: Unit } "
+                        + "enum Unit { FAHRENHEIT @deprecated(reason: \"use metric\") CELSIUS }";
                 client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String(query + " " + input)));
                 assertTerminalStatus(id, "SUCCESS");
 
@@ -4198,11 +4199,18 @@ class AppSyncIntegrationTest {
                         .format(TypeDefinitionFormat.JSON).typeName("Query")).type().definition()).at("/fields/0");
                 JsonNode filter = JacksonConfig.jsonMapper().readTree(client.getType(r -> r.apiId(id)
                         .format(TypeDefinitionFormat.JSON).typeName("Filter")).type().definition());
+                JsonNode unit = JacksonConfig.jsonMapper().readTree(client.getType(r -> r.apiId(id)
+                        .format(TypeDefinitionFormat.JSON).typeName("Unit")).type().definition());
                 assertAll(() -> assertEquals("\"Forecast data\"\ntype Query\n\n{\n"
                                 + "readings(old: Int @deprecated, filter: Filter): [[Float!]!]!\n\n}\n", root.definition()),
                         () -> assertEquals("Float", field.at("/type/ofType/ofType/ofType/ofType/ofType/name").asString()),
                         () -> assertEquals(2, field.path("args").size()),
-                        () -> assertEquals(2, filter.path("inputFields").size()));
+                        () -> assertEquals(2, filter.path("inputFields").size()),
+                        () -> assertEquals(0, unit.required("directives").size()),
+                        () -> assertEquals("FAHRENHEIT", unit.at("/enumValues/0/name").asString()),
+                        () -> assertEquals("deprecated", unit.at("/enumValues/0/directives/0/name").asString()),
+                        () -> assertEquals("CELSIUS", unit.at("/enumValues/1/name").asString()),
+                        () -> assertEquals(0, unit.at("/enumValues/1").required("directives").size()));
             } finally {
                 client.deleteGraphqlApi(r -> r.apiId(id));
             }
