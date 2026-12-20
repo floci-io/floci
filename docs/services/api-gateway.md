@@ -589,8 +589,17 @@ the `floci:override-id` tag lends the route none of its policy. The action and t
 read from the guide into Floci's generated IAM tables. A client refused either way is answered
 `403`, the `$connect` integration does not run, and "the connection will not be established".
 
-Not done: the `$connect` event does not carry the verified caller as `requestContext.identity`, and
-the `@connections` API is not checked for `execute-api:ManageConnections`.
+With IAM enforcement on, a call to the `@connections` API must be signed too: "These requests use
+IAM authorization, so you must sign them with Signature Version 4 (SigV4)"
+([Use @connections commands](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-how-to-call-websocket-api-connections.html)).
+The signing caller's own policies must then allow `execute-api:ManageConnections` ("ManageConnections
+controls access to the @connections API") on the call's ARN, which uses "the same ARN format as REST
+APIs": `arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<verb>/@connections/<connection-id>`.
+The action is read from the guide, and the format from the Service Reference's format of REST APIs,
+into Floci's generated IAM tables. A refused call is answered `403` `ForbiddenException`.
+
+Not evaluated: every call while IAM enforcement is off. Not done: the `$connect` event does not
+carry the verified caller as `requestContext.identity`.
 
 ### Request Model Validation
 
@@ -1452,6 +1461,7 @@ ws://localhost:4566/ws/{apiId}/{stageName}
 | `@connections` POST (send message to client) | ✅ |
 | `@connections` GET (get connection info) | ✅ |
 | `@connections` DELETE (disconnect client) | ✅ |
+| IAM authorization (`execute-api:ManageConnections`) on `@connections` | ✅ |
 | Stage variable substitution in integration URIs | ✅ |
 | AWS_PROXY integration (Lambda) | ✅ |
 | AWS integration (Lambda with VTL templates) | ✅ |
@@ -1476,6 +1486,11 @@ POST   /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Send me
 GET    /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Get connection info
 DELETE /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Disconnect client
 ```
+
+A connection is managed through the API and stage it connected to: a connection of another API or
+stage is answered `410` `GoneException`, as an unknown one is. With IAM enforcement on, a call is
+checked for `execute-api:ManageConnections`; see
+[WebSocket APIs under IAM authorization](#websocket-apis-under-iam-authorization).
 
 #### Behavior Notes
 

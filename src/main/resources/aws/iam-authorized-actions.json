@@ -4528,6 +4528,10 @@
   "executeApiInvocation": {
     "action": "execute-api:Invoke",
     "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}",
+    "connections": {
+      "action": "execute-api:ManageConnections",
+      "resource": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}"
+    },
     "authorizerPolicy": "execute-api:Invoke"
   },
   "eventSourceMappingRoleActions": {

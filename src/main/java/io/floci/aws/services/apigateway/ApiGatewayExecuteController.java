@@ -292,8 +292,85 @@ public class ApiGatewayExecuteController {
         return apiGatewayV2Service.hasWebSocketApi(apiId);
     }
 
-    private String decodeConnectionId(String rawConnectionId) {
-        return URLDecoder.decode(rawConnectionId, StandardCharsets.UTF_8);
+    /**
+     * The connection a call to the {@code @connections} API names: its path after {@code @connections/}, as the path
+     * parameter holds it, unescaped once from the wire. The IAM check names that same id, so a call is checked on the
+     * connection it acts on; unescaping it again would act on another than the one checked.
+     */
+    private static String connectionId(String proxy) {
+        return proxy.substring(CONNECTIONS_PREFIX.length());
+    }
+
+    /**
+     * The answer to a call to a WebSocket API's {@code @connections} API that is refused, or null when it may run.
+     * A call through the default execute-api endpoint of an API that disabled it is answered as the endpoint's host
+     * answers it ({@link ApiGatewayExecuteApiHostFilter}), {@code 404}, whatever IAM would say: the developer guide
+     * disables it "To ensure that clients can access your API only by using a custom domain name", so a call through
+     * a custom domain mapped to the API goes on. The developer guide says "These requests use IAM authorization, so
+     * you must sign them with Signature Version 4 (SigV4)": with IAM enforcement on, the request's signature is
+     * verified as an {@code AWS_IAM} route's, and the signing caller's own policies must allow the action the generated
+     * tables give that API on the call's ARN, in the API's account and Region. A refused call is answered {@code 403}
+     * {@code ForbiddenException}, as the API Gateway Management API models it. Nothing is checked with IAM enforcement
+     * off.
+     */
+    private Response connectionsRefusal(String httpMethod, String apiId, String stageName, String proxy,
+                                        HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+        if (routeContext.mappedDomain() == null && apiGatewayV2Service.webSocketApiEndpointDisabled(apiId)) {
+            return executeApiEndpointDisabled();
+        }
+        if (resourcePolicy == null || !resourcePolicy.enforces()) {
+            return null;
+        }
+        ExecuteApiSigV4Authorizer.Result signed =
+                sigV4Authorizer.authorize(httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
+        if (!signed.authorized()) {
+            LOG.debugv("@connections call to API {0} refused: {1} ({2})", apiId, signed.failure(), signed.detail());
+            return connectionsForbidden();
+        }
+        ApiGatewayV2Service.ApiOwner owner = apiGatewayV2Service.findApiOwner(apiId).orElse(null);
+        if (owner == null) {
+            return connectionsForbidden();
+        }
+        String refusal = resourcePolicy.connectionsRefusal(regionResolver.partitionForRegion(owner.region()),
+                owner.region(), owner.accountId(), apiId, stageName, httpMethod, proxy,
+                AccountResolver.SIGV4_SCHEME + " Credential=" + signed.credential());
+        if (refusal != null) {
+            LOG.debugv("@connections call to API {0} refused: {1}", apiId, refusal);
+            return connectionsForbidden();
+        }
+        return null;
+    }
+
+    /** The answer to a call through the default execute-api endpoint of an API that disabled it. */
+    private Response executeApiEndpointDisabled() {
+        return Response.status(Response.Status.NOT_FOUND)
+                .entity(jsonMessage("Not Found"))
+                .type(MediaType.APPLICATION_JSON).build();
+    }
+
+    private static Response connectionsForbidden() {
+        return Response.status(403)
+                .entity(new AwsErrorResponse("ForbiddenException", "Forbidden"))
+                .type(MediaType.APPLICATION_JSON)
+                .build();
+    }
+
+    /**
+     * Whether the connection is one of the API and stage the call names: a client connects to a stage of an API, and
+     * the developer guide builds a connection's callback URL from that API's domain and that stage. Another API's or
+     * another stage's connection is answered as an unknown one, {@code 410} {@code GoneException}, so a caller allowed
+     * on one API or stage cannot manage another's connections through it.
+     */
+    private boolean connectionOf(String apiId, String stageName, String connectionId) {
+        ConnectionInfo info = webSocketConnectionManager.getConnectionInfo(connectionId);
+        return info != null && apiId.equals(info.getApiId()) && stageName.equals(info.getStageName());
+    }
+
+    private static Response connectionGone() {
+        return Response.status(410)
+                .entity(new AwsErrorResponse("GoneException", "GoneException"))
+                .type(MediaType.APPLICATION_JSON)
+                .build();
     }
 
     /** Maximum payload size for @connections POST (128 KB, matching AWS limit). */
@@ -310,20 +387,14 @@ public class ApiGatewayExecuteController {
             webSocketConnectionManager.sendMessage(connectionId, new String(body, StandardCharsets.UTF_8));
             return Response.ok().build();
         } catch (IllegalStateException e) {
-            return Response.status(410)
-                    .entity(new AwsErrorResponse("GoneException", "GoneException"))
-                    .type(MediaType.APPLICATION_JSON)
-                    .build();
+            return connectionGone();
         }
     }
 
     private Response handleGetConnectionInfo(String connectionId) {
         ConnectionInfo info = webSocketConnectionManager.getConnectionInfo(connectionId);
         if (info == null) {
-            return Response.status(410)
-                    .entity(new AwsErrorResponse("GoneException", "GoneException"))
-                    .type(MediaType.APPLICATION_JSON)
-                    .build();
+            return connectionGone();
         }
         String connectedAt = Instant.ofEpochMilli(info.getConnectedAt()).toString();
         String lastActiveAt = Instant.ofEpochMilli(info.getLastActiveAt()).toString();
@@ -340,10 +411,7 @@ public class ApiGatewayExecuteController {
             webSocketConnectionManager.closeConnection(connectionId);
             return Response.noContent().build();
         } catch (IllegalStateException e) {
-            return Response.status(410)
-                    .entity(new AwsErrorResponse("GoneException", "GoneException"))
-                    .type(MediaType.APPLICATION_JSON)
-                    .build();
+            return connectionGone();
         }
     }
 
@@ -355,8 +423,13 @@ public class ApiGatewayExecuteController {
                               @PathParam("stageName") String stageName,
                               @PathParam("proxy") String proxy) {
         if (isWebSocketConnectionRequest(apiId, proxy)) {
-            String connectionId = decodeConnectionId(proxy.substring(CONNECTIONS_PREFIX.length()));
-            return handleGetConnectionInfo(connectionId);
+            Response refused = connectionsRefusal("GET", apiId, stageName, proxy, headers, uriInfo, null);
+            if (refused != null) {
+                return refused;
+            }
+            String connectionId = connectionId(proxy);
+            return connectionOf(apiId, stageName, connectionId) ? handleGetConnectionInfo(connectionId)
+                    : connectionGone();
         }
         return dispatch("GET", apiId, stageName, proxy, headers, uriInfo, null);
     }
@@ -370,8 +443,13 @@ public class ApiGatewayExecuteController {
                                @PathParam("proxy") String proxy,
                                byte[] body) {
         if (isWebSocketConnectionRequest(apiId, proxy)) {
-            String connectionId = decodeConnectionId(proxy.substring(CONNECTIONS_PREFIX.length()));
-            return handlePostToConnection(connectionId, body);
+            Response refused = connectionsRefusal("POST", apiId, stageName, proxy, headers, uriInfo, body);
+            if (refused != null) {
+                return refused;
+            }
+            String connectionId = connectionId(proxy);
+            return connectionOf(apiId, stageName, connectionId) ? handlePostToConnection(connectionId, body)
+                    : connectionGone();
         }
         return dispatch("POST", apiId, stageName, proxy, headers, uriInfo, body);
     }
@@ -396,8 +474,13 @@ public class ApiGatewayExecuteController {
                                  @PathParam("proxy") String proxy,
                                  byte[] body) {
         if (isWebSocketConnectionRequest(apiId, proxy)) {
-            String connectionId = decodeConnectionId(proxy.substring(CONNECTIONS_PREFIX.length()));
-            return handleDeleteConnection(connectionId);
+            Response refused = connectionsRefusal("DELETE", apiId, stageName, proxy, headers, uriInfo, body);
+            if (refused != null) {
+                return refused;
+            }
+            String connectionId = connectionId(proxy);
+            return connectionOf(apiId, stageName, connectionId) ? handleDeleteConnection(connectionId)
+                    : connectionGone();
         }
         return dispatch("DELETE", apiId, stageName, proxy, headers, uriInfo, body);
     }
@@ -3088,9 +3171,7 @@ public class ApiGatewayExecuteController {
         try {
             api = apiGatewayV2Service.getApi(region, apiId);
             if (api.isDisableExecuteApiEndpoint()) {
-                return Response.status(Response.Status.NOT_FOUND)
-                        .entity(jsonMessage("Not Found"))
-                        .type(MediaType.APPLICATION_JSON).build();
+                return executeApiEndpointDisabled();
             }
         } catch (AwsException e) {
             LOG.debugv(e, "HTTP API lookup failed before execute-api dispatch: apiId={0}, region={1}",

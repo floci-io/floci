@@ -43,6 +43,8 @@ EXECUTE_API = {"Name": "execute-api", "Operations": [], "Actions": [
      "ARNFormats": ["arn:${Partition}:execute-api:${Region}:${Account}:/domainnames/${DomainName}+${DomainIdentifier}"]},
     {"Name": "execute-api-general", "ARNFormats": [EXECUTE_API_GENERAL]}]}
 WEB_SOCKET_ROUTE = "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}"
+# The action controlling the @connections API, on the ARN format of REST APIs the reference puts it on.
+CONNECTIONS = {"action": "execute-api:ManageConnections", "resource": EXECUTE_API_GENERAL}
 LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
     {"Name": "InvokeFunction", "ActionConditionKeys": ["lambda:EventSourceToken", "lambda:InvokedViaFunctionUrl"]},
     {"Name": "InvokeFunctionUrl", "ActionConditionKeys": ["aws:ResourceTag/${TagKey}", "lambda:EventSourceToken",
@@ -1842,6 +1844,8 @@ def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = No
                             websocket_namespace: str = "execute-api",
                             route_format: str = "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
                                                 "{route-key}",
+                            connections_format: str = "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                      "POST/@connections",
                             authorizer_verb: str = "invoke", examples: dict[str, list[str]] | None = None,
                             authorizer_like: str = "REST APIs", exceptions: list[str] | None = None) -> dict:
     listed = {"*": "which represents all of the following actions.",
@@ -1861,8 +1865,7 @@ def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = No
                           "routeFormat": {"item": "WebSocket routes use a different ARN format:",
                                           "format": route_format},
                           "connectionsFormat": {"item": "The @connections API uses the same ARN format as REST APIs:",
-                                                "format": "arn:aws:execute-api:{region}:{account-id}:{api-id}/"
-                                                          "{stage-name}/POST/@connections"},
+                                                "format": connections_format},
                           "signing": "When you use IAM authorization, you must sign requests with ..."},
             "lambdaAuthorizers": {
                 "rest": {"sentence": f"... the API Gateway execution service to {authorizer_verb} (Action) ...",
@@ -1880,7 +1883,8 @@ def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = No
 
 def test_calling_an_api_needs_the_action_the_guide_says_is_used_to_invoke_it_on_a_websocket_route_as_the_guide_writes():
     assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions()) == {
-        "action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke"}
+        "action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "connections": CONNECTIONS,
+        "authorizerPolicy": "execute-api:Invoke"}
 
 
 def test_a_lambda_authorizers_policy_is_checked_for_the_action_its_statement_stands_for():
@@ -1893,10 +1897,34 @@ def test_a_lambda_authorizers_policy_is_checked_for_the_action_its_statement_sta
         "authorizerPolicy"] == "execute-api:InvalidateCache"
 
 
+def test_the_connections_api_is_checked_for_the_action_the_websocket_page_adds_on_the_format_of_rest_apis():
+    # The reference puts ManageConnections on the REST format Invoke is on too; the page's format fits it.
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions())["connections"] == CONNECTIONS
+
+
 def test_a_websocket_routes_placeholders_are_named_from_their_words_in_their_order():
     assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions(
         route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{route-key}/{stage-name}"))[
         "webSocketRoute"] == "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${RouteKey}/${StageName}"
+
+
+@pytest.mark.parametrize(("document", "message"), [
+    # The reference does not list the action the WebSocket page adds.
+    ({**EXECUTE_API, "Actions": EXECUTE_API["Actions"][:2]},
+     "says execute-api:ManageConnections controls access to the @connections API, which the reference does not list"),
+    # The reference puts it on a format no resource of Invoke's has, or on two.
+    ({**EXECUTE_API, "Actions": EXECUTE_API["Actions"][:2] + [
+        {"Name": "ManageConnections", "Resources": [{"Name": "connection"}]}],
+      "Resources": EXECUTE_API["Resources"] + [
+          {"Name": "connection", "ARNFormats": ["arn:${Partition}:execute-api:${Region}:${Account}:${ConnectionId}"]}]},
+     "not one of execute-api:Invoke's"),
+    ({**EXECUTE_API, "Actions": EXECUTE_API["Actions"][:2] + [
+        {"Name": "ManageConnections", "Resources": [{"Name": "execute-api-domain"}, {"Name": "execute-api-general"}]}]},
+     "not one of execute-api:Invoke's"),
+])
+def test_a_reference_that_no_longer_says_one_thing_of_the_connections_api_fails_the_generation(document, message):
+    with pytest.raises(ValueError, match=message):
+        r.execute_api_invocation([document], execute_api_permissions())
 
 
 def test_no_guide_or_no_execute_api_reference_gives_no_api_invocation():
@@ -1935,6 +1963,17 @@ def test_no_guide_or_no_execute_api_reference_gives_no_api_invocation():
      "whose resource is not its placeholders alone, each once"),
     (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{api-id}"),
      "whose resource is not its placeholders alone, each once"),
+    # The action the WebSocket page adds is not in the reference, or on no format of Invoke's, or the page's format
+    # of the @connections API does not fit the reference's.
+    (execute_api_permissions(connections_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "POST/@connections/{connection-id}"),
+     "does not fit the reference's .* segment for segment"),
+    (execute_api_permissions(connections_format="arn:aws:apigateway:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "POST/@connections"),
+     "not both of execute-api with a partition, Region and account in their places"),
+    (execute_api_permissions(connections_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "POST/@connections?"),
+     "does not fit the reference's .* segment for segment"),
     # The authorizer page's verb names no action the format lists, or one the reference does not.
     (execute_api_permissions(authorizer_verb="allow"), "names 0 actions used to allow an API, which a Lambda"),
     (execute_api_permissions(uses={"Invoke": "used to invoke an API upon a client request.",
@@ -1971,16 +2010,29 @@ def test_execute_api_permissions_that_no_longer_say_one_thing_fail_the_generatio
     # Lambda authorizer's policy is checked for, in its namespace.
     {"action": "execute-api:Invoke"},
     {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE},
-    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "Invoke"},
-    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "apigateway:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "connections": CONNECTIONS,
+     "authorizerPolicy": "Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "connections": CONNECTIONS,
+     "authorizerPolicy": "apigateway:Invoke"},
+    # The @connections API's action and format: missing, of another namespace, or not one action and one format.
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": {"action": "apigateway:ManageConnections", "resource": EXECUTE_API_GENERAL}},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": {"action": "execute-api:ManageConnections",
+                     "resource": EXECUTE_API_GENERAL.replace("execute-api", "apigateway")}},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": {"action": "execute-api:ManageConnections"}},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": ["execute-api:ManageConnections", EXECUTE_API_GENERAL]},
     {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("execute-api", "apigateway"),
-     "authorizerPolicy": "execute-api:Invoke"},
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
     {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${Partition}", "aws"),
-     "authorizerPolicy": "execute-api:Invoke"},
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
     {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}"),
-     "authorizerPolicy": "execute-api:Invoke"},
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
     {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE + " ",
-     "authorizerPolicy": "execute-api:Invoke"},
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
 ])
 def test_a_malformed_api_invocation_is_rejected(invocation):
     document = anchored()
