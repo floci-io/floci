@@ -26,6 +26,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
 import static io.restassured.http.ContentType.URLENC;
@@ -160,23 +161,46 @@ public final class RdsRequests {
                 .matched().response().orElseThrow().dbInstances().getFirst();
     }
 
+    /** Opens a new connection to a database server. */
+    public interface SqlConnector {
+        Connection open() throws SQLException;
+    }
+
+    /** Work done in one connection. */
+    public interface SqlWork<T> {
+        T run(Connection connection) throws SQLException;
+    }
+
     /**
-     * Waits until {@code instance} answers {@code SELECT 1}. Floci reports an instance before its image has
-     * initialized the data directory, on a server that does not listen on TCP yet, so a refused or dropped connection
-     * is tried again until the server it then starts answers.
+     * Waits until {@code instance} answers {@code SELECT 1} (see {@link #whenConnected}).
      */
     public static void awaitServerReady(DbInstance instance, DatabaseEngine engine, String database, String username,
                                         String password) {
         EndpointInfo endpoint = new EndpointInfo(instance.getContainerHost(), instance.getContainerPort());
+        whenConnected(() -> RdsBackendConnector.open(engine, endpoint, database, username, password), connection -> {
+            try (Statement statement = connection.createStatement()) {
+                return statement.execute("SELECT 1");
+            }
+        });
+    }
+
+    /**
+     * Runs {@code work} in a connection from {@code connector}, and returns what it returns. Floci reports an
+     * instance before its image has initialized the data directory, on a server that does not listen on TCP yet, so
+     * a refused or dropped connection, or work that fails on it, is tried again in a new connection until the server
+     * it then starts answers.
+     */
+    public static <T> T whenConnected(SqlConnector connector, SqlWork<T> work) {
+        AtomicReference<T> result = new AtomicReference<>();
         await().atMost(Duration.ofSeconds(120)).pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1))
                 .ignoreExceptionsInstanceOf(SQLException.class)
                 .until(() -> {
-                    try (Connection connection = RdsBackendConnector.open(engine, endpoint, database, username,
-                            password);
-                         Statement statement = connection.createStatement()) {
-                        return statement.execute("SELECT 1");
+                    try (Connection connection = connector.open()) {
+                        result.set(work.run(connection));
+                        return true;
                     }
                 });
+        return result.get();
     }
 
     public static RequestSpecification createAuroraPostgresCluster(String id) {
