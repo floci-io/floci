@@ -3,10 +3,12 @@ package io.floci.aws.services.s3;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
+import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -25,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
@@ -115,6 +118,23 @@ class S3NotificationDestinationIamEnforcementIntegrationTest {
         } finally {
             deleteTopic(BUCKET_ACCOUNT, ownTopicArn);
             deleteTopic(OTHER_ACCOUNT, otherTopicArn);
+        }
+    }
+
+    @Test
+    void topicGrantForAnotherAccountDoesNotAllowObjectEvents() {
+        String topic = createTopic(BUCKET_ACCOUNT, "delivery-" + UUID.randomUUID());
+        String auth = authorization(BUCKET_ACCOUNT, "s3");
+        try {
+            putTopicNotification(topic).statusCode(200);
+            EnforcementFixtures.setTopicPolicy(RestAssured.port, authorization(BUCKET_ACCOUNT, "sns"), topic,
+                    S3NotificationPolicies.allowBucket("sns:Publish", topic, bucket, OTHER_ACCOUNT));
+            given().header("Authorization", auth).body("data").put("/" + bucket + "/blocked").then().statusCode(200);
+            verify(snsService, never()).publish(eq(topic), isNull(), contains("ObjectCreated:Put"),
+                    eq("Amazon S3 Notification"), eq(REGION));
+        } finally {
+            given().header("Authorization", auth).delete("/" + bucket + "/blocked").then().statusCode(204);
+            deleteTopic(BUCKET_ACCOUNT, topic);
         }
     }
 
