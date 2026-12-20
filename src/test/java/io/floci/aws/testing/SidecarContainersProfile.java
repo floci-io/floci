@@ -43,10 +43,11 @@ import java.util.Map;
  * production is the port Floci listens on. Under {@code @QuarkusTest} the application listens on
  * the test port instead, so without this the
  * sidecar would call back to 4566 and every resolver-backed field would fail with a connection
- * error, and floci-duck would reach for Floci's S3 on the wrong port. The port is a free one
- * chosen once when the class loads, rather than a fixed number, so two runs on the same machine do
- * not collide on it. It is released before Quarkus binds it, so another process can still take it
- * in between; the application then fails to start rather than sharing anything with that process.
+ * error, and floci-duck would reach for Floci's S3 on the wrong port. A free port below the default
+ * ephemeral ranges is chosen once when the class loads, so automatic port allocations cannot
+ * take it while Quarkus starts. The exclusive probe is released before Quarkus binds; another
+ * process explicitly binding the same port can still race with startup, and on BSD a more-specific
+ * reusable listener can receive its loopback traffic even when the application starts successfully.
  *
  * <p>Names both billing emitters as off, so a CUR or BCM report is only written when a test drives
  * the emitter itself. {@code CurEmissionScheduler} acts only on {@code daily} and
@@ -192,7 +193,7 @@ public class SidecarContainersProfile implements QuarkusTestProfile {
 
     private static int freePort() {
         try {
-            return FreePorts.anyInterfacePort();
+            return FreePorts.applicationPort();
         } catch (IOException e) {
             throw new UncheckedIOException("No free port for the sidecar test application", e);
         }

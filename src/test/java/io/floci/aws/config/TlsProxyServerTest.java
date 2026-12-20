@@ -4,6 +4,7 @@ import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.aws.testutil.LoopbackAddresses;
 import io.vertx.core.Context;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.NetServer;
@@ -54,6 +55,8 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.TLS_CONFIG)
 @ResourceLock(ParallelLocks.PORTS)
 class TlsProxyServerTest {
+
+    private static final String SECONDARY_LOOPBACK = LoopbackAddresses.secondary();
 
     /** TLS ClientHello content type — the first byte the proxy keys protocol detection on. */
     private static final byte TLS_HANDSHAKE = 0x16;
@@ -240,7 +243,7 @@ class TlsProxyServerTest {
     void awsHttpsPort_eachRouteClaimsItsOwnNamesOnTheHostItsTargetNames() throws Exception {
         httpsBackend = startMarkerBackend("TLS");
         NetServer albBackend = startMarkerBackend("ALB");
-        NetServer eksBackend = startMarkerBackend("EKS", "127.0.0.2");
+        NetServer eksBackend = startMarkerBackend("EKS", SECONDARY_LOOPBACK);
         try {
             int[] ports = FreePorts.anyInterfacePorts(2);
             int awsHttpsPort = ports[1];
@@ -250,7 +253,7 @@ class TlsProxyServerTest {
                     ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
             proxy.routeServerNames(port -> port == awsHttpsPort, (port, name, allowAliases) ->
                     "api.gr7.us-east-1.eks.example.test".equals(name)
-                            ? new ServerNameTarget("127.0.0.2", eksBackend.actualPort(), "cluster") : null);
+                            ? new ServerNameTarget(SECONDARY_LOOPBACK, eksBackend.actualPort(), "cluster") : null);
 
             assertEquals("ALB", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("alb.example.test").getBytes()));
             assertEquals("EKS", roundTrip(awsHttpsPort,
