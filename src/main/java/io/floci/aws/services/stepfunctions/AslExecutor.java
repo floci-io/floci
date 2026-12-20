@@ -2309,7 +2309,7 @@ public class AslExecutor {
         // Preserve provenance: an Input produced by States.JsonToString is JSON text whose content is the
         // child's wire input (so the child parses it back to an object); any other value is serialized as
         // a JSON value. Also honor Name/Name.$ instead of always generating a random execution name.
-        boolean fromJsonToString = NestedExecutionInput.isJsonToStringInput(rawParameters);
+        boolean fromJsonToString = NestedExecutionInput.readsInputAsJsonText(rawParameters);
         String childInput = NestedExecutionInput.childInput(input.path("Input"), fromJsonToString, objectMapper);
 
         // Honor Name/Name.$ without coercion: use it only when it resolves to a non-empty string. A Name
