@@ -156,6 +156,7 @@ class AlarmEvaluatorForcedStateTest {
         alarm.setAlarmActions(List.of("arn:action"));
         // the force lands while the evaluator is retrieving metrics, i.e. after its hold check
         MetricAlarm snapshot = newAlarm(60);
+        snapshot.setRegion(REGION);
         snapshot.setStateValue("ALARM");
         service.forceAlarmState("held", "ALARM", "forced", null, REGION);
         verify(handler, times(1)).handle(eq("arn:action"), any(), anyDouble(), eq(REGION));
