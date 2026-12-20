@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * A {@code Fail} state's {@code ErrorPath} and {@code CausePath} resolve the {@code Error} and
@@ -130,6 +131,52 @@ class AslExecutorFailStateErrorCauseTest {
         assertEquals("States.Runtime", execution.getError());
         assertEquals("An error occurred while executing the state 'Boom' (entered at the event id #1). "
                 + "ErrorPath must resolve to a string", execution.getCause());
+    }
+
+    private static String parallelOver(String failState, String errorEquals) {
+        return """
+                {"StartAt":"P","States":{
+                  "P":{"Type":"Parallel","Branches":[{"StartAt":"F","States":{"F":%s}}],
+                    "Catch":[{"ErrorEquals":["%s"],"Next":"Caught"}],"End":true},
+                  "Caught":{"Type":"Pass","Result":"caught","End":true}}}
+                """.formatted(failState, errorEquals);
+    }
+
+    /** A Fail state with a null Error is caught by States.ALL, not turned into States.Runtime. */
+    @Test
+    void failWithNullErrorIsCaughtByStatesAll() {
+        Execution execution = run(parallelOver("{\"Type\":\"Fail\",\"Error\":null}", "States.ALL"), "{}");
+
+        assertEquals("SUCCEEDED", execution.getStatus());
+        assertEquals("\"caught\"", execution.getOutput());
+    }
+
+    /** Leaving Error out is the same as a null Error. */
+    @Test
+    void failWithoutErrorIsCaughtByStatesAll() {
+        Execution execution = run(parallelOver("{\"Type\":\"Fail\"}", "States.ALL"), "{}");
+
+        assertEquals("SUCCEEDED", execution.getStatus());
+        assertEquals("\"caught\"", execution.getOutput());
+    }
+
+    /** A named ErrorEquals does not take an unnamed failure, and the execution reports no error or cause. */
+    @Test
+    void failWithNullErrorIsNotCaughtByANamedCatch() {
+        Execution execution = run(parallelOver("{\"Type\":\"Fail\",\"Error\":null}", "NamedError"), "{}");
+
+        assertEquals("FAILED", execution.getStatus());
+        assertNull(execution.getError());
+        assertNull(execution.getCause());
+    }
+
+    /** Control: the same named Catch takes the branch's Fail once it names that Error. */
+    @Test
+    void failNamingTheErrorIsCaughtByTheNamedCatch() {
+        Execution execution = run(parallelOver("{\"Type\":\"Fail\",\"Error\":\"NamedError\"}", "NamedError"), "{}");
+
+        assertEquals("SUCCEEDED", execution.getStatus());
+        assertEquals("\"caught\"", execution.getOutput());
     }
 
     private Execution run(String definition, String input) {

@@ -3407,6 +3407,9 @@ public class AslExecutor {
                 cause = resolveFailDynamicField(JsonNodes.asText(stateDef.get("CausePath")), "CausePath", input, context);
             }
         }
+        if (error == null && !stateDef.has("Cause") && !stateDef.has("CausePath")) {
+            cause = null;
+        }
         // AWS does not prefix a Fail state's Cause.
         throw new FailStateException(error, cause, true);
     }
@@ -6651,7 +6654,7 @@ public class AslExecutor {
     }
 
     private void failExecution(Execution exec, HistoryChain chain, FailStateException e) {
-        failExecution(exec, chain, e.error != null ? e.error : "States.Runtime", e.cause);
+        failExecution(exec, chain, e.error, e.cause);
     }
 
     /**
@@ -6688,7 +6691,9 @@ public class AslExecutor {
 
     private static Map<String, Object> failureDetails(String error, String cause) {
         LinkedHashMap<String, Object> details = new LinkedHashMap<>();
-        details.put("error", error);
+        if (error != null) {
+            details.put("error", error);
+        }
         if (cause != null) {
             details.put("cause", cause);
         }
@@ -6784,7 +6789,7 @@ public class AslExecutor {
         if (!catchers.isArray()) {
             return null;
         }
-        String error = failure.error != null ? failure.error : "States.Runtime";
+        String error = failure.error;
         String cause = failure.cause != null ? failure.cause : "";
         for (int i = 0; i < catchers.size(); i++) {
             JsonNode catcher = catchers.get(i);
@@ -6796,7 +6801,11 @@ public class AslExecutor {
                 return null;
             }
             ObjectNode errorOutput = objectMapper.createObjectNode();
-            errorOutput.put("Error", error);
+            if (error != null) {
+                errorOutput.put("Error", error);
+            } else {
+                errorOutput.putNull("Error");
+            }
             errorOutput.put("Cause", cause);
             if (jsonata) {
                 // The catch block's input is the error output, and a Catch's Assign writes into the
@@ -6818,7 +6827,7 @@ public class AslExecutor {
         if (!errors.isArray()) {
             return false;
         }
-        String error = failure.error != null ? failure.error : "States.Runtime";
+        String error = failure.error;
         // States.Runtime is never retried or caught, even when named explicitly in
         // ErrorEquals. Verified against real AWS: the execution fails immediately.
         if ("States.Runtime".equals(error)) {
@@ -6826,11 +6835,11 @@ public class AslExecutor {
         }
         for (JsonNode candidate : errors) {
             String expected = JsonNodes.asText(candidate);
-            if (failure.isNamedBy(expected)) {
+            if (error != null && failure.isNamedBy(expected)) {
                 return true;
             }
             if ("States.TaskFailed".equals(expected)
-                    && !"States.Timeout".equals(error)) {
+                    && error != null && !"States.Timeout".equals(error)) {
                 return true;
             }
             if ("States.ALL".equals(expected)
@@ -6962,9 +6971,12 @@ public class AslExecutor {
             return causeFinal || cause == null;
         }
 
-        /** States.Runtime skips Retry, Catch and the *StateFailed event on AWS. */
+        /**
+         * States.Runtime skips Retry, Catch and the *StateFailed event on AWS. A Fail state that names no
+         * Error is not one: it keeps no name, and only States.ALL catches it.
+         */
         boolean isRuntimeError() {
-            return error == null || "States.Runtime".equals(error);
+            return "States.Runtime".equals(error);
         }
 
         FailStateException attributedTo(String stateName, long enteredEventId) {
