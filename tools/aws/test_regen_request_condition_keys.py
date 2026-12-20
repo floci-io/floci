@@ -762,6 +762,9 @@ def test_the_vendored_table_covers_its_namespaces():
     "tools/aws/sources/lambda-condition-keys.json",
     "tools/aws/fetch_lambda_conditions.py",
     "tools/aws/test_fetch_lambda_conditions.py",
+    "tools/aws/sources/apigateway-condition-keys.json",
+    "tools/aws/fetch_apigateway_conditions.py",
+    "tools/aws/test_fetch_apigateway_conditions.py",
     "tools/aws/sources/ec2-instance-connect-tunnel-parameters.json",
     "tools/aws/fetch_eic_tunnel_parameters.py",
     "tools/aws/test_fetch_eic_tunnel_parameters.py",
@@ -1794,4 +1797,215 @@ def test_a_key_given_resource_types_must_be_one_an_action_takes():
     assert "keyResourceTypes is missing" in r.validate(
         {key: value for key, value in document.items() if key != "keyResourceTypes"})
     # The action an operation is authorized as takes that operation's keys: CopyObject's copy source, as s3:PutObject.
-    assert not r.validate({**document, "keyResourceTypes": {"s3:PutObject": {"s3:x-amz-copy-source": ["object"]}}})
+    assert not r.validate({**document, "keyResourceTypes": {"s3:PutObject": {"s3:x-amz-copy-source": ["object"]}},
+                           "actionResourceTypes": {"s3:PutObject": ["object"]}})
+
+
+def test_an_action_given_key_resource_types_gives_each_type_it_has_a_row_for():
+    # A check on a resource of a type with no row of the action keeps its keys, the reference telling none of them:
+    # PUT's rows name no Method, though PutMethod puts one.
+    import regen_request_condition_keys as r
+    reference = {"Name": "apigateway", "Actions": [
+        {"Name": "PUT", "Resources": [{"Name": "RestApi"}, {"Name": "Api"}, {"Name": "DocumentationPart"}, "?"]},
+        {"Name": "POST", "Resources": [{"Name": "Routes"}]}]}
+    assert r.action_resource_types({"apigateway:PUT": {"apigateway:Request/ApiKeyRequired": ["Api", "RestApi"]}},
+                                   {"apigateway": reference}) == {
+        "apigateway:PUT": ["Api", "DocumentationPart", "RestApi"]}
+
+
+def test_the_rows_of_an_action_must_hold_the_types_of_its_keys():
+    import regen_request_condition_keys as r
+    document = json.loads(OUTPUT.read_text(encoding="utf-8"))
+    rows = document["actionResourceTypes"]
+    assert rows.keys() == document["keyResourceTypes"].keys()
+    assert document["keyResourceTypes"]["apigateway:PUT"]["apigateway:Request/ApiKeyRequired"] == ["Api", "Apis",
+                                                                                                    "RestApi"]
+    assert "DocumentationPart" in rows["apigateway:PUT"] and "Method" not in rows["apigateway:PUT"]
+    # A missing, empty or unsorted list, or one without a type a key of the action is given, is refused.
+    others = {action: types for action, types in rows.items() if action != "apigateway:PUT"}
+    for broken in (others, {**others, "apigateway:PUT": []}, {**others, "apigateway:PUT": ["RestApi", "Api", "Apis"]},
+                   {**others, "apigateway:PUT": ["Api", "Apis"]}):
+        assert any("actionResourceTypes gives apigateway:PUT" in problem
+                   for problem in r.validate({**document, "actionResourceTypes": broken}))
+    assert "actionResourceTypes is missing" in r.validate(
+        {key: value for key, value in document.items() if key != "actionResourceTypes"})
+
+
+def apigateway_models() -> dict:
+    """API Gateway's two clients in brief: CreateRestApi and PutMethod in v1's, CreateRoute in v2's, CreateDeployment
+    and CreateAuthorizer in both, v2's members sent under their camel-case `locationName`."""
+    v1 = {"metadata": {"protocol": "rest-json", "apiVersion": "2015-07-09"}, "operations": {
+        "CreateRestApi": {"http": {"method": "POST"}, "input": {"shape": "CreateRestApiRequest"}},
+        "PutMethod": {"http": {"method": "PUT"}, "input": {"shape": "PutMethodRequest"}},
+        "CreateDeployment": {"http": {"method": "POST"}, "input": {"shape": "CreateDeploymentRequest"}},
+        "CreateAuthorizer": {"http": {"method": "POST"}, "input": {"shape": "CreateAuthorizerRequest"}}}, "shapes": {
+        "CreateRestApiRequest": {"type": "structure", "members": {
+            "name": {"shape": "String"}, "disableExecuteApiEndpoint": {"shape": "Boolean"}}},
+        "PutMethodRequest": {"type": "structure", "members": {
+            "restApiId": {"shape": "String", "location": "uri", "locationName": "restapi_id"},
+            "apiKeyRequired": {"shape": "Boolean"}, "authorizationType": {"shape": "String"}}},
+        "CreateDeploymentRequest": {"type": "structure", "members": {"stageName": {"shape": "String"}}},
+        "CreateAuthorizerRequest": {"type": "structure", "members": {
+            "type": {"shape": "AuthorizerType"}, "authorizerUri": {"shape": "String"}}},
+        "String": {"type": "string"}, "Boolean": {"type": "boolean"}, "AuthorizerType": {"type": "string"}}}
+    v2 = {"metadata": {"protocol": "rest-json", "apiVersion": "2018-11-29"}, "operations": {
+        "CreateRoute": {"http": {"method": "POST"}, "input": {"shape": "CreateRouteRequest"}},
+        "CreateApi": {"http": {"method": "POST"}, "input": {"shape": "CreateApiRequest"}},
+        "CreateDeployment": {"http": {"method": "POST"}, "input": {"shape": "CreateDeploymentRequest"}},
+        "CreateAuthorizer": {"http": {"method": "POST"}, "input": {"shape": "CreateAuthorizerRequest"}}}, "shapes": {
+        "CreateRouteRequest": {"type": "structure", "members": {
+            "ApiKeyRequired": {"shape": "__boolean", "locationName": "apiKeyRequired"}}},
+        "CreateApiRequest": {"type": "structure", "members": {
+            "DisableExecuteApiEndpoint": {"shape": "__string", "locationName": "disableExecuteApiEndpoint"}}},
+        "CreateDeploymentRequest": {"type": "structure", "members": {
+            "StageName": {"shape": "__string", "locationName": "stageName"}}},
+        "CreateAuthorizerRequest": {"type": "structure", "members": {
+            "AuthorizerType": {"shape": "AuthorizerType", "locationName": "authorizerType"},
+            "AuthorizerUri": {"shape": "__string", "locationName": "authorizerUri"}}},
+        "__string": {"type": "string"}, "__boolean": {"type": "boolean"}, "AuthorizerType": {"type": "string"}}}
+    return {"apigateway": v1, "apigatewayv2": v2}
+
+
+APIGATEWAY_ROWS = (
+    {"model": "apigateway", "key": "apigateway:Request/ApiName", "operations": ["CreateRestApi", "UpdateRestApi"]},
+    {"model": "apigateway", "key": "apigateway:Request/DisableExecuteApiEndpoint", "operations": ["CreateRestApi"]},
+    {"model": "apigateway", "key": "apigateway:Request/ApiKeyRequired", "operations": ["CreateMethod", "PutMethod"]},
+    {"model": "apigateway", "key": "apigateway:Request/StageName", "operations": ["CreateDeployment"]},
+    {"model": "apigateway", "key": "apigateway:Request/AuthorizerType", "operations": ["CreateAuthorizer"]},
+    {"model": "apigateway", "key": "apigateway:Resource/ApiName", "operations": ["UpdateRestApi"]},
+    {"model": "apigatewayv2", "key": "apigateway:Request/ApiKeyRequired", "operations": ["CreateRoute"]},
+    {"model": "apigatewayv2", "key": "apigateway:Request/DisableExecuteApiEndpoint", "operations": ["CreateApi"]},
+    {"model": "apigatewayv2", "key": "apigateway:Request/StageName", "operations": ["CreateDeployment"]},
+    {"model": "apigatewayv2", "key": "apigateway:Request/AuthorizerType", "operations": ["CreateAuthorizer"]},
+    {"model": "apigatewayv2", "key": "apigateway:Request/AuthorizerUri", "operations": ["CreateAuthorizer"]},
+    {"model": "apigatewayv2", "key": "apigateway:Request/PortalDisplayName", "operations": []},
+)
+
+
+@pytest.fixture
+def apigateway_tables(monkeypatch):
+    import regen_request_condition_keys as r
+    models = apigateway_models()
+    monkeypatch.setattr(r, "available_rows", lambda namespace: APIGATEWAY_ROWS)
+    monkeypatch.setattr(r, "named_namespaces", lambda: {"apigateway": ["apigateway", "apigatewayv2"]})
+    monkeypatch.setattr(r, "_model", lambda data, client: models[client])
+    monkeypatch.setattr(r, "authorized_as", lambda: {"apigateway": {"PutMethod": "apigateway:PUT",
+                                                                     "CreateRoute": "apigateway:POST"}})
+    monkeypatch.setattr(r, "authorized_by_method", lambda: {"apigateway": ["CreateApi", "CreateAuthorizer",
+                                                                           "CreateDeployment", "CreateRestApi"]})
+    r.available_keys.cache_clear()
+    yield r
+    r.available_keys.cache_clear()
+
+
+def test_a_request_key_is_read_by_its_name_after_request_in_the_operations_its_row_names(apigateway_tables):
+    found = apigateway_tables.available_keys(None, "apigateway")
+    v2 = ["rest-json/2018-11-29"]
+    assert found == {
+        ("CreateApi", "apigateway:Request/DisableExecuteApiEndpoint"): {
+            "clients": ["apigatewayv2"], "member": "disableExecuteApiEndpoint", "shape": "__string",
+            "model": "apigatewayv2", "apis": []},
+        # v1's request carries no authorizerType, so v2's is read in v2's request alone.
+        ("CreateAuthorizer", "apigateway:Request/AuthorizerType"): {
+            "clients": ["apigatewayv2"], "member": "authorizerType", "shape": "AuthorizerType",
+            "model": "apigatewayv2", "apis": v2},
+        # v1's request carries an authorizerUri, but v1's page names CreateAuthorizer for no AuthorizerUri.
+        ("CreateAuthorizer", "apigateway:Request/AuthorizerUri"): {
+            "clients": ["apigatewayv2"], "member": "authorizerUri", "shape": "__string", "model": "apigatewayv2",
+            "apis": v2},
+        # Each client's request sends it as stageName, so either is read alike.
+        ("CreateDeployment", "apigateway:Request/StageName"): {
+            "clients": ["apigateway", "apigatewayv2"], "member": "stageName", "shape": "String",
+            "model": "apigateway", "apis": []},
+        ("CreateRestApi", "apigateway:Request/DisableExecuteApiEndpoint"): {
+            "clients": ["apigateway"], "member": "disableExecuteApiEndpoint", "shape": "Boolean",
+            "model": "apigateway", "apis": []},
+        # v2's member is read as its body carries it, under its locationName.
+        ("CreateRoute", "apigateway:Request/ApiKeyRequired"): {
+            "clients": ["apigatewayv2"], "member": "apiKeyRequired", "shape": "__boolean", "model": "apigatewayv2",
+            "apis": []},
+        ("PutMethod", "apigateway:Request/ApiKeyRequired"): {
+            "clients": ["apigateway"], "member": "apiKeyRequired", "shape": "Boolean", "model": "apigateway",
+            "apis": []},
+    }
+    # Not read: CreateRestApi's request names no ApiName; CreateMethod is no operation; a Resource/ key is the stored
+    # resource's; a row naming no operation names none to read it in.
+
+
+def test_an_operation_both_clients_have_reads_a_key_for_each_api_whose_page_and_request_give_it(apigateway_tables,
+                                                                                                monkeypatch):
+    rows = [*APIGATEWAY_ROWS, {"model": "apigateway", "key": "apigateway:Request/AuthorizerUri",
+                               "operations": ["CreateAuthorizer"]}]
+    monkeypatch.setattr(apigateway_tables, "available_rows", lambda namespace: rows)
+    found = apigateway_tables.available_keys(None, "apigateway")
+    # Both pages name it and both requests carry it alike: read in either, for no API in particular.
+    assert found[("CreateAuthorizer", "apigateway:Request/AuthorizerUri")]["clients"] == ["apigateway", "apigatewayv2"]
+    assert found[("CreateAuthorizer", "apigateway:Request/AuthorizerUri")]["apis"] == []
+    assert found[("CreateAuthorizer", "apigateway:Request/AuthorizerType")]["apis"] == ["rest-json/2018-11-29"]
+
+
+def test_a_member_of_one_api_is_not_read_where_another_api_s_request_reads_as_the_same(apigateway_tables,
+                                                                                       monkeypatch):
+    models = apigateway_models()
+    models["apigateway"]["metadata"]["apiVersion"] = "2018-11-29"
+    monkeypatch.setattr(apigateway_tables, "_model", lambda data, client: models[client])
+    found = apigateway_tables.available_keys(None, "apigateway")
+    # v1's request would read as v2's, whose authorizerType v1's does not carry.
+    assert ("CreateAuthorizer", "apigateway:Request/AuthorizerType") not in found
+    assert found[("CreateDeployment", "apigateway:Request/StageName")]["apis"] == []
+
+
+def test_a_request_key_s_entry_is_its_operation_s_where_the_reference_lists_it_on_what_authorizes_it(
+        apigateway_tables):
+    reference = {"Name": "apigateway", "Resources": [
+        {"Name": "RestApis", "ConditionKeys": ["apigateway:Request/DisableExecuteApiEndpoint"]},
+        {"Name": "Apis", "ConditionKeys": ["apigateway:Request/DisableExecuteApiEndpoint"]},
+        {"Name": "Deployments", "ConditionKeys": ["apigateway:Request/StageName"]},
+        {"Name": "Route", "ConditionKeys": ["apigateway:Request/ApiKeyRequired"]},
+        {"Name": "Method", "ConditionKeys": []}],
+        "Actions": [{"Name": "POST", "Resources": [{"Name": "RestApis"}, {"Name": "Apis"}, {"Name": "Deployments"},
+                                                   {"Name": "Route"}]},
+                    {"Name": "PUT", "Resources": [{"Name": "Method"}]}]}
+    types = {"apigateway:request/disableexecuteapiendpoint": ["Bool"], "apigateway:request/stagename": ["String"],
+             "apigateway:request/apikeyrequired": ["ArrayOfBool"]}
+    assert apigateway_tables.available_entries("apigateway", reference, None, types) == {
+        "apigateway:CreateDeployment": ["apigateway:Request/StageName"],
+        "apigateway:CreateRestApi": ["apigateway:Request/DisableExecuteApiEndpoint"],
+        "apigateway:CreateRoute": ["apigateway:Request/ApiKeyRequired"]}
+    # PutMethod is a PUT, which acts on no type listing ApiKeyRequired; CreateApi's member is a string, where the
+    # reference types the key as a boolean.
+
+
+def test_the_vendored_table_reads_api_gateway_s_request_keys():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["apigateway:CreateRestApi"] == {
+        "apigateway:Request/DisableExecuteApiEndpoint": ["disableExecuteApiEndpoint"]}
+    assert document["members"]["apigateway:CreateRoute"] == {"apigateway:Request/ApiKeyRequired": ["apiKeyRequired"]}
+    assert document["members"]["apigateway:CreateDeployment"] == {"apigateway:Request/StageName": ["stageName"]}
+    assert document["memberTypes"]["apigateway:PutMethod"] == {"apiKeyRequired": "boolean"}
+    # v2's request alone carries an authorizerType and v2's page alone names AuthorizerUri for CreateAuthorizer, so
+    # each is read in a request of v2's API alone; CreateDeployment's stageName in either.
+    assert document["memberApis"]["apigateway:CreateAuthorizer"] == {
+        "authorizerType": ["rest-json/2018-11-29"], "authorizerUri": ["rest-json/2018-11-29"]}
+    assert "apigateway:CreateDeployment" not in document["memberApis"]
+
+
+def test_a_request_key_table_s_namespace_is_its_keys_and_one_of_two_namespaces_is_refused(monkeypatch, tmp_path):
+    import types
+
+    import regen_request_condition_keys as r
+    source = tmp_path / "keys.json"
+    fetcher = types.SimpleNamespace(OUTPUT=source)
+    monkeypatch.setattr(r, "AVAILABLE_KEY_FETCHERS", (fetcher,))
+    r.available_sources.cache_clear()
+    try:
+        source.write_text(json.dumps({"keys": [{"key": "apigateway:Request/ApiName"},
+                                               {"key": "apigateway:Resource/ApiName"}]}))
+        assert r.available_sources() == {"apigateway": fetcher}
+        r.available_sources.cache_clear()
+        source.write_text(json.dumps({"keys": [{"key": "apigateway:Request/ApiName"},
+                                               {"key": "lambda:Request/WebFunctionAuthType"}]}))
+        with pytest.raises(ValueError, match="not of one namespace of its own"):
+            r.available_sources()
+    finally:
+        r.available_sources.cache_clear()

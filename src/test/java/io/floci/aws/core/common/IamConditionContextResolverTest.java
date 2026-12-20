@@ -1004,6 +1004,23 @@ class IamConditionContextResolverTest {
                 prefix + "security-group/sg-other"));
     }
 
+    /**
+     * A resource of a type the Service Reference gives the action no row for keeps the keys, the reference telling
+     * none of them: PUT's rows name no Method, so a PutMethod's apiKeyRequired is in the check of the method it puts,
+     * and in no check of a documentation part, a row of PUT that does not list it.
+     */
+    @Test
+    void aResourceOfATypeTheActionHasNoRowForKeepsItsKeys() {
+        String prefix = "arn:aws:apigateway:us-east-1::/restapis/a1b2c3d4e5/";
+        Map<String, List<String>> context = Map.of("apigateway:Request/ApiKeyRequired", List.of("true"));
+        assertSame(context, IamConditionContextResolver.withoutKeysOfOtherTypes(context, "apigateway:PUT",
+                prefix + "resources/r1/methods/GET"));
+        assertEquals(Map.of(), IamConditionContextResolver.withoutKeysOfOtherTypes(context, "apigateway:PUT",
+                prefix + "documentation/parts/p1"));
+        assertSame(context, IamConditionContextResolver.withoutKeysOfOtherTypes(context, "apigateway:PUT",
+                prefix.substring(0, prefix.length() - 1)));
+    }
+
     private static ContainerRequestContext queryRequest(String service, MultivaluedMap<String, String> query) {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         UriInfo uri = mock(UriInfo.class);

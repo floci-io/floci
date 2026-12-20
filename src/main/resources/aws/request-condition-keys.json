@@ -13,6 +13,48 @@
     "acm:UpdateCertificateOptions": [
       "acm:ValidationMethod"
     ],
+    "apigateway:CreateApi": [
+      "apigateway:Request/DisableExecuteApiEndpoint"
+    ],
+    "apigateway:CreateAuthorizer": [
+      "apigateway:Request/AuthorizerType",
+      "apigateway:Request/AuthorizerUri"
+    ],
+    "apigateway:CreateDeployment": [
+      "apigateway:Request/StageName"
+    ],
+    "apigateway:CreateDomainName": [
+      "apigateway:Request/EndpointType"
+    ],
+    "apigateway:CreateDomainNameAccessAssociation": [
+      "apigateway:Request/AccessAssociationSource",
+      "apigateway:Request/DomainNameArn"
+    ],
+    "apigateway:CreateRestApi": [
+      "apigateway:Request/DisableExecuteApiEndpoint"
+    ],
+    "apigateway:CreateRoute": [
+      "apigateway:Request/ApiKeyRequired"
+    ],
+    "apigateway:CreateRoutingRule": [
+      "apigateway:Request/Priority"
+    ],
+    "apigateway:PutMethod": [
+      "apigateway:Request/ApiKeyRequired"
+    ],
+    "apigateway:UpdateApi": [
+      "apigateway:Request/DisableExecuteApiEndpoint"
+    ],
+    "apigateway:UpdateAuthorizer": [
+      "apigateway:Request/AuthorizerType",
+      "apigateway:Request/AuthorizerUri"
+    ],
+    "apigateway:UpdateDomainName": [
+      "apigateway:Request/EndpointType"
+    ],
+    "apigateway:UpdateRoute": [
+      "apigateway:Request/ApiKeyRequired"
+    ],
     "appsync:CreateGraphqlApi": [
       "appsync:Visibility"
     ],
@@ -2327,6 +2369,33 @@
     "acm:ValidationMethod": [
       "String"
     ],
+    "apigateway:Request/AccessAssociationSource": [
+      "String"
+    ],
+    "apigateway:Request/ApiKeyRequired": [
+      "ArrayOfBool"
+    ],
+    "apigateway:Request/AuthorizerType": [
+      "ArrayOfString"
+    ],
+    "apigateway:Request/AuthorizerUri": [
+      "ArrayOfString"
+    ],
+    "apigateway:Request/DisableExecuteApiEndpoint": [
+      "Bool"
+    ],
+    "apigateway:Request/DomainNameArn": [
+      "ARN"
+    ],
+    "apigateway:Request/EndpointType": [
+      "ArrayOfString"
+    ],
+    "apigateway:Request/Priority": [
+      "Numeric"
+    ],
+    "apigateway:Request/StageName": [
+      "String"
+    ],
     "appsync:Visibility": [
       "String"
     ],
@@ -3967,6 +4036,28 @@
     ]
   },
   "keyResourceTypes": {
+    "apigateway:PATCH": {
+      "apigateway:Request/ApiKeyRequired": [
+        "Api",
+        "Method",
+        "RestApi",
+        "Route"
+      ]
+    },
+    "apigateway:POST": {
+      "apigateway:Request/ApiKeyRequired": [
+        "Apis",
+        "RestApis",
+        "Routes"
+      ]
+    },
+    "apigateway:PUT": {
+      "apigateway:Request/ApiKeyRequired": [
+        "Api",
+        "Apis",
+        "RestApi"
+      ]
+    },
     "ec2:ModifyApplicationStatusCheck": {
       "ec2:Attribute/Aggregation": [
         "application-status-check"
@@ -4247,6 +4338,164 @@
       ]
     }
   },
+  "actionResourceTypes": {
+    "apigateway:PATCH": [
+      "Account",
+      "Api",
+      "ApiKey",
+      "ApiMapping",
+      "Authorizer",
+      "BasePathMapping",
+      "ClientCertificate",
+      "Deployment",
+      "DocumentationPart",
+      "DocumentationVersion",
+      "DomainName",
+      "GatewayResponse",
+      "Integration",
+      "IntegrationResponse",
+      "Method",
+      "MethodResponse",
+      "Model",
+      "PrivateBasePathMapping",
+      "PrivateDomainName",
+      "RequestValidator",
+      "Resource",
+      "RestApi",
+      "Route",
+      "RouteRequestParameter",
+      "RouteResponse",
+      "Stage",
+      "Template",
+      "UsagePlan",
+      "UsagePlanKey",
+      "VpcLink"
+    ],
+    "apigateway:POST": [
+      "ApiKeys",
+      "ApiMappings",
+      "Apis",
+      "Authorizers",
+      "BasePathMappings",
+      "ClientCertificates",
+      "Deployments",
+      "DocumentationParts",
+      "DocumentationVersions",
+      "DomainNameAccessAssociations",
+      "DomainNames",
+      "GatewayResponses",
+      "IntegrationResponse",
+      "IntegrationResponses",
+      "Integrations",
+      "MethodResponse",
+      "Models",
+      "PrivateBasePathMappings",
+      "RequestValidators",
+      "Resources",
+      "RestApis",
+      "RouteResponses",
+      "Routes",
+      "Stages",
+      "UsagePlanKeys",
+      "UsagePlans",
+      "VpcLinks"
+    ],
+    "apigateway:PUT": [
+      "Api",
+      "Apis",
+      "DocumentationPart",
+      "GatewayResponse",
+      "IntegrationResponse",
+      "MethodResponse",
+      "RestApi",
+      "Tags"
+    ],
+    "ec2:ModifyApplicationStatusCheck": [
+      "application-status-check",
+      "security-group",
+      "subnet"
+    ],
+    "ec2:ModifyCapacityReservation": [
+      "capacity-reservation",
+      "capacity-reservation-modification-quote"
+    ],
+    "ec2:ModifyClientVpnEndpoint": [
+      "client-vpn-endpoint",
+      "security-group",
+      "transit-gateway",
+      "vpc"
+    ],
+    "ec2:ModifyFleet": [
+      "fleet",
+      "image",
+      "launch-template",
+      "subnet"
+    ],
+    "ec2:ModifyInstanceAttribute": [
+      "instance",
+      "security-group",
+      "volume"
+    ],
+    "ec2:ModifyInstanceConnectEndpoint": [
+      "instance-connect-endpoint",
+      "security-group"
+    ],
+    "ec2:ModifyInstancePlacement": [
+      "dedicated-host",
+      "instance",
+      "placement-group"
+    ],
+    "ec2:ModifyIpamPrefixListResolver": [
+      "ipam-prefix-list-resolver",
+      "ipam-scope"
+    ],
+    "ec2:ModifyLocalGatewayRoute": [
+      "local-gateway-route-table",
+      "local-gateway-virtual-interface-group",
+      "network-interface",
+      "prefix-list"
+    ],
+    "ec2:ModifyNetworkInterfaceAttribute": [
+      "instance",
+      "network-interface",
+      "security-group",
+      "subnet"
+    ],
+    "ec2:ModifySpotFleetRequest": [
+      "launch-template",
+      "spot-fleet-request",
+      "subnet"
+    ],
+    "ec2:ModifyTrafficMirrorSession": [
+      "traffic-mirror-filter",
+      "traffic-mirror-session",
+      "traffic-mirror-target"
+    ],
+    "ec2:ModifyTransitGateway": [
+      "transit-gateway",
+      "transit-gateway-route-table"
+    ],
+    "ec2:ModifyTransitGatewayPrefixListReference": [
+      "prefix-list",
+      "transit-gateway-attachment",
+      "transit-gateway-route-table"
+    ],
+    "ec2:ModifyVerifiedAccessEndpoint": [
+      "subnet",
+      "verified-access-endpoint",
+      "verified-access-group"
+    ],
+    "ec2:ModifyVerifiedAccessGroup": [
+      "verified-access-group",
+      "verified-access-instance"
+    ],
+    "ec2:ModifyVpcEndpoint": [
+      "route-table",
+      "security-group",
+      "subnet",
+      "vpc-endpoint"
+    ]
+  },
   "members": {
     "acm:RequestCertificate": {
       "acm:Export": [
@@ -4259,6 +4508,80 @@
     "acm:UpdateCertificateOptions": {
       "acm:ValidationMethod": [
         "Options.ValidationMethod"
+      ]
+    },
+    "apigateway:CreateApi": {
+      "apigateway:Request/DisableExecuteApiEndpoint": [
+        "disableExecuteApiEndpoint"
+      ]
+    },
+    "apigateway:CreateAuthorizer": {
+      "apigateway:Request/AuthorizerType": [
+        "authorizerType"
+      ],
+      "apigateway:Request/AuthorizerUri": [
+        "authorizerUri"
+      ]
+    },
+    "apigateway:CreateDeployment": {
+      "apigateway:Request/StageName": [
+        "stageName"
+      ]
+    },
+    "apigateway:CreateDomainName": {
+      "apigateway:Request/EndpointType": [
+        "domainNameConfigurations.*.endpointType"
+      ]
+    },
+    "apigateway:CreateDomainNameAccessAssociation": {
+      "apigateway:Request/AccessAssociationSource": [
+        "accessAssociationSource"
+      ],
+      "apigateway:Request/DomainNameArn": [
+        "domainNameArn"
+      ]
+    },
+    "apigateway:CreateRestApi": {
+      "apigateway:Request/DisableExecuteApiEndpoint": [
+        "disableExecuteApiEndpoint"
+      ]
+    },
+    "apigateway:CreateRoute": {
+      "apigateway:Request/ApiKeyRequired": [
+        "apiKeyRequired"
+      ]
+    },
+    "apigateway:CreateRoutingRule": {
+      "apigateway:Request/Priority": [
+        "priority"
+      ]
+    },
+    "apigateway:PutMethod": {
+      "apigateway:Request/ApiKeyRequired": [
+        "apiKeyRequired"
+      ]
+    },
+    "apigateway:UpdateApi": {
+      "apigateway:Request/DisableExecuteApiEndpoint": [
+        "disableExecuteApiEndpoint"
+      ]
+    },
+    "apigateway:UpdateAuthorizer": {
+      "apigateway:Request/AuthorizerType": [
+        "authorizerType"
+      ],
+      "apigateway:Request/AuthorizerUri": [
+        "authorizerUri"
+      ]
+    },
+    "apigateway:UpdateDomainName": {
+      "apigateway:Request/EndpointType": [
+        "domainNameConfigurations.*.endpointType"
+      ]
+    },
+    "apigateway:UpdateRoute": {
+      "apigateway:Request/ApiKeyRequired": [
+        "apiKeyRequired"
       ]
     },
     "appsync:CreateGraphqlApi": {
@@ -8541,6 +8864,48 @@
     "acm:UpdateCertificateOptions": {
       "Options.ValidationMethod": "ValidationMethod"
     },
+    "apigateway:CreateApi": {
+      "disableExecuteApiEndpoint": "__boolean"
+    },
+    "apigateway:CreateAuthorizer": {
+      "authorizerType": "AuthorizerType",
+      "authorizerUri": "UriWithLengthBetween1And2048"
+    },
+    "apigateway:CreateDeployment": {
+      "stageName": "String"
+    },
+    "apigateway:CreateDomainName": {
+      "domainNameConfigurations.*.endpointType": "EndpointType"
+    },
+    "apigateway:CreateDomainNameAccessAssociation": {
+      "accessAssociationSource": "String",
+      "domainNameArn": "String"
+    },
+    "apigateway:CreateRestApi": {
+      "disableExecuteApiEndpoint": "Boolean"
+    },
+    "apigateway:CreateRoute": {
+      "apiKeyRequired": "__boolean"
+    },
+    "apigateway:CreateRoutingRule": {
+      "priority": "RoutingRulePriority"
+    },
+    "apigateway:PutMethod": {
+      "apiKeyRequired": "Boolean"
+    },
+    "apigateway:UpdateApi": {
+      "disableExecuteApiEndpoint": "__boolean"
+    },
+    "apigateway:UpdateAuthorizer": {
+      "authorizerType": "AuthorizerType",
+      "authorizerUri": "UriWithLengthBetween1And2048"
+    },
+    "apigateway:UpdateDomainName": {
+      "domainNameConfigurations.*.endpointType": "EndpointType"
+    },
+    "apigateway:UpdateRoute": {
+      "apiKeyRequired": "__boolean"
+    },
     "appsync:CreateGraphqlApi": {
       "visibility": "GraphQLApiVisibility"
     },
@@ -10589,6 +10954,48 @@
     },
     "acm:UpdateCertificateOptions": {
       "Options.ValidationMethod": "string"
+    },
+    "apigateway:CreateApi": {
+      "disableExecuteApiEndpoint": "boolean"
+    },
+    "apigateway:CreateAuthorizer": {
+      "authorizerType": "string",
+      "authorizerUri": "string"
+    },
+    "apigateway:CreateDeployment": {
+      "stageName": "string"
+    },
+    "apigateway:CreateDomainName": {
+      "domainNameConfigurations.*.endpointType": "string"
+    },
+    "apigateway:CreateDomainNameAccessAssociation": {
+      "accessAssociationSource": "string",
+      "domainNameArn": "string"
+    },
+    "apigateway:CreateRestApi": {
+      "disableExecuteApiEndpoint": "boolean"
+    },
+    "apigateway:CreateRoute": {
+      "apiKeyRequired": "boolean"
+    },
+    "apigateway:CreateRoutingRule": {
+      "priority": "integer"
+    },
+    "apigateway:PutMethod": {
+      "apiKeyRequired": "boolean"
+    },
+    "apigateway:UpdateApi": {
+      "disableExecuteApiEndpoint": "boolean"
+    },
+    "apigateway:UpdateAuthorizer": {
+      "authorizerType": "string",
+      "authorizerUri": "string"
+    },
+    "apigateway:UpdateDomainName": {
+      "domainNameConfigurations.*.endpointType": "string"
+    },
+    "apigateway:UpdateRoute": {
+      "apiKeyRequired": "boolean"
     },
     "appsync:CreateGraphqlApi": {
       "visibility": "string"
@@ -12653,9 +13060,50 @@
       ]
     }
   },
+  "memberApis": {
+    "apigateway:CreateAuthorizer": {
+      "authorizerType": [
+        "rest-json/2018-11-29"
+      ],
+      "authorizerUri": [
+        "rest-json/2018-11-29"
+      ]
+    },
+    "apigateway:CreateDomainName": {
+      "domainNameConfigurations.*.endpointType": [
+        "rest-json/2018-11-29"
+      ]
+    },
+    "apigateway:UpdateAuthorizer": {
+      "authorizerType": [
+        "rest-json/2018-11-29"
+      ],
+      "authorizerUri": [
+        "rest-json/2018-11-29"
+      ]
+    },
+    "apigateway:UpdateDomainName": {
+      "domainNameConfigurations.*.endpointType": [
+        "rest-json/2018-11-29"
+      ]
+    }
+  },
   "protocols": {
     "acm:RequestCertificate": "json",
     "acm:UpdateCertificateOptions": "json",
+    "apigateway:CreateApi": "rest-json",
+    "apigateway:CreateAuthorizer": "rest-json",
+    "apigateway:CreateDeployment": "rest-json",
+    "apigateway:CreateDomainName": "rest-json",
+    "apigateway:CreateDomainNameAccessAssociation": "rest-json",
+    "apigateway:CreateRestApi": "rest-json",
+    "apigateway:CreateRoute": "rest-json",
+    "apigateway:CreateRoutingRule": "rest-json",
+    "apigateway:PutMethod": "rest-json",
+    "apigateway:UpdateApi": "rest-json",
+    "apigateway:UpdateAuthorizer": "rest-json",
+    "apigateway:UpdateDomainName": "rest-json",
+    "apigateway:UpdateRoute": "rest-json",
     "appsync:CreateGraphqlApi": "rest-json",
     "aws-marketplace:ListAgreementCancellationRequests": "smithy-rpc-v2-cbor",
     "aws-marketplace:ListAgreementCharges": "smithy-rpc-v2-cbor",

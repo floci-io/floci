@@ -38,7 +38,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fetch_eks_conditions import fetch_url, key_rows
+from fetch_eks_conditions import SEPARATOR_RE, fetch_url, key_rows
 
 PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -51,8 +51,6 @@ REQUEST_RE = re.compile(rf"^Filters access by the (?P<named>{WORDS}) specified i
 # A row giving the key's value as what a resource is configured with, in the operations it names.
 STORED_RE = re.compile(rf"^Filters access by the (?P<named>{WORDS}) configured on the (?P<resource>{WORDS}) "
                        rf"resource\. Available during (?P<operations>.+) operations$")
-# The separators of a list of operations: "A, B, and C".
-SEPARATOR_RE = re.compile(r",? and |, ")
 KEY_RE = re.compile(r"^lambda:[A-Za-z/]+$")
 OPERATION_RE = re.compile(r"^[A-Z][A-Za-z]+$")
 

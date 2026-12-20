@@ -470,15 +470,16 @@ public class IamConditionContextResolver {
      * resource types than {@code resource}'s alone ({@link RequestConditionKeys#keyResourceTypes}), "Pay close
      * attention to whether the key is in the same row as a specific resource type": a check on a security group
      * ModifyInstanceAttribute names holds none of the {@code ec2:Attribute} keys of its instance. A resource of no type
-     * of the action's namespace the request resources table knows, or {@code *}, keeps every key; {@code context}
-     * itself when none goes.
+     * of the action's namespace the request resources table knows, of a type the reference gives the action no row for
+     * ({@link RequestConditionKeys#actionResourceTypes}: the method a PutMethod puts, under {@code apigateway:PUT}), or
+     * {@code *}, keeps every key; {@code context} itself when none goes.
      */
     public static Map<String, List<String>> withoutKeysOfOtherTypes(Map<String, List<String>> context, String action,
                                                                     String resource) {
         int colon = action == null ? -1 : action.indexOf(':');
         Map<String, List<String>> listed = colon < 0 ? Map.of() : RequestConditionKeys.keyResourceTypes(action);
         String type = listed.isEmpty() || context == null ? null : resourceType(action.substring(0, colon), resource);
-        if (type == null) {
+        if (type == null || !RequestConditionKeys.actionResourceTypes(action).contains(type)) {
             return context;
         }
         Map<String, List<String>> result = new LinkedHashMap<>(context);
@@ -928,10 +929,11 @@ public class IamConditionContextResolver {
         // beside the tableArn it is checked on).
         Set<String> unselected = RequestResources.unselected(action, ctx,
                 () -> IamActionRegistry.pathLabels(credentialScope, ctx));
+        Set<String> otherApis = otherApiMembers(entry, keys, operation, ctx);
         Function<String, List<String>> values = member -> {
             String name = member.startsWith("?") || member.startsWith("/") || member.startsWith("^")
                     ? member.substring(1) : member;
-            if (unselected.contains(name)) {
+            if (unselected.contains(name) || otherApis.contains(member)) {
                 return List.of();
             }
             if (routed != null) {
@@ -976,6 +978,24 @@ public class IamConditionContextResolver {
         }
         ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(entryKeys, List.copyOf(each)));
         return each.getFirst().isEmpty() ? null : each.getFirst();
+    }
+
+    /**
+     * The members of {@code entry}'s keys the table gives for some of the APIs serving the operation alone
+     * ({@link RequestConditionKeys#memberApis}) that the request, of another API or of none its wire protocol tells,
+     * does not carry: v2's {@code authorizerType} in a CreateAuthorizer of v1, whose route is v1's. The API is the one
+     * the request reached the service by ({@link RequestResources#requestApi}), never a member a caller could add.
+     */
+    private static Set<String> otherApiMembers(String entry, List<String> keys, String operation,
+                                               ContainerRequestContext ctx) {
+        List<String> limited = keys.stream().flatMap(key -> RequestConditionKeys.members(entry, key).stream())
+                .filter(member -> !RequestConditionKeys.memberApis(entry, member).isEmpty()).toList();
+        if (limited.isEmpty()) {
+            return Set.of();
+        }
+        RequestResources.Api api = operation == null ? null : RequestResources.requestApi(operation, ctx);
+        return Set.copyOf(limited.stream().filter(member -> api == null
+                || RequestConditionKeys.memberApis(entry, member).stream().noneMatch(api::reads)).toList());
     }
 
     /**
