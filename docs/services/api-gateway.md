@@ -713,6 +713,11 @@ match a request, they are ranked as on AWS: more literal segments first, then mo
 before the greedy parameter, then the resource whose literal comes first at the first position
 where they differ. A resource that does not declare the request's method yields to the next one.
 
+An `AWS_PROXY` integration receives the request path as the caller encoded it, as on AWS: nothing
+in `path`, `requestContext.path` or `pathParameters` is decoded. `/files/a%2Fb/c` on
+`/files/{proxy+}` gives `proxy` the value `a%2Fb/c`, and `/items/caf%C3%A9` on `/items/{id}`
+gives `id` the value `caf%C3%A9`. A resource is still matched on the decoded path.
+
 REST `HTTP_PROXY` and `HTTP` integrations also accept `context.*` sources in header, query
 and path parameter mappings. Supported request fields are `accountId`, `apiId`, `deploymentId`,
 `httpMethod`, `path` (including the stage), `protocol`, `requestId`, `resourceId`, `resourcePath`,

@@ -1763,8 +1763,13 @@ public class ApiGatewayExecuteController {
         // The JAX-RS {proxy} binding strips a trailing slash, but a trailing slash is
         // significant in the delivered path (routers treat /x and /x/ as distinct routes).
         // Recover it from the raw request URI for the event path fields. Resource matching
-        // and path-parameter extraction continue to use the normalized `path`.
-        String requestPath = preserveTrailingSlash(path, rawRequestPath(uriInfo));
+        // continues to use the normalized `path`.
+        // AWS passes the path as the caller encoded it: path, requestContext.path and pathParameters keep %2F, %20
+        // and the like, undecoded (measured in us-east-1 on 2026-12-20).
+        String routedPath = rawRequestPath(uriInfo);
+        String rawPath = rawStagelessPath(path, routedPath);
+        boolean asReceived = rawPath != null && PathTemplateResolver.pathValueDecodesTo(rawPath, path);
+        String requestPath = preserveTrailingSlash(asReceived ? rawPath : path, routedPath);
 
         ObjectNode event = objectMapper.createObjectNode();
         event.put("resource", resourcePath);
@@ -1780,7 +1785,9 @@ public class ApiGatewayExecuteController {
         // pathParameters come from the matcher, which ran on the normalized path, so the greedy
         // value has no trailing slash on real AWS even when event.path keeps one.
         ObjectNode pathParams = event.putObject("pathParameters");
-        requestPathParams(resourcePath, path).forEach(pathParams::put);
+        Map<String, String> params = requestPathParams(resourcePath, path);
+        Map<String, String> receivedParams = asReceived ? requestPathParams(resourcePath, rawPath) : params;
+        (receivedParams.keySet().containsAll(params.keySet()) ? receivedParams : params).forEach(pathParams::put);
 
         Map<String, String> stageVars = stage != null ? stage.getVariables() : null;
         putStageVariables(event, stageVars);
