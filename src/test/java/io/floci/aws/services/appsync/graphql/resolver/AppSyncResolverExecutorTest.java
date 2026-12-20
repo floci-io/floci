@@ -184,7 +184,7 @@ class AppSyncResolverExecutorTest {
 
     private ResolverInvocation invocation(Map<String, Object> arguments, Object source) {
         return new ResolverInvocation(API_ID, "Query", "getThing", arguments, source,
-                null, null, null, null, null);
+                null, null, null, null, null, Map.of());
     }
 
     @Test

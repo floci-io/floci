@@ -1091,8 +1091,15 @@ class IamAuthorizedActionsTest {
               {"action": "lambda:InvokeFunctionUrl", "keys": {"lambda:FunctionUrlAuthType": {"member": "AuthType"}}},
               {"action": "lambda:InvokeFunction", "keys": {"lambda:InvokedViaFunctionUrl": {"value": "true"}}}]}""";
 
-    /** The action calling an API under IAM authorization needs as the file gives it, for a fixture that needs one. */
-    private static final String API_INVOCATION = "\"executeApiInvocation\": {\"action\": \"execute-api:Invoke\"}";
+    /** A WebSocket route's ARN format as the file gives it. */
+    private static final String WEB_SOCKET_ROUTE =
+            "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}";
+    /**
+     * The action calling an API under IAM authorization needs, with the ARN format of a WebSocket route it is checked
+     * on, as the file gives them, for a fixture that needs one.
+     */
+    private static final String API_INVOCATION = "\"executeApiInvocation\": {\"action\": \"execute-api:Invoke\", "
+            + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"}";
 
     /** What a mapping's execution role needs on its queue as the file gives it, for a fixture that needs it. */
     private static final String MAPPING_ROLE = """
@@ -1165,18 +1172,27 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
-        assertEquals("execute-api:Invoke",
+        assertEquals(new IamAuthorizedActions.ExecuteApiInvocation("execute-api:Invoke", WEB_SOCKET_ROUTE),
                 IamAuthorizedActions.vendored(json(actions + "," + API_INVOCATION + "}")).executeApiInvocation());
     }
 
     @Test
-    void anApiInvocationIsOneAction() throws IOException {
+    void anApiInvocationIsOneActionWithTheArnFormatOfAWebSocketRouteInItsNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "executeApiInvocation": %s}""";
-        for (String malformed : List.of("{\"action\": \"Invoke\"}", "{\"action\": \"execute-api:\"}",
-                "{\"action\": \"execute-api:Invoke\", \"keys\": {}}", "{\"actions\": [\"execute-api:Invoke\"]}",
-                "[\"execute-api:Invoke\"]")) {
+        String route = ", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"}";
+        for (String malformed : List.of("{\"action\": \"Invoke\"" + route, "{\"action\": \"execute-api:\"" + route,
+                "{\"action\": \"execute-api:Invoke\", \"keys\": {}" + route,
+                "{\"actions\": [\"execute-api:Invoke\"]" + route, "[\"execute-api:Invoke\"]",
+                "{\"action\": \"execute-api:Invoke\"}",
+                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
+                        + WEB_SOCKET_ROUTE.replace("execute-api", "apigateway") + "\"}",
+                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
+                        + WEB_SOCKET_ROUTE.replace("${Partition}", "aws") + "\"}",
+                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
+                        + WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}") + "\"}",
+                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": [\"" + WEB_SOCKET_ROUTE + "\"]}")) {
             assertThrows(IllegalStateException.class,
                     () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
         }
@@ -1187,6 +1203,12 @@ class IamAuthorizedActionsTest {
     @Test
     void theShippedFileChecksACallUnderIamAuthorizationForInvoke() {
         assertEquals("execute-api:Invoke", IamAuthorizedActions.executeApiInvocation());
+    }
+
+    /** The developer guide's ARN format of a WebSocket route, in the Service Reference's form. */
+    @Test
+    void theShippedFileGivesAWebSocketRouteTheGuidesArnFormat() {
+        assertEquals(WEB_SOCKET_ROUTE, IamAuthorizedActions.executeApiWebSocketRoute());
     }
 
     @Test

@@ -1,5 +1,8 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -54,7 +57,7 @@ public interface PrincipalOrganization {
          */
         public void putOrganizationKeys(Map<String, List<String>> context) {
             if (organizationId != null) {
-                context.put("aws:PrincipalOrgID", List.of(organizationId));
+                IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_ORG_ID, List.of(organizationId));
             }
             if (managementAccountId != null) {
                 context.put("aws:PrincipalOrgMasterAccountId", List.of(managementAccountId));
@@ -62,7 +65,7 @@ public interface PrincipalOrganization {
             if (path != null) {
                 // Multivalued by publication, one path per principal: the account sits in one
                 // place in the hierarchy, so a ForAnyValue condition is held to that one path.
-                context.put("aws:PrincipalOrgPaths", List.of(path));
+                IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_ORG_PATHS, List.of(path));
             }
         }
     }

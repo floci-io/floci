@@ -2,8 +2,13 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.IamGlobalConditionKeys.ArnType;
 import io.floci.aws.core.common.IamGlobalConditionKeys.EndpointValue;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -38,6 +43,48 @@ class IamGlobalConditionKeysTest {
         assertEquals(Set.of("aws:VpceOrgID"), IamGlobalConditionKeys.endpointKeys(EndpointValue.OWNER_ORGANIZATION));
         assertEquals(Set.of("aws:VpceOrgPaths"),
                 IamGlobalConditionKeys.endpointKeys(EndpointValue.OWNER_ORGANIZATION_PATH));
+    }
+
+    @Test
+    void eachOtherKeyIsTheOneItsEntrySaysTakesItsValueFrom() {
+        assertEquals("aws:PrincipalArn", IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ARN));
+        assertEquals("aws:PrincipalAccount", IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ACCOUNT));
+        assertEquals("aws:PrincipalOrgID", IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_ID));
+        assertEquals("aws:PrincipalOrgPaths", IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_PATHS));
+        assertEquals("aws:PrincipalType", IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_TYPE));
+        assertEquals("aws:userid", IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ID));
+        assertEquals("aws:username", IamGlobalConditionKeys.key(ValueSource.USER_NAME));
+        assertEquals("aws:PrincipalIsAWSService", IamGlobalConditionKeys.key(ValueSource.SERVICE_PRINCIPAL));
+        assertEquals("aws:PrincipalServiceName", IamGlobalConditionKeys.key(ValueSource.SERVICE_PRINCIPAL_NAME));
+        assertEquals("aws:PrincipalServiceNamesList",
+                IamGlobalConditionKeys.key(ValueSource.SERVICE_PRINCIPAL_NAMES));
+        assertEquals("aws:SourceAccount", IamGlobalConditionKeys.key(ValueSource.SOURCE_ACCOUNT));
+        assertEquals("aws:SourceArn", IamGlobalConditionKeys.key(ValueSource.SOURCE_ARN));
+        assertEquals("aws:TokenIssueTime", IamGlobalConditionKeys.key(ValueSource.TOKEN_ISSUE_TIME));
+        assertEquals("aws:MultiFactorAuthAge", IamGlobalConditionKeys.key(ValueSource.MFA_AGE));
+        assertEquals("aws:MultiFactorAuthPresent", IamGlobalConditionKeys.key(ValueSource.MFA_PRESENT));
+        assertEquals("aws:SourceIdentity", IamGlobalConditionKeys.key(ValueSource.SOURCE_IDENTITY));
+        assertEquals("aws:CurrentTime", IamGlobalConditionKeys.key(ValueSource.REQUEST_TIME));
+        assertEquals("aws:EpochTime", IamGlobalConditionKeys.key(ValueSource.REQUEST_EPOCH_TIME));
+        assertEquals("aws:TagKeys", IamGlobalConditionKeys.key(ValueSource.REQUEST_TAG_KEYS));
+        assertEquals("aws:ResourceAccount", IamGlobalConditionKeys.key(ValueSource.RESOURCE_ACCOUNT));
+        assertTrue(Arrays.stream(ValueSource.values())
+                .allMatch(source -> IamGlobalConditionKeys.keys(source).size() == 1));
+    }
+
+    @Test
+    void theKeyOfOneTagGivesItsNameBeforeTheTagsKeyAndNoOtherKeyDoes() {
+        assertEquals("aws:RequestTag/", IamGlobalConditionKeys.tagKeyPrefix(ValueSource.REQUEST_TAG));
+        assertEquals("aws:ResourceTag/", IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG));
+        assertEquals("aws:PrincipalTag/", IamGlobalConditionKeys.tagKeyPrefix(ValueSource.PRINCIPAL_TAG));
+        assertThrows(IllegalStateException.class, () -> IamGlobalConditionKeys.tagKeyPrefix(ValueSource.PRINCIPAL_ARN));
+    }
+
+    @Test
+    void aValueIsWrittenUnderEachKeyThatTakesItsSource() {
+        Map<String, List<String>> context = new HashMap<>();
+        IamGlobalConditionKeys.put(context, ValueSource.SOURCE_ARN, List.of("arn:aws:sns:us-east-1:111122223333:t"));
+        assertEquals(Map.of("aws:SourceArn", List.of("arn:aws:sns:us-east-1:111122223333:t")), context);
     }
 
     @Test

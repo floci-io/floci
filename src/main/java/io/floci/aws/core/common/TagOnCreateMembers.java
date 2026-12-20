@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -111,7 +112,9 @@ final class TagOnCreateMembers {
      * as S3's s3:PutObject takes {@code s3:RequestObjectTag/<key>} and {@code s3:RequestObjectTagKeys}.
      */
     record RequestTagNames(String tag, String keys) {
-        static final RequestTagNames AWS = new RequestTagNames("aws:RequestTag/", "aws:TagKeys");
+        static final RequestTagNames AWS = new RequestTagNames(
+                IamGlobalConditionKeys.tagKeyPrefix(ValueSource.REQUEST_TAG),
+                IamGlobalConditionKeys.key(ValueSource.REQUEST_TAG_KEYS));
     }
 
     /**

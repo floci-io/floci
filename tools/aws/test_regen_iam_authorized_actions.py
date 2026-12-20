@@ -32,9 +32,17 @@ BILLING_CONSOLE = {"Name": "aws-portal", "ServiceName": "Billing Console",
 
 
 # Lambda's two invocation actions with the keys the reference lists for them, which a function URL's invocation reads.
-# The execute-api reference's actions, which an API invocation's action must be among.
+# The execute-api reference's actions, which an API invocation's action must be among, and the resources it is on,
+# whose formats place a WebSocket route's partition, Region and account.
+EXECUTE_API_GENERAL = "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}"
 EXECUTE_API = {"Name": "execute-api", "Operations": [], "Actions": [
-    {"Name": "InvalidateCache"}, {"Name": "Invoke"}, {"Name": "ManageConnections"}]}
+    {"Name": "InvalidateCache", "Resources": [{"Name": "execute-api-general"}]},
+    {"Name": "Invoke", "Resources": [{"Name": "execute-api-domain"}, {"Name": "execute-api-general"}]},
+    {"Name": "ManageConnections", "Resources": [{"Name": "execute-api-general"}]}], "Resources": [
+    {"Name": "execute-api-domain",
+     "ARNFormats": ["arn:${Partition}:execute-api:${Region}:${Account}:/domainnames/${DomainName}+${DomainIdentifier}"]},
+    {"Name": "execute-api-general", "ARNFormats": [EXECUTE_API_GENERAL]}]}
+WEB_SOCKET_ROUTE = "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}"
 LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
     {"Name": "InvokeFunction", "ActionConditionKeys": ["lambda:EventSourceToken", "lambda:InvokedViaFunctionUrl"]},
     {"Name": "InvokeFunctionUrl", "ActionConditionKeys": ["aws:ResourceTag/${TagKey}", "lambda:EventSourceToken",
@@ -1829,7 +1837,11 @@ def test_a_malformed_function_url_invocation_is_rejected(invocation):
 # execute_api_invocation: what calling an API Gateway API under IAM authorization is checked for
 # --------------------------------------------------------------------------- #
 def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = None,
-                            uses: dict[str, str] | None = None, namespace: str = "execute-api") -> dict:
+                            uses: dict[str, str] | None = None, namespace: str = "execute-api",
+                            like: str = "REST APIs", existing: list[str] | None = None,
+                            websocket_namespace: str = "execute-api",
+                            route_format: str = "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "{route-key}") -> dict:
     listed = {"*": "which represents all of the following actions.",
               "Invoke": "used to invoke an API upon a client request.",
               "InvalidateCache": "used to invalidate API cache upon a client request."} if uses is None else uses
@@ -1838,11 +1850,29 @@ def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = No
                      "actions": ["execute-api:Invoke", "execute-api:InvalidateCache"] if actions is None else actions},
             "actionFormat": {"actions": [{"action": action, "use": use} for action, use in listed.items()]},
             "http": {"sentence": f"... only if the client has {namespace} permission for the route.",
-                     "namespace": namespace, "resourcePolicies": "Resource policies aren't currently supported ..."}}
+                     "namespace": namespace, "resourcePolicies": "Resource policies aren't currently supported ..."},
+            "webSocket": {"paragraph": f"IAM authorization in WebSocket APIs is similar to that for {like}, ...",
+                          "like": like,
+                          "actions": {"item": "The execute-api action supports ManageConnections ...",
+                                      "namespace": websocket_namespace, "added": "ManageConnections",
+                                      "existing": ["Invoke", "InvalidateCache"] if existing is None else existing},
+                          "routeFormat": {"item": "WebSocket routes use a different ARN format:",
+                                          "format": route_format},
+                          "connectionsFormat": {"item": "The @connections API uses the same ARN format as REST APIs:",
+                                                "format": "arn:aws:execute-api:{region}:{account-id}:{api-id}/"
+                                                          "{stage-name}/POST/@connections"},
+                          "signing": "When you use IAM authorization, you must sign requests with ..."}}
 
 
-def test_calling_an_api_needs_the_action_the_guide_says_is_used_to_invoke_it():
-    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions()) == {"action": "execute-api:Invoke"}
+def test_calling_an_api_needs_the_action_the_guide_says_is_used_to_invoke_it_on_a_websocket_route_as_the_guide_writes():
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions()) == {
+        "action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE}
+
+
+def test_a_websocket_routes_placeholders_are_named_from_their_words_in_their_order():
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions(
+        route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{route-key}/{stage-name}"))[
+        "webSocketRoute"] == "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${RouteKey}/${StageName}"
 
 
 def test_no_guide_or_no_execute_api_reference_gives_no_api_invocation():
@@ -1861,6 +1891,26 @@ def test_no_guide_or_no_execute_api_reference_gives_no_api_invocation():
     # An action the reference does not list.
     (execute_api_permissions(uses={"Call": "used to invoke an API upon a client request."},
                              actions=["execute-api:Call"]), "name execute-api:Call, which the reference does not"),
+    # The WebSocket page likens its authorization to another API's, or lists other actions or another namespace.
+    (execute_api_permissions(like="HTTP APIs"), "is like that of HTTP APIs"),
+    (execute_api_permissions(existing=["InvalidateCache"]), r"existing actions \['InvalidateCache'\]"),
+    (execute_api_permissions(websocket_namespace="apigateway"), "of apigateway, not execute-api:Invoke's"),
+    # A route format of another namespace, or with no Region or account in their places, or no placeholder.
+    (execute_api_permissions(route_format="arn:aws:apigateway:{region}:{account-id}:{api-id}/{route-key}"),
+     "not one of execute-api with a Region and an account in their places"),
+    (execute_api_permissions(route_format="arn:aws:execute-api:us-east-1:{account-id}:{api-id}/{route-key}"),
+     "not one of execute-api with a Region and an account in their places"),
+    (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}"),
+     "not one of execute-api with a Region and an account in their places"),
+    # A resource that is not its placeholders alone, each once: fixed words would name no route.
+    (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:{api id}/{route-key}"),
+     "whose resource is not its placeholders alone, each once"),
+    (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:not-a-route"),
+     "whose resource is not its placeholders alone, each once"),
+    (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/routes/{route-key}"),
+     "whose resource is not its placeholders alone, each once"),
+    (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{api-id}"),
+     "whose resource is not its placeholders alone, each once"),
 ])
 def test_execute_api_permissions_that_no_longer_say_one_thing_fail_the_generation(permissions, message):
     with pytest.raises(ValueError, match=message):
@@ -1874,6 +1924,12 @@ def test_execute_api_permissions_that_no_longer_say_one_thing_fail_the_generatio
     {"action": "Invoke"},
     {"action": "execute-api:Invoke", "keys": {}},
     {"actions": ["execute-api:Invoke"]},
+    # Floci refuses an action without the ARN format of the WebSocket route it is checked on.
+    {"action": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("execute-api", "apigateway")},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${Partition}", "aws")},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}")},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE + " "},
 ])
 def test_a_malformed_api_invocation_is_rejected(invocation):
     document = anchored()
@@ -3690,6 +3746,114 @@ def test_words_after_the_verb_of_a_required_permission_name_the_member_it_is_nee
     assert r.documented_companions([document], {"elasticache": model}) == {"elasticache": {"DeleteReplicationGroup": [
         {"action": "elasticache:CreateSnapshot", "member": "FinalSnapshotIdentifier", "types": ["replicationgroup"],
          "callerPolicyWhenChained": False}]}}
+
+
+def copy_document(operation: str = "CopyDistribution", items: tuple[str, ...] = (
+        "GetDistribution", "CreateDistribution", "CopyDistribution")) -> tuple[dict, dict]:
+    """CloudFront's reference listing `operation` for the `cloudfront` client as authorized by its own action and each
+    of `items`, and botocore's model of its request, whose documentation requires each of `items`."""
+    listed = [{"Service": "cloudfront", "Name": name} for name in dict.fromkeys((operation, *items))]
+    document = {"Name": "cloudfront", "Operations": [{"Name": operation, "SDK": [{"Name": "cloudfront"}],
+                                                      "AuthorizedActions": listed}],
+                "Actions": [{"Name": name, "Resources": [{"Name": "distribution"}]}
+                            for name in dict.fromkeys((operation, *items, "CreateDistribution"))]}
+    links = "".join(f'<li> <p> <a href="https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_{item}.html">'
+                    f"{item}</a> </p> </li>" for item in items)
+    model = {"operations": {operation: {
+        "input": {"shape": "In"},
+        "documentation": f"<p>Creates a staging distribution.</p> <p>This API operation requires the following IAM "
+                         f"permissions:</p> <ul> {links} </ul>"}},
+        "shapes": {"String": {"type": "string"}, "In": {"type": "structure", "members": {
+            "PrimaryDistributionId": {"shape": "String"}}}}}
+    return document, {"cloudfront": model}
+
+
+def test_the_permissions_an_operations_documentation_requires_are_needed_on_every_request():
+    document, models = copy_document()
+    assert r.documented_companions([document], models) == {"cloudfront": {"CopyDistribution": [
+        {"action": "cloudfront:CreateDistribution", "always": True, "callerPolicyWhenChained": False},
+        {"action": "cloudfront:GetDistribution", "always": True, "callerPolicyWhenChained": False}]}}
+    # One the reference does not list for the operation is not read.
+    document["Operations"][0]["AuthorizedActions"] = document["Operations"][0]["AuthorizedActions"][:2]
+    assert r.documented_companions([document], models) == {"cloudfront": {"CopyDistribution": [
+        {"action": "cloudfront:GetDistribution", "always": True, "callerPolicyWhenChained": False}]}}
+
+
+def test_a_required_permission_is_checked_on_any_resource_without_a_type_and_unread_on_another_type():
+    document, models = copy_document()
+    for action in document["Actions"]:
+        if action["Name"] == "GetDistribution":
+            action["Resources"] = []
+        if action["Name"] == "CreateDistribution":
+            action["Resources"] = [{"Name": "origin-access-control"}]
+    assert r.documented_companions([document], models) == {"cloudfront": {"CopyDistribution": [
+        {"action": "cloudfront:GetDistribution", "always": True, "anyResource": True, "keys": {},
+         "callerPolicyWhenChained": False}]}}
+
+
+def test_a_required_permission_naming_no_action_fails_the_generation():
+    document, models = copy_document(items=("GetDistribution", "the distribution's origin"))
+    with pytest.raises(ValueError, match="lists 'the distribution's origin' among the IAM permissions"):
+        r.documented_companions([document], models)
+
+
+def test_an_operation_is_not_given_the_action_it_is_checked_as_for_a_companion():
+    document, models = copy_document("CreateDistributionWithTags", ("CreateDistribution", "GetDistribution"))
+    assert r.companions([document], None, models=models, renamed={
+        "cloudfront": {"CreateDistributionWithTags": "cloudfront:CreateDistribution"}}) == {
+        "cloudfront": {"CreateDistributionWithTags": [
+            {"action": "cloudfront:GetDistribution", "always": True, "callerPolicyWhenChained": False}]}}
+
+
+def stop_document(listed: bool = True) -> tuple[dict, dict]:
+    """RDS's reference listing StopDBInstance for the `rds` client, as authorized by rds:CreateDBSnapshot beside its own
+    action where `listed`, and botocore's model of its request."""
+    document = {"Name": "rds", "Operations": [{"Name": "StopDBInstance", "SDK": [{"Name": "rds"}],
+                                               "AuthorizedActions": [{"Service": "rds", "Name": "StopDBInstance"}]
+                                               + ([{"Service": "rds", "Name": "CreateDBSnapshot"}] if listed else [])}],
+                "Actions": [{"Name": "StopDBInstance", "Resources": [{"Name": "db"}, {"Name": "snapshot"}]},
+                            {"Name": "CreateDBSnapshot", "Resources": [{"Name": "db"}, {"Name": "snapshot"}]}]}
+    model = {"operations": {"StopDBInstance": {"input": {"shape": "StopDBInstanceMessage"}}},
+             "shapes": {"String": {"type": "string"}, "StopDBInstanceMessage": {"type": "structure", "members": {
+                 "DBInstanceIdentifier": {"shape": "String"}, "DBSnapshotIdentifier": {"shape": "String"}}}}}
+    return document, {"rds": model}
+
+
+STOP_REFUSED = {"refusals": [{"problem": "Problem: RDS Instances not stopping when Create RDS Snapshots is Enabled",
+                              "operation": "StopDBInstance", "action": "rds:CreateDBSnapshot"}]}
+
+
+def test_a_request_a_guide_says_was_refused_without_an_action_needs_it_for_the_member_naming_its_object():
+    document, models = stop_document()
+    assert r.refused_companions([document], STOP_REFUSED, models) == {"rds": {"StopDBInstance": [
+        {"action": "rds:CreateDBSnapshot", "member": "DBSnapshotIdentifier", "types": ["db", "snapshot"],
+         "callerPolicyWhenChained": False}]}}
+    assert r.refused_companions([document], None, models) == {}
+    # An action the reference does not list for the operation is not read.
+    document, models = stop_document(listed=False)
+    assert r.refused_companions([document], STOP_REFUSED, models) == {}
+
+
+def test_every_action_a_guide_says_one_request_was_refused_without_is_read():
+    document, models = stop_document()
+    document["Operations"][0]["AuthorizedActions"].append({"Service": "rds", "Name": "ModifyDBInstance"})
+    document["Actions"].append({"Name": "ModifyDBInstance", "Resources": [{"Name": "db"}]})
+    refusals = {"refusals": STOP_REFUSED["refusals"] + [
+        {"problem": "Problem: RDS Instances not stopping", "operation": "StopDBInstance",
+         "action": "rds:ModifyDBInstance"}]}
+    assert [companion["action"] for companion in r.refused_companions([document], refusals, models)["rds"][
+        "StopDBInstance"]] == ["rds:CreateDBSnapshot", "rds:ModifyDBInstance"]
+
+
+def test_a_refusal_whose_action_names_no_member_of_the_request_fails_the_generation():
+    document, models = stop_document()
+    del models["rds"]["shapes"]["StopDBInstanceMessage"]["members"]["DBSnapshotIdentifier"]
+    with pytest.raises(ValueError, match="whose DBSnapshot names no member of its request"):
+        r.refused_companions([document], STOP_REFUSED, models)
+    document, models = stop_document()
+    document["Actions"][1]["Resources"] = [{"Name": "cluster-snapshot"}]
+    with pytest.raises(ValueError, match="no type of the operation's own resources"):
+        r.refused_companions([document], STOP_REFUSED, models)
 
 
 @pytest.mark.parametrize("extra, documentation", [

@@ -123,6 +123,7 @@
     },
     "AnomalyDetectorConfiguration": {
       "type": "structure",
+      "union": true,
       "members": {
         "randomCutForest": "RandomCutForestConfiguration"
       }
@@ -140,6 +141,7 @@
     },
     "AnomalyDetectorMissingDataAction": {
       "type": "structure",
+      "union": true,
       "members": {
         "markAsAnomaly": "Boolean",
         "skip": "Boolean"
@@ -477,6 +479,7 @@
     },
     "Destination": {
       "type": "structure",
+      "union": true,
       "members": {
         "ampConfiguration": "AmpConfiguration",
         "cloudWatchConfiguration": "CloudWatchConfiguration"
@@ -496,6 +499,7 @@
     },
     "ExporterConfiguration": {
       "type": "structure",
+      "union": true,
       "members": {
         "openSearchConfiguration": "OpenSearchExporterConfiguration",
         "kafkaConfiguration": "KafkaExporterConfiguration"
@@ -539,6 +543,7 @@
     },
     "IgnoreNearExpected": {
       "type": "structure",
+      "union": true,
       "members": {
         "amount": "IgnoreNearExpectedAmountDouble",
         "ratio": "IgnoreNearExpectedRatioDouble"
@@ -856,6 +861,7 @@
     },
     "ScrapeConfiguration": {
       "type": "structure",
+      "union": true,
       "members": {
         "configurationBlob": "Blob"
       }
@@ -904,6 +910,7 @@
     },
     "ScraperLoggingDestination": {
       "type": "structure",
+      "union": true,
       "members": {
         "cloudWatchLogs": "CloudWatchLogDestination"
       }
@@ -922,6 +929,7 @@
     },
     "Source": {
       "type": "structure",
+      "union": true,
       "members": {
         "eksConfiguration": "EksConfiguration",
         "vpcConfiguration": "VpcConfiguration"

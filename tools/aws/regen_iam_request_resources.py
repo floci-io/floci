@@ -439,7 +439,7 @@ import fetch_glue_catalog_arns
 import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_kms_conditions
-import fetch_lambda_layer_permissions
+import fetch_lambda_permissions
 import fetch_rds_cluster_group_permissions
 import fetch_required_resource_types
 import fetch_resource_explorer_permissions
@@ -665,11 +665,15 @@ PATH_SOURCES: dict[str, Path] = {
 # tools/aws/fetch_secretsmanager_required_permissions.py vendors the page of each operation the Service Reference lists
 # as authorized by another of its actions, and `required_permission_resources` reads what each always needs. AWS
 # Lambda's developer guide gives what adding a layer to a function needs ("Make sure that you have permission to call
-# the GetLayerVersion API on the layer version"); tools/aws/fetch_lambda_layer_permissions.py vendors the page and
-# `api_permission_resources` checks that action, where the Service Reference lists it as authorizing an operation
-# (CreateFunction, UpdateFunctionConfiguration), on each value of the request's member holding botocore's ARN shape
-# for the type (`LayerVersionArn`, `Layers`). The Aurora User Guide's IAM page for database cluster groups gives what
-# each group action is authorized against ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), where the
+# the GetLayerVersion API on the layer version"), and what using a customer-managed runtime needs, each action with its
+# resource and the requests it is checked on ("lambda:AssociateRuntimeVersion - Lets the caller set a function to a
+# specific runtime version ... The resource is the runtime version ARN"; "PutRuntimeManagementConfig, to set a
+# function to a specific runtime version"); tools/aws/fetch_lambda_permissions.py vendors both pages and
+# `api_permission_resources` checks each action, where the Service Reference lists it as authorizing an operation
+# (CreateFunction, UpdateFunctionConfiguration; PutRuntimeManagementConfig) the page checks it on, on each value of the
+# request's member holding botocore's ARN shape for the type (`LayerVersionArn`, `Layers`; `RuntimeVersionArn`). The
+# Aurora User Guide's IAM page for database cluster groups gives what each group action is authorized against
+# ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), where the
 # Service Reference lists cluster-group for the create and a group's ARN holds a resource ID its service mints;
 # tools/aws/fetch_rds_cluster_group_permissions.py vendors the page's table and `authorized_against_resources` checks
 # an action its row authorizes against `*` alone there. The Verified Permissions User Guide's page on controlling access
@@ -692,7 +696,7 @@ PERMISSION_SOURCES: dict[str, Path] = {
     "ssm": REPO_ROOT / "tools/aws/sources/ssm-session-permissions.json",
     "sqs": REPO_ROOT / "tools/aws/sources/sqs-redrive-permissions.json",
     "secretsmanager": REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json",
-    "lambda": REPO_ROOT / "tools/aws/sources/lambda-layer-permissions.json",
+    "lambda": REPO_ROOT / "tools/aws/sources/lambda-permissions.json",
     "rds": REPO_ROOT / "tools/aws/sources/rds-cluster-group-permissions.json",
     "verifiedpermissions": REPO_ROOT / "tools/aws/sources/verifiedpermissions-alias-permissions.json",
     "resource-explorer-2": REPO_ROOT / "tools/aws/sources/resource-explorer-permissions.json",
@@ -706,7 +710,7 @@ PERMISSION_FETCHERS = {
     "ssm": fetch_ssm_session_permissions,
     "sqs": fetch_sqs_redrive_permissions,
     "secretsmanager": fetch_secretsmanager_required_permissions,
-    "lambda": fetch_lambda_layer_permissions,
+    "lambda": fetch_lambda_permissions,
     "rds": fetch_rds_cluster_group_permissions,
     "verifiedpermissions": fetch_verifiedpermissions_alias_permissions,
     "resource-explorer-2": fetch_resource_explorer_permissions,
@@ -6465,26 +6469,31 @@ def api_permission_resources(operation: str, checked_as: str, resources: list[di
     """The resources of an operation the Service Reference lists as authorized by an action beside the one it is
     checked as (`authorized`) whose namespace's vendored guide asks for permission to call that action's API on a
     resource (`apiPermissions`: "Make sure that you have permission to call the GetLayerVersion API on the layer
-    version"), and those actions, each with the types the Service Reference gives it (`known`): the rules' reading as
-    the operation's own action, first, then that action on each value of the request's member holding botocore's ARN
-    shape for the type the words name, as the generator's names go (`stem`, `_arn_shape_paths`). CreateFunction and
-    UpdateFunctionConfiguration are checked as `lambda:GetLayerVersion` on each layer version their `Layers` give, and
-    a request giving none is not checked as it. The resources as they are and none for an operation authorized by its
-    own action alone, by none the guide names, or whose request holds no such member; an operation the rules read
-    nothing of is still checked as that action on what the member gives."""
+    version"; "The resource is the runtime version ARN", on the requests the page names), and those actions, each with
+    the types the Service Reference gives it (`known`): the rules' reading as the operation's own action, first, then
+    that action on each value of the request's member holding botocore's ARN shape for the type the words name, as the
+    generator's names go (`stem`, `_arn_shape_paths`), or the one type whose name's words end with them ("the alias"
+    of a `runtimeAlias`). CreateFunction and UpdateFunctionConfiguration are checked as `lambda:GetLayerVersion` on
+    each layer version their `Layers` give, and a request giving none is not checked as it; PutRuntimeManagementConfig
+    as `lambda:AssociateRuntimeVersion` on the runtime version its `RuntimeVersionArn` gives. An action the guide checks
+    on named requests (`operations`) is read for those alone. The resources as they are and none for an operation
+    authorized by its own action alone, by none the guide names for it, or whose request holds no such member; an
+    operation the rules read nothing of is still checked as that action on what the member gives."""
     if checked_as not in authorized or authorized == {checked_as}:
         return resources, None
     name = operation.split(":", 1)[1]
     extra: list[tuple[str, str, list[str]]] = []
     for permission in source["apiPermissions"]:
         action = permission["action"]
-        if action == checked_as or action not in authorized:
+        if action == checked_as or action not in authorized or name not in permission.get("operations", [name]):
             continue
-        kind = next((kind for kind in known.get(action, []) if stem(kind) == stem("".join(permission["on"].split()))),
-                    None)
-        if kind is None:
-            raise ValueError(f"{operation}: the vendored permissions check {action} on the {permission['on']}, no "
-                             f"type the Service Reference gives that action")
+        words = permission["on"].split()
+        kinds = [kind for kind in known.get(action, []) if stem(kind) == stem("".join(words))] \
+            or [kind for kind in known.get(action, []) if _name_words(kind)[-len(words):] == words]
+        if len(kinds) != 1:
+            raise ValueError(f"{operation}: the vendored permissions check {action} on the {permission['on']}, "
+                             f"{'no' if not kinds else 'more than one'} type the Service Reference gives that action")
+        kind = kinds[0]
         paths = _arn_shape_paths(models, name, kind)
         if paths:
             extra.append((action, kind, paths))

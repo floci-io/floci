@@ -2,6 +2,8 @@ package io.floci.aws.services.bedrock;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -1250,7 +1252,8 @@ public class BedrockService implements ResourceProvider {
 
     private static void validatePrincipalAndCondition(JsonNode principal, JsonNode condition, String accountRoot) {
         if (principal.isString() && "*".equals(JsonNodes.asText(principal))) {
-            List<String> organizations = strings(condition.path("StringEquals").path("aws:PrincipalOrgID"));
+            List<String> organizations = strings(condition.path("StringEquals")
+                    .path(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_ID)));
             if (organizations == null || organizations.size() != 1 || organizations.getFirst().isBlank()
                     || organizations.getFirst().contains("*")) {
                 throw invalidResourcePolicy("A statement with Principal * needs a StringEquals condition on "
@@ -1270,8 +1273,8 @@ public class BedrockService implements ResourceProvider {
         }
         for (Map.Entry<String, JsonNode> operator : condition.properties()) {
             String key = switch (operator.getKey()) {
-                case "StringEquals" -> "aws:PrincipalOrgID";
-                case "ForAnyValue:StringLike" -> "aws:PrincipalOrgPaths";
+                case "StringEquals" -> IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_ID);
+                case "ForAnyValue:StringLike" -> IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_PATHS);
                 default -> null;
             };
             if (key == null || !operator.getValue().isObject() || operator.getValue().size() != 1

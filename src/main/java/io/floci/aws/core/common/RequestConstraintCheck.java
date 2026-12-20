@@ -316,6 +316,8 @@ public final class RequestConstraintCheck {
             case "structure", "map" -> value.isObject();
             case "list" -> value.isArray();
             case "string" -> value.isString();
+            // Its bytes: a caller of a JSON protocol decodes the base64 text first, as the collected check takes it.
+            case "blob" -> value.isBinary();
             case "boolean" -> value.isBoolean();
             case "integer" -> value.isIntegralNumber() && JsonNodes.canConvertToInt(value);
             case "long" -> value.isIntegralNumber() && JsonNodes.canConvertToLong(value);
@@ -327,6 +329,7 @@ public final class RequestConstraintCheck {
         }
         Number size = switch (type) {
             case "string" -> value.stringValue(null).codePointCount(0, value.stringValue(null).length());
+            case "blob" -> value.binaryValue().length;
             case "integer", "long" -> JsonNodes.longValue(value);
             case "float", "double" -> JsonNodes.doubleValue(value);
             default -> value.size();
@@ -348,6 +351,16 @@ public final class RequestConstraintCheck {
         }
         switch (type) {
             case "structure" -> {
+                if (JsonNodes.asBoolean(shape.path("union"), false)) {
+                    // As the collected check does, before the members.
+                    int set = 0;
+                    for (String member : shape.path("members").propertyNames()) {
+                        set += value.hasNonNull(member) ? 1 : 0;
+                    }
+                    if (set != 1) {
+                        throw messages.union(path);
+                    }
+                }
                 for (JsonNode required : shape.path("required")) {
                     if (!value.hasNonNull(JsonNodes.asText(required))) {
                         throw messages.required(path + "." + JsonNodes.asText(required));

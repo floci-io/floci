@@ -1787,7 +1787,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<CallerRefusal> signedCallerRefusal(String authorizationHeader, String action, String resource,
                                                        Map<String, List<String>> requestConditions) {
-        return signedCallerRefusal(authorizationHeader, action, resource, requestConditions, null, null);
+        return signedCallerRefusal(authorizationHeader, action, resource, requestConditions, null, null,
+                requestConnection());
     }
 
     /**
@@ -1800,19 +1801,32 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<CallerRefusal> signedCallerRefusalWithoutResourcePolicy(
             String authorizationHeader, String action, String resource, Map<String, List<String>> requestConditions) {
+        return signedCallerRefusalWithoutResourcePolicy(authorizationHeader, action, resource, requestConditions,
+                requestConnection());
+    }
+
+    /**
+     * As {@link #signedCallerRefusalWithoutResourcePolicy(String, String, String, Map)}, for a call made on
+     * {@code connection} rather than on the request being handled: a WebSocket API's {@code $connect}, checked when
+     * its client upgrades the connection, before any request is handled.
+     */
+    public Optional<CallerRefusal> signedCallerRefusalWithoutResourcePolicy(
+            String authorizationHeader, String action, String resource, Map<String, List<String>> requestConditions,
+            RequestConnection connection) {
         return signedCallerRefusal(authorizationHeader, action, resource, requestConditions,
-                ResourcePolicyDecision.NEUTRAL, ResourcePolicyProviders.ownerAccount(List.of(), resource));
+                ResourcePolicyDecision.NEUTRAL, ResourcePolicyProviders.ownerAccount(List.of(), resource), connection);
     }
 
     /**
      * The public overloads' check, with {@code resourcePolicyDecision} and {@code resourceOwnerAccountId} given to
      * {@link #additionalResourceRefusal} as they are: both null to resolve the resource's policies through
-     * {@link ResourcePolicyProvider}.
+     * {@link ResourcePolicyProvider}; the call made on {@code connection}.
      */
     private Optional<CallerRefusal> signedCallerRefusal(String authorizationHeader, String action, String resource,
                                                         Map<String, List<String>> requestConditions,
                                                         ResourcePolicyDecision resourcePolicyDecision,
-                                                        String resourceOwnerAccountId) {
+                                                        String resourceOwnerAccountId,
+                                                        RequestConnection connection) {
         if (!enforces()) {
             return Optional.empty();
         }
@@ -1837,7 +1851,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(
                 requestConditions == null ? Map.of() : requestConditions, action, resource);
         return additionalResourceRefusal(signedCredential, action, resource, resourcePolicyDecision,
-                resourceOwnerAccountId, null, conditions, true, requestConnection());
+                resourceOwnerAccountId, null, conditions, true, connection);
     }
 
     /**

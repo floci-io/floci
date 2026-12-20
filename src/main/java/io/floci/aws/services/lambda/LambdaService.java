@@ -6,6 +6,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CustomResourceLiveness;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -4616,7 +4618,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         String principalOrgId = (String) request.get("PrincipalOrgID");
         if (principalOrgId != null) {
-            stringEquals.put("aws:PrincipalOrgID", principalOrgId);
+            stringEquals.put(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_ID), principalOrgId);
         }
         String eventSourceToken = (String) request.get("EventSourceToken");
         if (eventSourceToken != null) {

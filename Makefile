@@ -116,6 +116,9 @@
 # src/main/resources/aws/aps-quotas.json, the quotas Amazon Managed Service for Prometheus gives each workspace and
 # the limits on the data it ingests, is generated from the AMP user guide's service quotas page by
 # tools/aws/regen_aps_quotas.py (make aps-quotas-sync).
+# src/main/resources/aws/aps-default-scraper-configuration.json, the scraper configuration
+# GetDefaultScraperConfiguration answers, is the sample the AMP user guide's managed collector page prints,
+# copied by tools/aws/regen_aps_default_scraper_configuration.py (make aps-default-scraper-configuration-sync).
 # src/main/resources/aws/public-access-trusted-keys.json, the condition keys S3, Lambda and Aurora DSQL
 # trust to keep a resource policy that allows everyone from being public, is generated from each
 # service's block public access page and the data type AWS gives each key, which
@@ -182,6 +185,8 @@ PREFIX ?= $(HOME)/.local
         elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify \
         aps-prometheus-apis-sync aps-prometheus-apis-check aps-prometheus-apis-verify \
         aps-quotas-sync aps-quotas-check aps-quotas-verify \
+        aps-default-scraper-configuration-sync aps-default-scraper-configuration-check \
+        aps-default-scraper-configuration-verify \
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
         iam-global-condition-keys-sync iam-global-condition-keys-check iam-global-condition-keys-verify \
         iot-policy-variables-sync iot-policy-variables-check iot-policy-variables-verify \
@@ -754,6 +759,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory elasticache-otel-metrics-check
 	@$(MAKE) --no-print-directory aps-prometheus-apis-check
 	@$(MAKE) --no-print-directory aps-quotas-check
+	@$(MAKE) --no-print-directory aps-default-scraper-configuration-check
 	@$(PYTHON) tools/aws/regen_sts_cloudtrail_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/sts-cloudtrail-shapes.json is out of date."; \
@@ -913,6 +919,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/fetch_eks_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/bedrock-prompt-permissions.json tools/aws/fetch_bedrock_prompt_permissions.py \
 	tools/aws/test_fetch_bedrock_prompt_permissions.py \
+	tools/aws/sources/instance-scheduler-permissions.json tools/aws/fetch_instance_scheduler_permissions.py \
+	tools/aws/test_fetch_instance_scheduler_permissions.py \
 	tools/aws/sources/apigateway-authorization.json tools/aws/fetch_apigateway_authorization.py \
 	tools/aws/test_fetch_apigateway_authorization.py tools/aws/sources/apigateway-roles.json \
 	tools/aws/fetch_apigateway_roles.py
@@ -1052,8 +1060,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_kms_conditions.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
-	tools/aws/sources/lambda-layer-permissions.json tools/aws/fetch_lambda_layer_permissions.py \
-	tools/aws/test_fetch_lambda_layer_permissions.py \
+	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
+	tools/aws/test_fetch_lambda_permissions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \
 	tools/aws/test_fetch_rds_cluster_group_permissions.py \
 	tools/aws/sources/verifiedpermissions-alias-permissions.json \
@@ -1090,6 +1098,9 @@ APS_PROMETHEUS_APIS_PATHS := src/main/resources/aws/aps-prometheus-apis.json \
 	tools/aws/regen_aps_prometheus_apis.py tools/aws/test_regen_aps_prometheus_apis.py
 APS_QUOTAS_PATHS := src/main/resources/aws/aps-quotas.json tools/aws/regen_aps_quotas.py \
 	tools/aws/test_regen_aps_quotas.py tools/aws/regen_aps_prometheus_apis.py
+APS_DEFAULT_SCRAPER_CONFIGURATION_PATHS := src/main/resources/aws/aps-default-scraper-configuration.json \
+	tools/aws/regen_aps_default_scraper_configuration.py \
+	tools/aws/test_regen_aps_default_scraper_configuration.py tools/aws/regen_aps_prometheus_apis.py
 PUBLIC_ACCESS_TRUSTED_KEYS_PATHS := src/main/resources/aws/public-access-trusted-keys.json \
 	tools/aws/sources/public-access-trusted-keys.json tools/aws/fetch_public_access_trusted_keys.py \
 	tools/aws/test_fetch_public_access_trusted_keys.py tools/aws/regen_public_access_trusted_keys.py \
@@ -1149,7 +1160,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; sfnintegrations=0; schedulertargets=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; sfnintegrations=0; schedulertargets=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	covers() { \
@@ -1209,6 +1220,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(APS_QUOTAS_PATHS)" "the quotas AMP gives a workspace"; then \
 		$(MAKE) --no-print-directory aps-quotas-verify || apsquotas=$$?; \
 	fi; \
+	if covers "$(APS_DEFAULT_SCRAPER_CONFIGURATION_PATHS)" "the default scraper configuration AMP gives"; then \
+		$(MAKE) --no-print-directory aps-default-scraper-configuration-verify || apsscraperconfig=$$?; \
+	fi; \
 	if covers "$(PUBLIC_ACCESS_TRUSTED_KEYS_PATHS)" "the condition keys services trust to keep a policy private"; then \
 		$(MAKE) --no-print-directory public-access-trusted-keys-verify || publicaccess=$$?; \
 	fi; \
@@ -1252,7 +1266,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
 			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$apsapis -ne 0 ] \
-			|| [ $$apsquotas -ne 0 ] \
+			|| [ $$apsquotas -ne 0 ] || [ $$apsscraperconfig -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
 			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
@@ -1291,6 +1305,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$elasticacheotel -ne 0 ]; then echo "       the OpenTelemetry metrics ElastiCache emits, see its message above"; fi; \
 		if [ $$apsapis -ne 0 ]; then echo "       the Prometheus-compatible APIs AMP serves, see its message above"; fi; \
 		if [ $$apsquotas -ne 0 ]; then echo "       the quotas AMP gives a workspace, see its message above"; fi; \
+		if [ $$apsscraperconfig -ne 0 ]; then echo "       the default scraper configuration AMP gives, see its message above"; fi; \
 		if [ $$publicaccess -ne 0 ]; then echo "       the condition keys services trust to keep a policy private, see its message above"; fi; \
 		if [ $$iotvariables -ne 0 ]; then echo "       the policy variables AWS IoT Core gives a connection, see its message above"; fi; \
 		if [ $$globalkeys -ne 0 ]; then echo "       the global condition keys the IAM user guide describes, see its message above"; fi; \
@@ -1699,3 +1714,17 @@ aps-quotas-check: ## CI gate (offline): the vendored AMP quota table must be wel
 
 aps-quotas-verify: ## CI gate (online): the vendored AMP quota table must still be what the AMP user guide gives
 	$(PYTHON) tools/aws/regen_aps_quotas.py --verify
+
+aps-default-scraper-configuration-sync: ## Regenerate src/main/resources/aws/aps-default-scraper-configuration.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_aps_default_scraper_configuration.py
+
+aps-default-scraper-configuration-check: ## CI gate (offline): the vendored AMP default scraper configuration must be well formed
+	@$(PYTHON) tools/aws/regen_aps_default_scraper_configuration.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/aps-default-scraper-configuration.json is malformed."; \
+		echo "       Run 'make aps-default-scraper-configuration-sync' and commit the result."; \
+		exit 1; \
+	}
+
+aps-default-scraper-configuration-verify: ## CI gate (online): the vendored AMP default scraper configuration must still be what the AMP user guide gives
+	$(PYTHON) tools/aws/regen_aps_default_scraper_configuration.py --verify

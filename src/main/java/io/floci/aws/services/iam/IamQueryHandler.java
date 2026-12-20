@@ -8,6 +8,8 @@ import io.floci.aws.core.common.AwsQueryController;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.AwsServiceNamespaces;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SignedMarkers;
@@ -2378,7 +2380,7 @@ public class IamQueryHandler {
         // credential, which is what the keys above it describe.
         String sourceAccount = AwsArnUtils.accountOrDefault(userArn == null ? policySourceArn : userArn, null);
         if (sourceAccount != null) {
-            populated.put("aws:PrincipalAccount", List.of(sourceAccount));
+            IamGlobalConditionKeys.put(populated, ValueSource.PRINCIPAL_ACCOUNT, List.of(sourceAccount));
             // The same lookup an enforced request takes, so a simulation reads the keys an
             // evaluation would: an account in no organization carries none of them, and a policy
             // matching on one then matches nothing, as an absent key always means.

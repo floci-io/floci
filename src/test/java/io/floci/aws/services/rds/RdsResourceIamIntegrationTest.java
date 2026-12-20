@@ -23,6 +23,7 @@ import software.amazon.awssdk.services.rds.model.Tag;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -428,6 +429,72 @@ class RdsResourceIamIntegrationTest {
                 delete(root, "cluster", name);
             }
         }
+    }
+
+    /**
+     * Stopping an instance with a snapshot taken first is checked as {@code rds:CreateDBSnapshot} too, on the instance
+     * and on the snapshot its {@code DBSnapshotIdentifier} names: the Instance Scheduler on AWS guide reports
+     * StopDBInstance refused "due to not having rds:CreateDBSnapshot permission" when it asks for snapshots. A stop
+     * without one is not checked as it.
+     */
+    @Test
+    void stoppingAnInstanceWithASnapshotNeedsCreateDBSnapshotOnBoth() {
+        String name = "iam-stop-" + UUID.randomUUID().toString().substring(0, 8);
+        String plain = name + "-plain";
+        String snapshot = name + "-before-stop";
+        String instances = "arn:aws:rds:us-east-1:" + ACCOUNT + ":db:";
+        // The Service Reference gives rds:StopDBInstance on the snapshot too, so the stop is allowed on both.
+        String stops = "[\"" + instances + "*\",\"arn:aws:rds:us-east-1:" + ACCOUNT + ":snapshot:*\"]";
+        String user = "rds-stop-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            // Each removal is registered as soon as there is something to remove, and runs after the test, the
+            // snapshots first, whichever of them fails.
+            create(root, "db", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", name));
+            create(root, "db", plain, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", plain));
+            deleteAfterwards(client -> client.describeDBSnapshots(r -> r.dbInstanceIdentifier(name)).dbSnapshots()
+                    .forEach(taken -> client.deleteDBSnapshot(r -> r.dbSnapshotIdentifier(
+                            taken.dbSnapshotIdentifier()))));
+            policy(user, """
+                    [{"Effect":"Allow","Action":"rds:StopDBInstance","Resource":%s},
+                     {"Effect":"Allow","Action":"rds:CreateDBSnapshot","Resource":"%s%s"}]
+                    """.formatted(stops, instances, name));
+            stop(credentials, name, snapshot).statusCode(403).body(containsString("rds:CreateDBSnapshot"));
+            stop(credentials, plain, null).statusCode(200);
+            policy(user, """
+                    [{"Effect":"Allow","Action":"rds:StopDBInstance","Resource":%s},
+                     {"Effect":"Allow","Action":"rds:CreateDBSnapshot","Resource":["%s%s","%s"]}]
+                    """.formatted(stops, instances, name,
+                    "arn:aws:rds:us-east-1:" + ACCOUNT + ":snapshot:" + snapshot));
+            stop(credentials, name, snapshot).statusCode(200);
+            assertEquals(1, root.describeDBSnapshots(r -> r.dbSnapshotIdentifier(snapshot)).dbSnapshots().size());
+        }
+    }
+
+    /** Runs {@code removal} after the test, with a client of its own, the test's being closed by then. */
+    private void deleteAfterwards(Consumer<RdsClient> removal) {
+        cleanup.register(() -> {
+            try (RdsClient client = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+                removal.accept(client);
+            }
+        });
+    }
+
+    private static ValidatableResponse stop(EnforcementFixtures.UserCredentials credentials, String name,
+                                            String snapshot) {
+        RequestSpecification request = given()
+                .header("Authorization", auth(credentials.accessKeyId(), "rds"))
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "StopDBInstance")
+                .formParam("Version", "2014-10-31")
+                .formParam("DBInstanceIdentifier", name);
+        if (snapshot != null) {
+            request.formParam("DBSnapshotIdentifier", snapshot);
+        }
+        return request.when().post("/").then();
     }
 
     private static ValidatableResponse deleteCluster(EnforcementFixtures.UserCredentials credentials, String name,
