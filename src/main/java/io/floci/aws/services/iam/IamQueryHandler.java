@@ -1633,13 +1633,15 @@ public class IamQueryHandler {
         String document = getParam(params, "PolicyDocument");
         Map<String, String> tags = extractTags(params, false);
         IamPolicy policy = iamService.createPolicy(policyName, path, description, document, tags);
-        String result = new XmlBuilder().start("Policy").raw(policyXml(policy, true)).end("Policy").build();
+        String result = new XmlBuilder().start("Policy")
+                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts())).end("Policy").build();
         return Response.ok(AwsQueryResponse.envelope("CreatePolicy", AwsNamespaces.IAM, result)).build();
     }
 
     private Response handleGetPolicy(MultivaluedMap<String, String> params) {
         IamPolicy policy = iamService.getPolicy(getParam(params, "PolicyArn"));
-        String result = new XmlBuilder().start("Policy").raw(policyXml(policy, true)).end("Policy").build();
+        String result = new XmlBuilder().start("Policy")
+                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts())).end("Policy").build();
         return Response.ok(AwsQueryResponse.envelope("GetPolicy", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1650,9 +1652,11 @@ public class IamQueryHandler {
 
     private Response handleListPolicies(MultivaluedMap<String, String> params) {
         boolean onlyAttached = getBooleanParam(params, "OnlyAttached", false);
+        Map<String, Integer> boundaryUsageCounts = iamService.permissionsBoundaryUsageCounts();
         return pagedList("ListPolicies",
                 iamService.listPolicies(getParam(params, "Scope"), getParam(params, "PathPrefix"), onlyAttached),
-                IamQueryHandler::policyKey, params, (xml, p) -> xml.start("member").raw(policyXml(p, false)).end("member"));
+                IamQueryHandler::policyKey, params,
+                (xml, p) -> xml.start("member").raw(policyXml(p, false, boundaryUsageCounts)).end("member"));
     }
 
     private Response handleListEntitiesForPolicy(MultivaluedMap<String, String> params) {
@@ -3939,7 +3943,7 @@ public class IamQueryHandler {
      * {@code Tags} on the same grounds ("this operation does not return tags"), so one flag
      * governs both.
      */
-    private String policyXml(IamPolicy p, boolean detailed) {
+    private String policyXml(IamPolicy p, boolean detailed, Map<String, Integer> boundaryUsageCounts) {
         return new XmlBuilder()
                 .elem("PolicyName", p.getPolicyName())
                 .elem("PolicyId", p.getPolicyId())
@@ -3947,6 +3951,7 @@ public class IamQueryHandler {
                 .elem("Path", p.getPath())
                 .elem("DefaultVersionId", p.getDefaultVersionId())
                 .elem("AttachmentCount", (long) p.getAttachmentCount())
+                .elem("PermissionsBoundaryUsageCount", (long) boundaryUsageCounts.getOrDefault(p.getArn(), 0))
                 .elem("IsAttachable", true)
                 .elem("CreateDate", isoDate(p.getCreateDate()))
                 .elem("UpdateDate", isoDate(p.getUpdateDate()))

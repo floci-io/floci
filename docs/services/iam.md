@@ -222,6 +222,9 @@ catalog's own counter, which is shared across accounts. `false` or an absent mem
 policy, and any other value is refused with `ValidationError` rather than read as `false`, the way
 this handler reads its other booleans. `PolicyUsageFilter` is not yet applied.
 
+`CreatePolicy`, `GetPolicy` and `ListPolicies` report a policy's `PermissionsBoundaryUsageCount`, the
+number of the calling account's users and roles that use it as their permissions boundary.
+
 The declared constraints are read from the model rather than from a hand-written check, for every
 operation the model constrains: `tools/aws/regen_iam_shapes.py` vendors 162 of IAM's 180, which is
 all 164 that declare a required member, a length, a pattern, an enum or a range, bar the two
