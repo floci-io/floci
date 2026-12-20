@@ -6,6 +6,7 @@ import io.floci.aws.testing.RdsRequests.SqlWork;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -15,6 +16,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Properties;
+import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.RdsRequests.assumeDocker;
 import static io.floci.aws.testing.RdsRequests.deleteInstance;
@@ -32,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 @Tag("docker")
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
+@Timeout(value = 5, unit = TimeUnit.MINUTES)
 class RdsMysqlSnapshotDockerNightlyIntegrationTest {
 
     private static final String MASTER_USER = "admin";
@@ -134,7 +137,7 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
         });
     }
 
-    /** Runs {@code work} in a new connection, retried as {@link RdsRequests#whenConnected} does. */
+    /** Runs {@code work} once, in a new connection, as {@link RdsRequests#whenConnected} does. */
     private static <T> T whenConnected(int port, String user, String password, SqlWork<T> work) {
         return RdsRequests.whenConnected(() -> connect(port, user, password), work);
     }

@@ -177,30 +177,40 @@ public final class RdsRequests {
     public static void awaitServerReady(DbInstance instance, DatabaseEngine engine, String database, String username,
                                         String password) {
         EndpointInfo endpoint = new EndpointInfo(instance.getContainerHost(), instance.getContainerPort());
-        whenConnected(() -> RdsBackendConnector.open(engine, endpoint, database, username, password), connection -> {
-            try (Statement statement = connection.createStatement()) {
-                return statement.execute("SELECT 1");
-            }
-        });
+        whenConnected(() -> RdsBackendConnector.open(engine, endpoint, database, username, password),
+                connection -> null);
     }
 
     /**
-     * Runs {@code work} in a connection from {@code connector}, and returns what it returns. Floci reports an
-     * instance before its image has initialized the data directory, on a server that does not listen on TCP yet, so
-     * a refused or dropped connection, or work that fails on it, is tried again in a new connection until the server
-     * it then starts answers.
+     * Runs {@code work} once, in a connection from {@code connector} that answers {@code SELECT 1}, and returns what
+     * it returns. Floci reports an instance before its image has initialized the data directory, on a server that
+     * does not listen on TCP yet, so a refused or dropped connection is tried again until the server it then starts
+     * answers. Work that fails is not run again, so it may hold statements that cannot be repeated.
      */
     public static <T> T whenConnected(SqlConnector connector, SqlWork<T> work) {
-        AtomicReference<T> result = new AtomicReference<>();
+        try (Connection connection = awaitConnection(connector)) {
+            return work.run(connection);
+        } catch (SQLException e) {
+            throw new AssertionError(e.getMessage(), e);
+        }
+    }
+
+    private static Connection awaitConnection(SqlConnector connector) {
+        AtomicReference<Connection> ready = new AtomicReference<>();
         await().atMost(Duration.ofSeconds(120)).pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1))
                 .ignoreExceptionsInstanceOf(SQLException.class)
                 .until(() -> {
-                    try (Connection connection = connector.open()) {
-                        result.set(work.run(connection));
-                        return true;
+                    Connection connection = connector.open();
+                    try (Statement statement = connection.createStatement()) {
+                        statement.execute("SELECT 1");
+                    } catch (SQLException e) {
+                        connection.close();
+                        throw e;
                     }
+                    ready.set(connection);
+                    return true;
                 });
-        return result.get();
+        return ready.get();
     }
 
     public static RequestSpecification createAuroraPostgresCluster(String id) {
