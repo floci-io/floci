@@ -4886,17 +4886,19 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteInternetGateway(MultivaluedMap<String, String> p, String region) {
-        service.deleteInternetGateway(region, p.getFirst("InternetGatewayId"), dryRun(p));
+        service.deleteInternetGateway(region, requiredParam(p, "InternetGatewayId"), dryRun(p));
         return booleanResponse("DeleteInternetGateway");
     }
 
     private Response handleAttachInternetGateway(MultivaluedMap<String, String> p, String region) {
-        service.attachInternetGateway(region, p.getFirst("InternetGatewayId"), p.getFirst("VpcId"), dryRun(p));
+        service.attachInternetGateway(region, requiredParam(p, "InternetGatewayId"),
+                requiredParam(p, "VpcId"), dryRun(p));
         return booleanResponse("AttachInternetGateway");
     }
 
     private Response handleDetachInternetGateway(MultivaluedMap<String, String> p, String region) {
-        service.detachInternetGateway(region, p.getFirst("InternetGatewayId"), p.getFirst("VpcId"), dryRun(p));
+        service.detachInternetGateway(region, requiredParam(p, "InternetGatewayId"),
+                requiredParam(p, "VpcId"), dryRun(p));
         return booleanResponse("DetachInternetGateway");
     }
 

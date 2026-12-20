@@ -315,7 +315,9 @@ class Ec2ServiceTest {
         assertEquals("DryRunOperation", dryRun.getErrorCode());
         service.deleteInternetGateway("us-east-1", igwId);
 
-        assertEquals(List.of(), service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()));
+        AwsException gone = assertThrows(AwsException.class,
+                () -> service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()));
+        assertEquals("InvalidInternetGatewayID.NotFound", gone.getErrorCode());
     }
 
     @Test
