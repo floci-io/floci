@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -1584,6 +1585,62 @@ class BatchServiceTest {
     private JsonNode fairShare(BatchService service, String arn) throws Exception {
         return service.describeSchedulingPolicies(json("{\"arns\":[\"" + arn + "\"]}"))
                 .path("schedulingPolicies").get(0).path("fairsharePolicy");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDecaySeconds\":\"abc\"}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDecaySeconds\":1.5}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDecaySeconds\":true}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"computeReservation\":\"x\"}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":\"x\"}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":{\"a\":1}}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":[\"A\"]}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":\"x\"}",
+            "{\"name\":\"bad name\",\"fairsharePolicy\":\"x\"}"})
+    void aSchedulingPolicyMemberOfTheWrongTypeFailsBeforeAnyCheck(String request) {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+
+        assertPlain("ClientException", "An error occurred during JSON parsing", 400,
+                () -> service.createSchedulingPolicy(json(request), REGION));
+    }
+
+    @Test
+    void numericTextAndNumbersAreReadAsTheMembersTypes() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = service.createSchedulingPolicy(json("{\"name\":5,\"fairsharePolicy\":{\"shareDecaySeconds\":\"60\","
+                + "\"shareDistribution\":[{\"shareIdentifier\":7,\"weightFactor\":\"0.5\"}]}}"), REGION)
+                .path("arn").asString();
+
+        assertEquals(POLICY_ARN_PREFIX + "5", arn);
+        JsonNode fairshare = fairShare(service, arn);
+        assertEquals(60, fairshare.path("shareDecaySeconds").asInt());
+        assertEquals("7", fairshare.at("/shareDistribution/0/shareIdentifier").asString());
+        assertEquals(0.5, fairshare.at("/shareDistribution/0/weightFactor").asDouble());
+        assertEquals(1, service.listSchedulingPolicies(json("{\"maxResults\":\"1\"}"))
+                .path("schedulingPolicies").size());
+        assertPlain("ClientException", "An error occurred during JSON parsing", 400,
+                () -> service.listSchedulingPolicies(json("{\"maxResults\":\"abc\"}")));
+        assertPlain("ClientException", "An error occurred during JSON parsing", 400,
+                () -> service.describeSchedulingPolicies(json("{\"arns\":\"x\"}")));
+        assertPlain("ClientException", "An error occurred during JSON parsing", 400,
+                () -> service.updateSchedulingPolicy(json("{\"arn\":\"" + arn
+                        + "\",\"fairsharePolicy\":{\"shareDecaySeconds\":\"abc\"}}")));
+    }
+
+    @Test
+    void describeTakesAtMostOneHundredArns() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        StringBuilder arns = new StringBuilder();
+        for (int i = 0; i < 101; i++) {
+            arns.append(i == 0 ? "" : ",").append('"').append(POLICY_ARN_PREFIX).append('p').append(i).append('"');
+        }
+        String hundred = arns.substring(0, arns.lastIndexOf(","));
+
+        assertEquals(0, service.describeSchedulingPolicies(json("{\"arns\":[" + hundred + "]}"))
+                .path("schedulingPolicies").size());
+        assertEnvelope("Number of scheduling policies should be between 1 and 100.",
+                () -> service.describeSchedulingPolicies(json("{\"arns\":[" + arns + "]}")));
     }
 
     private void assertEnvelope(String reason, Executable executable) {

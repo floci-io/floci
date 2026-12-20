@@ -538,6 +538,7 @@ public class BatchService {
     // ── scheduling policies ──────────────────────────────────────────────────
 
     public synchronized ObjectNode createSchedulingPolicy(JsonNode request, String region) {
+        requireSchedulingPolicyShape(request);
         String name = textOrNull(request, "name");
         if (name == null || !SCHEDULING_POLICY_NAME_PATTERN.matcher(name).matches()) {
             throw clientEnvelope("Scheduling policy name should match a valid pattern.");
@@ -564,9 +565,13 @@ public class BatchService {
     }
 
     public ObjectNode describeSchedulingPolicies(JsonNode request) {
+        requireSchedulingPolicyShape(request);
         List<String> arns = stringList(request.path("arns"));
         if (arns.isEmpty()) {
             throw clientEnvelope("Arns should not be empty");
+        }
+        if (arns.size() > DESCRIBE_JOBS_LIMIT) {
+            throw clientEnvelope("Number of scheduling policies should be between 1 and 100.");
         }
         for (String arn : arns) {
             requireSchedulingPolicyArn(arn, "Only scheduling policy Arn is allowed.");
@@ -584,9 +589,10 @@ public class BatchService {
     }
 
     public ObjectNode listSchedulingPolicies(JsonNode request) {
-        Supplier<AwsException> refusal =
-                () -> clientEnvelope("Max Results should be greater than 1 and less than 100.");
-        int maxResults = maxResults(request, refusal, refusal);
+        requireSchedulingPolicyShape(request);
+        Integer requested = request.hasNonNull("maxResults") ? JsonNodes.asInt(request.path("maxResults"), 0) : null;
+        int maxResults = maxResults(requested,
+                () -> clientEnvelope("Max Results should be greater than 1 and less than 100."));
         int offset = parseNextToken(textOrNull(request, "nextToken"));
         List<BatchSchedulingPolicy> policies = schedulingPoliciesInRegion().stream()
                 .sorted(Comparator.comparing(BatchSchedulingPolicy::getArn))
@@ -605,6 +611,7 @@ public class BatchService {
     }
 
     public synchronized ObjectNode updateSchedulingPolicy(JsonNode request) {
+        requireSchedulingPolicyShape(request);
         String arn = textOrNull(request, "arn");
         requireSchedulingPolicyArn(arn, "Only scheduling policy Arn is allowed");
         BatchSchedulingPolicy update = new BatchSchedulingPolicy();
@@ -634,6 +641,7 @@ public class BatchService {
     }
 
     public synchronized ObjectNode deleteSchedulingPolicy(JsonNode request) {
+        requireSchedulingPolicyShape(request);
         String arn = textOrNull(request, "arn");
         requireSchedulingPolicyArn(arn, "Only scheduling policy Arn is allowed");
         Optional<BatchSchedulingPolicy> policy = findSchedulingPolicy(arn);
@@ -666,11 +674,11 @@ public class BatchService {
             return;
         }
         JsonNode fairshare = request.path("fairsharePolicy");
-        long decay = fairshare.path("shareDecaySeconds").asLong(0L);
+        long decay = JsonNodes.asInt(fairshare.path("shareDecaySeconds"), 0);
         if (decay < 0 || decay > MAX_SHARE_DECAY_SECONDS) {
             throw clientEnvelope("Share decay seconds must be within valid range [0, 604800].");
         }
-        long reservation = fairshare.path("computeReservation").asLong(0L);
+        long reservation = JsonNodes.asInt(fairshare.path("computeReservation"), 0);
         if (reservation < 0 || reservation > MAX_COMPUTE_RESERVATION) {
             throw clientEnvelope("Scheduling policy compute reservation must be within valid range [0, 99].");
         }
@@ -687,7 +695,7 @@ public class BatchService {
                 }
                 Double weight = null;
                 if (item.hasNonNull("weightFactor")) {
-                    weight = item.path("weightFactor").asDouble();
+                    weight = JsonNodes.asDouble(item.path("weightFactor"), 0.0);
                     if (weight < MIN_WEIGHT_FACTOR || weight > MAX_WEIGHT_FACTOR) {
                         throw clientEnvelope("Weight factor should be between 0.0001 and 999.9999.");
                     }
@@ -715,6 +723,99 @@ public class BatchService {
 
     private static boolean coversShare(String wildcard, String other) {
         return wildcard.endsWith("*") && other.startsWith(wildcard.substring(0, wildcard.length() - 1));
+    }
+
+    /**
+     * AWS reads a scheduling policy request into its model before it checks any value, so a member of the wrong JSON
+     * type fails first. It reads a number given for a string as its text and a numeric string given for a number as
+     * that number.
+     */
+    private void requireSchedulingPolicyShape(JsonNode request) {
+        requireScalar(request.get("name"));
+        requireScalar(request.get("arn"));
+        requireScalar(request.get("nextToken"));
+        requireInteger(request.get("maxResults"));
+        JsonNode arns = request.get("arns");
+        if (present(arns)) {
+            requireArray(arns);
+            arns.forEach(this::requireScalar);
+        }
+        JsonNode fairshare = request.get("fairsharePolicy");
+        if (present(fairshare)) {
+            requireObject(fairshare);
+            requireInteger(fairshare.get("shareDecaySeconds"));
+            requireInteger(fairshare.get("computeReservation"));
+            JsonNode distribution = fairshare.get("shareDistribution");
+            if (present(distribution)) {
+                requireArray(distribution);
+                for (JsonNode share : distribution) {
+                    requireObject(share);
+                    requireScalar(share.get("shareIdentifier"));
+                    requireNumber(share.get("weightFactor"));
+                }
+            }
+        }
+        JsonNode quotaShare = request.get("quotaSharePolicy");
+        if (present(quotaShare)) {
+            requireObject(quotaShare);
+            requireScalar(quotaShare.get("idleResourceAssignmentStrategy"));
+        }
+    }
+
+    private static boolean present(JsonNode node) {
+        return node != null && !node.isNull();
+    }
+
+    private void requireScalar(JsonNode node) {
+        if (present(node) && node.isContainer()) {
+            throw jsonParsingError();
+        }
+    }
+
+    private void requireObject(JsonNode node) {
+        if (present(node) && !node.isObject()) {
+            throw jsonParsingError();
+        }
+    }
+
+    private void requireArray(JsonNode node) {
+        if (present(node) && !node.isArray()) {
+            throw jsonParsingError();
+        }
+    }
+
+    private void requireInteger(JsonNode node) {
+        if (!present(node) || node.isIntegralNumber() && node.canConvertToInt()) {
+            return;
+        }
+        if (node.isString()) {
+            try {
+                Integer.parseInt(node.asString().trim());
+                return;
+            } catch (NumberFormatException e) {
+                throw jsonParsingError();
+            }
+        }
+        throw jsonParsingError();
+    }
+
+    private void requireNumber(JsonNode node) {
+        if (!present(node) || node.isNumber()) {
+            return;
+        }
+        if (node.isString()) {
+            try {
+                Double.parseDouble(node.asString().trim());
+                return;
+            } catch (NumberFormatException e) {
+                throw jsonParsingError();
+            }
+        }
+        throw jsonParsingError();
+    }
+
+    private AwsException jsonParsingError() {
+        return client("An error occurred during JSON parsing");
     }
 
     // AWS ends this refusal with a period on describe and without one on update and delete.
@@ -2375,24 +2476,22 @@ public class BatchService {
     }
 
     private int describeMaxResults(JsonNode request) {
-        return maxResults(request, () -> client("maxResults must be an integer between 1 and 100"),
+        JsonNode value = request.path("maxResults");
+        if (request.hasNonNull("maxResults") && (!value.isIntegralNumber() || !value.canConvertToInt())) {
+            throw client("maxResults must be an integer between 1 and 100");
+        }
+        return maxResults(request.hasNonNull("maxResults") ? value.intValue() : null,
                 () -> client("maxResults must be between 1 and 100"));
     }
 
-    private static int maxResults(JsonNode request, Supplier<AwsException> notInteger,
-                                  Supplier<AwsException> outOfRange) {
-        if (!request.hasNonNull("maxResults")) {
+    private static int maxResults(Integer requested, Supplier<AwsException> outOfRange) {
+        if (requested == null) {
             return DESCRIBE_JOBS_LIMIT;
         }
-        JsonNode value = request.path("maxResults");
-        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
-            throw notInteger.get();
-        }
-        int maxResults = value.intValue();
-        if (maxResults < 1 || maxResults > DESCRIBE_JOBS_LIMIT) {
+        if (requested < 1 || requested > DESCRIBE_JOBS_LIMIT) {
             throw outOfRange.get();
         }
-        return maxResults;
+        return requested;
     }
 
     /** The request's Region's job {@code jobId}: job ids are unique, but a job is visible only in its own Region. */
