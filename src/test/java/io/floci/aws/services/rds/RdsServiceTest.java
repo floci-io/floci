@@ -5184,10 +5184,9 @@ class RdsServiceTest {
                 .when(kmsService).describeKey("alias/aws/secretsmanager", "us-east-1");
 
         assertEquals("NotFoundException", assertThrows(AwsException.class, () ->
-                rdsService.modifyDbCluster("cluster1", "changed-password", true,
+                rdsService.modifyDbCluster("cluster1", null, true,
                         null, null, null, true, null, "us-east-1")).getErrorCode());
 
-        assertEquals("original-password", cluster.getMasterPassword());
         assertFalse(cluster.isIamDatabaseAuthenticationEnabled());
         assertNull(cluster.getMasterUserSecretArn());
         verifyNoInteractions(containerManager, proxyManager);
@@ -14875,5 +14874,175 @@ class RdsServiceTest {
         rdsService.addTagsToResource(arn, Map.of("team", "data"));
         rdsService.removeTagsFromResource(arn, List.of("env"));
         assertEquals(Map.of("team", "data"), rdsService.listTagsForResource(arn));
+    }
+
+    private static final String MANAGE_CONFLICT = "MasterUserPassword and ManageMasterUserPassword are mutually "
+            + "exclusive. Specify only one of these parameters.";
+    private static final String KEY_WITHOUT_MANAGE = "You can't specify MasterUserSecretKmsKeyId without also "
+            + "specifying ManageMasterUserPassword as true.";
+
+    private static final String INVALID_PASSWORD_CHARACTERS = "The parameter MasterUserPassword is not a valid "
+            + "password. Only printable ASCII characters besides '/', '@', '\"', ' ' may be used.";
+
+    private static final String UNMANAGE_NEEDS_PASSWORD = "You must specify MasterUserPassword when you stop "
+            + "managing the master user password with Amazon Web Services Secrets Manager.";
+
+    private RdsService managedClusterService() {
+        SecretsManagerService secretsManager = mock(SecretsManagerService.class);
+        Secret secret = new Secret();
+        secret.setArn("arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-U");
+        when(secretsManager.createSecret(any(), any(), eq(null), any(), any(), any(), eq("rds"), eq("us-east-1")))
+                .thenReturn(secret);
+        return managedClusterService(secretsManager, null);
+    }
+
+    private RdsService managedClusterService(SecretsManagerService secretsManager, String kmsKeyId) {
+        when(config.services().rds().mock()).thenReturn(true);
+        RdsService service = newService(containerManager, proxyManager,
+                new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), secretsManager);
+        service.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", null,
+                "omni", false, null, null, null, false, "us-east-1", null, null, null, true, kmsKeyId);
+        return service;
+    }
+
+    @Test
+    void modifyDbClusterRefusesUnmanagingWithoutAPassword() {
+        RdsService service = managedClusterService();
+        assertManagedPasswordRefusal("InvalidParameterCombination", UNMANAGE_NEEDS_PASSWORD,
+                () -> service.modifyDbCluster("c1", null, null, null, null, null, false, null, "us-east-1"));
+        assertNotNull(service.getDbCluster("c1", "us-east-1").getMasterUserSecretArn());
+    }
+
+    @Test
+    void modifyDbClusterRefusesUnmanagingWithATooShortPasswordAndKeepsTheSecret() {
+        RdsService service = managedClusterService();
+        for (String shortPassword : new String[] {"", "   ", "abc"}) {
+            assertManagedPasswordRefusal("InvalidParameterValue",
+                    "The parameter MasterUserPassword is not a valid password because it is shorter than 8 characters.",
+                    () -> service.modifyDbCluster("c1", shortPassword, null, null, null, null, false, null,
+                            "us-east-1"));
+            assertNotNull(service.getDbCluster("c1", "us-east-1").getMasterUserSecretArn());
+        }
+    }
+
+    @Test
+    void modifyDbClusterRefusesUnmanagingWithAPasswordHoldingAForbiddenCharacter() {
+        RdsService service = managedClusterService();
+        for (String password : new String[] {"        ", "abcd/efgh", "abcd@efgh", "abcd\"efgh", "abcd efgh",
+                "abcd\u00e9efgh"}) {
+            assertManagedPasswordRefusal("InvalidParameterValue", INVALID_PASSWORD_CHARACTERS,
+                    () -> service.modifyDbCluster("c1", password, null, null, null, null, false, null,
+                            "us-east-1"));
+        }
+        assertNotNull(service.getDbCluster("c1", "us-east-1").getMasterUserSecretArn());
+    }
+
+    @Test
+    void modifyDbClusterReportsTheConflictBeforeAMissingCluster() {
+        assertManagedPasswordRefusal("InvalidParameterValue", MANAGE_CONFLICT,
+                () -> rdsService.modifyDbCluster("missing", "Other123!", null, null, null, null, true, null,
+                        "us-east-1"));
+    }
+
+    @Test
+    void modifyDbClusterAcceptsUnmanagingWithAPassword() {
+        assertUnmanagedWith("Other123!");
+    }
+
+    @Test
+    void modifyDbClusterAcceptsUnmanagingWithAnEightCharacterPassword() {
+        assertUnmanagedWith("Abcd1234");
+    }
+
+    private void assertUnmanagedWith(String password) {
+        SecretsManagerService secrets = realSecretsForOptOut();
+        RdsService service = managedClusterService(secrets, null);
+        String arn = service.getDbCluster("c1", "us-east-1").getMasterUserSecretArn();
+        assertNotNull(arn);
+
+        DbCluster modified = service.modifyDbCluster("c1", password, null, null, null, null, false, null,
+                "us-east-1");
+
+        assertAll(
+                () -> assertEquals(password, modified.getMasterPassword()),
+                () -> assertNull(modified.getMasterUserSecretArn()),
+                () -> assertNull(modified.getMasterUserSecretStatus()),
+                () -> assertNull(modified.getMasterUserSecretKmsKeyId()),
+                () -> assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                        () -> secrets.getSecretValue(arn, null, null, "us-east-1")).getErrorCode()));
+    }
+
+    @Test
+    void modifyDbClusterAcceptsFalseWithoutAPasswordOnAnUnmanagedCluster() {
+        createUnmanagedCluster();
+        assertDoesNotThrow(() -> rdsService.modifyDbCluster("c1", null, null, null, null, null, false, null,
+                "us-east-1"));
+    }
+
+    private void createUnmanagedCluster() {
+        rdsService.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", "Secret123!",
+                "omni", false, null, null, null, false, "us-east-1", null, null, null, false, null);
+    }
+
+    private void assertManagedPasswordRefusal(String code, String message, Executable call) {
+        AwsException e = assertThrows(AwsException.class, call);
+        assertEquals(code, e.getErrorCode());
+        assertEquals(message, e.getMessage());
+    }
+
+    @Test
+    void createDbInstanceRefusesManagedAndSuppliedPassword() {
+        assertManagedPasswordRefusal("InvalidParameterValue", MANAGE_CONFLICT,
+                () -> rdsService.createDbInstance("mydb", "postgres", "13", "admin", "Secret123!",
+                        "dbname", "db.t3.micro", 20, true, null, null, null, true, null));
+    }
+
+    @Test
+    void createDbInstanceRefusesSecretKeyWithoutManagement() {
+        assertManagedPasswordRefusal("InvalidParameterCombination", KEY_WITHOUT_MANAGE,
+                () -> rdsService.createDbInstance("mydb", "postgres", "13", "admin", "Secret123!",
+                        "dbname", "db.t3.micro", 20, true, null, null, null, false, "kms-key-1"));
+    }
+
+    @Test
+    void createDbClusterRefusesManagedAndSuppliedPassword() {
+        assertManagedPasswordRefusal("InvalidParameterValue", MANAGE_CONFLICT,
+                () -> rdsService.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", "Secret123!",
+                        "omni", false, null, null, null, false, "us-east-1", null, null, null, true, null));
+    }
+
+    @Test
+    void createDbClusterRefusesSecretKeyWithoutManagement() {
+        assertManagedPasswordRefusal("InvalidParameterCombination", KEY_WITHOUT_MANAGE,
+                () -> rdsService.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", "Secret123!",
+                        "omni", false, null, null, null, false, "us-east-1", null, null, null, false, "kms-key-1"));
+    }
+
+    @Test
+    void modifyDbClusterRefusesManagedAndSuppliedPassword() {
+        createUnmanagedCluster();
+        assertManagedPasswordRefusal("InvalidParameterValue", MANAGE_CONFLICT,
+                () -> rdsService.modifyDbCluster("c1", "Other123!", null, null, null, null, true, null, "us-east-1"));
+    }
+
+    @Test
+    void modifyDbClusterRefusesSecretKeyWithoutManagement() {
+        createUnmanagedCluster();
+        assertManagedPasswordRefusal("InvalidParameterCombination", KEY_WITHOUT_MANAGE,
+                () -> rdsService.modifyDbCluster("c1", null, null, null, null, null, null, "kms-key-1", "us-east-1"));
+    }
+
+    @Test
+    void modifyDbClusterAcceptsSecretKeyOnAnAlreadyManagedCluster() {
+        SecretsManagerService secretsManager = mock(SecretsManagerService.class);
+        Secret secret = new Secret();
+        secret.setArn("arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-M");
+        when(secretsManager.createSecret(any(), any(), eq(null), any(), eq("kms-key-1"), any(), eq("rds"), eq("us-east-1")))
+                .thenReturn(secret);
+        RdsService service = managedClusterService(secretsManager, "kms-key-1");
+
+        assertDoesNotThrow(() -> service.modifyDbCluster("c1", null, null,
+                null, null, null, null, "kms-key-1", "us-east-1"));
     }
 }
