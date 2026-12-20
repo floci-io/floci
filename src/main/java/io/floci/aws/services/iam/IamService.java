@@ -2370,12 +2370,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     /** How many of this account's users and roles use each policy as their permissions boundary. */
     public Map<String, Integer> permissionsBoundaryUsageCounts() {
         Map<String, Integer> counts = new LinkedHashMap<>();
-        users.scan(k -> true).forEach(user -> tallyBoundary(user.getPermissionsBoundaryArn(), counts));
-        roles.scan(k -> true).forEach(role -> tallyBoundary(role.getPermissionsBoundaryArn(), counts));
+        String accountId = requestAccountId();
+        AccountAwareStorageBackend.readAllInAccount(users, accountId, k -> true)
+                .forEach(user -> tallyBoundaryUsage(user.getPermissionsBoundaryArn(), counts));
+        AccountAwareStorageBackend.readAllInAccount(roles, accountId, k -> true)
+                .forEach(role -> tallyBoundaryUsage(role.getPermissionsBoundaryArn(), counts));
         return counts;
     }
 
-    private static void tallyBoundary(String permissionsBoundaryArn, Map<String, Integer> counts) {
+    private static void tallyBoundaryUsage(String permissionsBoundaryArn, Map<String, Integer> counts) {
         if (permissionsBoundaryArn != null) {
             counts.merge(permissionsBoundaryArn, 1, Integer::sum);
         }
@@ -8754,10 +8757,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     private void tallyBoundaryUsage(String permissionsBoundaryArn, Map<String, Integer> boundaryUsageCounts,
                                      Set<String> referencedAwsManagedArns) {
-        if (permissionsBoundaryArn == null) {
-            return;
-        }
-        boundaryUsageCounts.merge(permissionsBoundaryArn, 1, Integer::sum);
+        tallyBoundaryUsage(permissionsBoundaryArn, boundaryUsageCounts);
         if (AwsManagedPolicies.isManagedPolicyArn(permissionsBoundaryArn)) {
             referencedAwsManagedArns.add(permissionsBoundaryArn);
         }

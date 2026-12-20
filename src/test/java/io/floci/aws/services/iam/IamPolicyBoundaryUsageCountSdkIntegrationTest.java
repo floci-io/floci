@@ -6,9 +6,11 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.iam.model.Policy;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,7 +42,8 @@ class IamPolicyBoundaryUsageCountSdkIntegrationTest {
         String policyArn = null;
         try (IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint)) {
             try {
-                Policy created = iam.createPolicy(r -> r.policyName(policyName).policyDocument(POLICY_DOCUMENT))
+                Policy created = iam.createPolicy(r -> r.policyName(policyName).path("/" + suffix + "/")
+                                .policyDocument(POLICY_DOCUMENT))
                         .policy();
                 policyArn = created.arn();
                 assertEquals(0, created.permissionsBoundaryUsageCount(), "a new policy bounds nothing");
@@ -76,19 +79,24 @@ class IamPolicyBoundaryUsageCountSdkIntegrationTest {
         String suffix = UUID.randomUUID().toString();
         String userName = "sdk-managed-boundary-user-" + suffix;
         String managedArn = "arn:aws:iam::aws:policy/PowerUserAccess";
-        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            int before = iam.getPolicy(r -> r.policyArn(managedArn)).policy().permissionsBoundaryUsageCount();
+        try (IamClient first = AwsTestClients.create(IamClient.builder(), "730000000423", Region.US_EAST_1, endpoint);
+             IamClient second = AwsTestClients.create(IamClient.builder(), "730000000424", Region.US_EAST_1, endpoint)) {
             try {
-                iam.createUser(r -> r.userName(userName));
-                iam.putUserPermissionsBoundary(r -> r.userName(userName).permissionsBoundary(managedArn));
-                assertEquals(before + 1, iam.getPolicy(r -> r.policyArn(managedArn)).policy()
-                        .permissionsBoundaryUsageCount());
+                first.createUser(r -> r.userName(userName).permissionsBoundary(managedArn));
+                assertEquals(1, first.getPolicy(r -> r.policyArn(managedArn)).policy().permissionsBoundaryUsageCount());
+                assertEquals(0, second.getPolicy(r -> r.policyArn(managedArn)).policy().permissionsBoundaryUsageCount());
+
+                second.createUser(r -> r.userName(userName).permissionsBoundary(managedArn));
+                assertEquals(1, first.getPolicy(r -> r.policyArn(managedArn)).policy().permissionsBoundaryUsageCount());
+                assertEquals(1, second.getPolicy(r -> r.policyArn(managedArn)).policy().permissionsBoundaryUsageCount());
             } finally {
-                cleanup(() -> iam.deleteUserPermissionsBoundary(r -> r.userName(userName)));
-                cleanup(() -> iam.deleteUser(r -> r.userName(userName)));
+                for (IamClient iam : List.of(first, second)) {
+                    cleanup(() -> iam.deleteUserPermissionsBoundary(r -> r.userName(userName)));
+                    cleanup(() -> iam.deleteUser(r -> r.userName(userName)));
+                }
             }
-            assertEquals(before, iam.getPolicy(r -> r.policyArn(managedArn)).policy()
-                    .permissionsBoundaryUsageCount());
+            assertEquals(0, first.getPolicy(r -> r.policyArn(managedArn)).policy().permissionsBoundaryUsageCount());
+            assertEquals(0, second.getPolicy(r -> r.policyArn(managedArn)).policy().permissionsBoundaryUsageCount());
         }
     }
 
@@ -106,7 +114,7 @@ class IamPolicyBoundaryUsageCountSdkIntegrationTest {
     private static void cleanup(Runnable undo) {
         try {
             undo.run();
-        } catch (RuntimeException expected) {
+        } catch (NoSuchEntityException expected) {
             // The resource is already gone or was never created, which is what cleanup wants.
         }
     }
