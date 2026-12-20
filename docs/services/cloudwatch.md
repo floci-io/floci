@@ -887,9 +887,10 @@ Alarms stored before Floci recorded it report their last state update.
 `StateReason` and 4000 characters for `StateReasonData` before changing alarm state.
 Length checks count Unicode code points and preserve empty and whitespace values.
 
-A state set by `SetAlarmState` is held against the alarm evaluator for the alarm's period,
-capped at 60 seconds. The first evaluation after the hold returns the alarm to its evaluated
-state. `PutMetricAlarm` ends the hold. When `SetAlarmState` changes an alarm to `ALARM` and
+A state set by `SetAlarmState` is held against the alarm evaluator until the alarm's next
+evaluation: 10 seconds for an alarm with a 10, 20 or 30 second period, 60 seconds for a longer
+period, and the `EvaluationInterval` for a PromQL alarm. The first evaluation after the hold
+returns the alarm to its evaluated state. `PutMetricAlarm` ends the hold. When `SetAlarmState` changes an alarm to `ALARM` and
 its actions are enabled, the alarm's action targets (such as scaling policies) are invoked
 once, as on AWS; setting the state it already has invokes nothing.
 
