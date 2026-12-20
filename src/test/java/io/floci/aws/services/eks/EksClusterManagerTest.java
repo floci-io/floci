@@ -656,8 +656,12 @@ class EksClusterManagerTest {
         assertEquals(List.of("floci-k3s", "server"), cmdCaptor.getValue().subList(0, 2));
     }
 
+    /**
+     * The manifest installs the CSIDriver as AWS does, and keeps the local-path provisioner, under a name of its own,
+     * for the volumes it made before Floci ran the driver.
+     */
     @Test
-    void theBlockStorageManifestRunsTheConfiguredImagesUnderTheAutoModeProvisionerName() {
+    void theBlockStorageManifestHasTheCsiDriverAndKeepsTheLocalPathProvisionerUnderItsOwnName() {
         EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(config.services().eks().blockStorageProvisionerImage()).thenReturn("mirror.test/local-path:v1");
         when(config.services().eks().blockStorageHelperImage()).thenReturn("mirror.test/busybox:v2");
@@ -670,7 +674,8 @@ class EksClusterManagerTest {
 
         assertTrue(manifest.contains("image: \"mirror.test/local-path:v1\""), manifest);
         assertTrue(manifest.contains("image: \"mirror.test/busybox:v2\""), manifest);
-        assertTrue(manifest.contains("- --provisioner-name\n        - ebs.csi.eks.amazonaws.com\n"), manifest);
+        assertTrue(manifest.contains("- --provisioner-name\n        - floci.io/auto-mode-local-path\n"), manifest);
+        assertTrue(manifest.contains("kind: CSIDriver\nmetadata:\n  name: ebs.csi.eks.amazonaws.com\n"), manifest);
         assertFalse(manifest.contains("%"), manifest);
         assertFalse(manifest.contains("kind: StorageClass"), manifest);
     }

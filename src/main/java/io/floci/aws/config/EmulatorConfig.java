@@ -5035,13 +5035,20 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean defaultStorageClass();
 
         /**
-         * The local-path provisioner image that serves EKS Auto Mode block storage: while a cluster's
-         * {@code storageConfig.blockStorage} is enabled, claims of a StorageClass whose provisioner is
-         * {@code ebs.csi.eks.amazonaws.com} are provisioned from the node's disk by it. The default is the version
-         * k3s v1.36.0+k3s1 bundles.
+         * The local-path provisioner image that serves the EKS Auto Mode block storage volumes Floci made from the node's
+         * disk before it ran {@link #blockStorageDriverImage()}, until they are deleted; new claims get EC2 volumes. The
+         * default is the version k3s v1.36.0+k3s1 bundles.
          */
         @WithDefault("rancher/local-path-provisioner:v0.0.35")
         String blockStorageProvisionerImage();
+
+        /**
+         * The image of EKS Auto Mode's EBS CSI driver, which backs claims of {@code ebs.csi.eks.amazonaws.com} with EC2
+         * volumes. Floci builds its default from the upstream driver's source under that name; another image must hold
+         * the same binaries ({@code aws-ebs-csi-driver} and the CSI sidecars under {@code /bin}).
+         */
+        @WithDefault("floci/eks-auto-mode-ebs-csi:local")
+        String blockStorageDriverImage();
 
         /** The image of the helper pods that {@link #blockStorageProvisionerImage()} runs to create and remove volumes. */
         @WithDefault("rancher/mirrored-library-busybox:1.37.0")

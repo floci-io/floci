@@ -3,10 +3,12 @@ package io.floci.aws.services.eks;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
+import io.floci.aws.services.eks.model.BlockStorage;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.EksPodIdentityCredentialsResponse;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
+import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.ws.rs.core.Response;
@@ -51,6 +53,7 @@ class EksPodIdentityCredentialsControllerTest {
     private IamService iamService;
     private WebIdentityTokenVerifier tokenVerifier;
     private EksPodIdentityCredentialsController controller;
+    private EksBlockStorageCredentials blockStorageCredentials;
 
     private KeyPair keyPair;
     private Cluster cluster;
@@ -64,8 +67,9 @@ class EksPodIdentityCredentialsControllerTest {
         iamService = Mockito.mock(IamService.class);
         tokenVerifier = new WebIdentityTokenVerifier(JacksonConfig.jsonMapper());
 
+        blockStorageCredentials = new EksBlockStorageCredentials();
         controller = new EksPodIdentityCredentialsController(
-                eksService, oidcService, associationService, iamService, tokenVerifier
+                eksService, oidcService, associationService, iamService, tokenVerifier, blockStorageCredentials
         );
 
         cluster = new Cluster();
@@ -123,6 +127,67 @@ class EksPodIdentityCredentialsControllerTest {
     private String validToken() throws GeneralSecurityException {
         return buildToken(keyPair.getPrivate(), ISSUER, "pods.eks.amazonaws.com",
                 "system:serviceaccount:" + NAMESPACE + ":" + SERVICE_ACCOUNT, 3600);
+    }
+
+    /**
+     * EKS Auto Mode's EBS CSI controller acts as the cluster role, as on AWS: its token, which Floci gives it when it
+     * starts it, gets a session of that role, named for the cluster's block storage.
+     */
+    @Test
+    void theBlockStorageControllersTokenGetsTheClusterRolesCredentials() {
+        String clusterRoleArn = clusterWithBlockStorage(true);
+        String token = blockStorageCredentials.mint(
+                new EksBlockStorageCredentials.ClusterRef(ACCOUNT_ID, "us-east-1", CLUSTER_NAME));
+
+        Response response = controller.getCredentials(token);
+
+        assertEquals(200, response.getStatus());
+        EksPodIdentityCredentialsResponse creds = (EksPodIdentityCredentialsResponse) response.getEntity();
+        ArgumentCaptor<String> sessionName = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> assumedRoleId = ArgumentCaptor.forClass(String.class);
+        verify(iamService).registerSession(eq(creds.accessKeyId()), eq(creds.secretAccessKey()), eq(creds.token()),
+                eq(clusterRoleArn), any(Instant.class), eq(null), eq(ACCOUNT_ID), sessionName.capture(),
+                assumedRoleId.capture());
+        assertEquals("AROA-cluster:" + sessionName.getValue(), assumedRoleId.getValue());
+        assertTrue(sessionName.getValue().startsWith("eks-block-storage-" + CLUSTER_NAME + "-"),
+                sessionName.getValue());
+    }
+
+    /** Block storage turned off ends the controller's token at once, before the reconcile that revokes it. */
+    @Test
+    void theBlockStorageTokenOfAClusterWithBlockStorageTurnedOffIsRefused() {
+        clusterWithBlockStorage(false);
+        String token = blockStorageCredentials.mint(
+                new EksBlockStorageCredentials.ClusterRef(ACCOUNT_ID, "us-east-1", CLUSTER_NAME));
+
+        assertEquals(400, controller.getCredentials(token).getStatus());
+        verify(iamService, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    /** Gives the test cluster a cluster role and block storage turned on or off; returns the role's ARN. */
+    private String clusterWithBlockStorage(boolean on) {
+        String clusterRoleArn = "arn:aws:iam::" + ACCOUNT_ID + ":role/cluster-role";
+        cluster.setRoleArn(clusterRoleArn);
+        cluster.setStorageConfig(new StorageConfig(new BlockStorage(on)));
+        when(eksService.findAuthenticationCluster(ACCOUNT_ID, "us-east-1", CLUSTER_NAME))
+                .thenReturn(Optional.of(cluster));
+        when(iamService.findRole(ACCOUNT_ID, "cluster-role"))
+                .thenReturn(Optional.of(new IamRole("AROA-cluster", "cluster-role", "/", clusterRoleArn, "{}")));
+        return clusterRoleArn;
+    }
+
+    /** A token minted again, or revoked, no longer gets credentials: only the controller Floci started last holds one. */
+    @Test
+    void aReplacedOrRevokedBlockStorageTokenIsRefused() {
+        EksBlockStorageCredentials.ClusterRef ref =
+                new EksBlockStorageCredentials.ClusterRef(ACCOUNT_ID, "us-east-1", CLUSTER_NAME);
+        String first = blockStorageCredentials.mint(ref);
+        String second = blockStorageCredentials.mint(ref);
+
+        assertEquals(400, controller.getCredentials(first).getStatus());
+        blockStorageCredentials.revoke(ref);
+        assertEquals(400, controller.getCredentials(second).getStatus());
+        verify(iamService, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

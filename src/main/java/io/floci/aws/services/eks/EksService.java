@@ -1464,7 +1464,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
             // The running node gets the block storage provisioner, or loses it, as it would when it next starts.
-            clusterManager.applyBlockStorage(cluster.getContainerId(), requireClusterInRequestRegion(name));
+            Cluster updated = requireClusterInRequestRegion(name);
+            clusterManager.applyBlockStorage(cluster.getContainerId(), updated);
+            clusterManager.blockStorageDriverChanged(updated);
         }
         if (nextAutoMode != null && ElasticLoadBalancing.loadBalancingOn(nextAutoMode.loadBalancing()) != loadBalancingWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {

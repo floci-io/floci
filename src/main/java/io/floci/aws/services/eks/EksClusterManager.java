@@ -41,6 +41,8 @@ import io.floci.aws.core.common.docker.ContainerNetworks;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ImageProvider;
+import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SharedMounts;
@@ -109,6 +111,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -223,6 +226,8 @@ public class EksClusterManager
             # k3s deletes the MutatingWebhookConfiguration an earlier version of this file created.
             """;
     static final String BLOCK_STORAGE_MANIFEST_FILE = "floci-eks-auto-mode-block-storage.yaml";
+    /** Floci's own build of EKS Auto Mode's EBS CSI driver, the default of its driver image. */
+    static final String BLOCK_STORAGE_DRIVER_DEFAULT_IMAGE = "floci/eks-auto-mode-ebs-csi:local";
     static final String BLOCK_STORAGE_MANIFEST_TAR_ENTRY = "server/manifests/" + BLOCK_STORAGE_MANIFEST_FILE;
     // The manifest once block storage is off: no objects, so k3s deletes the provisioner it held before.
     static final String BLOCK_STORAGE_MANIFEST_REMOVED = """
@@ -343,6 +348,12 @@ public class EksClusterManager
     /** Reads a cluster as stored; looked up on use, as {@link #ec2ServiceInstance} is, since EksService holds this. */
     @Inject
     jakarta.enterprise.inject.Instance<EksService> eksServiceInstance;
+    /** Tokens the EKS Auto Mode EBS CSI controller takes the cluster role's credentials with; null in unit tests. */
+    @Inject
+    EksBlockStorageCredentials blockStorageCredentials;
+    /** Pulls a block storage driver image other than Floci's own; null in unit tests. */
+    @Inject
+    ImageProvider imageProvider;
     /** Runs the route script in a server container's namespace; looked up on use, as {@link #ec2ServiceInstance} is. */
     @Inject
     // CDI's Instance shares its simple name with the imported EC2 model Instance.
@@ -379,6 +390,12 @@ public class EksClusterManager
     private static final String DOCKER_HOST_NAME = "host.docker.internal";
     private final ConcurrentHashMap<String, Object> clusterRouteLocks = new ConcurrentHashMap<>();
     private final StripedLocks podIdentityForwardLocks = new StripedLocks(256);
+    /** By cluster: one start or stop of its EKS Auto Mode block storage driver at a time. */
+    private final StripedLocks blockStorageDriverLocks = new StripedLocks(256);
+    /** Clusters this Floci started a block storage driver in, until a stop removed it from the node. */
+    private final Set<String> blockStorageDriversStarted = ConcurrentHashMap.newKeySet();
+    /** Held to mint or revoke a cluster's block storage token, briefly, unlike {@link #blockStorageDriverLocks}. */
+    private final StripedLocks blockStorageTokenLocks = new StripedLocks(256);
     /**
      * By account, Region and instance id: the running worker nodes, EC2 instances a cluster owns, whose namespace holds
      * the Pod Identity forward while the cluster runs with the add-on. Kept for a cluster not running yet, as when EC2
@@ -1890,6 +1907,7 @@ public class EksClusterManager
                 if (containerId.equals(cluster.getContainerId())) {
                     configureLinkLocalMetadataEndpoint(cluster, containerId);
                     configurePodIdentityForward(cluster, containerId);
+                    blockStorageDriverChanged(cluster);
                     configureVpcRoutes(cluster, containerId);
                     configurePrivateEndpoint(cluster, containerId);
                     attachClusterLogs(cluster, setup.logsFromNow, false, true);
@@ -1991,12 +2009,15 @@ public class EksClusterManager
     public void stopCluster(Cluster cluster) {
         String resourceName = clusterResourceName(cluster);
         abandonGuestSetup(cluster.getContainerId(), "its cluster was deleted");
+        revokeBlockStorageToken(cluster);
+        blockStorageDriversStarted.remove(resourceName);
         // A cluster made again under the name starts with no restarts of its own.
         restartedNodes.remove(resourceName);
         nodeRestarts.remove(resourceName);
         if (cluster.getContainerId() == null) {
             releaseClusterVpcLease(cluster, resourceName);
             unregisterMetadataEndpoint(cluster);
+            revokeBlockStorageToken(cluster);
             closeQuietly(clusterLogHandles.remove(resourceName));
             return;
         }
@@ -2011,6 +2032,8 @@ public class EksClusterManager
         lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
         releaseClusterVpcLease(cluster, resourceName);
         unregisterMetadataEndpoint(cluster);
+        // Again once the node isn't the cluster's running one: a driver start that minted meanwhile is undone.
+        revokeBlockStorageToken(cluster);
         // Removed by value so an overlapping delete cannot drop a handle it does not own.
         if (logStream != null) {
             clusterLogHandles.remove(resourceName, logStream);
@@ -3671,6 +3694,309 @@ public class EksClusterManager
     }
 
     /**
+     * Starts EKS Auto Mode's EBS CSI driver ({@link EksAutoModeBlockStorageDriver}) in the cluster's running node while
+     * its block storage is on, or stops it, in the background: the driver's image is built the first time, which takes
+     * a minute or two, and claims stay Pending meanwhile, as on AWS while the capability starts.
+     */
+    void blockStorageDriverChanged(Cluster cluster) {
+        String containerId = cluster.getContainerId();
+        if (containerId == null || config.services().eks().mock()) {
+            return;
+        }
+        guestSetupExecutor.execute(() -> reconcileBlockStorageDriver(cluster, containerId));
+    }
+
+    /**
+     * Brings the driver to what the stored cluster says, trying a start that failed again (the node not registered
+     * yet, the API briefly refusing) with a growing wait, each try against the cluster as then stored.
+     */
+    private void reconcileBlockStorageDriver(Cluster cluster, String containerId) {
+        if (!EksAutoModeBlockStorageDriver.untilDone(() -> reconcileBlockStorageDriverOnce(cluster, containerId),
+                EksAutoModeBlockStorageDriver.START_ATTEMPTS, EksAutoModeBlockStorageDriver.FIRST_RETRY_WAIT,
+                Thread::sleep)) {
+            LOG.warnv("EKS cluster {0} gets no Auto Mode block storage driver after {1} tries; turning block storage"
+                    + " off and on again, or restarting Floci, tries again", cluster.getName(),
+                    EksAutoModeBlockStorageDriver.START_ATTEMPTS);
+        }
+    }
+
+    /** One try of {@link #reconcileBlockStorageDriver}: false when a start failed and is worth trying again. */
+    private boolean reconcileBlockStorageDriverOnce(Cluster cluster, String containerId) {
+        // The image is built or pulled first, outside the cluster's lock, so a build of minutes doesn't hold up a
+        // stop, or another cluster's driver; the state is read again under the lock.
+        String dockerImage = null;
+        try {
+            Cluster stored = clusterStillStored(cluster).orElse(null);
+            if (stored != null && StorageConfig.blockStorageOn(stored.getStorageConfig())) {
+                dockerImage = blockStorageDriverDockerImage();
+            }
+        } catch (Exception e) {
+            LOG.warnv("Could not prepare the EKS Auto Mode block storage driver's image for cluster {0}: {1}",
+                    cluster.getName(), e.getMessage());
+            return false;
+        }
+        synchronized (blockStorageDriverLocks.lockFor(clusterResourceName(cluster))) {
+            try {
+                Cluster current = clusterStillStored(cluster).orElse(null);
+                Cluster active = activeClusters.get(clusterResourceName(cluster));
+                // A cluster deleted, or a node replaced or stopped meanwhile, isn't this task's any more. A node is
+                // running (marked when its start ends) before its guest setup, which asks for this, reaches its API.
+                if (current == null || active == null || !containerId.equals(active.getContainerId())) {
+                    return true;
+                }
+                if (!StorageConfig.blockStorageOn(current.getStorageConfig())) {
+                    revokeBlockStorageToken(cluster);
+                    // A cluster whose driver this Floci started is known, until a stop succeeds, even where the
+                    // manifest's install failed; one that had block storage before a restart has its manifest.
+                    // Whether the driver still runs is read from the node.
+                    String key = clusterResourceName(cluster);
+                    if (!blockStorageDriversStarted.contains(key)
+                            && !Files.exists(localClusterFile(cluster, "auto-mode", BLOCK_STORAGE_MANIFEST_FILE))) {
+                        return true;
+                    }
+                    long present = execInContainerForResult(containerId, EksAutoModeBlockStorageDriver.presentCommand(),
+                            30).exitCode();
+                    if (present != 0 && present != 1) {
+                        LOG.warnv("Could not tell whether EKS cluster {0} runs a block storage driver", cluster.getName());
+                        return false;
+                    }
+                    if (present == 0) {
+                        ContainerExec.Result stopped = execInContainerForResult(containerId,
+                                EksAutoModeBlockStorageDriver.stopCommand(),
+                                EksAutoModeBlockStorageDriver.STOP_TIMEOUT_SECONDS);
+                        if (stopped.exitCode() != 0) {
+                            LOG.warnv("Could not stop the EKS Auto Mode block storage driver for cluster {0}: {1}",
+                                    cluster.getName(), stopped.summary());
+                            return false;
+                        }
+                        // The forward the driver set up goes too, unless the add-on or Auto Mode compute keeps it;
+                        // without the webhook nothing else forwards.
+                        if (podIdentityForwardEnabled()) {
+                            reconcilePodIdentityForward(cluster, containerId);
+                        } else {
+                            synchronized (podIdentityForwardLocks.lockFor(clusterResourceName(cluster))) {
+                                removePodIdentityForward(cluster, containerId);
+                            }
+                        }
+                    }
+                    blockStorageDriversStarted.remove(key);
+                    return true;
+                }
+                // First, and apart from the image's build, so the local-path provisioner, renamed with the manifest,
+                // keeps the volumes it made before the driver even while the build fails.
+                ContainerExec.Result relabelled = execInContainerForResult(containerId,
+                        EksAutoModeBlockStorageDriver.relabelCommand(),
+                        EksAutoModeBlockStorageDriver.RELABEL_TIMEOUT_SECONDS);
+                if (relabelled.exitCode() != 0) {
+                    LOG.warnv("Could not hand EKS cluster {0}''s local-path volumes to their provisioner: {1}",
+                            cluster.getName(), relabelled.summary());
+                    return false;
+                }
+                if (dockerImage == null) {
+                    // Turned on since the image was prepared: the next try prepares it.
+                    return false;
+                }
+                String image = importBlockStorageDriverImage(containerId, dockerImage);
+                // The controller takes the cluster role's credentials from the EKS Pod Identity address.
+                synchronized (podIdentityForwardLocks.lockFor(clusterResourceName(cluster))) {
+                    if (!forwardPodIdentityAddress(cluster, containerId)) {
+                        return false;
+                    }
+                }
+                Optional<String> token = mintBlockStorageToken(cluster, containerId);
+                if (token.isEmpty()) {
+                    return false;
+                }
+                blockStorageDriversStarted.add(clusterResourceName(cluster));
+                ContainerExec.Result started;
+                try {
+                    writeBlockStorageToken(containerId, token.get());
+                    started = execInContainerForResult(containerId,
+                            EksAutoModeBlockStorageDriver.startCommand(image, cluster.getName(), clusterRegion(cluster),
+                                    "http://" + dockerHostResolver.resolve() + ":" + config.port(),
+                                    nodeIsAutoMode(current)), EksAutoModeBlockStorageDriver.START_TIMEOUT_SECONDS);
+                } catch (IOException | RuntimeException e) {
+                    undoFailedBlockStorageStart(cluster, containerId);
+                    throw e;
+                }
+                if (started.exitCode() != 0) {
+                    LOG.warnv("Could not start the EKS Auto Mode block storage driver for cluster {0}: {1}",
+                            cluster.getName(), started.summary());
+                    undoFailedBlockStorageStart(cluster, containerId);
+                    return false;
+                }
+                LOG.infov("Started the EKS Auto Mode block storage driver for cluster {0}", cluster.getName());
+                // Once more, for a volume the local-path provisioner's last pod under the driver's name made meanwhile.
+                ContainerExec.Result again = execInContainerForResult(containerId,
+                        EksAutoModeBlockStorageDriver.relabelCommand(),
+                        EksAutoModeBlockStorageDriver.RELABEL_TIMEOUT_SECONDS);
+                if (again.exitCode() != 0) {
+                    LOG.warnv("Could not hand EKS cluster {0}''s local-path volumes to their provisioner: {1}",
+                            cluster.getName(), again.summary());
+                }
+                return true;
+            } catch (Exception e) {
+                LOG.warnv("Could not start the EKS Auto Mode block storage driver for cluster {0}: {1}",
+                        cluster.getName(), e.getMessage());
+                return false;
+            }
+        }
+    }
+
+    /**
+     * The driver's image as Docker names it, built the first time when Floci's own recipe is configured, pulled when
+     * another image is and it is missing.
+     */
+    private String blockStorageDriverDockerImage() {
+        String configured = config.services().eks().blockStorageDriverImage();
+        if (configured.contains("@")) {
+            // docker save writes no name for a digest, so containerd would hold the image under none.
+            throw new IllegalArgumentException("the block storage driver image must be named by a tag, not a digest: "
+                    + configured);
+        }
+        DockerClient docker = lifecycleManager.getDockerClient();
+        String image = containerBuilder.resolveImage(configured);
+        if (BLOCK_STORAGE_DRIVER_DEFAULT_IMAGE.equals(configured)) {
+            LocallyBuiltHelperImage.ensureBuilt(docker, containerBuilder, configured,
+                    BLOCK_STORAGE_DRIVER_DEFAULT_IMAGE, "/docker/eks-auto-mode-ebs-csi.Dockerfile",
+                    EksAutoModeBlockStorageDriver.BUILD_TIMEOUT);
+        } else {
+            // Pulled when missing, under the name launches resolve it to; containerd gets it by that name, not by the
+            // ID this returns.
+            imageProvider.ensureImageExists(image);
+        }
+        return image;
+    }
+
+    /**
+     * The driver's {@code image} as the node's containerd names it, imported into the node unless the node already
+     * holds the same image under that name.
+     */
+    private String importBlockStorageDriverImage(String containerId, String image) throws Exception {
+        DockerClient docker = lifecycleManager.getDockerClient();
+        String imageId = docker.inspectImageCmd(image).exec().getId();
+        String containerdImage = containerdImageName(image);
+        // The node holds the image under the name it runs, so a new name for the same image is imported again.
+        String record = imageId + " " + containerdImage;
+        ContainerExec.Result held = execInContainerForResult(containerId,
+                new String[]{"cat", EksAutoModeBlockStorageDriver.IMAGE_ID_FILE}, 10);
+        if (held.exitCode() != 0 || held.stdout() == null || !held.stdout().trim().equals(record)) {
+            Path archive = Files.createTempFile("floci-eks-ebs-csi", ".tar");
+            try {
+                try (InputStream saved = docker.saveImageCmd(image).exec()) {
+                    Files.copy(saved, archive, StandardCopyOption.REPLACE_EXISTING);
+                }
+                execInContainerForResult(containerId,
+                        new String[]{"mkdir", "-p", EksAutoModeBlockStorageDriver.STATE_DIR}, 10);
+                RetryingTarCopier.copyFile(docker, containerId, EksAutoModeBlockStorageDriver.STATE_DIR,
+                        "image.tar", archive, 0600);
+                ContainerExec.Result imported = execInContainerForResult(containerId,
+                        EksAutoModeBlockStorageDriver.importCommand(
+                                EksAutoModeBlockStorageDriver.STATE_DIR + "/image.tar", imageId, containerdImage), 300);
+                if (imported.exitCode() != 0) {
+                    throw new IllegalStateException("could not import " + image + ": " + imported.summary());
+                }
+            } finally {
+                Files.deleteIfExists(archive);
+            }
+        }
+        return containerdImage;
+    }
+
+    /** {@code image} as containerd names an image Docker calls by it: with its registry, and docker.io's library. */
+    static String containerdImageName(String image) {
+        String name = image;
+        int slash = name.indexOf('/');
+        String first = slash < 0 ? "" : name.substring(0, slash);
+        if (slash < 0) {
+            name = "docker.io/library/" + name;
+        } else if (!first.contains(".") && !first.contains(":") && !"localhost".equals(first)) {
+            name = "docker.io/" + name;
+        }
+        int lastSlash = name.lastIndexOf('/');
+        return name.substring(lastSlash).contains(":") || name.contains("@") ? name : name + ":latest";
+    }
+
+    /**
+     * The cluster as stored, empty once it is deleted; the cluster itself where nothing reads stored clusters (unit
+     * tests). Unlike {@link #storedCluster}, a cluster no longer stored isn't read as the copy passed.
+     */
+    private Optional<Cluster> clusterStillStored(Cluster cluster) {
+        if (eksServiceInstance == null || eksServiceInstance.isUnsatisfied() || cluster.getName() == null) {
+            return Optional.of(cluster);
+        }
+        return eksServiceInstance.get().findAuthenticationCluster(resolveClusterAccountId(cluster),
+                clusterRegion(cluster), cluster.getName());
+    }
+
+    /**
+     * A token for the driver's controller in {@code containerId}, minted only while that container is the cluster's
+     * running node; empty when it isn't (yet). Checked and minted under the lock {@link #revokeBlockStorageToken}
+     * takes after {@link #stopCluster} retires the node, so no token outlives its cluster.
+     */
+    private Optional<String> mintBlockStorageToken(Cluster cluster, String containerId) {
+        synchronized (blockStorageTokenLocks.lockFor(clusterResourceName(cluster))) {
+            Cluster active = activeClusters.get(clusterResourceName(cluster));
+            if (active == null || !containerId.equals(active.getContainerId())) {
+                return Optional.empty();
+            }
+            return Optional.of(blockStorageCredentials == null ? "unavailable"
+                    : blockStorageCredentials.mint(blockStorageClusterRef(cluster)));
+        }
+    }
+
+    /**
+     * Writes the controller's {@code token} into the node's {@link EksAutoModeBlockStorageDriver#TOKEN_FILE}, readable by
+     * root only, through a file only Floci's user can read, removed at once.
+     */
+    private void writeBlockStorageToken(String containerId, String token) throws IOException {
+        Path file = Files.createTempFile("floci-eks-ebs-token", ".txt",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        try {
+            Files.writeString(file, token, StandardCharsets.UTF_8);
+            RetryingTarCopier.copyFile(lifecycleManager.getDockerClient(), containerId,
+                    EksAutoModeBlockStorageDriver.STATE_DIR, EksAutoModeBlockStorageDriver.TOKEN_FILE_NAME, file, 0600);
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
+    private EksBlockStorageCredentials.ClusterRef blockStorageClusterRef(Cluster cluster) {
+        return new EksBlockStorageCredentials.ClusterRef(resolveClusterAccountId(cluster), clusterRegion(cluster),
+                cluster.getName());
+    }
+
+    /**
+     * Undoes a driver start that failed once its token was minted: the token goes first, as when block storage is
+     * turned off, then whatever the start left running. The stop ends a start script still running in the node first
+     * (one Floci stopped waiting for), so nothing starts after it. The next try mints another token.
+     */
+    private void undoFailedBlockStorageStart(Cluster cluster, String containerId) {
+        revokeBlockStorageToken(cluster);
+        try {
+            ContainerExec.Result stopped = execInContainerForResult(containerId,
+                    EksAutoModeBlockStorageDriver.stopCommand(), EksAutoModeBlockStorageDriver.STOP_TIMEOUT_SECONDS);
+            if (stopped.exitCode() != 0) {
+                LOG.warnv("Could not stop what a failed block storage driver start left on EKS cluster {0}: {1}",
+                        cluster.getName(), stopped.summary());
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not stop what a failed block storage driver start left on EKS cluster {0}: {1}",
+                    cluster.getName(), e.getMessage());
+        }
+    }
+
+    /** Revokes the cluster's block storage token; true when it had one. */
+    private boolean revokeBlockStorageToken(Cluster cluster) {
+        if (blockStorageCredentials != null && cluster.getName() != null) {
+            synchronized (blockStorageTokenLocks.lockFor(clusterResourceName(cluster))) {
+                return blockStorageCredentials.revoke(blockStorageClusterRef(cluster));
+            }
+        }
+        return false;
+    }
+
+    /**
      * Installs an EKS Auto Mode capability's manifest while it is {@code enabled}, or, if it was installed before,
      * replaces it with {@code removed}, which holds no objects: the manifest lives on the cluster's data volume,
      * which outlives a restart, and k3s prunes what it created.
@@ -4642,7 +4968,9 @@ public class EksClusterManager
                     if (stored.isEmpty()) {
                         return;
                     }
-                    installed = nodeIsAutoMode(stored.get());
+                    // EKS Auto Mode's EBS CSI controller takes its credentials from the address while block storage is on.
+                    installed = nodeIsAutoMode(stored.get())
+                            || StorageConfig.blockStorageOn(stored.get().getStorageConfig());
                 }
             } catch (RuntimeException e) {
                 LOG.warnv("Could not read the {0} add-on of EKS cluster {1}, leaving its Pod Identity address as it is: {2}",
@@ -4678,9 +5006,9 @@ public class EksClusterManager
         return addons != null && addons.isInstalled(cluster, EksPodIdentityWebhook.POD_IDENTITY_ADDON);
     }
 
-    /** Forwards the Pod Identity address in {@code containerId}, the cluster's own node, to Floci. */
-    private void forwardPodIdentityAddress(Cluster cluster, String containerId) {
-        applyPodIdentityCommand(cluster, null, true, () -> execInContainerForResult(containerId,
+    /** Forwards the Pod Identity address in {@code containerId}, the cluster's own node, to Floci; true when it did. */
+    private boolean forwardPodIdentityAddress(Cluster cluster, String containerId) {
+        return applyPodIdentityCommand(cluster, null, true, () -> execInContainerForResult(containerId,
                 EksPodNetworkRouting.buildPodIdentityForwardCommand(podSourceCidrs(cluster),
                         dockerHostResolver.resolve(), config.port()), 30));
     }
@@ -4692,10 +5020,10 @@ public class EksClusterManager
 
     /**
      * Runs {@code command}, the forward ({@code forwarding}) or its removal, on the cluster's own node ({@code workerId}
-     * null) or on a worker node, and logs its outcome.
+     * null) or on a worker node, and logs its outcome: true when it succeeded.
      */
-    private void applyPodIdentityCommand(Cluster cluster, String workerId, boolean forwarding,
-                                         PodIdentityCommand command) {
+    private boolean applyPodIdentityCommand(Cluster cluster, String workerId, boolean forwarding,
+                                            PodIdentityCommand command) {
         try {
             ContainerExec.Result result = command.run();
             if (result.exitCode() != 0) {
@@ -4704,10 +5032,10 @@ public class EksClusterManager
                 } else {
                     warnRemoval(cluster, workerId, result.summary());
                 }
-                return;
+                return false;
             }
             if (!forwarding) {
-                return;
+                return true;
             }
             if (workerId == null) {
                 LOG.infov("Forwarding the Pod Identity address {0}:{1,number,#} to Floci for EKS cluster {2}",
@@ -4718,12 +5046,14 @@ public class EksClusterManager
                         EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.ip(),
                         EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.port(), workerId, cluster.getName());
             }
+            return true;
         } catch (Exception e) {
             if (forwarding) {
                 warnForward(cluster, workerId, e.getMessage());
             } else {
                 warnRemoval(cluster, workerId, e.getMessage());
             }
+            return false;
         }
     }
 
