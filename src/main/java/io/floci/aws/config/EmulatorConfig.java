@@ -5089,6 +5089,16 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean embeddedDns();
 
         /**
+         * When true, every caller is given a cluster's endpoint name, {@code https://<id>.gr7.<region>.eks.amazonaws.com},
+         * as on EKS, while Floci's port 443 serves the cluster's public endpoint: {@code DescribeCluster}, the other
+         * operations returning the cluster, and CloudFormation's {@code Endpoint}. A caller outside the cluster's VPC
+         * then needs a resolver that asks Floci's DNS for the name. When false, a caller outside the VPC is given the
+         * endpoint published on the Docker host.
+         */
+        @WithDefault("false")
+        boolean reportEndpointName();
+
+        /**
          * When true, programs static routes inside EKS cluster containers from emulated VPC route
          * tables associated with the cluster's subnets or VPC.
          */

@@ -1272,6 +1272,26 @@ class EksServiceTest {
         return clusterStore;
     }
 
+    /**
+     * A stack's {@code Endpoint} is the endpoint name while the manager gives it to every caller, and the endpoint
+     * published on the Docker host otherwise, or without a manager (EKS mocked).
+     */
+    @Test
+    void theStackEndpointIsTheEndpointNameWhileEveryCallerIsGivenIt() {
+        Cluster cluster = new Cluster();
+        cluster.setName("named");
+        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/named");
+        cluster.setEndpoint("https://localhost:6440");
+        EksClusterManager clusterManager = mock(EksClusterManager.class);
+        EksService service = serviceWithCluster(cluster, clusterManager, false);
+
+        assertEquals("https://localhost:6440", service.stackEndpoint(cluster));
+        when(clusterManager.endpointNameForEveryCaller(cluster))
+                .thenReturn(Optional.of("https://ABC.gr7.us-east-1.eks.amazonaws.com"));
+        assertEquals("https://ABC.gr7.us-east-1.eks.amazonaws.com", service.stackEndpoint(cluster));
+        assertEquals("https://localhost:6440", serviceWithCluster(cluster, null, false).stackEndpoint(cluster));
+    }
+
     private EksService serviceWithCluster(Cluster cluster, EksClusterManager clusterManager,
             boolean keepRunningOnShutdown) {
         return serviceWithCluster(cluster, clusterManager, keepRunningOnShutdown, null);

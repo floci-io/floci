@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -78,6 +79,7 @@ class EksCfnProvisionerTest {
         identity.setOidc(new OidcIdentity("https://oidc.eks.us-east-1.amazonaws.com/id/ABC"));
         created.setIdentity(identity);
         when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.stackEndpoint(created)).thenReturn("https://ABC.gr7.us-east-1.eks.amazonaws.com");
 
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         provisioner.provision(r, props("""
@@ -89,6 +91,8 @@ class EksCfnProvisionerTest {
                         "__FlociEksClusterTagKeys"),
                 r.getAttributes().keySet());
         assertEquals("arn:aws:eks:us-east-1:000000000000:cluster/prod", r.getAttributes().get("Arn"));
+        // The endpoint the service gives a stack: the endpoint name while every caller is given it.
+        assertEquals("https://ABC.gr7.us-east-1.eks.amazonaws.com", r.getAttributes().get("Endpoint"));
         assertEquals("LS0tLS1CRUdJTg==", r.getAttributes().get("CertificateAuthorityData"));
         assertEquals("https://oidc.eks.us-east-1.amazonaws.com/id/ABC",
                 r.getAttributes().get("OpenIdConnectIssuerUrl"));
@@ -229,6 +233,49 @@ class EksCfnProvisionerTest {
         verify(eks).updateClusterConfig(eq("prod"), sent.capture());
         assertEquals(List.of("subnet-b"), sent.getValue().resourcesVpcConfig().getSubnetIds());
         assertNull(sent.getValue().resourcesVpcConfig().getPublicAccessCidrs());
+    }
+
+    /**
+     * The Endpoint a stack reads follows the cluster's endpoint access: an update turning public access off publishes
+     * it again once the update applied, and the update's rollback publishes it again once public access is restored.
+     */
+    @Test
+    void theEndpointFollowsAnUpdateOfPublicAccessAndItsRollback() throws Exception {
+        String name = "https://ABC.gr7.us-east-1.eks.amazonaws.com";
+        String published = "https://floci.test:6440";
+        when(eks.stackEndpoint(any())).thenAnswer(inv -> Boolean.FALSE.equals(
+                ((Cluster) inv.getArgument(0)).getResourcesVpcConfig().getEndpointPublicAccess()) ? published : name);
+        JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\"], \"SecurityGroupIds\": [\"sg-1\"], "
+                + "\"EndpointPublicAccess\": true, \"EndpointPrivateAccess\": true}}");
+        ResourcesVpcConfig vpc = openVpc();
+        vpc.setEndpointPrivateAccess(true);
+        StackResource r = clusterWithVpc(vpc, before);
+        Cluster cluster = eks.describeCluster("prod");
+        cluster.setEndpoint(published);
+        doAnswer(inv -> {
+            ResourcesVpcConfig sent = ((UpdateClusterConfigRequest) inv.getArgument(1)).resourcesVpcConfig();
+            if (sent != null && sent.getEndpointPublicAccess() != null) {
+                vpc.setEndpointPublicAccess(sent.getEndpointPublicAccess());
+            }
+            return List.of();
+        }).when(eks).updateClusterConfig(eq("prod"), any());
+        doAnswer(inv -> {
+            ResourcesVpcConfig restored = inv.getArgument(1);
+            if (restored != null && restored.getEndpointPublicAccess() != null) {
+                vpc.setEndpointPublicAccess(restored.getEndpointPublicAccess());
+            }
+            return null;
+        }).when(eks).restoreClusterConfig(eq("prod"), any(), any(), any(), any());
+        JsonNode off = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\"], \"SecurityGroupIds\": [\"sg-1\"], "
+                + "\"EndpointPublicAccess\": false, \"EndpointPrivateAccess\": true}}");
+
+        provisioner.provision(r, off, update(before, off));
+        assertEquals(published, r.getAttributes().get("Endpoint"), "public access is off after the update");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals(name, r.getAttributes().get("Endpoint"), "public access is restored");
     }
 
     @Test
