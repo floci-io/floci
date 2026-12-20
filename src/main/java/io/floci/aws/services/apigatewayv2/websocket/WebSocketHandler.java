@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.ProxyPeerAddresses;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -10,8 +11,11 @@ import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.WebSocketUpgrades;
+import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
+import io.floci.aws.services.apigateway.ExecuteApiResourcePolicy;
+import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer;
 import io.floci.aws.services.apigateway.model.BasePathMapping;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -75,6 +79,8 @@ public class WebSocketHandler {
     private final ObjectMapper objectMapper;
     private final Vertx vertx;
     private final ProxyPeerAddresses proxyPeers;
+    private final ExecuteApiSigV4Authorizer sigV4Authorizer;
+    private final ExecuteApiResourcePolicy resourcePolicy;
 
     @Inject
     public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
@@ -88,7 +94,9 @@ public class WebSocketHandler {
                             EmulatorConfig config,
                             ObjectMapper objectMapper,
                             Vertx vertx,
-                            ProxyPeerAddresses proxyPeers) {
+                            ProxyPeerAddresses proxyPeers,
+                            ExecuteApiSigV4Authorizer sigV4Authorizer,
+                            ExecuteApiResourcePolicy resourcePolicy) {
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.apiGatewayService = apiGatewayService;
         this.connectionManager = connectionManager;
@@ -101,6 +109,8 @@ public class WebSocketHandler {
         this.objectMapper = objectMapper;
         this.vertx = vertx;
         this.proxyPeers = proxyPeers;
+        this.sigV4Authorizer = sigV4Authorizer;
+        this.resourcePolicy = resourcePolicy;
     }
 
     /**
@@ -252,7 +262,7 @@ public class WebSocketHandler {
         // stageName may contain additional path segments — take only the first segment
         String stageName = segments[1].contains("/") ? segments[1].split("/")[0] : segments[1];
 
-        // Resolve region from the request Authorization header, or the execute-api host.
+        // Resolve region from the request Authorization header or presigned credential, or the execute-api host.
         String region = resolveRegionFromVertxRequest(ctx);
         processUpgrade(ctx, apiId, stageName, region, null);
     }
@@ -312,6 +322,54 @@ public class WebSocketHandler {
         // Look up the $connect route
         Route connectRoute = apiGatewayV2Service.findRouteByKey(region, apiId, "$connect");
 
+        if (connectRoute != null && "AWS_IAM".equalsIgnoreCase(connectRoute.getAuthorizationType())) {
+            // Read on the event loop, checked off it: the check asks IAM, which may block.
+            ExecuteApiSigV4Authorizer.Request signed = ExecuteApiSigV4Authorizer.Request.of(ctx.request());
+            String method = ctx.request().method().name();
+            String accountId = regionResolver.getAccountId();
+            vertx.<String>executeBlocking(() -> RequestScopes.callAs(accountId, region,
+                    () -> iamRefusal(method, signed, accountId, connectRoute, connection, upgrade)))
+                    .onSuccess(refusal -> {
+                        if (refusal != null) {
+                            LOG.debugv("WebSocket upgrade refused by AWS_IAM on API {0}: {1}", apiId, refusal);
+                            ctx.response().setStatusCode(403).end();
+                            return;
+                        }
+                        connect(ctx, connectRoute, connection, upgrade, stageVariables);
+                    }).onFailure(e -> {
+                        LOG.warnv(e, "AWS_IAM check of a WebSocket upgrade failed for API {0}", apiId);
+                        ctx.response().setStatusCode(500).end();
+                    });
+            return;
+        }
+        connect(ctx, connectRoute, connection, upgrade, stageVariables);
+    }
+
+    /**
+     * Why the client asking to connect is refused by a {@code $connect} route under IAM authorization, or null when it
+     * may connect: "When you use IAM authorization, you must sign requests with Signature Version 4 (SigV4)", so the
+     * upgrade request's signature is verified, as a REST or HTTP API's is, whether IAM enforcement is on or not; with
+     * it on, the signing caller's own policies must then allow the route ({@link ExecuteApiResourcePolicy}).
+     */
+    private String iamRefusal(String method, ExecuteApiSigV4Authorizer.Request request, String accountId,
+                              Route connectRoute, ConnectionInfo connection, RequestConnection upgrade) {
+        ExecuteApiSigV4Authorizer.Result signed = sigV4Authorizer.authorize(method, request, new byte[0]);
+        if (!signed.authorized()) {
+            return signed.failure() + ": " + signed.detail();
+        }
+        String region = connection.getRegion();
+        return resourcePolicy.webSocketRouteRefusal(regionResolver.partitionForRegion(region), region, accountId,
+                connection.getApiId(), connection.getStageName(), connectRoute.getRouteKey(),
+                AccountResolver.SIGV4_SCHEME + " Credential=" + signed.credential(), upgrade);
+    }
+
+    /**
+     * Run the {@code $connect} route, if the API has one with an integration, through its Lambda REQUEST authorizer
+     * where it names one, and complete the upgrade.
+     */
+    private void connect(RoutingContext ctx, Route connectRoute, ConnectionInfo connection,
+                         RequestConnection upgrade, Map<String, String> stageVariables) {
+        String apiId = connection.getApiId();
         if (connectRoute != null && connectRoute.getTarget() != null) {
             // Check if the $connect route has a Lambda REQUEST authorizer configured
             if ("CUSTOM".equals(connectRoute.getAuthorizationType())
@@ -860,9 +918,8 @@ public class WebSocketHandler {
     }
 
     /**
-     * Resolve the AWS region from the Vert.x request headers.
-     * Extracts the Authorization header and delegates to RegionResolver's parsing logic.
-     * Falls back to the default region if no Authorization header is present.
+     * Resolve the AWS region from the Vert.x request: the Authorization header's credential, else a presigned
+     * query's {@code X-Amz-Credential}, else an execute-api subdomain host, else the default region.
      */
     private String resolveRegionFromVertxRequest(RoutingContext ctx) {
         String authHeader = ctx.request().getHeader("Authorization");
@@ -871,8 +928,14 @@ public class WebSocketHandler {
             HttpHeaders headers = new SimpleHttpHeaders(authHeader);
             return regionResolver.resolveRegion(headers);
         }
-        // A WebSocket handshake carries no SigV4 Authorization header, so fall back to the
-        // region embedded in an execute-api subdomain host, else the configured default.
+        // A presigned handshake names its Region in the credential of its query, as a signed
+        // request names it in its Authorization header.
+        String presigned = SigV4Canonicalization.queryParameters(ctx.request().query()).get("X-Amz-Credential");
+        if (presigned != null && !presigned.isEmpty()) {
+            return regionResolver.resolveRegionFromPresignedCredential(presigned);
+        }
+        // Otherwise fall back to the region embedded in an execute-api subdomain host, else the
+        // configured default.
         String region = regionResolver.resolveRegionFromHost(resolveRequestHost(ctx));
         return region != null ? region : regionResolver.getDefaultRegion();
     }

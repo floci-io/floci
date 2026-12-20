@@ -71,7 +71,7 @@ class WebSocketCompleteUpgradeTest {
         config = mock(EmulatorConfig.class);
         when(config.hostname()).thenReturn(Optional.empty());
         handler = new WebSocketHandler(null, null, connections, null, null, null, null, null, config, null,
-                mock(Vertx.class), null);
+                mock(Vertx.class), null, null, null);
         request = mock(HttpServerRequest.class);
         when(request.toWebSocket()).thenReturn(upgrade.future());
         ctx = mock(RoutingContext.class);
@@ -199,7 +199,7 @@ class WebSocketCompleteUpgradeTest {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         handler = new WebSocketHandler(gateway, null, connections, null,
                 new WebSocketProxyEventBuilder(mapper, new RegionResolver("us-east-1", "000000000000")), invoker,
-                null, null, config, null, vertx, null);
+                null, null, config, null, vertx, null, null, null);
         ConnectionInfo connection = connection();
         connection.setAuthorizer(Map.of("principalId", "user"));
         handler.completeUpgrade(ctx, connection);
