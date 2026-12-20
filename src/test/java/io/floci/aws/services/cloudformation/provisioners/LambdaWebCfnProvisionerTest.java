@@ -172,8 +172,7 @@ class LambdaWebCfnProvisionerTest {
         ObjectNode props = mapper.createObjectNode().put("FunctionName", "app");
         props.putArray("Tags").addObject().put("Key", "team").put("Value", "web");
 
-        StackResource r = updateOf(prior);
-        provisioner.provision(r, props, ctx(FN_ARN));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, prior, props, ctx(FN_ARN));
 
         verify(service).replaceTags(REGION, "app", Map.of("team", "web"));
         verify(service, never()).createFunctionShell(anyString(), anyString(), any());
@@ -237,7 +236,8 @@ class LambdaWebCfnProvisionerTest {
         StackResource r = resource(LambdaWebCfnProvisioner.FUNCTION);
         r.setPhysicalId(FN_ARN);
 
-        provisioner.provision(r, mapper.createObjectNode().put("FunctionName", "app2"), ctx(FN_ARN));
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                mapper.createObjectNode().put("FunctionName", "app2"), ctx(FN_ARN));
 
         assertEquals("arn:aws:lambda:us-east-1:000000000000:web-function/app2", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -323,8 +323,8 @@ class LambdaWebCfnProvisionerTest {
         StackResource prior = resource(LambdaWebCfnProvisioner.REVISION);
         prior.setPhysicalId(existing.revisionArn);
 
-        StackResource r = updateOf(prior);
-        provisioner.provision(r, revisionProps(), ctx(existing.revisionArn));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, prior, revisionProps(),
+                ctx(existing.revisionArn));
 
         verify(service, never()).createRevision(anyString(), anyString(), any());
         assertEquals(existing.revisionArn, r.getPhysicalId());
@@ -342,8 +342,8 @@ class LambdaWebCfnProvisionerTest {
         prior.setPhysicalId(existing.revisionArn);
         prior.getAttributes().put("RevisionId", "rev-aaaaa");
 
-        StackResource r = updateOf(prior);
-        provisioner.provision(r, revisionProps(), ctx(existing.revisionArn));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, prior, revisionProps(),
+                ctx(existing.revisionArn));
 
         assertEquals(FN_ARN + "/revision/rev-bbbbb", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -360,7 +360,8 @@ class LambdaWebCfnProvisionerTest {
         StackResource r = resource(LambdaWebCfnProvisioner.REVISION);
         r.setPhysicalId(existing.revisionArn);
 
-        provisioner.provision(r, revisionProps().put("FunctionName", "other"), ctx(existing.revisionArn));
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                revisionProps().put("FunctionName", "other"), ctx(existing.revisionArn));
 
         verify(service).createRevision(eq(REGION), eq("other"), any());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -442,7 +443,7 @@ class LambdaWebCfnProvisionerTest {
         StackResource r = resource(LambdaWebCfnProvisioner.ENDPOINT);
         r.setPhysicalId(existing.endpointArn);
 
-        provisioner.provision(r, endpointProps("HomeRegion"), ctx(existing.endpointArn));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, endpointProps("HomeRegion"), ctx(existing.endpointArn));
 
         ArgumentCaptor<JsonNode> patch = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updateEndpoint(eq(REGION), eq("app"), eq("prod"), patch.capture());
@@ -533,7 +534,8 @@ class LambdaWebCfnProvisionerTest {
         r.getAttributes().put("UpdateStatus", "Successful");
         r.getAttributes().put("UpdateStatusReason", "The endpoint is updated.");
 
-        provisioner.provision(r, endpointProps("HomeRegion").put("EndpointName", "prod2"), ctx(existing.endpointArn));
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                endpointProps("HomeRegion").put("EndpointName", "prod2"), ctx(existing.endpointArn));
 
         assertEquals(FN_ARN + "/endpoint/prod2", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -555,7 +557,8 @@ class LambdaWebCfnProvisionerTest {
         StackResource r = resource(LambdaWebCfnProvisioner.ENDPOINT);
         r.setPhysicalId(existing.endpointArn);
 
-        provisioner.provision(r, endpointProps("HomeRegion").put("FunctionName", "other"), ctx(existing.endpointArn));
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                endpointProps("HomeRegion").put("FunctionName", "other"), ctx(existing.endpointArn));
 
         verify(service, never()).updateEndpoint(anyString(), anyString(), anyString(), any());
         assertEquals(OTHER_FN_ARN + "/endpoint/prod", r.getPhysicalId());

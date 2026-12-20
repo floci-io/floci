@@ -205,7 +205,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
             putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
             Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
-            ReplacementCleanup.record(r, ctx, attributesBefore);
             return;
         }
 
@@ -249,9 +248,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
         putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
         Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
-        // A createOnly change that landed a new instance id replaced the prior one: record it so
-        // the stack cleans the displaced instance up after the update commits.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private Instance findInstance(String region, String instanceId) {
