@@ -1,0 +1,250 @@
+package io.floci.aws.services.aps;
+
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.Frame;
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.EksVpcNetworksProfile;
+import io.floci.aws.testing.LogsRequests;
+import io.floci.aws.testing.SidecarContainersProfile;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
+import org.awaitility.core.ConditionTimeoutException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.amp.AmpClient;
+import software.amazon.awssdk.services.amp.model.ScraperComponent;
+import software.amazon.awssdk.services.amp.model.ScraperComponentType;
+import software.amazon.awssdk.services.amp.model.ScraperDescription;
+import software.amazon.awssdk.services.amp.model.ScraperStatusCode;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.eks.EksClient;
+import software.amazon.awssdk.services.eks.model.ClusterStatus;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static io.floci.aws.services.aps.ApsSignedRequests.APS;
+import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * A scraper of a real cluster, as AWS runs one: a k3s cluster with private endpoint access in a VPC, a workspace on a
+ * real Cortex, and a scraper whose collector, a Prometheus agent in the cluster's VPC, discovers the cluster's API
+ * server through {@code kubernetes.default.svc}, scrapes it with the scraper's EKS token, and writes the samples to
+ * the workspace signed as the scraper's service-linked role. A second job scrapes the API server over plain http,
+ * which the API server refuses each time, so its failed scrapes reach the scraper's log group as AMP's
+ * {@code COLLECTOR} events. Deleting the scraper removes its collector. It pulls k3s, Cortex and Prometheus, so it
+ * runs with the nightly checks.
+ */
+@QuarkusTest
+@TestProfile(EksVpcNetworksProfile.class)
+@EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
+@Timeout(value = 10, unit = TimeUnit.MINUTES)
+class ApsScraperDockerNightlyIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+
+    /**
+     * The API server's endpoints, found as the user guide's sample configuration finds them: once over https with the
+     * service account token, and once over plain http.
+     */
+    private static final String CONFIGURATION = """
+            global:
+              scrape_interval: 30s
+            scrape_configs:
+              - job_name: apiserver
+                scheme: https
+                authorization:
+                  type: Bearer
+                  credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+                kubernetes_sd_configs:
+                  - role: endpoints
+                relabel_configs:
+                  - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name]
+                    action: keep
+                    regex: default;kubernetes
+              - job_name: apiserver_http
+                scheme: http
+                kubernetes_sd_configs:
+                  - role: endpoints
+                relabel_configs:
+                  - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name]
+                    action: keep
+                    regex: default;kubernetes
+            """;
+
+    @TestHTTPResource("/")
+    URI endpoint;
+    @Inject DockerClient docker;
+
+    @BeforeEach
+    void requireImages() {
+        DockerAvailability.assumeLinuxDocker(docker);
+        SidecarContainersProfile.requireDockerAndImage("floci.services.eks.default-image");
+        SidecarContainersProfile.requireDockerAndImage("floci.services.aps.cortex-image");
+        SidecarContainersProfile.requireDockerAndImage("floci.services.aps.scraper-image");
+    }
+
+    @Test
+    void aScraperWritesTheClustersMetricsToTheWorkspaceAndLogsItsFailedScrapes() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        List<Runnable> cleanup = new ArrayList<>();
+        Region region = Region.of(REGION);
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, region, endpoint);
+             EksClient eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, region, endpoint);
+             AmpClient amp = AwsTestClients.create(AmpClient.builder(), ACCOUNT, region, endpoint)) {
+            try {
+                String vpcId = ec2.createVpc(r -> r.cidrBlock("10.182.0.0/16")).vpc().vpcId();
+                cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcId)));
+                String subnetId = ec2.createSubnet(r -> r.vpcId(vpcId).cidrBlock("10.182.1.0/24")).subnet()
+                        .subnetId();
+                cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetId)));
+
+                // The user guide's prerequisite: the cluster's endpoint access includes private.
+                String clusterName = "aps-scraper-" + suffix;
+                String clusterArn = eks.createCluster(r -> r.name(clusterName)
+                        .roleArn(AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/eks-service-role").toString())
+                        .resourcesVpcConfig(v -> v.subnetIds(subnetId).endpointPrivateAccess(true)
+                                .endpointPublicAccess(true))).cluster().arn();
+                cleanup.add(() -> eks.deleteCluster(r -> r.name(clusterName)));
+                await("cluster ACTIVE").atMost(Duration.ofMinutes(3)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> eks.describeCluster(r -> r.name(clusterName)).cluster().status()
+                                == ClusterStatus.ACTIVE);
+
+                String workspaceId = amp.createWorkspace(r -> r.alias("scraper-nightly-" + suffix)).workspaceId();
+                cleanup.add(() -> amp.deleteWorkspace(r -> r.workspaceId(workspaceId)));
+                String workspaceArn = amp.describeWorkspace(r -> r.workspaceId(workspaceId)).workspace().arn();
+                String logGroup = "/aws/vendedlogs/aps-scraper-nightly-" + suffix;
+                LogsRequests.logs("CreateLogGroup", "{\"logGroupName\": \"" + logGroup + "\"}").then()
+                        .statusCode(200);
+
+                String scraperId = amp.createScraper(r -> r.alias("nightly-" + suffix)
+                        .scrapeConfiguration(c -> c.configurationBlob(SdkBytes.fromUtf8String(CONFIGURATION)))
+                        .source(s -> s.eksConfiguration(e -> e.clusterArn(clusterArn).subnetIds(subnetId)))
+                        .destination(d -> d.ampConfiguration(a -> a.workspaceArn(workspaceArn)))).scraperId();
+                cleanup.add(() -> amp.deleteScraper(r -> r.scraperId(scraperId)));
+                amp.updateScraperLoggingConfiguration(r -> r.scraperId(scraperId)
+                        .loggingDestination(d -> d.cloudWatchLogs(c -> c.logGroupArn(AwsArnUtils.Arn.of("logs",
+                                REGION, ACCOUNT, "log-group:" + logGroup + ":*").toString())))
+                        .scraperComponents(ScraperComponent.builder().type(ScraperComponentType.COLLECTOR).build()));
+
+                await("scraper settled").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> describe(amp, scraperId).status().statusCode() != ScraperStatusCode.CREATING);
+                ScraperDescription scraper = describe(amp, scraperId);
+                assertEquals(ScraperStatusCode.ACTIVE, scraper.status().statusCode(), scraper.statusReason());
+                assertThat(collectors(scraperId), hasSize(1));
+
+                showingTheCollectorsLog(scraperId, () -> {
+                    await("the API server's samples in the workspace").atMost(Duration.ofMinutes(2))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(up(workspaceId, "apiserver"), hasItem("1")));
+                    await("the refused scrapes' samples").atMost(Duration.ofMinutes(1))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(up(workspaceId, "apiserver_http"), hasItem("0")));
+                    await("a failed scrape's event").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(logEvents(logGroup, scraperId), hasItem(allOf(
+                                    containsString("\"component\":\"COLLECTOR\""),
+                                    containsString("\"message\":\"Scrape failed\""),
+                                    containsString("\"scrape_pool\":\"apiserver_http\""),
+                                    containsString("\"scrapeConfigId\":\"" + scraperId + "\"")))));
+                });
+
+                amp.deleteScraper(r -> r.scraperId(scraperId));
+                amp.waiter().waitUntilScraperDeleted(r -> r.scraperId(scraperId));
+                assertThat(collectors(scraperId), empty());
+            } finally {
+                // Each step runs whatever an earlier one threw; what is left is in the profile's resource namespace.
+                for (Runnable step : cleanup.reversed()) {
+                    try {
+                        step.run();
+                    } catch (RuntimeException ignored) {
+                        // Best effort, as the deletions before it may have taken it already.
+                    }
+                }
+            }
+        }
+    }
+
+    private static ScraperDescription describe(AmpClient amp, String scraperId) {
+        return amp.describeScraper(r -> r.scraperId(scraperId)).scraper();
+    }
+
+    /** The containers, running or not, whose name holds {@code scraperId}: its collector's. */
+    /**
+     * Runs {@code steps}, failing with the collector's newest log lines when one times out: the run keeps no other
+     * trace of what the agent saw.
+     */
+    private void showingTheCollectorsLog(String scraperId, Runnable steps) {
+        try {
+            steps.run();
+        } catch (ConditionTimeoutException e) {
+            throw new AssertionError(e.getMessage() + "\nThe collector's newest log lines:\n" + collectorLog(scraperId),
+                    e);
+        }
+    }
+
+    private String collectorLog(String scraperId) {
+        StringBuffer out = new StringBuffer();
+        for (String containerId : collectors(scraperId)) {
+            try {
+                docker.logContainerCmd(containerId).withStdOut(true).withStdErr(true).withTail(300)
+                        .exec(new ResultCallback.Adapter<Frame>() {
+                            @Override
+                            public void onNext(Frame frame) {
+                                out.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
+                            }
+                        }).awaitCompletion(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                out.append("(interrupted while reading the log)");
+            }
+        }
+        return out.toString();
+    }
+
+    private List<String> collectors(String scraperId) {
+        return docker.listContainersCmd().withShowAll(true).withNameFilter(List.of(scraperId)).exec().stream()
+                .map(Container::getId)
+                .toList();
+    }
+
+    /** The values of {@code up} for {@code job}'s targets, as the workspace answers an instant query. */
+    private static List<String> up(String workspaceId, String job) {
+        return given().header("Authorization", APS)
+                .queryParam("query", "up{job=\"" + job + "\"}")
+                .when().get("/workspaces/" + workspaceId + "/api/v1/query")
+                .then().statusCode(200)
+                .extract().path("data.result.collect { it.value[1] }");
+    }
+
+    /** The messages of the events in {@code logStream}; a stream that does not exist yet fails the assertion. */
+    private static List<String> logEvents(String logGroup, String logStream) {
+        return LogsRequests.logs("GetLogEvents", "{\"logGroupName\": \"" + logGroup + "\", \"logStreamName\": \""
+                        + logStream + "\", \"startFromHead\": true}")
+                .then().statusCode(200)
+                .extract().path("events.message");
+    }
+}

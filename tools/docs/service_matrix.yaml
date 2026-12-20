@@ -337,6 +337,7 @@ action_count_sources:
   managed-prometheus:
     sources:
       - { path: services/aps/ApsController.java, mode: rest }
+      - { path: services/aps/ApsScraperController.java, mode: rest }
       - { path: services/aps/ApsService.java, mode: tag_handler }
   msk:
     sources:

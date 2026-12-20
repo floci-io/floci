@@ -1,7 +1,5 @@
 package io.floci.aws.services.aps;
 
-import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PrometheusTimes;
 import io.floci.aws.core.common.docker.ContainerLogSink;
@@ -21,7 +19,6 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
-import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.Function;
@@ -210,24 +207,8 @@ public class CortexLogShipper {
         return new ContainerLogSink.Event(timestamp(entry), JSON.writeValueAsString(event));
     }
 
-    /**
-     * Puts {@code event} in {@code logStream} of the log group {@code logGroupArn} names, creating the stream the first
-     * time. A log group deleted since the configuration was made takes nothing: the event is dropped.
-     */
     private void send(String logGroupArn, String logStream, ContainerLogSink.Event event) {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(logGroupArn);
-        String logGroup = ApsService.logGroupName(arn);
-        try {
-            sink.putEvents(arn.accountId(), logGroup, logStream, List.of(event), arn.region());
-        } catch (AwsException expected) {
-            // The stream is created the first time an event goes to it, or again after someone deleted it.
-            sink.ensureStream(arn.accountId(), logGroup, logStream, arn.region());
-            try {
-                sink.putEvents(arn.accountId(), logGroup, logStream, List.of(event), arn.region());
-            } catch (AwsException e) {
-                LOG.debugv("Dropped an AMP event for log group {0}: {1}", logGroupArn, e.getMessage());
-            }
-        }
+        ApsLogDelivery.send(sink, logGroupArn, logStream, event);
     }
 
     /** When Cortex logged the line, or now for a line without its time. */

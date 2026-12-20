@@ -4,13 +4,14 @@
 **Endpoint:** `http://localhost:4566`
 
 Floci implements the AMP **workspace**, **rule groups namespace**, **alert manager definition**,
-**workspace configuration**, **logging configuration**, **query logging configuration** and
-**resource policy** operations, the surface Terraform's and Pulumi's `aws_prometheus_workspace`
-(its `logging_configuration` block included), `aws_prometheus_rule_group_namespace`,
-`aws_prometheus_alert_manager_definition`, `aws_prometheus_workspace_configuration`,
-`aws_prometheus_query_logging_configuration` and `aws_prometheus_resource_policy` resources use,
-plus tagging through the shared `/tags/{resourceArn}` dispatcher. Scrapers and anomaly detectors
-are not implemented.
+**workspace configuration**, **logging configuration**, **query logging configuration**,
+**resource policy** and **scraper** operations, the surface Terraform's and Pulumi's
+`aws_prometheus_workspace` (its `logging_configuration` block included),
+`aws_prometheus_rule_group_namespace`, `aws_prometheus_alert_manager_definition`,
+`aws_prometheus_workspace_configuration`, `aws_prometheus_query_logging_configuration`,
+`aws_prometheus_resource_policy` and `aws_prometheus_scraper` resources and the
+`aws_prometheus_default_scraper_configuration` data source use, plus tagging through the shared
+`/tags/{resourceArn}` dispatcher. Anomaly detectors are not implemented.
 
 A workspace's **Prometheus-compatible APIs** (remote write, queries, series, labels, metadata,
 rules, alerts and the Alertmanager v2 API) are served by a real
@@ -19,6 +20,10 @@ powered by, and Cortex also runs what the workspace holds: its rules are evaluat
 published to Floci's SNS, and its configuration and AMP's quotas are its limits. See
 [Prometheus-compatible APIs](#prometheus-compatible-apis) and
 [Workspace contents on Cortex](#workspace-contents-on-cortex).
+
+A **scraper** runs a real collector: a Prometheus agent container inside its EKS cluster's VPC
+that discovers and scrapes the cluster and writes what it collects to the workspace through the
+same remote write endpoint a client uses. See [Scrapers](#scrapers).
 
 ## Emulation notes
 
@@ -265,6 +270,86 @@ than a threshold, and its resource policy is kept for the accounts and services 
   is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. IAM
   does not read the policy yet, so it grants no other account access.
 
+## Scrapers
+
+A scraper is AWS's managed collector: it scrapes an Amazon EKS cluster from inside the cluster's
+VPC and writes to a workspace. Floci runs each scraper's collector as a Prometheus agent container
+(`FLOCI_SERVICES_APS_SCRAPER_IMAGE`, `prom/prometheus:v3.17.0` by default), so what a scraper
+collects can be queried from the workspace like any other samples.
+
+- **Statuses settle in the background.** `CreateScraper`, `UpdateScraper` and `DeleteScraper`
+  answer `202` with `CREATING`, `UPDATING` or `DELETING`, as AWS does. A scraper is `ACTIVE` once
+  its collector has loaded its configuration, `CREATION_FAILED` or `UPDATE_FAILED` with a
+  `statusReason` when it cannot run, and gone once its collector is, so the provider's
+  `ScraperActive` and `ScraperDeleted` waiters behave as on AWS. The reasons follow the user
+  guide's common errors: the cluster, a subnet, a security group or the workspace does not exist,
+  or no subnet has a free address. A configuration Prometheus refuses fails with Prometheus's own
+  error. A scraper that has not settled yet takes no update: `ConflictException` (409).
+- **The collector runs inside the cluster's VPC.** It joins the VPC's Docker network at an address
+  leased from the first of the scraper's subnets that has one, as AWS places the collector's
+  network interfaces in them, and EC2 refuses to delete that subnet while it runs. It reaches the
+  API server at the cluster's private endpoint, so a cluster without private endpoint access,
+  which the user guide lists as a prerequisite, is scraped by nothing; the scraper is still
+  `ACTIVE`. A cluster in EKS's metadata-only mode runs no API server: its scrapers are `ACTIVE`
+  with no collector. A cluster whose node has no address in its VPC (Docker-backed VPC networks
+  are off, or its subnets are not EC2's) fails the scraper with that reason.
+- **Discovery is in-cluster.** `kubernetes.default.svc` names the cluster's API server, and the
+  service account folder holds the cluster's CA and an EKS token of the scraper's source role, so
+  the default configuration's `kubernetes_sd_configs` and its Bearer `credentials_file`
+  (`/var/run/secrets/kubernetes.io/serviceaccount/token`) work as written. The token is renewed
+  every five minutes. Pods are scraped at their own addresses, which the collector reaches only on
+  the [VPC pod network](eks.md#vpc-pod-network) (`FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true`).
+- **Writes go to the workspace as the scraper's role.** Floci puts its own `remote_write` in the
+  configuration, in place of any the configuration has: the workspace's remote write endpoint on
+  Floci, signed SigV4 for `aps` in the workspace's Region. The collector writes with a session of
+  `roleConfiguration.targetRoleArn` and discovers with a session of
+  `roleConfiguration.sourceRoleArn` when the scraper has them; otherwise both are its own
+  service-linked role, `AWSServiceRoleForAmazonPrometheusScraper_<first 15 characters of its ID>`,
+  which `CreateScraper` creates and the user guide's examples show. The sessions are renewed before
+  they end and revoked when the collector stops. The roles and the workspace must be the scraper's
+  account's: AWS writes across accounts when the other account's role trusts the scraper, and Floci
+  does not read that trust policy yet, so a role or workspace of another account fails the scraper
+  with a reason saying so. An update of the destination without a
+  `roleConfiguration` removes the one the scraper has, returning it to its service-linked role, as
+  the user guide describes.
+- **Collectors come back.** Every minute, Floci starts the collector of each `ACTIVE` scraper that
+  runs none, after a restart or when its container stopped, at the address it had when its subnet
+  still holds it; a scraper whose collector cannot start any more is `UPDATE_FAILED` with the
+  reason. A scraper still `CREATING`, `UPDATING` or `DELETING` when Floci stopped is settled or
+  deleted then too. A scraper stays `DELETING` until Docker has removed its collector, and a
+  collector Docker could not remove, even one whose scraper a reset wiped, is removed by a later
+  pass. Collectors
+  stop when Floci does, and the ones a Floci that crashed left running are removed when it starts
+  again; until they are, a deleted scraper whose cluster runs an API server waits for its own. An update Floci cannot run stops the collector the scraper had.
+- **Logging.** `UpdateScraperLoggingConfiguration` works like the workspace's logging
+  configuration: `ACTIVE` when the account has the log group, else `CREATION_FAILED` or
+  `UPDATE_FAILED` with the same reason. Without `scraperComponents`, every component is logged.
+  The collector's warnings and errors, and its failed scrapes, are sent in the structure the user
+  guide's vended logs page gives (`component`, `timestamp`, `message` and `scrapeConfigId`), the
+  message keeping the fields Prometheus logged, its `msg` as `message` and its `err` as `error`.
+  Kubernetes discovery lines are `SERVICE_DISCOVERY`, remote write lines `EXPORTER` and scrape
+  lines `COLLECTOR`. AWS does not document the log stream, so it is Floci's own: the scraper ID.
+- **Requests.** Every request is checked against the API model, as above. A union (`source`,
+  `destination`, `scrapeConfiguration`, an exporter) must set exactly one member, and the
+  configuration blob must be base64. `ListScrapers` takes its filters as query parameters, values
+  of one key ORed and keys ANDed, as the model says. The model names the keys it supports,
+  `status`, `sourceArn`, `destinationArn` and `alias`, but not what happens to another key, so
+  Floci ignores one. A retry of `CreateScraper` with its `clientToken` answers the scraper it made;
+  a retry of an update or a delete answers what that request did and changes nothing. The same
+  token with another request is `ConflictException` (409). Scrapers are tagged through the tags
+  dispatcher.
+- **Default configuration.** AWS prints no default, only the user guide's sample configuration
+  file, which `GetDefaultScraperConfiguration` answers as the page prints it, its test label
+  included. `tools/aws/regen_aps_default_scraper_configuration.py` fetches it into
+  `src/main/resources/aws/aps-default-scraper-configuration.json`
+  (`make aps-default-scraper-configuration-sync`).
+- **Not yet.** A `vpcConfiguration` source (Amazon MSK), a CloudWatch dataset destination and
+  exporters fail the scraper with a reason saying so. Security groups must exist but do not filter
+  the collector's traffic, EC2 does not show the network interfaces AWS creates, the scraper's EKS
+  access entry is not created (a session of the cluster's account has `system:masters`), and the
+  user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
+  IP targets, Bearer authorization) are not enforced.
+
 ### IAM
 
 With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **not
@@ -303,6 +388,15 @@ caller's policies say. The workspace check above still applies.
 | `PutResourcePolicy` | `PUT /workspaces/{workspaceId}/policy` | Stores the workspace's resource policy under a new revision (`202`); returns `policyStatus` and `revisionId` |
 | `DescribeResourcePolicy` | `GET /workspaces/{workspaceId}/policy` | Returns the `policyDocument`, `policyStatus` and `revisionId` |
 | `DeleteResourcePolicy` | `DELETE /workspaces/{workspaceId}/policy` | Deletes the resource policy (`202`) |
-| `ListTagsForResource` | `GET /tags/{resourceArn}` | Lists workspace or namespace tags (shared tags dispatcher) |
-| `TagResource` | `POST /tags/{resourceArn}` | Adds or overwrites workspace or namespace tags (`200`) |
-| `UntagResource` | `DELETE /tags/{resourceArn}?tagKeys=...` | Removes workspace or namespace tags (`200`) |
+| `CreateScraper` | `POST /scrapers` | Creates a scraper and starts its collector (`202`); returns `scraperId`, `arn`, `status`, `tags` |
+| `DescribeScraper` | `GET /scrapers/{scraperId}` | Returns the scraper description including its `scrapeConfiguration`, `status` and `statusReason` |
+| `ListScrapers` | `GET /scrapers` | Lists scraper summaries; `status`, `sourceArn`, `destinationArn` and `alias` filters, `maxResults`/`nextToken` pagination |
+| `UpdateScraper` | `PUT /scrapers/{scraperId}` | Changes the alias, configuration, destination or role configuration and restarts the collector (`202`) |
+| `DeleteScraper` | `DELETE /scrapers/{scraperId}` | Stops the collector and deletes the scraper with its logging configuration (`202`) |
+| `GetDefaultScraperConfiguration` | `GET /scraperconfiguration` | Returns the user guide's sample configuration, base64 |
+| `DescribeScraperLoggingConfiguration` | `GET /scrapers/{scraperId}/logging-configuration` | Returns the `loggingDestination`, `scraperComponents`, `status` and `modifiedAt` |
+| `UpdateScraperLoggingConfiguration` | `PUT /scrapers/{scraperId}/logging-configuration` | Sends the collector's events to a log group (`202`); returns `status` |
+| `DeleteScraperLoggingConfiguration` | `DELETE /scrapers/{scraperId}/logging-configuration` | Deletes the configuration (`202`) |
+| `ListTagsForResource` | `GET /tags/{resourceArn}` | Lists workspace, namespace or scraper tags (shared tags dispatcher) |
+| `TagResource` | `POST /tags/{resourceArn}` | Adds or overwrites workspace, namespace or scraper tags (`200`) |
+| `UntagResource` | `DELETE /tags/{resourceArn}?tagKeys=...` | Removes workspace, namespace or scraper tags (`200`) |
