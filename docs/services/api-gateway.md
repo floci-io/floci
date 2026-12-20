@@ -421,6 +421,8 @@ This routing lookup does not add IAM identity or resource-policy evaluation.
 ### IAM Authorization (`AWS_IAM`) {#iam-authorization}
 
 A method (v1) or route (v2) whose `authorizationType` is `AWS_IAM` requires a SigV4-signed caller.
+A WebSocket API's `$connect` route under `AWS_IAM` requires its client to sign the request that
+upgrades the connection, see [WebSocket APIs under IAM authorization](#websocket-apis-under-iam-authorization).
 
 REST invocation URLs identify the API owner independently of the caller's account.
 An unsigned request can therefore reach a public method, or receive the method's
@@ -485,8 +487,9 @@ handling; a hand-rolled signer must include it.
 > `execute-api:Invoke` against the caller's IAM policies or a resource policy, so any validly
 > signed, known caller is let through. With IAM enforcement on, the call is authorized as well:
 > by the caller's own policies and a REST API's resource policy, see
-> [Resource policies](#resource-policies), and on an HTTP API route by the caller's own policies,
-> see [HTTP APIs under IAM enforcement](#http-apis-under-iam-enforcement).
+> [Resource policies](#resource-policies), and on an HTTP API route or a WebSocket API's `$connect`
+> route by the caller's own policies, see [HTTP APIs under IAM enforcement](#http-apis-under-iam-enforcement)
+> and [WebSocket APIs under IAM authorization](#websocket-apis-under-iam-authorization).
 > `principalOrgId` and `cognitoIdentity` are always null -
 > Organizations membership and identity-pool federation are not modelled.
 
@@ -547,8 +550,8 @@ another account is refused. The action checked is the one the API Gateway develo
 caller's policies need to invoke a method, `execute-api:Invoke`, which Floci reads from its
 generated IAM tables.
 
-Not evaluated: WebSocket APIs, and every call while IAM enforcement is off. Not emulated for a private API, whose policy is otherwise evaluated: private
-endpoint networking and the `aws:SourceVpc` and `aws:SourceVpce` condition keys that come with it.
+Not evaluated: every call while IAM enforcement is off. Not emulated for a private API, whose policy
+is otherwise evaluated: private endpoint networking and the `aws:SourceVpc` and `aws:SourceVpce` condition keys that come with it.
 The local-dev `test` access key is not checked, as elsewhere under enforcement.
 
 ### HTTP APIs under IAM enforcement {#http-apis-under-iam-enforcement}
@@ -564,6 +567,30 @@ is refused, since no resource policy can allow it. A REST API given the same id 
 `floci:override-id` tag lends the route none of its policy. A refused call is answered as every
 other IAM failure on an HTTP API, `403` with `{"message":"Forbidden"}`, and the integration does
 not run.
+
+### WebSocket APIs under IAM authorization {#websocket-apis-under-iam-authorization}
+
+A WebSocket API's authorization is set on its `$connect` route, which "protects the other routes".
+With `authorizationType` `AWS_IAM` there, "you must sign requests with Signature Version 4 (SigV4)"
+([IAM authorization for WebSocket APIs](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-control-access-iam.html)):
+the client signs the request that upgrades its connection, with an `Authorization` header or a
+presigned query string, and the signature is verified as on a REST or HTTP API, against the path
+and host the client connected to (`/ws/<api-id>/<stage>` in Floci's path form). On the path form, the
+API is looked up in the Region the credential names, whether in the `Authorization` header or in a
+presigned query's `X-Amz-Credential`. This holds with IAM enforcement off too, where the local-dev
+`test` key is accepted as elsewhere.
+
+With IAM enforcement on, the signing caller's own policies must then allow `execute-api:Invoke` on
+the route's ARN in the format the guide gives a WebSocket route,
+`arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<route-key>` (`.../dev/$connect`), with
+the keys the upgrade's connection gives every IAM check. A WebSocket API takes no resource policy,
+so a caller of another account than the API's is refused, and a REST API given the same id through
+the `floci:override-id` tag lends the route none of its policy. The action and the ARN format are
+read from the guide into Floci's generated IAM tables. A client refused either way is answered
+`403`, the `$connect` integration does not run, and "the connection will not be established".
+
+Not done: the `$connect` event does not carry the verified caller as `requestContext.identity`, and
+the `@connections` API is not checked for `execute-api:ManageConnections`.
 
 ### Request Model Validation
 
@@ -1418,6 +1445,7 @@ ws://localhost:4566/ws/{apiId}/{stageName}
 | Custom routes via `routeSelectionExpression` | ✅ |
 | Route response selection expression | ✅ |
 | Lambda REQUEST authorizer on `$connect` | ✅ |
+| IAM authorization (`AWS_IAM`) on `$connect` | ✅ |
 | Identity source validation (header/querystring) | ✅ |
 | `@connections` POST (send message to client) | ✅ |
 | `@connections` GET (get connection info) | ✅ |

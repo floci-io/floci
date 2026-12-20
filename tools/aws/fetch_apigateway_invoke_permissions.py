@@ -3,7 +3,7 @@
 tools/aws/sources/apigateway-invoke-permissions.json, a source of the authorized-actions table.
 
 Calling a deployed API is no operation of botocore's: API Gateway serves it on each API's own endpoint, and the Service
-Reference lists the execute-api actions as permissions only. Three pages of the developer guide say what a call is
+Reference lists the execute-api actions as permissions only. Four pages of the developer guide say what a call is
 checked for, in passages this script copies as they stand:
 
 - "Control access to a REST API with IAM permissions", its permissions model for invoking an API: the paragraph saying
@@ -32,6 +32,15 @@ checked for, in passages this script copies as they stand:
       Resource policies aren't currently supported for HTTP APIs.
       https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-access-control-iam.html
 
+- "Control access to WebSocket APIs with IAM authorization": that it is similar to a REST API's, and each exception it
+  lists: the actions, the ARN format of a route, which its placeholders keep, and that of the @connections API, with
+  its note that a request under IAM authorization is signed:
+
+      IAM authorization in WebSocket APIs is similar to that for REST APIs, with the following exceptions:
+      The execute-api action supports ManageConnections in addition to existing actions (Invoke, InvalidateCache).
+      WebSocket routes use a different ARN format: arn:aws:execute-api:region:account-id:api-id/stage-name/route-key
+      https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-control-access-iam.html
+
 A section, a sentence or a list whose layout changed is refused rather than read short, so a refresh never drops a
 check. Nothing in the output is written by hand: tools/aws/regen_iam_authorized_actions.py reads it against the
 Service Reference's actions (`executeApiInvocation`).
@@ -55,7 +64,8 @@ GUIDE = "https://docs.aws.amazon.com/apigateway/latest/developerguide/"
 REST_PAGE = GUIDE + "permissions.html"
 FORMAT_PAGE = GUIDE + "api-gateway-control-access-using-iam-policies-to-invoke-api.html"
 HTTP_PAGE = GUIDE + "http-api-access-control-iam.html"
-PAGES = (REST_PAGE, FORMAT_PAGE, HTTP_PAGE)
+WEBSOCKET_PAGE = GUIDE + "apigateway-websocket-control-access-iam.html"
+PAGES = (REST_PAGE, FORMAT_PAGE, HTTP_PAGE, WEBSOCKET_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/apigateway-invoke-permissions.json"
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
@@ -84,12 +94,28 @@ FORMAT_ITEM_RE = re.compile(r"^\s*<p>\s*<b>(?P<action>[A-Za-z]+|\*)</b>, (?P<use
 ROUTE_RE = re.compile(r"API Gateway invokes your API route only if the client has (?P<namespace>[a-z0-9-]+) "
                       r"permission for the route\.")
 NO_POLICY_RE = re.compile(r"Resource policies aren't currently supported for HTTP APIs\.")
+# The WebSocket page's opening, naming the kind of API whose IAM authorization a WebSocket API's is like, before the
+# list of exceptions.
+SIMILAR_RE = re.compile(r"IAM authorization in WebSocket APIs is similar to that for (?P<like>[A-Za-z]+ APIs), with the "
+                        r"following exceptions:")
+# The exception naming the actions: the one the namespace adds and its existing ones, in a list of the form given, so
+# a list in another form is no match rather than read short.
+WEBSOCKET_ACTIONS_RE = re.compile(r"The (?P<namespace>[a-z0-9-]+) action supports (?P<added>[A-Za-z]+) in addition to "
+                                  r"existing actions \((?P<existing>[A-Za-z]+(?:, [A-Za-z]+)*)\)\. (?P=added) controls "
+                                  r"access to the @connections API\.")
+# The exceptions giving an ARN format, each before the format it gives.
+ROUTE_FORMAT_RE = re.compile(r"WebSocket routes use a different ARN format:")
+CONNECTIONS_FORMAT_RE = re.compile(r"The @connections API uses the same ARN format as REST APIs:")
+SIGNED_RE = re.compile(r"When you use IAM authorization, you must sign requests with Signature Version 4 \(SigV4\)\.")
+PRE_RE = re.compile(r"<pre\b[^>]*>(?P<code>.*?)</pre>", re.S)
+REPLACEABLE_RE = re.compile(r'<code class="replaceable">(?P<name>[^<]*)</code>')
 
 
 def text(fragment: str) -> str:
-    """A fragment of a page as text: tags dropped, spaces collapsed and none left before a stop."""
+    """A fragment of a page as text: tags dropped, spaces collapsed, and none left before a stop or inside
+    parentheses."""
     plain = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
-    return re.sub(r" ([.,])", r"\1", plain)
+    return re.sub(r"\( ", "(", re.sub(r" ([.,)])", r"\1", plain))
 
 
 def body(page: str) -> str:
@@ -160,19 +186,75 @@ def read_http(page: str) -> dict:
             "resourcePolicies": policies.group(0)}
 
 
-def build(rest_page: str, format_page: str, http_page: str) -> dict:
+def arn_format(item: str) -> str:
+    """The one ARN format a list item gives, each placeholder of it in braces as the page marks it replaceable
+    ({region}), so the format keeps which of its parts a caller fills."""
+    blocks = PRE_RE.findall(item)
+    if len(blocks) != 1:
+        raise ValueError(f"{WEBSOCKET_PAGE} gives an ARN format in {len(blocks)} blocks, not one: its layout changed")
+    marked = REPLACEABLE_RE.sub(lambda found: "{" + found.group("name") + "}", re.sub(r"<!--.*?-->", "", blocks[0],
+                                                                                    flags=re.S))
+    written = text(marked)
+    if not re.fullmatch(r"arn:\S+", written):
+        raise ValueError(f"{WEBSOCKET_PAGE} gives the ARN format {written!r}: its layout changed")
+    return written
+
+
+def read_websocket(page: str) -> dict:
+    """The WebSocket page's opening, naming the kind of API its IAM authorization is like, each exception it lists (the
+    actions, the ARN format of a route and that of the @connections API) and its note on signing. An exception the page
+    does not give as one of these is refused, so a new one is never dropped."""
+    content = body(page)
+    said = paragraphs(content)
+    similar = one([(words, match) for words in said if (match := SIMILAR_RE.search(words))],
+                  "the opening on IAM authorization", WEBSOCKET_PAGE)
+    listed = LIST_RE.search(content)
+    if listed is None:
+        raise ValueError(f"{WEBSOCKET_PAGE} has no list of exceptions: its layout changed")
+    items = list(LIST_ITEM_RE.finditer(listed.group("items")))
+    if len(items) != len(re.findall(r"<li\b", listed.group("items"))):
+        raise ValueError(f"{WEBSOCKET_PAGE} lists an exception in an item it does not close: its layout changed")
+    read: dict = {}
+    for item in items:
+        words = " ".join(paragraphs(item.group("item")))
+        if actions := WEBSOCKET_ACTIONS_RE.fullmatch(words):
+            key, value = "actions", {"item": words, "namespace": actions.group("namespace"),
+                                     "added": actions.group("added"),
+                                     "existing": actions.group("existing").split(", ")}
+        elif ROUTE_FORMAT_RE.fullmatch(words):
+            key, value = "routeFormat", {"item": words, "format": arn_format(item.group("item"))}
+        elif CONNECTIONS_FORMAT_RE.fullmatch(words):
+            key, value = "connectionsFormat", {"item": words, "format": arn_format(item.group("item"))}
+        else:
+            raise ValueError(f"{WEBSOCKET_PAGE} lists the exception {words!r}, which this fetcher does not read: its "
+                             f"layout changed")
+        if key in read:
+            raise ValueError(f"{WEBSOCKET_PAGE} lists the exception {words!r} twice: its layout changed")
+        read[key] = value
+    for key in ("actions", "routeFormat", "connectionsFormat"):
+        if key not in read:
+            raise ValueError(f"{WEBSOCKET_PAGE} lists no exception giving {key}: its layout changed")
+    signing = one([match for words in said if (match := SIGNED_RE.search(words))], "the note on signing",
+                  WEBSOCKET_PAGE)
+    return {"page": WEBSOCKET_PAGE, "paragraph": similar[0], "like": similar[1].group("like"), **read,
+            "signing": signing.group(0)}
+
+
+def build(rest_page: str, format_page: str, http_page: str, websocket_page: str) -> dict:
     return {
         "_source": {
             "pages": list(PAGES),
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "What invoking a REST API method under user authentication needs and the actions its policies "
-                    "hold, what each such action is used for, and what invoking an HTTP API route under IAM "
-                    "authorization needs, copied as the guide's pages give them.",
+                    "hold, what each such action is used for, what invoking an HTTP API route under IAM "
+                    "authorization needs, and how a WebSocket API's IAM authorization differs from a REST API's, "
+                    "copied as the guide's pages give them.",
         },
         "rest": read_rest(rest_page),
         "actionFormat": read_format(format_page),
         "http": read_http(http_page),
+        "webSocket": read_websocket(websocket_page),
     }
 
 
@@ -182,15 +264,15 @@ def fetch_url(url: str) -> str:
         return response.read().decode("utf-8")
 
 
-def fetch_all(fetch=fetch_url) -> tuple[str, str, str]:
-    """The REST page, the format page and the HTTP page."""
-    return fetch(REST_PAGE), fetch(FORMAT_PAGE), fetch(HTTP_PAGE)
+def fetch_all(fetch=fetch_url) -> tuple[str, str, str, str]:
+    """The REST page, the format page, the HTTP page and the WebSocket page."""
+    return fetch(REST_PAGE), fetch(FORMAT_PAGE), fetch(HTTP_PAGE), fetch(WEBSOCKET_PAGE)
 
 
-def stale(vendored: dict, rest_page: str, format_page: str, http_page: str) -> bool:
+def stale(vendored: dict, rest_page: str, format_page: str, http_page: str, websocket_page: str) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
-    built = build(rest_page, format_page, http_page)
-    return any(vendored.get(section) != built[section] for section in ("rest", "actionFormat", "http")) \
+    built = build(rest_page, format_page, http_page, websocket_page)
+    return any(vendored.get(section) != built[section] for section in ("rest", "actionFormat", "http", "webSocket")) \
         or vendored.get("_source", {}).get("pages") != built["_source"]["pages"]
 
 
