@@ -71,6 +71,13 @@ class CloudWatchLogsGroupIdentifiersIntegrationTest {
     }
 
     @Test
+    void anArnOfAnotherAccountOrRegionMatchesNoLocalGroup() {
+        assertEquals(List.of(), client.describeLogGroups(request -> request.logGroupIdentifiers(
+                "arn:aws:logs:us-east-1:111111111111:log-group:" + alpha,
+                "arn:aws:logs:eu-west-1:000000000000:log-group:" + beta)).logGroups());
+    }
+
+    @Test
     void anIdentifierNamingNoGroupMatchesNothing() {
         assertEquals(List.of(), client.describeLogGroups(request -> request.logGroupIdentifiers(alpha + "/missing"))
                 .logGroups());

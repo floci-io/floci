@@ -393,12 +393,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
 
     PaginatedResult<LogGroup> describeLogGroups(String prefix, String pattern, String logGroupClass, String region,
                                                int limit, String nextToken) {
-        return describeLogGroups(prefix, pattern, logGroupClass, List.of(), region, limit, nextToken);
+        return describeLogGroups(prefix, pattern, logGroupClass, null, region, limit, nextToken);
     }
 
     /**
      * A page of the region's log groups, by name. {@code pattern} keeps the names containing it, case-sensitively;
-     * AWS refuses it alongside a prefix. A non-empty {@code identifiers} keeps only the groups it names.
+     * AWS refuses it alongside a prefix. A non-null {@code identifiers} keeps only the groups it names.
      */
     PaginatedResult<LogGroup> describeLogGroups(String prefix, String pattern, String logGroupClass,
                                                List<String> identifiers, String region, int limit,
@@ -416,12 +416,12 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         List<LogGroup> groups = matchingLogGroups(prefix, region).stream()
                 .filter(group -> logGroupClass == null || logGroupClass.equals(group.getLogGroupClass()))
                 .filter(group -> pattern == null || group.getLogGroupName().contains(pattern))
-                .filter(group -> identifiers.isEmpty() || identifiers.contains(group.getLogGroupName()))
+                .filter(group -> identifiers == null || identifiers.contains(group.getLogGroupName()))
                 .toList();
         return Pagination.paginate(groups, LogGroup::getLogGroupName, limit, nextToken,
                 "DescribeLogGroups" + (logGroupClass == null ? "" : "/" + logGroupClass)
                         + (pattern == null ? "" : "/pattern=" + pattern)
-                        + (identifiers.isEmpty() ? "" : "/identifiers=" + String.join("\n", new TreeSet<>(identifiers)))
+                        + (identifiers == null ? "" : "/identifiers=" + String.join("\n", new TreeSet<>(identifiers)))
                         + ":" + region + ":" + (prefix == null ? "" : prefix),
                 token -> invalidNextToken());
     }
