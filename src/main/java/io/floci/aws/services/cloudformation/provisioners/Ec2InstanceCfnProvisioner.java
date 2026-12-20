@@ -230,6 +230,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // while the prior instance still holds it, as on AWS, which creates the replacement first.
         String encodedUserData = userData == null ? null
                 : Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8));
+        if (ltData != null && !props.has("SecurityGroupIds")) {
+            securityGroupIds = ltData.getSecurityGroupIds();
+        }
         Reservation reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                 securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
                 associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null, null,
