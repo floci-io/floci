@@ -113,4 +113,55 @@ class AlarmEvaluatorForcedStateTest {
         service.forceAlarmState("held", "ALARM", "again", null, REGION); // unchanged: no second dispatch
         verify(handler, times(1)).handle(eq("arn:action"), any(), anyDouble(), eq(REGION));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aForcedAlarmTransitionRunsItsActionsEvenIfTheStateChangedAgainBeforeTheListenerRan() {
+        AlarmActionHandler handler = mock(AlarmActionHandler.class);
+        when(handler.supports("arn:action")).thenReturn(true);
+        when(handlers.iterator()).thenAnswer(i -> List.of(handler).iterator());
+        putAlarm(60);
+        MetricAlarm alarm = stored();
+        alarm.setActionsEnabled(true);
+        alarm.setAlarmActions(List.of("arn:action"));
+        // runs before the evaluator's listener: a second request lands between the change and its callback
+        service.onForcedState(forced -> {
+            if ("ALARM".equals(forced.stateValue())) {
+                alarm.setStateValue("OK");
+            }
+        });
+
+        service.forceAlarmState("held", "ALARM", "forced", null, REGION);
+        verify(handler, times(1)).handle(eq("arn:action"), any(), anyDouble(), eq(REGION));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void anEvaluationInFlightDuringAForceDoesNotRunTheForcedAlarmsActionsAgain() {
+        AlarmActionHandler handler = mock(AlarmActionHandler.class);
+        when(handler.supports("arn:action")).thenReturn(true);
+        when(handlers.iterator()).thenAnswer(i -> List.of(handler).iterator());
+        putAlarm(60);
+        MetricAlarm alarm = stored();
+        alarm.setActionsEnabled(true);
+        alarm.setAlarmActions(List.of("arn:action"));
+        // the force lands while the evaluator is retrieving metrics, i.e. after its hold check
+        MetricAlarm snapshot = new MetricAlarm();
+        snapshot.setAlarmName("held");
+        snapshot.setRegion(REGION);
+        snapshot.setNamespace("ns");
+        snapshot.setMetricName("m");
+        snapshot.setStatistic("Average");
+        snapshot.setEvaluationPeriods(1);
+        snapshot.setThreshold(1.0);
+        snapshot.setComparisonOperator("GreaterThanThreshold");
+        snapshot.setPeriod(60);
+        snapshot.setStateValue("ALARM");
+        service.forceAlarmState("held", "ALARM", "forced", null, REGION);
+        verify(handler, times(1)).handle(eq("arn:action"), any(), anyDouble(), eq(REGION));
+
+        evaluator.evaluate(snapshot); // stale view: computes INSUFFICIENT_DATA, write rejected by the hold
+
+        verify(handler, times(1)).handle(eq("arn:action"), any(), anyDouble(), eq(REGION));
+    }
 }

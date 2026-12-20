@@ -216,6 +216,16 @@ class CloudWatchPromQlAlarmTest {
     }
 
     @Test
+    void aRunIsDroppedWhileAClientsSetAlarmStateHolds() {
+        putPromQl("promql");
+        String first = revision("promql");
+        service.forceAlarmState("promql", "ALARM", "forced", null, REGION);
+
+        assertNull(service.applyPromQlRun("promql", REGION, first, 0, Instant.now().toEpochMilli(), run()));
+        assertEquals("ALARM", stored("promql").getStateValue());
+    }
+
+    @Test
     void aRunIsDroppedWhenAnotherWasAppliedOrTheAlarmWasStoredAgainSinceItsRead() {
         putPromQl("promql");
         String first = revision("promql");

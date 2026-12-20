@@ -64,7 +64,7 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -111,7 +111,7 @@ public class CloudWatchMetricsService implements Resettable {
     private final RegionResolver regionResolver;
     private final AlarmSnsNotifier alarmSnsNotifier;
     /** Told when SetAlarmState changes an alarm's state; {@link AlarmEvaluator} registers itself to dispatch actions. */
-    private final List<BiConsumer<String, String>> forcedStateListeners = new CopyOnWriteArrayList<>();
+    private final List<Consumer<ForcedState>> forcedStateListeners = new CopyOnWriteArrayList<>();
     /** Republishes vended datapoints while OTel enrichment runs; null where nothing republishes them. */
     private final VendedMetricsEnrichment vendedEnrichment;
     private long lastHistorySequence;
@@ -1495,14 +1495,19 @@ public class CloudWatchMetricsService implements Resettable {
             alarmSnsNotifier.publish(notifications);
         }
         if (forcedChange) {
-            for (BiConsumer<String, String> listener : forcedStateListeners) {
-                listener.accept(alarmName, region);
+            ForcedState change = new ForcedState(alarmName, region, stateValue);
+            for (Consumer<ForcedState> listener : forcedStateListeners) {
+                listener.accept(change);
             }
         }
     }
 
-    void onForcedState(BiConsumer<String, String> listener) {
+    void onForcedState(Consumer<ForcedState> listener) {
         forcedStateListeners.add(listener);
+    }
+
+    /** A client's SetAlarmState that changed an alarm's state, with the state it changed it to. */
+    record ForcedState(String alarmName, String region, String stateValue) {
     }
 
     /**
@@ -1537,7 +1542,8 @@ public class CloudWatchMetricsService implements Resettable {
             String key = region + "::" + alarmName;
             if (!(alarmStore.get(key).orElse(null) instanceof MetricAlarm alarm) || alarm.promQlCriteria() == null
                     || !Objects.equals(revision, alarm.getRevision())
-                    || alarm.getLastEvaluatedAt() != previousEvaluatedAt) {
+                    || alarm.getLastEvaluatedAt() != previousEvaluatedAt
+                    || alarm.stateHeld(now / 1000)) {
                 return null;
             }
             AlarmPromQlCriteria criteria = alarm.promQlCriteria();
