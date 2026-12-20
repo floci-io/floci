@@ -83,3 +83,22 @@ def test_the_vendored_file_lets_ses_and_iam_publish_to_a_topic():
     published = {grant["service"] for grant in vendored["grants"]
                  if any(action.lower() == "sns:publish" for action in grant["actions"])}
     assert published == {"iam", "ses"}
+
+
+def test_skips_a_cli_command_naming_a_service_principal():
+    page = """<pre class="programlisting"><code class="nohighlight">aws lambda add-permission \\
+  --function-name my-function \\
+  --action lambda:InvokeFunction \\
+  --principal sns.amazonaws.com</code></pre>
+<pre class="screen">{"Sid":"sns","Effect":"Allow","Principal":{"Service":"sns.amazonaws.com"},
+"Action":"lambda:InvokeFunction","Resource":"arn:aws:lambda:us-east-2:123456789012:function:my-function"}</pre>"""
+    assert f.read_grants(f.PAGES[-1], page) == [
+        {"page": f.PAGES[-1], "service": "sns", "actions": ["lambda:InvokeFunction"],
+         "resources": ["arn:aws:lambda:us-east-2:123456789012:function:my-function"]}]
+
+
+def test_the_vendored_file_lets_sns_deliver_to_a_queue_and_a_function():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    delivered = {action.lower() for grant in vendored["grants"] if grant["service"] == "sns"
+                 for action in grant["actions"]}
+    assert {"sqs:sendmessage", "lambda:invokefunction"} <= delivered

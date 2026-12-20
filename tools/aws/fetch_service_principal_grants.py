@@ -3,8 +3,9 @@
 tools/aws/sources/service-principal-grants.json, a source of the IAM tables.
 
 A service delivering to another's resource (SES publishing to an SNS topic, IAM publishing a delegation request's
-notifications) is let in by the resource's policy, as the service principal. Neither the Service Reference nor botocore
-says what that policy must allow; each delivering service's guide gives the statement to add:
+notifications, SNS sending a topic's notifications to an SQS queue or a Lambda function) is let in by the resource's
+policy, as the service principal. Neither the Service Reference nor botocore says what that policy must allow; each
+delivering service's guide gives the statement to add:
 
     To receive delegation request notifications, you must configure your SNS topic to grant IAM permissions to publish
     messages to it. Add the following policy statement to your SNS topic policy:
@@ -17,7 +18,9 @@ says what that policy must allow; each delivering service's guide gives the stat
 This script copies every statement of every page's policies that allows a service principal, a policy document's, a
 statement standing alone, and a Lambda permission's (its "Principal" a string), with the actions and resources it
 names as the page gives them. A page giving no such statement, or a block naming a service principal that is no JSON,
-is refused, so a reworded page fails rather than dropping a check. Nothing in the output is written by hand.
+is refused, so a reworded page fails rather than dropping a check. An AWS CLI command naming a service principal as an
+argument (`aws lambda add-permission --principal sns.amazonaws.com`) is no policy and is passed over: the statement it
+adds is the one its page prints. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_service_principal_grants.py           # rewrite the vendored file
@@ -40,12 +43,16 @@ PAGES = (
     "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
     "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html",
     "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+    "https://docs.aws.amazon.com/sns/latest/dg/subscribe-sqs-queue-to-sns-topic.html",
+    "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
+    "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
 )
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/service-principal-grants.json"
 FIELDS = ("grants",)
 PRE_RE = re.compile(r"<pre[^>]*>(?P<pre>.*?)</pre>", re.S)
+CLI_RE = re.compile(r"^\s*aws [a-z0-9-]+ [a-z0-9-]+")
 SERVICE_PRINCIPAL_RE = re.compile(r"^(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com$")
 
 
@@ -74,7 +81,7 @@ def read_grants(url: str, page: str) -> list[dict]:
     grants = []
     for pre in PRE_RE.finditer(page):
         block = html.unescape(re.sub(r"<[^>]+>", "", pre.group("pre")))
-        if ".amazonaws.com" not in block:
+        if ".amazonaws.com" not in block or CLI_RE.match(block):
             continue
         try:
             parsed = json.loads(block)
@@ -117,7 +124,8 @@ def stale(vendored: dict, pages: dict[str, str]) -> bool:
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the IAM user guide and the Amazon SES developer guide", "iam-authorized-actions-sync",
+                                "the IAM user guide and the Amazon SES, Amazon SNS and AWS Lambda developer guides",
+                                "iam-authorized-actions-sync",
                                 lambda built: f"{len(built['grants'])} statements")
 
 

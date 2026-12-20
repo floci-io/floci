@@ -430,12 +430,15 @@ class IamAuthorizedActionsTest {
 
     /**
      * The actions a resource's policy must allow a delivering service, as its guide gives the statement: SES's and
-     * IAM's topic policies allowing them to publish.
+     * IAM's topic policies allowing them to publish, SNS's queue policy allowing it to send and Lambda's function
+     * policy allowing SNS to invoke.
      */
     @Test
     void theFileGivesTheActionsAResourcePolicyAllowsADeliveringService() {
         assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("ses", "sns"));
         assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("iam", "sns"));
+        assertEquals(List.of("sqs:SendMessage"), IamAuthorizedActions.grantedTo("sns", "sqs"));
+        assertEquals(List.of("lambda:InvokeFunction"), IamAuthorizedActions.grantedTo("sns", "lambda"));
         assertEquals(List.of(), IamAuthorizedActions.grantedTo("iam", "sqs"));
         assertEquals(List.of(), IamAuthorizedActions.grantedTo("sqs", "sns"));
     }

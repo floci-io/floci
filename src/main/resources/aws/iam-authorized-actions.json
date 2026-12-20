@@ -4273,6 +4273,11 @@
         "sns:Publish"
       ]
     },
+    "s3": {
+      "lambda": [
+        "lambda:InvokeFunction"
+      ]
+    },
     "ses": {
       "kms": [
         "kms:Decrypt",
@@ -4292,6 +4297,14 @@
       ],
       "sts": [
         "sts:AssumeRole"
+      ]
+    },
+    "sns": {
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
       ]
     }
   },
