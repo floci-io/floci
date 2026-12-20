@@ -1,6 +1,5 @@
 package io.floci.aws.lifecycle;
 
-import io.floci.aws.testing.ContainerServicesOffResource;
 import io.floci.aws.testing.DockerApiRecorder;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;

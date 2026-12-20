@@ -1,7 +1,6 @@
 package io.floci.aws.lifecycle;
 
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.testing.ContainerServicesOffResource;
 import io.quarkus.arc.Arc;
 import io.quarkus.runtime.Application;
 import io.quarkus.runtime.Quarkus;
@@ -13,7 +12,6 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.function.Supplier;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -38,7 +36,8 @@ class ContainerServicesOffShutdownIntegrationTest {
     public static class StopOnceStartedResource extends ContainerServicesOffResource {
 
         private volatile int startedCalls = -1;
-        private volatile Optional<String> ownInspect = Optional.empty();
+        /** The request line prefix of Floci's inspection of its own container, or null when it runs in none. */
+        private volatile String ownInspect;
         private Thread stopper;
 
         @Override
@@ -70,7 +69,7 @@ class ContainerServicesOffShutdownIntegrationTest {
                 return;
             }
             ownInspect = Arc.container().instance(CurrentContainerNetworkResolver.class).get().resolveContainerId()
-                    .map(id -> "GET /containers/" + id + "/json ");
+                    .map(id -> "GET /containers/" + id + "/json ").orElse(null);
             startedCalls = recorder().requests().size();
             Quarkus.asyncExit(0);
         }
@@ -85,7 +84,7 @@ class ContainerServicesOffShutdownIntegrationTest {
             }
             List<String> requests = recorder().requests();
             return requests.subList(startedCalls, requests.size()).stream()
-                    .filter(request -> ownInspect.isEmpty() || !request.startsWith(ownInspect.get()))
+                    .filter(request -> ownInspect == null || !request.startsWith(ownInspect))
                     .toList();
         }
     }

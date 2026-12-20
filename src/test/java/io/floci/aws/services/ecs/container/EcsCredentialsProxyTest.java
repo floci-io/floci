@@ -347,6 +347,7 @@ class EcsCredentialsProxyTest {
 
     @Test
     void reapSurvivingProxiesLeavesProxiesAloneWhenStartupReconciliationIsOff() {
+        when(config.services().ecs().enabled()).thenReturn(true);
         when(config.services().ecs().reconcileContainersOnStartup()).thenReturn(false);
 
         proxy.reapSurvivingProxies();
