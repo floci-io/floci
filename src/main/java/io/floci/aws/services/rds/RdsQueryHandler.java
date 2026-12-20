@@ -1655,6 +1655,7 @@ public class RdsQueryHandler {
         Boolean manageMasterUserPassword = manageStr != null ? Boolean.parseBoolean(manageStr) : null;
         String masterUserSecretKmsKeyId = params.getFirst("MasterUserSecretKmsKeyId");
         try {
+            RdsService.validatePasswordNotManaged(manageMasterUserPassword, newPassword);
             Boolean copyTagsToSnapshot = parseOptionalBoolean(params, "CopyTagsToSnapshot");
             LogExportChanges exportChanges = cloudwatchLogsExportChanges(params);
             Double serverlessV2Min = parseDoubleParam(params, "ServerlessV2ScalingConfiguration.MinCapacity");

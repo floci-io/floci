@@ -14420,6 +14420,22 @@ class RdsServiceTest {
     }
 
     @Test
+    void modifyDbClusterRefusesUnmanagingWithABlankPasswordOfEightCharacters() {
+        RdsService service = managedClusterService();
+        assertManagedPasswordRefusal("InvalidParameterValue",
+                "The parameter MasterUserPassword is not a valid password because it is blank.",
+                () -> service.modifyDbCluster("c1", "        ", null, null, null, null, false, null, "us-east-1"));
+        assertNotNull(service.getDbCluster("c1", "us-east-1").getMasterUserSecretArn());
+    }
+
+    @Test
+    void modifyDbClusterReportsTheConflictBeforeAMissingCluster() {
+        assertManagedPasswordRefusal("InvalidParameterValue", MANAGE_CONFLICT,
+                () -> rdsService.modifyDbCluster("missing", "Other123!", null, null, null, null, true, null,
+                        "us-east-1"));
+    }
+
+    @Test
     void modifyDbClusterAcceptsUnmanagingWithAPassword() {
         assertUnmanagedWith("Other123!");
     }
@@ -14449,10 +14465,14 @@ class RdsServiceTest {
 
     @Test
     void modifyDbClusterAcceptsFalseWithoutAPasswordOnAnUnmanagedCluster() {
-        rdsService.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", "Secret123!",
-                "omni", false, null, null, null, false, "us-east-1", null, null, null, false, null);
+        createUnmanagedCluster();
         assertDoesNotThrow(() -> rdsService.modifyDbCluster("c1", null, null, null, null, null, false, null,
                 "us-east-1"));
+    }
+
+    private void createUnmanagedCluster() {
+        rdsService.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", "Secret123!",
+                "omni", false, null, null, null, false, "us-east-1", null, null, null, false, null);
     }
 
     private void assertManagedPasswordRefusal(String code, String message, Executable call) {
@@ -14491,16 +14511,14 @@ class RdsServiceTest {
 
     @Test
     void modifyDbClusterRefusesManagedAndSuppliedPassword() {
-        rdsService.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", "Secret123!",
-                "omni", false, null, null, null, false, "us-east-1", null, null, null, false, null);
+        createUnmanagedCluster();
         assertManagedPasswordRefusal("InvalidParameterValue", MANAGE_CONFLICT,
                 () -> rdsService.modifyDbCluster("c1", "Other123!", null, null, null, null, true, null, "us-east-1"));
     }
 
     @Test
     void modifyDbClusterRefusesSecretKeyWithoutManagement() {
-        rdsService.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", "Secret123!",
-                "omni", false, null, null, null, false, "us-east-1", null, null, null, false, null);
+        createUnmanagedCluster();
         assertManagedPasswordRefusal("InvalidParameterCombination", KEY_WITHOUT_MANAGE,
                 () -> rdsService.modifyDbCluster("c1", null, null, null, null, null, null, "kms-key-1", "us-east-1"));
     }

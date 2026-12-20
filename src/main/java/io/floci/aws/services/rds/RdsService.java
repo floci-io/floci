@@ -6922,6 +6922,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                      String dbClusterParameterGroupName, boolean rotateMasterUserPassword,
                                      boolean applyImmediately, String region) {
         String effectiveRegion = effectiveRegion(region);
+        validatePasswordNotManaged(manageMasterUserPassword, newPassword);
         while (true) {
             DbCluster cluster = getDbCluster(id, effectiveRegion);
             // Wait for same-cluster publication before entering the global mutation monitor.
@@ -6981,6 +6982,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterValue",
                     "The parameter MasterUserPassword is not a valid password because it is shorter "
                             + "than " + MIN_MASTER_PASSWORD_LENGTH + " characters.", 400);
+        }
+        // the modify paths treat a blank password as none, so it would drop the secret and set nothing
+        if (Boolean.FALSE.equals(manageMasterUserPassword) && currentlyManaged && masterPassword.isBlank()) {
+            throw new AwsException("InvalidParameterValue",
+                    "The parameter MasterUserPassword is not a valid password because it is blank.", 400);
         }
     }
 

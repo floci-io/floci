@@ -4066,6 +4066,21 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void modifyDbClusterAnswersTheManagedPasswordConflictBeforeAMissingCluster() {
+        when(service.getDbCluster(eq("missing"), any()))
+                .thenThrow(new AwsException("DBClusterNotFoundFault", "DBCluster missing not found.", 404));
+        MultivaluedMap<String, String> p = params();
+        p.add("DBClusterIdentifier", "missing");
+        p.add("ManageMasterUserPassword", "true");
+        p.add("MasterUserPassword", "Secret123!");
+
+        Response response = handler.handle("ModifyDBCluster", p);
+
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("<Code>InvalidParameterValue</Code>"));
+    }
+
+    @Test
     void modifyDbInstanceAcceptsSecretKeyOnAnAlreadyManagedInstance() {
         DbInstance instance = makeInstance("mydb");
         instance.setMasterUserSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:rds!db-123456");
