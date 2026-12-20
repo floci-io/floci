@@ -2088,10 +2088,13 @@ def map_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
 
 def held_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
     """The fields of each structure that each value of a map of structures, or each element of a list of them,
-    holds in the operation's request body, top-level or inside its structures and their elements, that hold a
-    string and end as an id, a name or an identifier, by their path, each with the field's name: RunInstances'
-    `BlockDeviceMappings[].Ebs.SnapshotId`, the snapshot each mapping's volume is made from, and a spot fleet's
-    `SpotFleetRequestConfig.LaunchSpecifications[].BlockDeviceMappings[].Ebs.SnapshotId`."""
+    holds in the operation's request body, top-level or inside its structures and their elements, and the fields of
+    each value or element itself of such a map or list inside them, that hold a string and end as an id, a name or an
+    identifier, by their path, each with the field's name: RunInstances' `BlockDeviceMappings[].Ebs.SnapshotId`, the
+    snapshot each mapping's volume is made from, a spot fleet's
+    `SpotFleetRequestConfig.LaunchSpecifications[].BlockDeviceMappings[].Ebs.SnapshotId`, and the subnet of each
+    destination of each of CreateApplicationStatusCheck's paths, `HealthCheckPaths[].Destinations[].SubnetId`. The
+    fields of each element of a top-level list are `map_fields`'."""
     found: dict[str, str] = {}
     for model in models.values():
         spec = model["operations"].get(operation)
@@ -2109,6 +2112,9 @@ def held_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
                 element = shape["value" if shape["type"] == "map" else "member"]["shape"]
                 if shapes[element]["type"] == "structure":
                     for field, nested in shapes[element].get("members", {}).items():
+                        # A top-level list's own fields are map_fields'; one inside the request is read here.
+                        if "." in path and kind_of(field) and shapes[nested["shape"]]["type"] == "string":
+                            found.setdefault(f"{path}{marker}.{field}", field)
                         walk(f"{path}{marker}.{field}", nested["shape"], True, seen | {element})
                 return
             if shape["type"] != "structure":
@@ -2127,21 +2133,21 @@ def held_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
 def with_map_fields(resources: list[dict], types: list[str], formats: dict[str, str],
                     fields: dict[str, str]) -> list[dict]:
     """The resources, and a type the action acts on whose format has one variable of its own and that no resource
-    names by its variables, named by the one field of each value of a map of structures named after it, one resource
-    for each value: FIS's `CreateExperimentTemplate` acts on each action its `actions` map names by `actionId`. Given
-    the fields of the structures each value or element holds (`held_fields`), after those of the values themselves,
-    a type every other row leaves unnamed, made and unused is named the same way: RunInstances acts on the snapshot
-    each of its block device mappings names."""
+    names by its variables, named by each field of each value of a map of structures named after it, one resource
+    for each field and value: FIS's `CreateExperimentTemplate` acts on each action its `actions` map names by
+    `actionId`, and DMS's `CreateMigrationProject` on the data provider of each of its source and its target
+    descriptors. Given the fields `held_fields` reads, after those of the values themselves, a type every other row
+    leaves unnamed, made and unused is named the same way: RunInstances acts on the snapshot each of its block device
+    mappings names, and CreateApplicationStatusCheck on the subnet of each path's source and of each of its
+    destinations."""
     named = {resource["type"] for resource in resources if "type" in resource}
     added = []
     for kind in types:
         variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
         if kind in named or kind not in formats or len(variables) != 1:
             continue
-        filling = [path for path, field in sorted(fields.items())
-                   if stem(field) == stem(kind) and compatible(field, variables[0])]
-        if len(filling) == 1:
-            added.append({"type": kind, "fill": {variables[0]: filling[0]}})
+        added += [{"type": kind, "fill": {variables[0]: path}} for path, field in sorted(fields.items())
+                  if stem(field) == stem(kind) and compatible(field, variables[0])]
     return resources + added
 
 

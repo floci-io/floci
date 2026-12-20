@@ -2922,11 +2922,14 @@ attachments carry none of their own keys yet, so a grant on them conditioned on 
 A field of each value of a map of structures, named after a type the action acts
 on, names one resource for each: an FIS experiment template's create and update are checked on each action
 its `actions` map names by `actionId`, `action/<actionId>`. So does a field of a structure each element of a list
-holds, or each value of a map, anywhere in the request, for a type no other member names and the request does not
-make: `RunInstances`, `RequestSpotInstances` and `RegisterImage` are checked on the snapshot each block device mapping
-makes a volume from (`BlockDeviceMappings[].Ebs.SnapshotId`), `ModifyInstanceAttribute` on the volume each mapping
-names, `ModifySecurityGroupRules` on the prefix list of each rule, and an application status check on the subnet and
-security group of each path's source. `CreateImage`, which makes a snapshot of each of its instance's volumes, is
+holds, or each value of a map, anywhere in the request, and a field of each element of a list inside the request, for
+a type no other member names and the request does not make: `RunInstances`, `RequestSpotInstances` and
+`RegisterImage` are checked on the snapshot each block device mapping makes a volume from
+(`BlockDeviceMappings[].Ebs.SnapshotId`), `ModifyInstanceAttribute` on the volume each mapping names,
+`ModifySecurityGroupRules` on the prefix list of each rule, `RequestSpotInstances` on each network interface its
+launch specification attaches, and an application status check on the subnet and security group of each path's source
+and of each of its destinations. A type more than one such field names is checked on the resource each one names.
+`CreateImage`, which makes a snapshot of each of its instance's volumes, is
 checked on `snapshot/*` alone. Every other request is checked on `*`, as is an
 operation whose action acts on no resource type or whose request names none, where AWS checks `*` too. `make
 iam-request-resources-check` re-derives the table from the pinned botocore, `make
