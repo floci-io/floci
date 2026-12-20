@@ -157,6 +157,9 @@ public class IdentityStoreService implements Resettable {
     public synchronized User createUser(JsonNode request) {
         String storeId = requireStore(required(request, "IdentityStoreId"));
         ObjectNode attributes = copyAttributes(request, Set.of("IdentityStoreId"));
+        if (!attributes.has("UserStatus") || attributes.get("UserStatus").isNull()) {
+            attributes.put("UserStatus", "ENABLED");
+        }
         String userName = optionalTextLength(attributes, "UserName", 1, 128);
         if (userName != null) {
             requireNotReserved(userName);

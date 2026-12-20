@@ -116,6 +116,22 @@ class IdentityStoreIntegrationTest {
     }
 
     @Test
+    void createUserReturnsEnabledStatus() {
+        String store = "d-3333333333";
+        String user = json("AWSIdentityStore.CreateUser",
+                "{\"IdentityStoreId\":\"" + store + "\",\"UserName\":\"enabled@example.com\"}")
+                .statusCode(200).extract().path("UserId");
+
+        json("AWSIdentityStore.DescribeUser",
+                "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user + "\"}")
+                .statusCode(200)
+                .body("UserStatus", equalTo("ENABLED"));
+        json("AWSIdentityStore.ListUsers", "{\"IdentityStoreId\":\"" + store + "\"}")
+                .statusCode(200)
+                .body("Users[0].UserStatus", equalTo("ENABLED"));
+    }
+
+    @Test
     void duplicateUserReturnsConflict() {
         String body = "{\"IdentityStoreId\":\"d-1111111111\",\"UserName\":\"duplicate@example.com\"}";
         json("AWSIdentityStore.CreateUser", body).statusCode(200);

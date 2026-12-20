@@ -67,6 +67,24 @@ class IdentityStoreServiceTest {
     }
 
     @Test
+    void createUserDefaultsToEnabledStatus() {
+        User created = service.createUser(request("UserName", "enabled@example.com"));
+        User described = service.describeUser(describeUser(created.userId()));
+
+        assertEquals("ENABLED", described.attributes().path("UserStatus").asString());
+    }
+
+    @Test
+    void createUserKeepsSuppliedUserStatus() {
+        ObjectNode userRequest = request("UserName", "disabled@example.com");
+        userRequest.put("UserStatus", "DISABLED");
+        User created = service.createUser(userRequest);
+        User described = service.describeUser(describeUser(created.userId()));
+
+        assertEquals("DISABLED", described.attributes().path("UserStatus").asString());
+    }
+
+    @Test
     void alternateIdentifiersResolveExternalIds() {
         String now = Instant.now().toString();
         String groupId = "1234567890-11111111-1111-1111-1111-111111111111";
