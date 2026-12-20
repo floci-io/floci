@@ -84,6 +84,22 @@ class MySqlSourceCatalogTest {
     }
 
     @Test
+    void aTableWhosePrimaryKeyHasAnInvisibleColumnKeepsNoPrimaryKey() {
+        List<CatalogRow> rows = List.of(
+                row("shop", "lines", "BASE TABLE", "id", "int", "", 1),
+                row("shop", "lines", "BASE TABLE", "hidden", "int", "INVISIBLE", 2),
+                row("shop", "lines", "BASE TABLE", "qty", "int", "", 0),
+                row("shop", "orders", "BASE TABLE", "id", "int", "", 1),
+                row("shop", "orders", "BASE TABLE", "note", "text", "INVISIBLE", 0));
+
+        List<SourceTable> tables = MySqlSourceCatalog.selectedTables(rows, mappings(include("1", "shop", "%", 0)));
+
+        assertEquals(List.of("id", "qty"), tables.get(0).columns().stream().map(SourceColumn::name).toList());
+        assertTrue(tables.get(0).primaryKey().isEmpty());
+        assertEquals(List.of("id"), tables.get(1).primaryKey().stream().map(SourceColumn::name).toList());
+    }
+
+    @Test
     void aNotNullDateColumnAcceptsNullOnTheTargetAsItsZeroDatesBecomeNull() {
         List<SourceTable> tables = MySqlSourceCatalog.selectedTables(List.of(
                         new CatalogRow("shop", "orders", "BASE TABLE", "shipped", false, "date", "date", 0, 0, 0, 0,

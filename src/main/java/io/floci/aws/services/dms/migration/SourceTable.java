@@ -4,9 +4,11 @@ import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -21,16 +23,20 @@ public record SourceTable(TableName name, boolean view, int loadOrder, List<Sour
     /**
      * The tables and views {@code mappings} select from a source's catalog {@code rows}, highest {@code load-order}
      * first. Rows {@code loadable} rejects are left out before grouping, and each kept row becomes a column through
-     * {@code toColumn}, in the order the rows come.
+     * {@code toColumn}, in the order the rows come. A table that loses a primary key column this way keeps no primary
+     * key, since the columns left of it need not identify a row.
      */
     static <R extends SourceCatalogRow> List<SourceTable> selected(List<R> rows, TableMappings mappings,
                                                                    Predicate<R> loadable,
                                                                    Function<R, SourceColumn> toColumn) {
         Map<TableName, List<R>> byTable = new LinkedHashMap<>();
+        Set<TableName> partialKeys = new HashSet<>();
         for (R row : rows) {
+            TableName name = new TableName(row.schema(), row.table());
             if (loadable.test(row)) {
-                byTable.computeIfAbsent(new TableName(row.schema(), row.table()), name -> new ArrayList<>())
-                        .add(row);
+                byTable.computeIfAbsent(name, key -> new ArrayList<>()).add(row);
+            } else if (row.primaryKeyPosition() > 0) {
+                partialKeys.add(name);
             }
         }
         List<SourceTable> tables = new ArrayList<>();
@@ -38,13 +44,20 @@ public record SourceTable(TableName name, boolean view, int loadOrder, List<Sour
             TableName name = entry.getKey();
             boolean view = entry.getValue().get(0).view();
             if (mappings.selects(name.schema(), name.table(), view)) {
-                List<SourceColumn> columns = entry.getValue().stream().map(toColumn).toList();
+                Function<R, SourceColumn> column = partialKeys.contains(name)
+                        ? toColumn.andThen(SourceTable::withoutKey)
+                        : toColumn;
+                List<SourceColumn> columns = entry.getValue().stream().map(column).toList();
                 tables.add(new SourceTable(name, view, mappings.loadOrder(name.schema(), name.table(), view),
                         columns));
             }
         }
         tables.sort(LOAD_ORDER);
         return tables;
+    }
+
+    private static SourceColumn withoutKey(SourceColumn column) {
+        return new SourceColumn(column.name(), column.sourceType(), column.type(), column.nullable(), 0);
     }
 
     /** The primary key's columns in key order; empty when the table has none. */

@@ -9,4 +9,7 @@ interface SourceCatalogRow {
 
     /** {@code true} when the column belongs to a view rather than a table. */
     boolean view();
+
+    /** The column's 1-based place in its table's primary key, or 0 when it is not part of it. */
+    int primaryKeyPosition();
 }
