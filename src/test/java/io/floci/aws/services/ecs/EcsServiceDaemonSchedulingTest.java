@@ -11,6 +11,8 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
 import java.util.ArrayList;
@@ -430,46 +432,25 @@ class EcsServiceDaemonSchedulingTest {
         assertNotNull(svc.getLastSuccessfulServiceRevision());
     }
 
-    @Test
-    void launchTaggedWithANewerDeploymentDoesNotCompleteTheEvaluatedOne() {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void forcedUpdateDuringALaunchDoesNotCompleteTheReplacedDeployment(int instances) {
         EcsEventPublisher publisher = mock(EcsEventPublisher.class);
         EcsContainerManager manager = mock(EcsContainerManager.class);
         when(manager.removeLeftoverContainers()).thenReturn(true);
         EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(manager)
                 .eventPublisher(publisher).build();
+        String cluster = "daemon-race-" + instances;
         AtomicBoolean updated = new AtomicBoolean();
         when(manager.startTask(any(), any(), any(), anyString())).thenAnswer(inv -> {
             if (updated.compareAndSet(false, true)) {
                 // A forced update lands during the first launch of the pass.
-                service.updateService("daemon-race", "daemon-svc", null, null, null, null, true, REGION);
+                service.updateService(cluster, "daemon-svc", null, null, null, null, true, REGION);
             }
             return new EcsTaskHandle(inv.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of());
         });
-        startDaemonService(service, "daemon-race", 2);
-        String evaluated = service.describeServices("daemon-race", List.of("daemon-svc"), REGION)
-                .getFirst().getDeploymentId();
-        service.reconcileServices();
-
-        verify(publisher, never()).emitDeploymentStateChange(any(), eq(evaluated),
-                eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
-    }
-
-    @Test
-    void forcedUpdateDuringTheOnlyInstancesLaunchDoesNotCompleteTheReplacedDeployment() {
-        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
-        EcsContainerManager manager = mock(EcsContainerManager.class);
-        when(manager.removeLeftoverContainers()).thenReturn(true);
-        EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(manager)
-                .eventPublisher(publisher).build();
-        AtomicBoolean updated = new AtomicBoolean();
-        when(manager.startTask(any(), any(), any(), anyString())).thenAnswer(inv -> {
-            if (updated.compareAndSet(false, true)) {
-                service.updateService("daemon-race-one", "daemon-svc", null, null, null, null, true, REGION);
-            }
-            return new EcsTaskHandle(inv.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of());
-        });
-        startDaemonService(service, "daemon-race-one", 1);
-        String evaluated = service.describeServices("daemon-race-one", List.of("daemon-svc"), REGION)
+        startDaemonService(service, cluster, instances);
+        String evaluated = service.describeServices(cluster, List.of("daemon-svc"), REGION)
                 .getFirst().getDeploymentId();
         service.reconcileServices();
 
