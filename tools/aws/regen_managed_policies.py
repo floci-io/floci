@@ -12,7 +12,8 @@ Three files back `AwsManagedPolicies`, all keyed by policy name and sorted by it
 The source is https://github.com/iann0036/iam-dataset (MIT), read from the `local/aws/iam-dataset`
 checkout: `aws/managed_policies.json` lists every policy with its ARN, default version and
 update date, and `aws/managedpolicies/<name>.json` holds its document. A policy the dataset marks
-deprecated has no ARN there and leaves the catalog, except the names in `RETAINED`.
+deprecated has no ARN there. Keep its vendored path if Floci already served it so existing
+attachments can still resolve the policy.
 
 Three fields are not in the dataset and are carried over from the vendored files instead of being
 regenerated:
@@ -60,12 +61,6 @@ LOCAL_DATASET = REPO_ROOT / "local/aws/iam-dataset"
 DATASET_LIST = "aws/managed_policies.json"
 DATASET_DOCUMENTS = "aws/managedpolicies"
 REFERENCE_PAGE = "https://docs.aws.amazon.com/aws-managed-policy/latest/reference/{name}.html"
-
-# Existing attachments keep working after AWS deprecates a policy. Keep these previously
-# vendored policies resolvable when the dataset omits their ARNs. Floci resolved
-# AWSLambdaFullAccess before the catalog was generated (#2194). The dataset later deprecated
-# the two AWS IoT Events policies and the SMS service-linked role policy after Floci shipped them.
-RETAINED = ("AWSIoTEventsFullAccess", "AWSIoTEventsReadOnlyAccess", "AWSLambdaFullAccess", "AWSServiceRoleForSMS")
 
 HEADER = """\
 # AWS managed policy catalog.
@@ -209,23 +204,18 @@ def build(dataset: Path, vendored_catalog: list[dict], vendored_versions: dict,
           fetch_create_date=None, fetch_attachable=None,
           refetch_attachability: bool = False) -> tuple[list[dict], dict, dict]:
     listing = json.loads((dataset / DATASET_LIST).read_text(encoding="utf-8"))["policies"]
-    by_name = {policy["name"]: policy for policy in listing}
     previous = {entry["name"]: entry for entry in vendored_catalog}
 
     selected: dict[str, tuple[str, dict]] = {}
     for policy in listing:
+        name = policy["name"]
         if policy.get("arn"):
-            name, path = name_and_path(policy["arn"])
-            if name != policy["name"]:
-                raise ValueError(f"{DATASET_LIST}: {policy['name']} has the ARN of {name}")
+            arn_name, path = name_and_path(policy["arn"])
+            if arn_name != name:
+                raise ValueError(f"{DATASET_LIST}: {name} has the ARN of {arn_name}")
             selected[name] = (path, policy)
-    for name in RETAINED:
-        if name not in selected:
-            if name not in by_name:
-                raise ValueError(f"{DATASET_LIST}: retained policy {name} is not in the dataset")
-            if name not in previous:
-                raise ValueError(f"retained policy {name} has no vendored path to keep")
-            selected[name] = (previous[name]["path"], by_name[name])
+        elif policy.get("deprecated") is True and name in previous:
+            selected[name] = (previous[name]["path"], policy)
 
     fetched: dict[str, bool | None] = {}
     if fetch_attachable is not None:
