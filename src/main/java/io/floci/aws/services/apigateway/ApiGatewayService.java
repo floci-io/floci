@@ -1741,6 +1741,15 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return ttl;
     }
 
+    /**
+     * Empties the stage's response cache (FlushStageCache). Measured in us-east-1 on 2026-12-20: AWS accepts the
+     * flush whether the stage's cache cluster is on or not, and an unknown API or stage is a {@code NotFoundException}.
+     */
+    public void flushStageCache(String region, String apiId, String stageName) {
+        getStage(region, apiId, stageName);
+        responseCache.drop(responseCacheScope(region, apiId, stageName));
+    }
+
     public synchronized void deleteStage(String region, String apiId, String stageName) {
         getStage(region, apiId, stageName);
         synchronized (domainNameLock) {
