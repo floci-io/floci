@@ -8,6 +8,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrock.BedrockClient;
 import software.amazon.awssdk.services.bedrock.model.CreateGuardrailRequest;
 import software.amazon.awssdk.services.bedrock.model.CreateGuardrailResponse;
+import software.amazon.awssdk.services.bedrock.model.GuardrailContextualGroundingFilterType;
 import software.amazon.awssdk.services.bedrock.model.GuardrailRegexConfig;
 import software.amazon.awssdk.services.bedrock.model.GuardrailSensitiveInformationAction;
 import software.amazon.awssdk.services.bedrock.model.GuardrailTopicConfig;
@@ -372,6 +373,34 @@ class ApplyGuardrailIntegrationTest {
                 .then().statusCode(200)
                 .body("$", not(hasKey("blockedResponse")))
                 .body("output", empty());
+    }
+
+    /** bedrock-runtime-apply-guardrail-without-the-grounding-source-rejected */
+    @Test
+    void aGroundingCheckWithoutItsSourceIsRefused() {
+        String id = create(request -> request.contextualGroundingPolicyConfig(policy -> policy
+                .filtersConfig(filter -> filter.type(GuardrailContextualGroundingFilterType.GROUNDING).threshold(0.7))))
+                .guardrailId();
+        GuardrailContentBlock query = GuardrailContentBlock.fromText(GuardrailTextBlock.builder()
+                .text("When does the office close?").qualifiersWithStrings("query").build());
+        GuardrailContentBlock answer = GuardrailContentBlock.fromText(GuardrailTextBlock.builder()
+                .text("It closes at 23:00.").build());
+        GuardrailContentBlock source = GuardrailContentBlock.fromText(GuardrailTextBlock.builder()
+                .text("The office closes at 17:00.").qualifiersWithStrings("grounding_source").build());
+
+        try (BedrockRuntimeClient client = runtime(Region.US_EAST_1)) {
+            ValidationException refused = assertThrows(ValidationException.class, () -> client.applyGuardrail(
+                    request -> request.guardrailIdentifier(id).guardrailVersion("DRAFT")
+                            .source(GuardrailContentSource.OUTPUT).content(query, answer)));
+            assertEquals("The provided request does not contain the grounding source. Grounding source, query and "
+                    + "content to guard are required for Guardrails contextual grounding policy evaluation.",
+                    refused.awsErrorDetails().errorMessage());
+            assertEquals(GuardrailAction.NONE, client.applyGuardrail(request -> request.guardrailIdentifier(id)
+                    .guardrailVersion("DRAFT").source(GuardrailContentSource.OUTPUT).content(source, query, answer))
+                    .action());
+            assertEquals(GuardrailAction.NONE, client.applyGuardrail(request -> request.guardrailIdentifier(id)
+                    .guardrailVersion("DRAFT").source(GuardrailContentSource.INPUT).content(query)).action());
+        }
     }
 
     @Test
