@@ -1,6 +1,6 @@
 # Testcontainers
 
-Floci has first-class Testcontainers modules for every major SDK language. Each module starts a real Floci container before your tests run and tears it down after — without manually starting a shared emulator. A working Docker environment is required.
+Floci has first-class Testcontainers modules for every major SDK language. Each module starts a real Floci container before your tests run and tears it down after, without manually starting a shared emulator. A working Docker environment is required.
 
 ## Available modules
 
@@ -35,7 +35,7 @@ You pass these values directly into any AWS SDK client — no manual configurati
 - [Node.js / TypeScript](nodejs.md) — Jest, Vitest
 - [Python](python.md) — pytest
 - [.NET](dotnet.md): xUnit
-- [Go](go.md) — Go SDK and cloud-specific packages
+- [Go](go.md): Go SDK and cloud-specific packages
 
 ## Cloud-specific service configuration
 
