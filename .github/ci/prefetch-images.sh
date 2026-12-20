@@ -334,6 +334,19 @@ if starts RdsParameterGroupEngineDockerNightlyIntegrationTest; then
         [ -n "$MYSQL_DEFAULT" ] && pull "${MYSQL_DEFAULT%:*}:$version"
     done
 fi
+# Use the engine versions requested by the snapshot fixture's parameterized cases.
+if starts RdsMysqlSnapshotDockerNightlyIntegrationTest; then
+    SNAPSHOT_TEST="$(find src/test/java -name RdsMysqlSnapshotDockerNightlyIntegrationTest.java -print -quit)"
+    while IFS= read -r image; do
+        pull "$image"
+    done < <(awk -F'|' -v mysql="${MYSQL_DEFAULT%:*}" -v mariadb="${MARIADB_DEFAULT%:*}" '
+        /^[[:space:]]*"(mysql|mariadb)[[:space:]]*\|/ {
+            gsub(/[[:space:]"]/, "", $1)
+            gsub(/[[:space:]]/, "", $2)
+            repository = ($1 == "mysql" ? mysql : mariadb)
+            if (repository != "" && $2 != "") print repository ":" $2
+        }' "${SNAPSHOT_TEST:-/dev/null}")
+fi
 # RedshiftFederatedMysqlDockerNightlyIntegrationTest reads a federated schema from RDS MySQL at its default version.
 starts RedshiftFederatedMysqlDockerNightlyIntegrationTest && [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT"
 # DmsMySqlToRedshiftDockerNightlyIntegrationTest loads a DMS task from RDS MySQL at its default version.

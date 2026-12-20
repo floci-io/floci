@@ -20,6 +20,29 @@ def configured_image(text):
     return matches[0][1]
 
 
+def run_shard(root: Path, class_name: str) -> tuple[list[str], str]:
+    (root / "src/main/resources").mkdir(parents=True)
+    (root / "src/main/java").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "src/main/resources/application.yml", root / "src/main/resources/application.yml")
+    binary = root / "bin"
+    binary.mkdir()
+    docker = binary / "docker"
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PREFETCH_DOCKER_CALLS"\n')
+    docker.chmod(0o755)
+    shard = root / "shard.txt"
+    shard.write_text(class_name + "\n")
+    calls = root / "docker-calls"
+    calls.touch()
+    log = root / "prefetch.log"
+    env = {**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
+           "PREFETCH_DOCKER_CALLS": str(calls), "PREFETCH_LOG": str(log)}
+    result = subprocess.run(["bash", str(SCRIPT), str(shard)], cwd=root, env=env,
+                            capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return calls.read_text().splitlines(), log.read_text()
+
+
 class PostgisPrefetchTest(unittest.TestCase):
     def run_prefetch(self, selected=True, profile_image=None, missing_profile=False, inline_image=None, alternate_profile=False):
         with tempfile.TemporaryDirectory(prefix="postgis-prefetch-test-") as directory:
@@ -50,25 +73,7 @@ class PostgisPrefetchTest(unittest.TestCase):
             if inline_image is not None:
                 with (test_sources / fixture.name).open("a") as out:
                     out.write('\nMap.entry("floci.services.rds.default-postgres-image", "' + inline_image + '");\n')
-            (root / "src/main/resources").mkdir(parents=True)
-            (root / "src/main/java").mkdir(parents=True)
-            shutil.copyfile(ROOT / "src/main/resources/application.yml", root / "src/main/resources/application.yml")
-            binary = root / "bin"
-            binary.mkdir()
-            docker = binary / "docker"
-            docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PREFETCH_DOCKER_CALLS"\n')
-            docker.chmod(0o755)
-            shard = root / "shard.txt"
-            shard.write_text(FIXTURE + "\n" if selected else "UnrelatedUnitTest\n")
-            calls = root / "docker-calls"
-            calls.touch()
-            log = root / "prefetch.log"
-            env = {**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
-                   "PREFETCH_DOCKER_CALLS": str(calls), "PREFETCH_LOG": str(log)}
-            result = subprocess.run(["bash", str(SCRIPT), str(shard)], cwd=root, env=env,
-                                    capture_output=True, text=True, timeout=30)
-            self.assertEqual(0, result.returncode, result.stderr)
-            return calls.read_text().splitlines(), log.read_text()
+            return run_shard(root, FIXTURE if selected else "UnrelatedUnitTest")
 
     def test_current_named_profile_image_is_prefetched(self):
         calls, _ = self.run_prefetch()
@@ -100,6 +105,26 @@ class PostgisPrefetchTest(unittest.TestCase):
         calls, _ = self.run_prefetch(inline_image="example.invalid/inline-postgis:test")
         self.assertIn("pull -q example.invalid/inline-postgis:test", calls)
         self.assertFalse(any("postgis/postgis:" in call for call in calls))
+
+
+class MysqlSnapshotPrefetchTest(unittest.TestCase):
+    def test_only_the_snapshot_shard_pulls_its_requested_engine_versions(self):
+        fixture = "RdsMysqlSnapshotDockerNightlyIntegrationTest"
+        for selected in (True, False):
+            with self.subTest(selected=selected), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                sources = root / "src/test/java/rds"
+                sources.mkdir(parents=True)
+                (sources / (fixture + ".java")).write_text(
+                    '    "mysql | 8.4 | SQL",\n    "mariadb | 11.4 | SQL"})\n'
+                )
+                config = Path("src/main/java/io/floci/aws/config/EmulatorConfig.java")
+                (root / config.parent).mkdir(parents=True)
+                shutil.copyfile(ROOT / config, root / config)
+                calls, _ = run_shard(root, fixture if selected else "UnrelatedUnitTest")
+                engines = [call for call in calls if call.startswith(("pull -q mysql:", "pull -q mariadb:"))]
+                expected = ["pull -q mysql:8.4", "pull -q mariadb:11.4"] if selected else []
+                self.assertCountEqual(expected, engines)
 
 
 if __name__ == "__main__":
