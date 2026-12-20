@@ -667,7 +667,7 @@ public class CloudWatchMetricsJsonHandler {
         String state = JsonNodes.asText(request.path("StateValue"));
         String reason = JsonNodes.asText(request.path("StateReason"), null);
         String reasonData = JsonNodes.asText(request.path("StateReasonData"), null);
-        metricsService.setAlarmState(name, state, reason, reasonData, region);
+        metricsService.forceAlarmState(name, state, reason, reasonData, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 

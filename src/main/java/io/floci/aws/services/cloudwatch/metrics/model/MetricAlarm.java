@@ -9,6 +9,11 @@ import java.util.List;
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class MetricAlarm extends Alarm {
+    /** How often AWS evaluates an alarm with a period of a minute or more; the evaluation suite saw one reclaim a state in about 30s. */
+    private static final long MAX_HOLD_SECONDS = 60;
+    /** How often AWS evaluates an alarm with a 10, 20 or 30 second period. */
+    private static final long SHORT_PERIOD_HOLD_SECONDS = 10;
+
     @Override
     public String getAlarmType() { return "MetricAlarm"; }
 
@@ -93,6 +98,22 @@ public class MetricAlarm extends Alarm {
 
     public String getEvaluateLowSampleCountPercentile() { return evaluateLowSampleCountPercentile; }
     public void setEvaluateLowSampleCountPercentile(String percentile) { this.evaluateLowSampleCountPercentile = percentile; }
+
+    /**
+     * Whether a client's SetAlarmState still holds at {@code nowSeconds}: until the alarm's next evaluation, which AWS
+     * runs every EvaluationInterval for a PromQL alarm, every 10s for a 10, 20 or 30 second period, else every 60s.
+     */
+    public boolean stateHeld(long nowSeconds) {
+        long forced = getStateForcedTimestamp();
+        return forced > 0 && forced + holdSeconds() > nowSeconds;
+    }
+
+    private long holdSeconds() {
+        if (evaluationInterval != null) {
+            return evaluationInterval;
+        }
+        return period != null && period < MAX_HOLD_SECONDS ? SHORT_PERIOD_HOLD_SECONDS : MAX_HOLD_SECONDS;
+    }
 
     public AlarmEvaluationCriteria getEvaluationCriteria() { return evaluationCriteria; }
     public void setEvaluationCriteria(AlarmEvaluationCriteria evaluationCriteria) { this.evaluationCriteria = evaluationCriteria; }
