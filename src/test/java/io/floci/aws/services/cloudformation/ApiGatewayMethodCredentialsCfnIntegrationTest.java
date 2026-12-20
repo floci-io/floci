@@ -8,15 +8,16 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 @QuarkusTest
 class ApiGatewayMethodCredentialsCfnIntegrationTest {
 
-    private static final String STACK = "cfn-apigateway-method-credentials";
     private static final String TEMPLATE = """
             {
               "Resources": {
@@ -41,6 +42,12 @@ class ApiGatewayMethodCredentialsCfnIntegrationTest {
               }
             }
             """;
+    private static final String NO_VALUE_TEMPLATE = TEMPLATE
+            .replace("\"Resources\": {",
+                    "\"Conditions\": {\"KeepCredentials\": {\"Fn::Equals\": [\"yes\", \"no\"]}}, \"Resources\": {")
+            .replace("\"Credentials\": {\"Fn::GetAtt\": [\"Role\", \"Arn\"]}",
+                    "\"Credentials\": {\"Fn::If\": [\"KeepCredentials\", "
+                            + "{\"Fn::GetAtt\": [\"Role\", \"Arn\"]}, {\"Ref\": \"AWS::NoValue\"}]}");
 
     @BeforeAll
     static void configureRestAssured() {
@@ -49,18 +56,19 @@ class ApiGatewayMethodCredentialsCfnIntegrationTest {
 
     @Test
     void methodIntegrationKeepsTheResolvedRoleCredentials() {
+        String stack = "cfn-apigateway-method-credentials-" + UUID.randomUUID();
         try {
             given().contentType("application/x-www-form-urlencoded")
                     .formParam("Action", "CreateStack")
-                    .formParam("StackName", STACK)
+                    .formParam("StackName", stack)
                     .formParam("TemplateBody", TEMPLATE)
                     .formParam("Capabilities.member.1", "CAPABILITY_IAM")
                     .when().post("/").then().statusCode(200);
-            CfnStackWaits.awaitStatus(STACK, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
 
             String xml = given().contentType("application/x-www-form-urlencoded")
                     .formParam("Action", "DescribeStacks")
-                    .formParam("StackName", STACK)
+                    .formParam("StackName", stack)
                     .when().post("/").then().statusCode(200)
                     .extract().asString();
             Map<String, String> outputs = XmlParser.extractPairs(xml, "Outputs", "OutputKey", "OutputValue");
@@ -73,9 +81,41 @@ class ApiGatewayMethodCredentialsCfnIntegrationTest {
         } finally {
             given().contentType("application/x-www-form-urlencoded")
                     .formParam("Action", "DeleteStack")
-                    .formParam("StackName", STACK)
+                    .formParam("StackName", stack)
                     .when().post("/").then().statusCode(200);
-            CfnStackWaits.awaitStackDeleted(STACK);
+            CfnStackWaits.awaitStackDeleted(stack);
+        }
+    }
+
+    @Test
+    void conditionalNoValueOmitsIntegrationCredentials() {
+        String stack = "cfn-method-no-value-" + UUID.randomUUID();
+        try {
+            given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "CreateStack")
+                    .formParam("StackName", stack)
+                    .formParam("TemplateBody", NO_VALUE_TEMPLATE)
+                    .formParam("Capabilities.member.1", "CAPABILITY_IAM")
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
+
+            String xml = given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "DescribeStacks")
+                    .formParam("StackName", stack)
+                    .when().post("/").then().statusCode(200)
+                    .extract().asString();
+            Map<String, String> outputs = XmlParser.extractPairs(xml, "Outputs", "OutputKey", "OutputValue");
+
+            given().when().get("/restapis/" + outputs.get("ApiId") + "/resources/"
+                            + outputs.get("RootId") + "/methods/POST/integration")
+                    .then().statusCode(200)
+                    .body("credentials", nullValue());
+        } finally {
+            given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "DeleteStack")
+                    .formParam("StackName", stack)
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStackDeleted(stack);
         }
     }
 }

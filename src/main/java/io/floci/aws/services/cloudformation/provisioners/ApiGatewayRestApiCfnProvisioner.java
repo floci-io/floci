@@ -8,6 +8,7 @@ import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
 import io.floci.aws.services.apigateway.model.EndpointType;
+import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
@@ -67,6 +68,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /** Where a {@link Location} names an authorizer, in place of the HTTP method. */
     private static final String AUTHORIZER_KIND = "AUTHORIZER";
     private static final String AUTHORIZER_SNAPSHOT_ATTR = CfnRollback.APIGW_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
+    private static final String METHOD_SNAPSHOT_ATTR = CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR;
     /** Where a {@link Location} names a model: the model name in place of the resource id. */
     private static final String MODEL_KIND = "MODEL";
     private static final String MODEL_SNAPSHOT_ATTR = CfnRollback.APIGW_MODEL_UPDATE_SNAPSHOT_ATTR;
@@ -240,6 +242,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(METHOD_SNAPSHOT_ATTR);
         resource.getAttributes().remove(MODEL_SNAPSHOT_ATTR);
         resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
         ObjectNode pendingStage = readStageCleanup(resource);
@@ -258,6 +261,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(METHOD_SNAPSHOT_ATTR);
         resource.getAttributes().remove(MODEL_SNAPSHOT_ATTR);
         resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
         resource.getAttributes().remove(STAGE_SNAPSHOT_ATTR);
@@ -274,6 +278,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         if (REST_API.equals(previous.getResourceType())) {
             CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR);
+        } else if (METHOD.equals(previous.getResourceType())) {
+            CfnRollback.carryFailedUndoSnapshot(previous, attempted, METHOD_SNAPSHOT_ATTR);
         }
     }
 
@@ -281,12 +287,16 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      * Puts a replaced RestApi, Resource, Method, Authorizer or Stage back when a later resource fails the
      * update, a RestApi patched in place back to its snapshot, and an Authorizer patched in place, or
      * created because the prior was gone, back through its own snapshot, and the same for a Stage.
-     * Without a replacement, a Resource update
-     * changed nothing, since all its properties are createOnly, so there is nothing to undo. A
-     * Method the update kept was written in place, with no snapshot to put back.
+     * An in-place Method update restores the complete method it replaced. Without a replacement, a
+     * Resource update changed nothing, since all its properties are createOnly.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        JsonNode methodSnapshot = METHOD.equals(resource.getResourceType())
+                ? CfnRollback.updateSnapshot(resource, METHOD_SNAPSHOT_ATTR) : null;
+        if (methodSnapshot != null) {
+            return rollbackMethodUpdate(resource, methodSnapshot);
+        }
         JsonNode authorizerSnapshot = AUTHORIZER.equals(resource.getResourceType())
                 ? CfnRollback.updateSnapshot(resource, AUTHORIZER_SNAPSHOT_ATTR) : null;
         if (authorizerSnapshot != null) {
@@ -335,6 +345,27 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return rollbackRestApiUpdate(resource);
         }
         return RESOURCE.equals(resource.getResourceType());
+    }
+
+    private boolean rollbackMethodUpdate(StackResource resource, JsonNode snapshot) {
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String apiId = JsonNodes.asText(snapshot.path("apiId"));
+        String resourceId = JsonNodes.asText(snapshot.path("resourceId"));
+        String httpMethod = JsonNodes.asText(snapshot.path("httpMethod"));
+        if (snapshot.path("created").asBoolean(false)) {
+            apiGatewayService.deleteMethod(region, apiId, resourceId, httpMethod);
+            resource.getAttributes().remove(METHOD_SNAPSHOT_ATTR);
+            return true;
+        }
+        try {
+            MethodConfig prior = objectMapper.treeToValue(snapshot.path("method"), MethodConfig.class);
+            apiGatewayService.restoreMethod(region, apiId, resourceId, httpMethod, prior);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not read the API Gateway method update snapshot for "
+                    + resource.getLogicalId(), e);
+        }
+        resource.getAttributes().remove(METHOD_SNAPSHOT_ATTR);
+        return true;
     }
 
     /**
@@ -934,12 +965,42 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionMethod(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        String region = ctx.region();
-        CloudFormationTemplateEngine engine = ctx.engine();
+        // A snapshot describes only the update in flight, never an earlier successful update.
+        r.getAttributes().remove(METHOD_SNAPSHOT_ATTR);
+        if (ctx.isUpdate()) {
+            ReplacementCleanup.endRollbackRetry(r);
+        }
         String apiId = ctx.resolveOptional(props, "RestApiId");
         String resourceId = ctx.resolveOptional(props, "ResourceId");
         String httpMethod = ctx.resolveOptional(props, "HttpMethod");
+        String physicalId = apiId + "-" + resourceId + "-" + httpMethod;
+        if (ctx.isUpdate() && ctx.priorPhysicalId().equalsIgnoreCase(physicalId)) {
+            MethodConfig live = findPrior("API method", ctx.priorPhysicalId(),
+                    () -> apiGatewayService.getMethod(ctx.region(), apiId, resourceId, httpMethod));
+            ObjectNode snapshot = objectMapper.createObjectNode();
+            snapshot.put("region", ctx.region());
+            snapshot.put("apiId", apiId);
+            snapshot.put("resourceId", resourceId);
+            snapshot.put("httpMethod", httpMethod);
+            if (live != null) {
+                snapshot.set("method", objectMapper.valueToTree(live));
+            } else {
+                // The method from the previous provision is gone; this update owns its replacement.
+                snapshot.put("created", true);
+            }
+            r.getAttributes().put(METHOD_SNAPSHOT_ATTR, snapshot.toString());
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackUpdate(r),
+                    () -> applyMethod(r, props, ctx, apiId, resourceId, httpMethod));
+            return;
+        }
+        applyMethod(r, props, ctx, apiId, resourceId, httpMethod);
+    }
+
+    private void applyMethod(StackResource r, JsonNode props, ProvisionContext ctx, String apiId,
+                             String resourceId, String httpMethod) {
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
+        String region = ctx.region();
+        CloudFormationTemplateEngine engine = ctx.engine();
 
         Map<String, Object> req = new HashMap<>();
         req.put("authorizationType", ctx.resolveOrDefault(props, "AuthorizationType", "NONE"));
