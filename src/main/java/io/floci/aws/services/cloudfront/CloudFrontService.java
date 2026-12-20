@@ -244,7 +244,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final StorageBackend<String, FieldLevelEncryptionConfig> fleConfigStore;
     private final StorageBackend<String, FieldLevelEncryptionProfile> fleProfileStore;
     private final StorageBackend<String, MonitoringSubscription> monitoringStore;
-    private final String accountId;
     private final RegionResolver regionResolver;
     private final IamService iamService;
     private final CertificateReferenceResolver certificates;
@@ -332,7 +331,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 new TypeReference<Map<String, FieldLevelEncryptionProfile>>() {});
         this.monitoringStore = factory.create("cloudfront", "cloudfront-monitoring-subscriptions.json",
                 new TypeReference<Map<String, MonitoringSubscription>>() {});
-        this.accountId = config.defaultAccountId();
         this.regionResolver = regionResolver;
         this.configuredDomainSuffix = config.services().cloudfront().domainSuffix().orElse(null);
         this.localDeliverySuffixes = localDeliverySuffixes(config);
@@ -4369,9 +4367,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    /** A CloudFront ARN: global, so it carries no region and takes the request's partition. */
+    /** A CloudFront ARN: global, so it carries no region and takes the request's account and partition. */
     public String arn(String resource) {
-        return regionResolver.buildGlobalArn("cloudfront", accountId, resource);
+        return regionResolver.buildGlobalArn("cloudfront", resource);
     }
 
     private static String generateDistributionId() {

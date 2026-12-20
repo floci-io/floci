@@ -95,6 +95,7 @@ quarkus:
         - pricing-snapshots/**
         - ui/*.html
         - appsync/*.mjs
+        - cloudfront/*.mjs
         - lambdaweb/*.mjs
         - emr/*.py
         - ec2/*.yaml
@@ -178,6 +179,7 @@ quarkus:
       - --initialize-at-run-time=io.floci.aws.services.bedrockagentcore.BedrockAgentCoreEventService
       - --initialize-at-run-time=io.floci.aws.services.cloudfront.CloudFrontService
       - --initialize-at-run-time=io.floci.aws.services.cloudfront.CloudFrontLambdaEdgeInvoker
+      - --initialize-at-run-time=io.floci.aws.services.cloudfront.CloudFrontFunctionInvoker
       - --initialize-at-run-time=io.floci.aws.services.emr.EmrService
       - --initialize-at-run-time=io.floci.aws.services.emrserverless.EmrServerlessSparkRunner
       - --initialize-at-run-time=io.floci.aws.services.elasticbeanstalk.ElasticBeanstalkService
@@ -1285,6 +1287,9 @@ floci:
     cloudfront:
       enabled: true
       allowed-private-origin-hosts: []
+      functions-runtime:
+        # The Node image that runs CloudFront Functions. Pinned here so CI can prefetch it.
+        image: "node:22-alpine"
     appsync:
       enabled: true
       schema-worker-threads: 4

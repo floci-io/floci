@@ -215,6 +215,36 @@ public final class CloudFrontRequestRouter {
         return dflt != null ? lambdaFunctionArn(dflt.getLambdaFunctionAssociations(), eventType) : null;
     }
 
+    /**
+     * The ARN of the CloudFront function that the cache behavior serving a normalized path associates
+     * with {@code eventType}, or {@code null} when it associates none.
+     */
+    public static String matchFunctionArn(DistributionConfig config, String normalizedPath, String eventType) {
+        List<CacheBehavior> behaviors = config.getCacheBehaviors();
+        if (behaviors != null) {
+            for (CacheBehavior behavior : behaviors) {
+                if (pathPatternMatches(behavior.getPathPattern(), normalizedPath)) {
+                    return functionArn(behavior.getFunctionAssociations(), eventType);
+                }
+            }
+        }
+        DefaultCacheBehavior dflt = config.getDefaultCacheBehavior();
+        return dflt != null ? functionArn(dflt.getFunctionAssociations(), eventType) : null;
+    }
+
+    private static String functionArn(List<Map<String, String>> associations, String eventType) {
+        if (associations == null) {
+            return null;
+        }
+        for (Map<String, String> association : associations) {
+            String arn = association.get("FunctionARN");
+            if (arn != null && eventType.equals(association.get("EventType"))) {
+                return arn;
+            }
+        }
+        return null;
+    }
+
     private static String lambdaFunctionArn(List<Map<String, Object>> associations, String eventType) {
         if (associations == null) {
             return null;

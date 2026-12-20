@@ -24,6 +24,7 @@ on:
       - 'src/test/java/**'
       - 'src/test/resources/application.yml'
       - 'src/main/resources/application.yml'
+      - 'src/main/resources/cloudfront/**'
       - 'src/main/java/io/floci/aws/config/**'
       - 'src/main/java/io/floci/aws/services/**'
       - 'src/main/java/io/floci/aws/core/common/docker/**'

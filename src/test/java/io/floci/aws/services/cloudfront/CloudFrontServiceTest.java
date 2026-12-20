@@ -356,7 +356,7 @@ class CloudFrontServiceTest {
     /**
      * IAM's tag lookup, which the key value store service answers for the namespace, reads the tags CloudFront holds
      * under the whole ARN where its tag handlers keep them, in the account the request runs in, from the store this
-     * service writes them to; the ARN's account does not move the read, since CloudFront ARNs name the default one.
+     * service writes them to; the ARN's account does not move the read.
      */
     @Test
     void storedTagsAreTheTagsHeldUnderTheWholeArnWhereTheRequestRuns() {

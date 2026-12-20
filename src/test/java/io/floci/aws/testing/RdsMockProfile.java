@@ -26,7 +26,8 @@ import java.util.Set;
  *   {@code CloudFrontWebSocketIntegrationTest} rely on it.</li>
  *   <li>{@code floci.services.cloudfront.allowed-private-origin-hosts=127.0.0.1} lets a distribution
  *   use the ALB listener at 127.0.0.1 as its custom origin, which CloudFront otherwise refuses as a
- *   private address. {@code CloudFrontWebSocketIntegrationTest} relies on it.</li>
+ *   private address. {@code CloudFrontWebSocketIntegrationTest} and
+ *   {@code CloudFrontFunctionsServingTest} rely on it.</li>
  *   <li>{@code floci.services.eks.mock=false} runs EKS clusters as real k3s containers.
  *   {@code EksRegistryHostsDockerNightlyIntegrationTest} relies on it, since it creates its cluster and
  *   node group through the EKS API. {@code EksStorageClassDockerNightlyIntegrationTest} and

@@ -156,9 +156,8 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
 
     /**
      * The tags CloudFront holds under {@code arn}, whatever its resource type, read in place where its tag handlers
-     * keep and read them: in the account the request runs in, by the whole ARN. CloudFront ARNs name the configured
-     * default account whichever account owns the resource, so the ARN's account does not say where its tags are.
-     * Empty when it holds none there.
+     * keep and read them: in the account the request runs in, by the whole ARN. The ARN's account does not say
+     * where its tags are. Empty when it holds none there.
      */
     @Override
     public Map<String, String> storedTags(String arn) {

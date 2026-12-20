@@ -23,7 +23,7 @@ import java.util.Map;
  * exactly as in production: the AppSync GraphQL sidecar, the CodeArtifact Reposilite, Verdaccio,
  * BaGetter and pypiserver sidecars, the Managed Service for Prometheus Cortex backend, the Verified
  * Permissions Cedar sidecar, the floci-duck sidecar behind the CUR Parquet emitter and Redshift
- * Spectrum, ECS task containers and ElastiCache serverless caches. Quarkus builds the application
+ * Spectrum, the CloudFront Functions runtime, ECS task containers and ElastiCache serverless caches. Quarkus builds the application
  * once per distinct profile class, so these classes share one application rather than each paying
  * for their own.
  *

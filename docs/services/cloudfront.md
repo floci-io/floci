@@ -441,6 +441,38 @@ These operations store what they are given and return it, so code that manages t
   owner to the target distribution, except a domain a distribution tenant holds, which is refused
   with `CNAMEAlreadyExists`. Exact aliases take precedence over the most-specific matching
   wildcard alias.
+- A CloudFront Functions association on the matched cache behavior runs the `LIVE` stage of the
+  function in the distribution's account on its event, `viewer-request` or `viewer-response`, in a
+  disposable Node sidecar container started on the first request a function is associated with (see
+  [Configuration](#configuration)). The sidecar refuses Docker network modes `host` and
+  `container:*`, and replaces an existing sidecar that uses one. The function gets the `cloudfront-js`
+  event (`version`, `context`, `viewer`, `request` with `method`, `uri`, `querystring`, `headers` and
+  `cookies`, and `response` for `viewer-response`): `context` names the distribution in
+  `distributionDomainName` for a standard distribution and the connection group in `endpoint` for a
+  multi-tenant one. The function runs in strict mode and may use `require('crypto')` (`createHash`
+  and `createHmac` for md5, sha1 and sha256), `require('querystring')`, `require('buffer')`,
+  `atob`, `btoa`, `TextEncoder` and `TextDecoder`; each call gets fresh globals. Each call runs in
+  its own worker thread with a fresh JavaScript VM context, and one deadline
+  (`function-timeout-millis`) covers evaluating the code, calling the handler, awaiting its promise
+  and serializing the result; a call past the deadline is terminated and answers 503. The
+  in-container VM isolates invocations, not a security boundary. On `viewer-request` a returned
+  request carries on to the behavior's origin with its `uri`, `querystring`, `headers` and
+  `cookies`, and a returned response (`statusCode`, `headers`, `cookies`, `body`) goes to the viewer
+  as it is. On `viewer-response` the returned `statusCode`, `headers` and `cookies` replace the
+  response's; a returned `body` (a string, or `{encoding: "text"|"base64", data}`) replaces the
+  origin body and sets `Content-Length` to its size, an omitted `body` keeps the origin body, and
+  the function does not run when the origin answered 400 or higher. `statusCode` must be an integer
+  between 200 and 599, a modified `multiValue` applies before `value` and an unchanged `multiValue`
+  keeps its subsequent values when `value` changes, repeated `Set-Cookie` names become a cookie's
+  `multiValue`, and any other result shape answers 502. Adding a disallowed header, or adding,
+  changing or removing a read-only header (`CDN-Loop`, `Content-Length`, `Host`,
+  `Transfer-Encoding`, `Via` and `CloudFront-Viewer-Country` in `viewer-request`; `Warning` and
+  `Via` in `viewer-response`), answers 502. A function that throws, runs past
+  `function-timeout-millis`, is not published, or is not a CloudFront function of the
+  distribution's account answers 503. AWS forbids combining CloudFront Functions and Lambda@Edge on
+  a behavior's viewer events, across both `viewer-request` and `viewer-response`; Floci does not
+  reject that combination at write time, and when one event carries both associations it runs the
+  CloudFront function and ignores the Lambda@Edge one.
 - A `viewer-request` Lambda@Edge association on the matched cache behavior runs the function through
   Floci's Lambda, with the account and Region its ARN names, before the request reaches the origin.
   The function receives the CloudFront `viewer-request` event (`Records[0].cf.config` and
@@ -827,8 +859,8 @@ and described through the CloudFront control plane, and its keys are managed thr
 - A function can name at most one store in `FunctionConfig.KeyValueStoreAssociations`, and only with the
   `cloudfront-js-2.0` runtime. The store has to exist (`EntityNotFound`), and a store that a function
   uses cannot be deleted (`CannotDeleteEntityWhileInUse`).
-- Floci does not run CloudFront Functions. A function that reads the store with `cf.kvs()` is stored and
-  associated, but nothing executes it, so the store is useful for testing the code that writes it.
+- A function that reads the store with `cf.kvs()` is stored and associated, but the runtime has no
+  `cloudfront` module, so the store is useful for testing the code that writes it.
 
 ## Configuration
 
@@ -837,6 +869,15 @@ and described through the CloudFront control plane, and its keys are managed thr
 | `floci.services.cloudfront.enabled` | `FLOCI_SERVICES_CLOUDFRONT_ENABLED` | `true` | Enable or disable the service |
 | `floci.services.cloudfront.domain-suffix` | `FLOCI_SERVICES_CLOUDFRONT_DOMAIN_SUFFIX` | unset | Domain suffix for generated distribution domain names. Unset, it follows the request's partition: `cloudfront.net`, or `cloudfront.cn` in China. A configured suffix applies in every partition |
 | `floci.services.cloudfront.allowed-private-origin-hosts` | `FLOCI_SERVICES_CLOUDFRONT_ALLOWED_PRIVATE_ORIGIN_HOSTS` | `[]` | Exact custom-origin hosts permitted to resolve to private/non-routable addresses (comma-separated in the environment variable) |
+| `floci.services.cloudfront.functions-runtime.enabled` | `FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_ENABLED` | `true` | Run CloudFront Functions in a disposable Node sidecar container, started on the first request a function is associated with. Off, such a request answers 503 |
+| `floci.services.cloudfront.functions-runtime.url` | `FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_URL` | unset | An already-running runtime server to use instead of a managed container |
+| `floci.services.cloudfront.functions-runtime.image` | `FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_IMAGE` | `node:22-alpine` | The sidecar image |
+| `floci.services.cloudfront.functions-runtime.container-name` | `FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_CONTAINER_NAME` | `cloudfront-functions-runtime` | The sidecar container name |
+| `floci.services.cloudfront.functions-runtime.port` | `FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_PORT` | `0` | Host port to publish, `0` to let Docker choose |
+| `floci.services.cloudfront.functions-runtime.start-timeout-seconds` | `FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_START_TIMEOUT_SECONDS` | `60` | Seconds to wait for the sidecar to become healthy |
+| `floci.services.cloudfront.functions-runtime.function-timeout-millis` | `FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_FUNCTION_TIMEOUT_MILLIS` | `1000` | Milliseconds one function call may run, covering evaluation through JSON serialization |
+| `floci.services.cloudfront.functions-runtime.keep-running-on-shutdown` | `FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave the sidecar running when Floci stops, so the next start reuses it |
+| `floci.services.cloudfront.functions-runtime.docker-network` | `FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_DOCKER_NETWORK` | unset | Docker network the sidecar joins, falling back to `floci.services.docker.network` when unset. `host` and `container:*` are refused |
 
 ## CLI Examples
 
@@ -1013,13 +1054,13 @@ signatures must still return 403. Verify those cases through the proxy after con
 - Continuous deployment: a policy never diverts a primary distribution's requests to its staging
   distribution (see [Stored configurations](#stored-configurations))
 - Delivering real-time logs, and encrypting fields with field-level encryption
-- `TestFunction` execution (function is stored, not executed)
+- `TestFunction`: functions run while a distribution serves a request, so exercise one through a distribution's domain or alias
 - Serving RTMP for a streaming distribution (deprecated by AWS)
 - VPC origins, Anycast IP lists
 - Importing keys into a key value store from S3: `CreateKeyValueStore` with an `ImportSource` is rejected with
   `InvalidArgument`
-- Running CloudFront Functions, so the key value store can only be read and written through its API, not
-  from a function with `cf.kvs()`
+- Reading a key value store from a CloudFront function with `cf.kvs()`: the store can only be read and
+  written through its API
 - Running Lambda@Edge functions on the `viewer-response`, `origin-request` and `origin-response`
   events: those associations are validated and stored, and a request is served without invoking them.
   A `viewer-request` function associated with `IncludeBody` is invoked without the viewer's request

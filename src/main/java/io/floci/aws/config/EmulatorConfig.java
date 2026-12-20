@@ -3791,6 +3791,52 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * addresses. Empty by default to match CloudFront's public custom-origin boundary.
          */
         Optional<List<String>> allowedPrivateOriginHosts();
+
+        /** The Node sidecar that runs CloudFront Functions on the viewer-request and viewer-response events. */
+        CloudFrontFunctionsRuntimeConfig functionsRuntime();
+    }
+
+    /**
+     * Runs CloudFront Functions in a Node sidecar, started on the first request a function is
+     * associated with, for the same reason APPSYNC_JS resolvers run in one: the native image has
+     * no JavaScript engine to embed.
+     */
+    interface CloudFrontFunctionsRuntimeConfig {
+        /**
+         * Env: {@code FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_ENABLED}. Turned off, a request whose
+         * behavior associates a function is answered 503 instead of being served without it.
+         */
+        @WithDefault("true")
+        boolean enabled();
+
+        /** An already-running runtime server to use instead of a managed container. */
+        Optional<String> url();
+
+        /** Env: {@code FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_IMAGE} */
+        @WithDefault("node:22-alpine")
+        String image();
+
+        /** Env: {@code FLOCI_SERVICES_CLOUDFRONT_FUNCTIONS_RUNTIME_CONTAINER_NAME} */
+        @WithDefault("cloudfront-functions-runtime")
+        String containerName();
+
+        /** Host port to publish, or 0 to let Docker choose one. */
+        @WithDefault("0")
+        int port();
+
+        /** Seconds to wait for the sidecar to answer its health probe. */
+        @WithDefault("60")
+        int startTimeoutSeconds();
+
+        /** Milliseconds a single function call may run. */
+        @WithDefault("1000")
+        int functionTimeoutMillis();
+
+        /** Keeps the sidecar running when Floci stops, so the next start reuses it. */
+        @WithDefault("false")
+        boolean keepRunningOnShutdown();
+
+        Optional<String> dockerNetwork();
     }
 
     interface AppSyncServiceConfig {

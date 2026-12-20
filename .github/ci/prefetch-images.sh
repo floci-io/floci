@@ -267,11 +267,30 @@ grep -q '/verifiedpermissions/' "$SHARD_FILE" && [ -n "$CEDAR_IMAGE" ] && pull "
 # services/cloudformation/, so it needs its own token alongside the /appsync/ path match.
 GRAPHQL_IMAGE="$(grep -oE 'graphql-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 grep -qE '/appsync/|AppSyncCfnIntegrationTest' "$SHARD_FILE" && [ -n "$GRAPHQL_IMAGE" ] && pull "$GRAPHQL_IMAGE"
-# The Node sidecar that evaluates APPSYNC_JS resolver code; the pin lives in application.yml too.
-# Matched on the one class that starts it rather than on /appsync/, since every other test in that
-# package is a unit test: a path match would have every shard pull an image one of them uses.
-JS_RUNTIME_IMAGE="$(grep -oE 'image: *"node:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
+# The Node sidecar that evaluates APPSYNC_JS resolver code; the pin lives in application.yml's
+# appsync.js-runtime section, read from that section so the CloudFront Functions pin that shares
+# the image value is not picked up as a second line. Matched on the one class that starts it rather
+# than on /appsync/, since every other test in that package is a unit test: a path match would have
+# every shard pull an image one of them uses.
+JS_RUNTIME_IMAGE="$(awk '
+    /^    appsync:/ { in_appsync=1; next }
+    in_appsync && /^    [a-z]/ { exit }
+    in_appsync && /^      js-runtime:/ { in_js=1; next }
+    in_js && /^      [a-z]/ { exit }
+    in_js && /^        image:/ { gsub(/"/, "", $2); print $2; exit }
+' src/main/resources/application.yml)"
 grep -q 'AppSyncJsResolverDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$JS_RUNTIME_IMAGE" ] && pull "$JS_RUNTIME_IMAGE"
+# The Node sidecar that runs CloudFront Functions; the pin lives in application.yml's
+# cloudfront.functions-runtime section.
+CLOUDFRONT_FUNCTIONS_IMAGE="$(awk '
+    /^    cloudfront:/ { in_cloudfront=1; next }
+    in_cloudfront && /^    [a-z]/ { exit }
+    in_cloudfront && /^      functions-runtime:/ { in_runtime=1; next }
+    in_runtime && /^      [a-z]/ { exit }
+    in_runtime && /^        image:/ { gsub(/"/, "", $2); print $2; exit }
+' src/main/resources/application.yml)"
+grep -q 'CloudFrontFunctionsDockerNightlyIntegrationTest' "$SHARD_FILE" \
+    && [ -n "$CLOUDFRONT_FUNCTIONS_IMAGE" ] && pull "$CLOUDFRONT_FUNCTIONS_IMAGE"
 # RdsAwsDockerNightlyIntegrationTest is the one class that starts SQL Server (about 1.5 GB); the pin lives in
 # application.yml. The other services/rds classes mock the container layer.
 SQLSERVER_IMAGE="$(grep -oE 'default-sql-server-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

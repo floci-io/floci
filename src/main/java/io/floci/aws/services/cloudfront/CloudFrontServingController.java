@@ -148,6 +148,7 @@ public class CloudFrontServingController {
     private final S3PresignRelay presignRelay;
     private final IamEnforcementFilter iamEnforcementFilter;
     private final CloudFrontLambdaEdgeInvoker lambdaEdge;
+    private final CloudFrontFunctionInvoker functions;
     private final CloudFrontOriginHttpClient httpClient;
     private final CloudFrontOriginHttpClient flociClient = CloudFrontOriginHttpClient.toFloci();
 
@@ -159,9 +160,11 @@ public class CloudFrontServingController {
                                        EmulatorConfig emulatorConfig, CurrentVertxRequest currentVertxRequest,
                                        HttpServer httpServer, TlsProxyServer tlsProxyServer,
                                        S3PresignRelay presignRelay, IamEnforcementFilter iamEnforcementFilter,
-                                       CloudFrontLambdaEdgeInvoker lambdaEdge) {
+                                       CloudFrontLambdaEdgeInvoker lambdaEdge,
+                                       CloudFrontFunctionInvoker functions) {
         this.service = service;
         this.lambdaEdge = lambdaEdge;
+        this.functions = functions;
         this.presignRelay = presignRelay;
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.s3Service = s3Service;
@@ -372,11 +375,20 @@ public class CloudFrontServingController {
 
         CloudFrontOriginRequestBuilder.ViewerRequest viewer =
                 viewerRequest(currentVertxRequest.getCurrent().request(), method, viewerScheme);
+        String requestId = CloudFrontFunctionInvoker.newRequestId();
         String viewerRequestFunction =
+                CloudFrontRequestRouter.matchFunctionArn(config, normalized, "viewer-request");
+        String viewerRequestLambda =
                 CloudFrontRequestRouter.matchLambdaFunctionArn(config, normalized, "viewer-request");
+        CloudFrontViewerRequestResult edge = null;
         if (viewerRequestFunction != null) {
-            CloudFrontViewerRequestResult edge = lambdaEdge.viewerRequest(viewerRequestFunction, dist, viewerHost,
+            edge = functions.viewerRequest(viewerRequestFunction, dist, viewerHost,
+                    new CloudFrontViewerRequestResult.Request(rawViewerPath, viewer), requestId);
+        } else if (viewerRequestLambda != null) {
+            edge = lambdaEdge.viewerRequest(viewerRequestLambda, dist, viewerHost,
                     new CloudFrontViewerRequestResult.Request(rawViewerPath, viewer));
+        }
+        if (edge != null) {
             if (edge.response() != null) {
                 // A generated response goes to the viewer as it is: custom error responses do not apply.
                 return toResponse(generatedResponse(edge.response()), includeBody, directives);
@@ -390,12 +402,23 @@ public class CloudFrontServingController {
         // viewer-request function returned decides what is asked of that origin.
         OriginResponse origin = route(dist, normalized, rawViewerPath, decodedViewerPath,
                 viewer, viewerScheme, viewerAuthorization, method, viewerBody);
+        String viewerResponseFunction =
+                CloudFrontRequestRouter.matchFunctionArn(config, normalized, "viewer-response");
+        ViewerResponseStep viewerResponse = null;
+        // CloudFront does not invoke viewer-response functions when the origin answered 400 or higher,
+        // including when a custom error response replaces that origin response.
+        if (viewerResponseFunction != null && origin.status() < 400) {
+            CloudFrontViewerRequestResult.Request forwarded =
+                    new CloudFrontViewerRequestResult.Request(rawViewerPath, viewer);
+            viewerResponse = (status, headers) -> functions.viewerResponse(
+                    viewerResponseFunction, dist, viewerHost, forwarded, status, headers, requestId);
+        }
 
         if (origin.status() >= 400) {
             Response fallback;
             try {
                 fallback = applyCustomError(
-                        dist, origin, viewerScheme, viewerAuthorization, includeBody, directives);
+                        dist, origin, viewerScheme, viewerAuthorization, includeBody, directives, viewerResponse);
             } catch (RuntimeException e) {
                 origin.closeStream();
                 throw e;
@@ -404,7 +427,7 @@ public class CloudFrontServingController {
                 return fallback;
             }
         }
-        return toResponse(origin, includeBody, directives);
+        return toResponse(origin, includeBody, directives, viewerResponse);
     }
 
     /** Resolves the response-headers policy for a behavior into the headers it contributes, if any. */
@@ -1480,7 +1503,8 @@ public class CloudFrontServingController {
             String viewerScheme,
             String viewerAuthorization,
             boolean includeBody,
-            ResponseHeadersPolicyConfigCodec.Directives directives) {
+            ResponseHeadersPolicyConfigCodec.Directives directives,
+            ViewerResponseStep viewerResponse) {
         DistributionConfig config = distribution.getConfig();
         Map<String, Object> cer = matchCustomError(config, origin.status());
         if (cer == null) {
@@ -1490,7 +1514,7 @@ public class CloudFrontServingController {
         String pagePath = str(cer.get("ResponsePagePath"));
         if (pagePath.isBlank()) {
             // ResponseCode override with no custom page: keep the origin body, change the status.
-            return toResponse(origin.withStatus(responseCode), includeBody, directives);
+            return toResponse(origin.withStatus(responseCode), includeBody, directives, viewerResponse);
         }
 
         String errNormalized = CloudFrontRequestRouter.normalizePath(pagePath);
@@ -1517,9 +1541,9 @@ public class CloudFrontServingController {
         if (page.status() >= 400) {
             // Custom error page unavailable → return the status received from the error-page origin
             // (AWS behavior), without recursively applying custom error handling.
-            return toResponse(page, includeBody, directives);
+            return toResponse(page, includeBody, directives, viewerResponse);
         }
-        return toResponse(page.withStatus(responseCode), includeBody, directives);
+        return toResponse(page.withStatus(responseCode), includeBody, directives, viewerResponse);
     }
 
     private Map<String, Object> matchCustomError(DistributionConfig config, int status) {
@@ -1537,11 +1561,36 @@ public class CloudFrontServingController {
 
     private Response toResponse(OriginResponse origin, boolean includeBody,
                                 ResponseHeadersPolicyConfigCodec.Directives directives) {
+        return toResponse(origin, includeBody, directives, null);
+    }
+
+    private Response toResponse(OriginResponse origin, boolean includeBody,
+                                ResponseHeadersPolicyConfigCodec.Directives directives,
+                                ViewerResponseStep viewerResponse) {
         try {
-            Response.ResponseBuilder rb = Response.status(origin.status());
             HeaderCollection collected = collectResponseHeaders(origin, includeBody);
             applyResponseHeadersPolicy(collected.headers(), directives, collected.forbiddenPolicyHeaders());
-            for (HeaderValues header : collected.headers().values()) {
+            int status = origin.status();
+            Map<String, HeaderValues> headers = collected.headers();
+            byte[] replacementBody = null;
+            if (viewerResponse != null) {
+                Map<String, List<String>> current = new LinkedHashMap<>();
+                headers.values().forEach(header -> current.put(header.name(), header.values()));
+                CloudFrontFunctionInvoker.ViewerResponse edited = viewerResponse.apply(status, current);
+                if (edited.error() != null) {
+                    origin.closeStream();
+                    return toResponse(generatedResponse(edited.error()), includeBody, null);
+                }
+                status = edited.status();
+                headers = viewerResponseHeaders(edited.headers(), headers);
+                if (edited.body() != null) {
+                    replacementBody = edited.body();
+                    headers.put("content-length", new HeaderValues("Content-Length",
+                            new ArrayList<>(List.of(Integer.toString(replacementBody.length)))));
+                }
+            }
+            Response.ResponseBuilder rb = Response.status(status);
+            for (HeaderValues header : headers.values()) {
                 if ("date".equalsIgnoreCase(header.name())) {
                     currentVertxRequest.getCurrent().response()
                             .putHeader(header.name(), header.values());
@@ -1549,7 +1598,12 @@ public class CloudFrontServingController {
                     header.values().forEach(value -> rb.header(header.name(), value));
                 }
             }
-            if (includeBody && origin.stream() != null) {
+            if (replacementBody != null) {
+                origin.closeStream();
+                if (includeBody) {
+                    rb.entity(replacementBody);
+                }
+            } else if (includeBody && origin.stream() != null) {
                 // A disconnected viewer can skip StreamingOutput entirely, so its finally block
                 // alone cannot release the origin connection.
                 CurrentRequestManager.get().registerCompletionCallback(ignored -> origin.closeStream());
@@ -1686,6 +1740,37 @@ public class CloudFrontServingController {
         }
         setHeader(headers, "Server-Timing",
                 String.join(", ", origin.values()) + ", " + cloudFrontMetrics);
+    }
+
+    /** The headers a viewer-response function returned, keeping the origin's content type and length when left out. */
+    private static Map<String, HeaderValues> viewerResponseHeaders(Map<String, List<String>> edited,
+                                                                   Map<String, HeaderValues> original) {
+        Map<String, HeaderValues> headers = new LinkedHashMap<>();
+        edited.forEach((name, values) -> {
+            String normalized = normalizeHeaderName(name);
+            if (!normalized.isEmpty() && !NON_FORWARDED_RESPONSE_HEADERS.contains(normalized)) {
+                headers.computeIfAbsent(normalized, ignored -> new HeaderValues(name, new ArrayList<>()))
+                        .values().addAll(values);
+            }
+        });
+        List<String> contentType = edited.entrySet().stream()
+                .filter(entry -> "content-type".equalsIgnoreCase(entry.getKey()))
+                .map(Map.Entry::getValue).findFirst().orElse(null);
+        if (contentType != null && !contentType.isEmpty()) {
+            headers.put("content-type", new HeaderValues("Content-Type", contentType));
+        } else if (original.containsKey("content-type")) {
+            headers.put("content-type", original.get("content-type"));
+        }
+        if (original.containsKey("content-length")) {
+            headers.put("content-length", original.get("content-length"));
+        }
+        return headers;
+    }
+
+    /** A viewer-response function, applied to the status and headers CloudFront is about to send. */
+    @FunctionalInterface
+    private interface ViewerResponseStep {
+        CloudFrontFunctionInvoker.ViewerResponse apply(int status, Map<String, List<String>> headers);
     }
 
     private static void setHeader(Map<String, HeaderValues> headers, String name, String value) {

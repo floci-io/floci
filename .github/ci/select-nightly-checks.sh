@@ -15,6 +15,8 @@
 #     services/<svc>/ in src/test, the docker-e2e checks that import io.floci.aws.services.<svc>, and the ones
 #     CONSUMERS names for that service;
 #   - the DNS docker-e2e checks when it changes core/common/dns;
+#   - the CloudFront Functions docker-e2e check when it changes the runtime script under
+#     src/main/resources/cloudfront;
 #   - every docker-e2e check when it changes core/common/docker, or changes an image pin: a changed line that mentions
 #     "image" in application.yml (main or test) or under config/, or one of those files with no patch from GitHub;
 #   - for each src/test/java class it changes (including a nightly base class), the docker-e2e checks that name that class.
@@ -29,6 +31,8 @@ DOCKER_E2E='DockerNightlyIntegrationTest$'
 MAIN=src/main/java/io/floci/aws
 TESTS=io/floci/aws
 IMAGE_PINS='^(src/(main|test)/resources/application\.yml|src/main/java/io/floci/aws/config/.*)$'
+CLOUDFRONT_FUNCTIONS_SCRIPTS='^src/main/resources/cloudfront/'
+CLOUDFRONT_FUNCTIONS_CHECK='/services/cloudfront/CloudFrontFunctionsDockerNightlyIntegrationTest$'
 # <service>:<regex over a docker-e2e check's class path>, for checks that exercise a service without importing it.
 CONSUMERS=(
     # Protected/shared DNS guests inherit service calls from their base test, so imports alone miss them.
@@ -82,6 +86,9 @@ if [ -n "${PR:-}" ]; then
             fi
             if grep -q "^$MAIN/core/common/dns/" "$work/changed.txt"; then
                 grep '/core/common/dns/' "$work/e2e.txt" || true
+            fi
+            if grep -q "$CLOUDFRONT_FUNCTIONS_SCRIPTS" "$work/changed.txt"; then
+                grep -E "$CLOUDFRONT_FUNCTIONS_CHECK" "$work/e2e.txt" || true
             fi
             sed -n "s|^$MAIN/services/\([^/]*\)/.*|\1|p" "$work/changed.txt" | LC_ALL=C sort -u | while read -r svc; do
                 grep -E "^$TESTS/services/$svc/" "$work/e2e.txt" || true

@@ -31,6 +31,7 @@ SOURCES = {
     'services/emrserverless/EmrServerlessHiveDockerNightlyIntegrationTest': '',
     'services/emr/EmrDockerRunnerNightlyIntegrationTest': '',
     'services/eks/EksEcrMirrorNightlyIntegrationTest': '',
+    'services/cloudfront/CloudFrontFunctionsDockerNightlyIntegrationTest': '',
 }
 E2E = sorted('io/floci/aws/' + name for name in SOURCES if name.endswith('DockerNightlyIntegrationTest'))
 
@@ -67,6 +68,11 @@ class SelectNightlyChecksTest(unittest.TestCase):
         workflow = PATH.parent.parent / 'workflows' / 'nightly-checks.yml'
         pull_request = workflow.read_text().split('  pull_request:', 1)[1].split('\npermissions:', 1)[0]
         self.assertIn("      - 'src/main/java/io/floci/aws/core/common/dns/**'", pull_request)
+
+    def test_cloudFrontScriptChangesStartThePullRequestWorkflow(self):
+        workflow = PATH.parent.parent / 'workflows' / 'nightly-checks.yml'
+        pull_request = workflow.read_text().split('  pull_request:', 1)[1].split('\npermissions:', 1)[0]
+        self.assertIn("      - 'src/main/resources/cloudfront/**'", pull_request)
 
     def test_scheduleRunsEveryCheck(self):
         groups = self.select()
@@ -143,6 +149,10 @@ class SelectNightlyChecksTest(unittest.TestCase):
 
     def test_aServiceWithoutContainerChecksSelectsNothing(self):
         self.assertEqual({}, self.select({MAIN + '/services/sqs/SqsService.java': '+x'}))
+
+    def test_aCloudFrontFunctionScriptChangeSelectsTheCloudFrontFunctionsCheck(self):
+        self.assertEqual(['io/floci/aws/services/cloudfront/CloudFrontFunctionsDockerNightlyIntegrationTest'],
+                         self.e2e({'src/main/resources/cloudfront/cloudfront-functions-runtime.mjs': '+x'}))
 
 
 ROOT = Path(__file__).resolve().parents[2]
