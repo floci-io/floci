@@ -4324,6 +4324,9 @@ public class DynamoDbService {
                 table.getTags().forEach(updated::put);
             }
             tags.forEach(updated::put);
+            if (updated.size() > DynamoDbTags.MAX_TAGS) {
+                throw new AwsException("ValidationException", DynamoDbTags.TOO_MANY_TAGS, 400);
+            }
             table.setTags(updated);
             String storageKey = regionKey(region, table.getTableName());
             tableStore.put(storageKey, table);
@@ -4658,7 +4661,7 @@ public class DynamoDbService {
                 .filter(t -> arn.equals(t.getTableArn()))
                 .findFirst()
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Requested resource not found: " + arn, 400));
+                        "Requested resource not found: ResourceArn: " + arn + " not found", 400));
     }
 
     void requireOneAccount(Collection<String> tableNames, String region) {
