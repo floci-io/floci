@@ -3,14 +3,22 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
+import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -221,6 +229,130 @@ class SecurityGroupNftCompilerTest {
 
         assertFalse(before.contains("ip6 saddr fd00:d0c::3 tcp dport 443 accept"));
         assertTrue(after.contains("ip6 saddr fd00:d0c::3 tcp dport 443 accept"));
+    }
+
+    private static final String FORWARD_CHAIN =
+            "add chain inet floci_sg forward { type filter hook forward priority -10; policy accept; }\n";
+
+    /** Source, destination, and the original destination of a connection a NAT rule rewrote, for each range. */
+    private static final List<String> FORWARD_DROPS = List.of(
+            "add rule inet floci_sg forward ip saddr 169.254.0.0/16 drop",
+            "add rule inet floci_sg forward ip daddr 169.254.0.0/16 drop",
+            "add rule inet floci_sg forward ct original ip daddr 169.254.0.0/16 drop",
+            "add rule inet floci_sg forward ip6 saddr fe80::/10 drop",
+            "add rule inet floci_sg forward ip6 daddr fe80::/10 drop",
+            "add rule inet floci_sg forward ct original ip6 daddr fe80::/10 drop",
+            "add rule inet floci_sg forward ip6 saddr fd00:ec2::/32 drop",
+            "add rule inet floci_sg forward ip6 daddr fd00:ec2::/32 drop",
+            "add rule inet floci_sg forward ct original ip6 daddr fd00:ec2::/32 drop");
+
+    /**
+     * A security-group namespace never forwards a packet from or to a link-local address, whatever its groups allow:
+     * a packet routed into it for one would otherwise leave it again for the Docker network.
+     */
+    @Test
+    void aNamespaceDropsForwardedLinkLocalPacketsBeforeAnyWorkloadRuns() {
+        String initial = SecurityGroupNftCompiler.initialRuleset();
+
+        assertTrue(initial.contains(FORWARD_CHAIN), initial);
+        assertEquals(FORWARD_DROPS, forwardRules(initial), initial);
+    }
+
+    @Test
+    void everyPolicyDropsForwardedLinkLocalPacketsWhateverItsGroupsAllow() {
+        SecurityGroup group = group();
+        group.getIpPermissions().add(permission("-1", null, null, List.of("0.0.0.0/0"), List.of()));
+        group.getIpPermissionsEgress().add(permission("-1", null, null, List.of("0.0.0.0/0"), List.of()));
+        String nft = SecurityGroupNftCompiler.compile(endpoint("eni-a", "10.0.0.2", "172.17.0.2", group),
+                List.of(), Map.of(), List.of("172.17.0.1"));
+
+        // Declared again, for a namespace an earlier Floci set up without it, and flushed first, so a policy applied
+        // again leaves one copy of each rule.
+        assertTrue(nft.contains(FORWARD_CHAIN), nft);
+        assertTrue(nft.indexOf("flush chain inet floci_sg forward\n") > nft.indexOf(FORWARD_CHAIN), nft);
+        assertTrue(nft.indexOf("flush chain inet floci_sg forward\n") < nft.indexOf(FORWARD_DROPS.get(0)), nft);
+        // The groups allow all traffic, and still no forward rule accepts anything or depends on them.
+        assertEquals(FORWARD_DROPS, forwardRules(nft), nft);
+    }
+
+    private static List<String> forwardRules(String nft) {
+        return nft.lines().filter(line -> line.startsWith("add rule inet floci_sg forward ")).toList();
+    }
+
+    /**
+     * Each case compiles to the text pinned under {@code ec2/security-group-nft/}, byte for byte: the initial ruleset,
+     * and policies of IPv4 rules, IPv6 rules, and both families with a peer, a prefix list and resolvers of each.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"initial", "ipv4", "ipv6", "mixed"})
+    void aPolicyCompilesToItsPinnedText(String name) throws IOException {
+        try (InputStream pinned = getClass().getResourceAsStream("/ec2/security-group-nft/" + name + ".nft")) {
+            assertEquals(new String(pinned.readAllBytes(), StandardCharsets.UTF_8), pinnedCases().get(name));
+        }
+    }
+
+    /** The rulesets {@link #aPolicyCompilesToItsPinnedText} pins, by name. */
+    private static Map<String, String> pinnedCases() {
+        Map<String, String> cases = new LinkedHashMap<>();
+        cases.put("initial", SecurityGroupNftCompiler.initialRuleset());
+        SecurityGroup v4 = group();
+        v4.getIpPermissions().add(permission("tcp", 22, 22, List.of("10.0.0.0/8"), List.of()));
+        v4.getIpPermissions().add(permission("icmp", -1, -1, List.of("0.0.0.0/0"), List.of()));
+        v4.getIpPermissionsEgress().add(permission("-1", null, null, List.of("0.0.0.0/0"), List.of()));
+        cases.put("ipv4", SecurityGroupNftCompiler.compile(endpoint("eni-4", "10.0.0.4", "172.17.0.4", v4),
+                List.of(), Map.of(), List.of("172.17.0.1")));
+        SecurityGroup v6 = group();
+        v6.getIpPermissions().add(permission("tcp", 443, 443, List.of(), List.of("::/0")));
+        v6.getIpPermissions().add(permission("icmpv6", -1, -1, List.of(), List.of("2600:1f18::/56")));
+        v6.getIpPermissionsEgress().add(permission("-1", null, null, List.of(), List.of("::/0")));
+        cases.put("ipv6", SecurityGroupNftCompiler.compile(dualStack("eni-6", "10.0.0.6", List.of("2600:1f18::6"),
+                "172.17.0.6", "fd00:d0c::6", v6), List.of(), Map.of(), List.of("fd00:d0c::1")));
+        SecurityGroup mixed = group();
+        mixed.getIpPermissions().add(permission("udp", 53, 53, List.of("10.1.0.0/16"), List.of("fd00:1::/64")));
+        IpPermission fromPeers = permission("tcp", 8080, 8090, List.of(), List.of());
+        UserIdGroupPair pair = new UserIdGroupPair();
+        pair.setGroupId("sg-1");
+        pair.setUserId("000000000000");
+        fromPeers.getUserIdGroupPairs().add(pair);
+        mixed.getIpPermissions().add(fromPeers);
+        IpPermission fromList = permission("tcp", 5432, 5432, List.of(), List.of());
+        PrefixListId list = new PrefixListId();
+        list.setPrefixListId("pl-1");
+        fromList.getPrefixListIds().add(list);
+        mixed.getIpPermissions().add(fromList);
+        mixed.getIpPermissionsEgress().add(permission("tcp", 443, 443, List.of("0.0.0.0/0"), List.of("::/0")));
+        SecurityGroupNftCompiler.Endpoint peer = dualStack("eni-p", "10.0.0.20", List.of("2600:1f18::20"),
+                "172.17.0.20", "fd00:d0c::20", group());
+        cases.put("mixed", SecurityGroupNftCompiler.compile(dualStack("eni-m", "10.0.0.30", List.of("2600:1f18::30"),
+                "172.17.0.30", "fd00:d0c::30", mixed), List.of(peer),
+                Map.of("pl-1", List.of("192.168.0.0/24", "fd00:3::/64")), List.of("172.17.0.1", "fd00:d0c::1")));
+        return cases;
+    }
+
+    private static SecurityGroup group() {
+        SecurityGroup group = new SecurityGroup();
+        group.setVpcId("vpc-1");
+        group.setOwnerId("000000000000");
+        return group;
+    }
+
+    private static IpPermission permission(String protocol, Integer from, Integer to, List<String> ipv4,
+                                           List<String> ipv6) {
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol(protocol);
+        permission.setFromPort(from);
+        permission.setToPort(to);
+        for (String cidr : ipv4) {
+            IpRange range = new IpRange();
+            range.setCidrIp(cidr);
+            permission.getIpRanges().add(range);
+        }
+        for (String cidr : ipv6) {
+            Ipv6Range range = new Ipv6Range();
+            range.setCidrIpv6(cidr);
+            permission.getIpv6Ranges().add(range);
+        }
+        return permission;
     }
 
     private static SecurityGroupNftCompiler.Endpoint endpoint(String eni, String logical,
