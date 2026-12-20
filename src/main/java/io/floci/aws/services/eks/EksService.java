@@ -1921,6 +1921,17 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return cluster.getEndpoint();
     }
 
+    /**
+     * The endpoint a stack's {@code Endpoint} attribute holds: the endpoint name while every caller is given it
+     * ({@link EksClusterManager#endpointNameForEveryCaller}), else the endpoint published on the Docker host, since a
+     * stack's outputs are read from the host.
+     */
+    public String stackEndpoint(Cluster cluster) {
+        Optional<String> named = clusterManager == null ? Optional.empty()
+                : clusterManager.endpointNameForEveryCaller(cluster);
+        return named.orElse(cluster.getEndpoint());
+    }
+
     /** Whether {@code client} is in the cluster's VPC, in its account and Region; false for a null client. */
     public static boolean inClusterVpc(Cluster cluster, ClientVpc client) {
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();

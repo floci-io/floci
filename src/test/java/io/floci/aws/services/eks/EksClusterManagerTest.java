@@ -7154,6 +7154,37 @@ class EksClusterManagerTest {
         }
 
         /**
+         * With {@code report-endpoint-name} on, every caller is given the endpoint's name while Floci's port 443 serves
+         * the cluster's public endpoint; with the setting off, public access off, or port 443 not routing server names,
+         * no name is given and each caller keeps the endpoint it is given today.
+         */
+        @Test
+        void everyCallerIsGivenTheEndpointNameWhilePort443ServesThePublicEndpointAndTheSettingIsOn() {
+            String endpoint = "https://" + PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com";
+            TlsProxyServer proxy = Mockito.mock(TlsProxyServer.class);
+            when(proxy.routesServerNamesOn443()).thenReturn(true);
+            manager.setTlsProxyServer(proxy);
+            when(config.services().eks().embeddedDns()).thenReturn(true);
+            when(containerBuilder.embeddedDnsServerIpReachableOn(Optional.empty())).thenReturn(Optional.of("172.18.0.2"));
+            Cluster cluster = startPrivateNode("named-api");
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(true);
+
+            assertEquals(Optional.empty(), manager.endpointNameForEveryCaller(cluster), "the setting is off");
+            when(config.services().eks().reportEndpointName()).thenReturn(true);
+            assertEquals(Optional.of(endpoint), manager.endpointNameForEveryCaller(cluster));
+
+            when(containerBuilder.embeddedDnsServerIpReachableOn(Optional.empty())).thenReturn(Optional.empty());
+            assertEquals(Optional.empty(), manager.endpointNameForEveryCaller(cluster), "the nodes can't resolve it");
+            when(containerBuilder.embeddedDnsServerIpReachableOn(Optional.empty())).thenReturn(Optional.of("172.18.0.2"));
+
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(false);
+            assertEquals(Optional.empty(), manager.endpointNameForEveryCaller(cluster), "public access is off");
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            when(proxy.routesServerNamesOn443()).thenReturn(false);
+            assertEquals(Optional.empty(), manager.endpointNameForEveryCaller(cluster), "port 443 isn't routing");
+        }
+
+        /**
          * With public and private access on and Floci's port 443 routing server names, the endpoint's name answers the
          * node's address in the cluster's VPC and the address the query reached Floci's DNS on anywhere else, as EKS
          * answers public clients with its public endpoint; without the route, or with public access off, every client
@@ -8160,27 +8191,12 @@ class EksClusterManagerTest {
          */
         @Test
         void eksControllerGivesThePrivateEndpointToACallerInTheClustersVpc() {
-            String id = "0123456789ABCDEF0123456789ABCDEF";
-            Cluster cluster = new Cluster();
-            cluster.setName("private-api");
-            cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/private-api");
-            cluster.setEndpoint("https://localhost:6440");
-            cluster.setNodePrivateIp("10.0.1.25");
-            cluster.setIdentity(new ClusterIdentity(new OidcIdentity("https://oidc.eks.us-east-1.amazonaws.com/id/" + id)));
-            ResourcesVpcConfig vpc = new ResourcesVpcConfig();
-            vpc.setVpcId("vpc-cluster");
-            vpc.setEndpointPrivateAccess(true);
-            vpc.setEndpointPublicAccess(false);
-            cluster.setResourcesVpcConfig(vpc);
-            EksService eksService = Mockito.mock(EksService.class);
-            when(eksService.requireClusterInRequestRegion("private-api")).thenReturn(cluster);
-            EksClusterManager manager = Mockito.mock(EksClusterManager.class);
-            ClientVpcs clientVpcs = Mockito.mock(ClientVpcs.class);
-            EksController controller = new EksController(eksService, Mockito.mock(EksAccessEntryService.class),
-                    Mockito.mock(EksPodIdentityAssociationService.class), Mockito.mock(EksAddonService.class),
-                    new ObjectMapper(), manager, clientVpcs);
+            ControllerOverCluster fixture = controllerOverCluster(true, false);
+            EksClusterManager manager = fixture.manager();
+            ClientVpcs clientVpcs = fixture.clientVpcs();
+            EksController controller = fixture.controller();
             ClientVpc inItsVpc = new ClientVpc("000000000000", "us-east-1", "vpc-cluster");
-            String privateEndpoint = "https://" + id + ".gr7.us-east-1.eks.amazonaws.com";
+            String privateEndpoint = CONTROLLER_ENDPOINT_NAME;
 
             when(manager.privateEndpointResolves()).thenReturn(true);
             when(clientVpcs.ofCurrentRequest()).thenReturn(Optional.of(inItsVpc));
@@ -8194,7 +8210,76 @@ class EksClusterManagerTest {
             when(manager.privateEndpointResolves()).thenReturn(false);
             when(clientVpcs.ofCurrentRequest()).thenReturn(Optional.of(inItsVpc));
             assertEquals("https://localhost:6440", describedEndpoint(controller), "without Floci's DNS");
+            assertEquals("https://localhost:6440", fixture.cluster().getEndpoint(), "the stored cluster");
+        }
+
+        /**
+         * While the manager gives every caller the endpoint's name, DescribeCluster returns it to a caller outside the
+         * cluster's VPC too, and to one Floci can't place, leaving the stored cluster as it was.
+         */
+        @Test
+        void eksControllerGivesEveryCallerTheEndpointNameWhileTheManagerReportsIt() {
+            String name = CONTROLLER_ENDPOINT_NAME;
+            ControllerOverCluster fixture = controllerOverCluster(false, true);
+            Cluster cluster = fixture.cluster();
+            EksService eksService = fixture.eksService();
+            EksClusterManager manager = fixture.manager();
+            ClientVpcs clientVpcs = fixture.clientVpcs();
+            EksController controller = fixture.controller();
+
+            when(clientVpcs.ofCurrentRequest()).thenReturn(Optional.empty());
+            assertEquals("https://localhost:6440", describedEndpoint(controller), "the name isn't reported");
+            when(manager.endpointNameForEveryCaller(any())).thenReturn(Optional.of(name));
+            assertEquals(name, describedEndpoint(controller));
+            when(clientVpcs.ofCurrentRequest()).thenReturn(Optional.of(new ClientVpc("000000000000", "us-east-1",
+                    "vpc-other")));
+            assertEquals(name, describedEndpoint(controller));
             assertEquals("https://localhost:6440", cluster.getEndpoint(), "the stored cluster");
+
+            // DeleteCluster answers with the name read before the delete stopped the node, after which it isn't given.
+            when(eksService.deleteClusterInRequestRegion("private-api")).thenAnswer(inv -> {
+                when(manager.endpointNameForEveryCaller(any())).thenReturn(Optional.empty());
+                return cluster;
+            });
+            @SuppressWarnings("unchecked")
+            Map<String, Object> deleted = (Map<String, Object>) controller.deleteCluster("private-api").getEntity();
+            assertEquals(name, ((Cluster) deleted.get("cluster")).getEndpoint());
+        }
+
+        /** The endpoint name of the cluster {@link #controllerOverCluster} serves. */
+        private static final String CONTROLLER_ENDPOINT_NAME =
+                "https://0123456789ABCDEF0123456789ABCDEF.gr7.us-east-1.eks.amazonaws.com";
+
+        /** A controller over one stored cluster, {@code private-api}, with the mocks a test steers it by. */
+        private record ControllerOverCluster(Cluster cluster, EksService eksService, EksClusterManager manager,
+                                             ClientVpcs clientVpcs, EksController controller) {
+        }
+
+        /**
+         * A controller over {@code private-api}, a cluster in {@code vpc-cluster} published at
+         * {@code https://localhost:6440}, whose node has an address there, with the given endpoint access.
+         */
+        private static ControllerOverCluster controllerOverCluster(boolean privateAccess, boolean publicAccess) {
+            Cluster cluster = new Cluster();
+            cluster.setName("private-api");
+            cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/private-api");
+            cluster.setEndpoint("https://localhost:6440");
+            cluster.setNodePrivateIp("10.0.1.25");
+            cluster.setIdentity(new ClusterIdentity(new OidcIdentity(
+                    "https://oidc.eks.us-east-1.amazonaws.com/id/0123456789ABCDEF0123456789ABCDEF")));
+            ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+            vpc.setVpcId("vpc-cluster");
+            vpc.setEndpointPrivateAccess(privateAccess);
+            vpc.setEndpointPublicAccess(publicAccess);
+            cluster.setResourcesVpcConfig(vpc);
+            EksService eksService = Mockito.mock(EksService.class);
+            when(eksService.requireClusterInRequestRegion("private-api")).thenReturn(cluster);
+            EksClusterManager manager = Mockito.mock(EksClusterManager.class);
+            ClientVpcs clientVpcs = Mockito.mock(ClientVpcs.class);
+            EksController controller = new EksController(eksService, Mockito.mock(EksAccessEntryService.class),
+                    Mockito.mock(EksPodIdentityAssociationService.class), Mockito.mock(EksAddonService.class),
+                    new ObjectMapper(), manager, clientVpcs);
+            return new ControllerOverCluster(cluster, eksService, manager, clientVpcs, controller);
         }
 
         private static String describedEndpoint(EksController controller) {

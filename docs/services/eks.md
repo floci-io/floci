@@ -925,7 +925,9 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
   too through two [peered transit gateways](ec2.md#traffic-through-a-transit-gateway): its most specific route to the
   node goes to the gateway of its VPC, the node's back to the gateway of the cluster's VPC, the two have an
   `available` peering attachment, and both gateways' route tables, as their routers run them, carry the traffic over
-  it both ways. Both
+  it both ways. With `floci.services.eks.report-endpoint-name` on, a cluster whose public endpoint Floci serves on
+  port 443 gives every caller its endpoint's name instead (see
+  [Public endpoint on port 443](#public-endpoint-on-port-443)). Both
   sides' routes are the ones their last programming reported it set (from the instance's subnet's route table, and
   from the tables of the cluster's subnets), not what the tables give them: a route the programming skipped, or kept
   as the guest's own, isn't among them. While one is being programmed again after a route table change, after it
@@ -936,7 +938,7 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
   Argo CD, running on its node, among them). The private endpoint's name resolves for it all the same: a node of
   another cluster given that name reaches the API server over the routes Floci programs in it. `CreateCluster` and
   `DeleteCluster` answer the same way. CloudFormation's `Endpoint` attribute is the published endpoint, since a
-  stack's outputs are read from the host.
+  stack's outputs are read from the host, except while every caller is given the endpoint's name (below).
 - **When the cluster nodes don't resolve through Floci's DNS** (`floci.services.eks.embedded-dns: false`, or the
   embedded DNS server not reachable on the EKS Docker network), every caller gets the published endpoint, since the
   nodes and their pods couldn't resolve the private one. The check is the EKS network's: an ECS task or an instance
@@ -1005,6 +1007,21 @@ where public DNS answers it the public endpoint's addresses: it reaches the API 
   records. A node started by an earlier Floci, without the name, is not served here and its name isn't answered with
   Floci's address; it is replaced on Floci's next start while the cluster's public access is on (once the proxy has
   bound port 443, so never by a Floci that can't bind it), as it is while private access is on.
+- **The endpoint every caller is given** (`floci.services.eks.report-endpoint-name`,
+  `FLOCI_SERVICES_EKS_REPORT_ENDPOINT_NAME`, `false` by default): with it on, while port 443 serves a cluster's public
+  endpoint (TLS on, the proxy holding port 443, public access on, the cluster in a VPC, and its node's certificate
+  naming the endpoint, as every node a current Floci starts does), and while the cluster nodes resolve through
+  Floci's DNS (as for the private endpoint, above), `DescribeCluster`, `CreateCluster`, `DeleteCluster` and
+  CloudFormation's `Endpoint` give every caller `https://<id>.gr7.<region>.eks.amazonaws.com`, as EKS gives one
+  endpoint to every caller, so a tool that reads the endpoint on one machine and hands it to another cluster (a hub's
+  Argo CD or Istio secrets, written by Terraform on a workstation) hands over a name that answers there. A stack update or rollback that changes public
+  access records the endpoint again once the change is made. A caller outside the cluster's VPC, the Docker host among
+  them, then needs a resolver that asks Floci's DNS for the name, and Floci's DNS answering it with Floci's address,
+  as in the table above: on a native Floci whose proxy listens on loopback only, a client asking over the Docker
+  bridge isn't, so set `floci.services.eks.endpoint-host` to an address the proxy listens on. A `kubectl` or Terraform
+  on a host that resolves through public DNS can't reach it, so the setting is off by default, and with it off every
+  caller is given the endpoint the rules above give it. With public access off, without port 443, or without Floci's
+  DNS on the cluster nodes, the setting changes nothing.
 - **Load balancers**: a cluster's endpoint name goes to the cluster even when an HTTPS listener on port 443 would claim
   it by a host rule or certificate name, as DNS sends the name only to EKS.
 - **Changing access**: `UpdateClusterConfig` (or a stack update or its rollback) that changes public access, private

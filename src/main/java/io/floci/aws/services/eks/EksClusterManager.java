@@ -741,6 +741,21 @@ public class EksClusterManager
                 && host.get().equals(certificateEndpointNames.get(clusterResourceName(cluster)));
     }
 
+    /**
+     * The endpoint every caller is given, {@code https://<endpoint name>}, as on EKS, while
+     * {@code floci.services.eks.report-endpoint-name} is on, the cluster nodes resolve names through Floci's DNS
+     * ({@link #privateEndpointResolves}), and Floci's port 443 serves the cluster's public endpoint
+     * ({@link #servesPublicEndpoint}), so the name reaches the API server from outside its VPC too; empty otherwise,
+     * leaving each caller the endpoint {@link EksService#reportedEndpoint} gives it.
+     */
+    public Optional<String> endpointNameForEveryCaller(Cluster cluster) {
+        if (!config.services().eks().reportEndpointName() || cluster == null || cluster.getEndpoint() == null
+                || !servesPublicEndpoint(cluster) || !publicEndpointRouteLive() || !privateEndpointResolves()) {
+            return Optional.empty();
+        }
+        return EksService.privateEndpointHost(cluster).map(host -> "https://" + host);
+    }
+
     /** Whether the cluster's public access is on (the default) and its node holds an address in its VPC. */
     private static boolean publicAccessInVpc(Cluster cluster) {
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
