@@ -14377,6 +14377,9 @@ class RdsServiceTest {
     private static final String KEY_WITHOUT_MANAGE = "You can't specify MasterUserSecretKmsKeyId without also "
             + "specifying ManageMasterUserPassword as true.";
 
+    private static final String INVALID_PASSWORD_CHARACTERS = "The parameter MasterUserPassword is not a valid "
+            + "password. Only printable ASCII characters besides '/', '@', '\"', ' ' may be used.";
+
     private static final String UNMANAGE_NEEDS_PASSWORD = "You must specify MasterUserPassword when you stop "
             + "managing the master user password with Amazon Web Services Secrets Manager.";
 
@@ -14386,16 +14389,16 @@ class RdsServiceTest {
         secret.setArn("arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-U");
         when(secretsManager.createSecret(any(), any(), eq(null), any(), any(), any(), eq("rds"), eq("us-east-1")))
                 .thenReturn(secret);
-        return managedClusterService(secretsManager);
+        return managedClusterService(secretsManager, null);
     }
 
-    private RdsService managedClusterService(SecretsManagerService secretsManager) {
+    private RdsService managedClusterService(SecretsManagerService secretsManager, String kmsKeyId) {
         when(config.services().rds().mock()).thenReturn(true);
         RdsService service = newService(containerManager, proxyManager,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), secretsManager);
         service.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", null,
-                "omni", false, null, null, null, false, "us-east-1", null, null, null, true, null);
+                "omni", false, null, null, null, false, "us-east-1", null, null, null, true, kmsKeyId);
         return service;
     }
 
@@ -14420,10 +14423,9 @@ class RdsServiceTest {
     }
 
     @Test
-    void modifyDbClusterRefusesUnmanagingWithABlankPasswordOfEightCharacters() {
+    void modifyDbClusterRefusesUnmanagingWithAPasswordHoldingAForbiddenCharacter() {
         RdsService service = managedClusterService();
-        assertManagedPasswordRefusal("InvalidParameterValue",
-                "The parameter MasterUserPassword is not a valid password because it is blank.",
+        assertManagedPasswordRefusal("InvalidParameterValue", INVALID_PASSWORD_CHARACTERS,
                 () -> service.modifyDbCluster("c1", "        ", null, null, null, null, false, null, "us-east-1"));
         assertNotNull(service.getDbCluster("c1", "us-east-1").getMasterUserSecretArn());
     }
@@ -14447,7 +14449,7 @@ class RdsServiceTest {
 
     private void assertUnmanagedWith(String password) {
         SecretsManagerService secrets = realSecretsForOptOut();
-        RdsService service = managedClusterService(secrets);
+        RdsService service = managedClusterService(secrets, null);
         String arn = service.getDbCluster("c1", "us-east-1").getMasterUserSecretArn();
         assertNotNull(arn);
 
@@ -14525,17 +14527,12 @@ class RdsServiceTest {
 
     @Test
     void modifyDbClusterAcceptsSecretKeyOnAnAlreadyManagedCluster() {
-        when(config.services().rds().mock()).thenReturn(true);
         SecretsManagerService secretsManager = mock(SecretsManagerService.class);
         Secret secret = new Secret();
         secret.setArn("arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-M");
         when(secretsManager.createSecret(any(), any(), eq(null), any(), eq("kms-key-1"), any(), eq("rds"), eq("us-east-1")))
                 .thenReturn(secret);
-        RdsService service = newService(containerManager, proxyManager,
-                new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), secretsManager);
-        service.createDbCluster("c1", "aurora-postgresql", "16.3", "admin", null,
-                "omni", false, null, null, null, false, "us-east-1", null, null, null, true, "kms-key-1");
+        RdsService service = managedClusterService(secretsManager, "kms-key-1");
 
         assertDoesNotThrow(() -> service.modifyDbCluster("c1", null, null,
                 null, null, null, null, "kms-key-1", "us-east-1"));
