@@ -6973,7 +6973,7 @@ public class AslExecutor {
 
         /**
          * States.Runtime skips Retry, Catch and the *StateFailed event on AWS. A Fail state that names no
-         * Error is not one: it keeps no name, and only States.ALL catches it.
+         * Error is not one: it keeps no name, and States.ALL and States.TaskFailed catch it.
          */
         boolean isRuntimeError() {
             return "States.Runtime".equals(error);

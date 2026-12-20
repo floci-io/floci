@@ -157,10 +157,12 @@ class AslExecutorFailStateErrorCauseTest {
 
     /** Leaving Error out is the same as a null Error. */
     @Test
-    void failWithoutErrorIsCaughtByStatesAll() {
+    void failWithoutErrorIsCaughtByStatesAll() throws Exception {
         Execution execution = run(parallelOver("{\"Type\":\"Fail\"}", "States.ALL"), "{}");
 
         assertEquals("SUCCEEDED", execution.getStatus());
+        assertEquals(objectMapper.readTree("{\"Error\":null,\"Cause\":\"\"}"),
+                objectMapper.readTree(execution.getOutput()));
     }
 
     /** A named ErrorEquals does not take an unnamed failure, and the execution reports no error or cause. */
