@@ -9,6 +9,8 @@ import io.vertx.mutiny.core.Vertx;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 
@@ -145,20 +147,17 @@ class AslExecutorFailStateErrorCauseTest {
                 """.formatted(failState, errorEquals);
     }
 
-    /** A Fail state with a null Error is caught by States.ALL, not turned into States.Runtime. */
-    @Test
-    void failWithNullErrorIsCaughtByStatesAll() throws Exception {
-        Execution execution = run(parallelOver("{\"Type\":\"Fail\",\"Error\":null}", "States.ALL"), "{}");
-
-        assertEquals("SUCCEEDED", execution.getStatus());
-        assertEquals(objectMapper.readTree("{\"Error\":null,\"Cause\":\"\"}"),
-                objectMapper.readTree(execution.getOutput()));
-    }
-
-    /** Leaving Error out is the same as a null Error. */
-    @Test
-    void failWithoutErrorIsCaughtByStatesAll() throws Exception {
-        Execution execution = run(parallelOver("{\"Type\":\"Fail\"}", "States.ALL"), "{}");
+    /**
+     * A Fail state with a null or absent Error stays unnamed, so States.ALL and States.TaskFailed (every
+     * error but States.Timeout) catch it instead of it becoming States.Runtime.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"Type\":\"Fail\",\"Error\":null}|States.ALL",
+            "{\"Type\":\"Fail\"}|States.ALL",
+            "{\"Type\":\"Fail\",\"Error\":null}|States.TaskFailed"})
+    void unnamedFailIsCaughtByAGenericCatch(String failState, String errorEquals) throws Exception {
+        Execution execution = run(parallelOver(failState, errorEquals), "{}");
 
         assertEquals("SUCCEEDED", execution.getStatus());
         assertEquals(objectMapper.readTree("{\"Error\":null,\"Cause\":\"\"}"),
@@ -186,14 +185,6 @@ class AslExecutorFailStateErrorCauseTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         assertEquals("NamedError", objectMapper.readTree(execution.getOutput()).path("Error").asText());
-    }
-
-    /** States.TaskFailed matches every error but States.Timeout, so it takes an unnamed failure too. */
-    @Test
-    void failWithNullErrorIsCaughtByStatesTaskFailed() {
-        Execution execution = run(parallelOver("{\"Type\":\"Fail\",\"Error\":null}", "States.TaskFailed"), "{}");
-
-        assertEquals("SUCCEEDED", execution.getStatus());
     }
 
     private Execution run(String definition, String input) {

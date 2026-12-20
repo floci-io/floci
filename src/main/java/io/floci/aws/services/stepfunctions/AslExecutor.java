@@ -6664,7 +6664,8 @@ public class AslExecutor {
      *
      * <p>A null {@code cause} is the failure saying it has none, and both DescribeExecution and the
      * ExecutionFailed event leave the key out rather than reporting it empty. Only a task that ran
-     * out of its TimeoutSeconds or HeartbeatSeconds budget arrives here without one.
+     * out of its TimeoutSeconds or HeartbeatSeconds budget, or a Fail state with neither Error nor
+     * Cause, arrives here without one.
      */
     private void failExecution(Execution exec, HistoryChain chain, String error, String cause) {
         synchronized (exec) {
