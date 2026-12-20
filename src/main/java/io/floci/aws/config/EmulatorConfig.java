@@ -3293,7 +3293,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** When set, Floci uses this URL and skips floci-duck container management. */
         Optional<String> url();
 
-        @WithDefault("floci/floci-duck:1.1.0")
+        @WithDefault("floci/floci-duck:1.2.0")
         String defaultImage();
 
         /**
