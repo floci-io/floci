@@ -190,6 +190,14 @@ changing image pull-time tracking.
 
 When Docker reports the chosen registry port as already in use, for example by another emulator on the same daemon, Floci tries the next free port in the range. When no port in the range is free, startup fails and the error names the ports Docker refused. Any other startup error, such as an unreachable Docker daemon or a failed image pull, fails at once.
 
+### The backing registry
+
+Only Floci uses the backing registry: `docker login`, push and pull, and the images Lambda, ECS and EMR Serverless
+pull all go to Floci's own port, where ECR's repository and tag checks apply. The registry takes only Floci's own
+requests: it authenticates each one with a credential Floci makes afresh each time it starts and holds only in memory,
+and refuses a request without it. Because of that, when Floci starts and adopts a registry an earlier run left
+running, it restarts the registry first: pushes and pulls through Floci wait a few seconds for it.
+
 ### Docker Compose port mapping
 
 ECR uses Floci's existing `4566` listener. The backing registry binds a loopback-only implementation port, so no ECR range belongs in `docker-compose.yml`:

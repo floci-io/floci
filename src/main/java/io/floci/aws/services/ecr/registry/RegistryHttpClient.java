@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Thin wrapper around the Docker Registry HTTP API v2 (the protocol implemented
@@ -30,13 +31,57 @@ public class RegistryHttpClient {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final String baseUrl;
+    /** The {@code Authorization} value every request carries, or null for a registry that asks for none. */
+    private final String authorization;
     private final HttpClient http;
 
     public RegistryHttpClient(String baseUrl) {
+        this(baseUrl, null);
+    }
+
+    /**
+     * A client of the registry at {@code baseUrl} whose every request carries {@code authorization}, the backing
+     * registry's own credential, which only Floci holds. It is never logged and never leaves this client but to the
+     * registry.
+     */
+    public RegistryHttpClient(String baseUrl, String authorization) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        this.authorization = authorization;
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
+    }
+
+    /** The {@code Authorization} value the registry takes, for a request to it that this client does not make. */
+    Optional<String> authorization() {
+        return Optional.ofNullable(authorization);
+    }
+
+    /** A request to {@code uri}, carrying the registry's credential when it has one. */
+    private HttpRequest.Builder request(URI uri) {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri);
+        if (authorization != null) {
+            builder.header("Authorization", authorization);
+        }
+        return builder;
+    }
+
+    /**
+     * Whether the registry answers {@code GET /v2/}: with this client's credential, only once it takes it (200), so
+     * a registry that refuses it, such as one still holding an earlier run's, is never taken as ready.
+     */
+    public boolean ping() {
+        try {
+            HttpResponse<Void> response = http.send(request(URI.create(baseUrl + "/v2/"))
+                    .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.discarding());
+            return authorization != null ? response.statusCode() == 200 : response.statusCode() < 500;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException e) {
+            LOG.debugv("Registry readiness probe failed: {0}", e.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -62,7 +107,7 @@ public class RegistryHttpClient {
         String url = baseUrl + "/v2/_catalog";
         for (int page = 0; page < 10_000 && url != null; page++) {
             HttpResponse<String> resp = http.send(
-                    HttpRequest.newBuilder(URI.create(url))
+                    request(URI.create(url))
                             .timeout(Duration.ofSeconds(10))
                             .GET()
                             .build(),
@@ -111,7 +156,7 @@ public class RegistryHttpClient {
      */
     public List<String> listTagsStrict(String name) throws IOException, InterruptedException {
         HttpResponse<String> resp = http.send(
-                HttpRequest.newBuilder(URI.create(baseUrl + "/v2/" + name + "/tags/list"))
+                request(URI.create(baseUrl + "/v2/" + name + "/tags/list"))
                         .timeout(Duration.ofSeconds(10))
                         .GET()
                         .build(),
@@ -155,7 +200,7 @@ public class RegistryHttpClient {
      */
     public String headManifestDigestStrict(String name, String reference, List<String> acceptedMediaTypes)
             throws IOException, InterruptedException {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + "/v2/" + name + "/manifests/" + reference))
+        HttpRequest.Builder b = request(URI.create(baseUrl + "/v2/" + name + "/manifests/" + reference))
                 .timeout(Duration.ofSeconds(10))
                 .method("HEAD", HttpRequest.BodyPublishers.noBody());
         applyAccept(b, acceptedMediaTypes);
@@ -179,7 +224,7 @@ public class RegistryHttpClient {
     /** GET a manifest by tag or digest, honoring the caller's {@code Accept} list. */
     public ManifestResult getManifest(String name, String reference, List<String> acceptedMediaTypes)
             throws IOException, InterruptedException {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + "/v2/" + name + "/manifests/" + reference))
+        HttpRequest.Builder b = request(URI.create(baseUrl + "/v2/" + name + "/manifests/" + reference))
                 .timeout(Duration.ofSeconds(10))
                 .GET();
         applyAccept(b, acceptedMediaTypes);
@@ -202,7 +247,7 @@ public class RegistryHttpClient {
      */
     public boolean deleteManifestStrict(String name, String digest) throws IOException, InterruptedException {
         HttpResponse<Void> resp = http.send(
-                HttpRequest.newBuilder(URI.create(baseUrl + "/v2/" + name + "/manifests/" + digest))
+                request(URI.create(baseUrl + "/v2/" + name + "/manifests/" + digest))
                         .timeout(Duration.ofSeconds(10))
                         .DELETE()
                         .build(),
@@ -219,7 +264,7 @@ public class RegistryHttpClient {
     /** DELETE a manifest by digest. Returns true on 202/200, false on 404. */
     public boolean deleteManifest(String name, String digest) throws IOException, InterruptedException {
         HttpResponse<Void> resp = http.send(
-                HttpRequest.newBuilder(URI.create(baseUrl + "/v2/" + name + "/manifests/" + digest))
+                request(URI.create(baseUrl + "/v2/" + name + "/manifests/" + digest))
                         .timeout(Duration.ofSeconds(10))
                         .DELETE()
                         .build(),
@@ -261,7 +306,7 @@ public class RegistryHttpClient {
     public String putManifest(String name, String reference, String mediaType, String body)
             throws IOException, InterruptedException {
         HttpResponse<String> resp = http.send(
-                HttpRequest.newBuilder(URI.create(baseUrl + "/v2/" + name + "/manifests/" + reference))
+                request(URI.create(baseUrl + "/v2/" + name + "/manifests/" + reference))
                         .timeout(Duration.ofSeconds(30))
                         .header("Content-Type", mediaType)
                         .PUT(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
@@ -276,7 +321,7 @@ public class RegistryHttpClient {
     /** HEAD a blob, returning its size in bytes, or {@code null} if the repository does not hold it. */
     public Long headBlob(String name, String digest) throws IOException, InterruptedException {
         HttpResponse<Void> resp = http.send(
-                HttpRequest.newBuilder(URI.create(baseUrl + "/v2/" + name + "/blobs/" + digest))
+                request(URI.create(baseUrl + "/v2/" + name + "/blobs/" + digest))
                         .timeout(Duration.ofSeconds(10))
                         .method("HEAD", HttpRequest.BodyPublishers.noBody())
                         .build(),
@@ -293,7 +338,7 @@ public class RegistryHttpClient {
     /** Opens a blob upload session, returning the absolute URL the next request goes to. */
     public String startUpload(String name) throws IOException, InterruptedException {
         HttpResponse<String> resp = http.send(
-                HttpRequest.newBuilder(URI.create(baseUrl + "/v2/" + name + "/blobs/uploads/"))
+                request(URI.create(baseUrl + "/v2/" + name + "/blobs/uploads/"))
                         .timeout(Duration.ofSeconds(10))
                         .POST(HttpRequest.BodyPublishers.noBody())
                         .build(),
@@ -310,7 +355,7 @@ public class RegistryHttpClient {
      */
     public String patchUpload(String location, byte[] bytes, long first) throws IOException, InterruptedException {
         HttpResponse<String> resp = http.send(
-                HttpRequest.newBuilder(URI.create(location))
+                request(URI.create(location))
                         .timeout(Duration.ofSeconds(60))
                         .header("Content-Type", "application/octet-stream")
                         .header("Content-Range", first + "-" + (first + bytes.length - 1))
@@ -328,7 +373,7 @@ public class RegistryHttpClient {
         String url = location + (location.contains("?") ? "&" : "?")
                 + "digest=" + URLEncoder.encode(digest, StandardCharsets.UTF_8);
         HttpResponse<String> resp = http.send(
-                HttpRequest.newBuilder(URI.create(url))
+                request(URI.create(url))
                         .timeout(Duration.ofSeconds(60))
                         .header("Content-Type", "application/octet-stream")
                         .PUT(HttpRequest.BodyPublishers.noBody())
@@ -342,7 +387,7 @@ public class RegistryHttpClient {
     /** Drops an upload session the registry still holds. Best effort. */
     public void cancelUpload(String location) {
         try {
-            http.send(HttpRequest.newBuilder(URI.create(location))
+            http.send(request(URI.create(location))
                             .timeout(Duration.ofSeconds(10))
                             .DELETE()
                             .build(),

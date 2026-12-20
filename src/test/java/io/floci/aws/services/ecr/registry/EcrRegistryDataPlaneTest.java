@@ -973,6 +973,98 @@ class EcrRegistryDataPlaneTest {
         }
     }
 
+    /**
+     * The registry takes Floci's own credential on every request it is sent; the client's own Authorization, checked
+     * in front of it, never goes on.
+     */
+    @Test
+    void aProxiedRequestCarriesTheRegistrysCredentialNeverTheClients() throws Exception {
+        AtomicReference<String> received = new AtomicReference<>();
+        HttpServer registry = vertx.createHttpServer().requestHandler(request -> {
+                    received.set(request.getHeader("Authorization"));
+                    request.response().setStatusCode(200).putHeader("Content-Type", "application/json").end("{}");
+                })
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
+        when(manager.httpClient()).thenReturn(new RegistryHttpClient("http://127.0.0.1:" + registry.actualPort(),
+                "Basic ZmxvY2k6YmFja2luZw=="));
+        HttpServer dataPlane = dataPlane(manager, false, null);
+        try {
+            RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.GET,
+                    "/v2/platform/api/manifests/latest", "Basic Y2xpZW50OmtleQ==");
+
+            assertEquals(200, response.status());
+            assertEquals("Basic ZmxvY2k6YmFja2luZw==", received.get());
+        } finally {
+            dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Without a registry credential, the client's own Authorization still never reaches the registry. */
+    @Test
+    void theClientsAuthorizationNeverReachesTheRegistry() throws Exception {
+        AtomicReference<String> received = new AtomicReference<>("unset");
+        HttpServer registry = vertx.createHttpServer().requestHandler(request -> {
+                    received.set(request.getHeader("Authorization"));
+                    request.response().setStatusCode(200).putHeader("Content-Type", "application/json").end("{}");
+                })
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
+        when(manager.httpClient()).thenReturn(new RegistryHttpClient("http://127.0.0.1:" + registry.actualPort()));
+        HttpServer dataPlane = dataPlane(manager, false, null);
+        try {
+            RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.GET,
+                    "/v2/platform/api/manifests/latest", "Basic Y2xpZW50OmtleQ==");
+
+            assertEquals(200, response.status());
+            assertNull(received.get());
+        } finally {
+            dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * A registry that refuses Floci's credential is unavailable: the client gets 503, never the registry's 401, its
+     * challenge or its body.
+     */
+    @Test
+    void aRegistryThatRefusesFlocisCredentialIsUnavailable() throws Exception {
+        HttpServer registry = vertx.createHttpServer().requestHandler(request -> request.response()
+                        .setStatusCode(401).putHeader("WWW-Authenticate", "Basic realm=\"floci-ecr-backing-registry\"")
+                        .putHeader("Content-Type", "application/json")
+                        .end("{\"errors\":[{\"code\":\"UNAUTHORIZED\",\"message\":\"backing-registry-detail\"}]}"))
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
+        when(manager.httpClient()).thenReturn(new RegistryHttpClient("http://127.0.0.1:" + registry.actualPort(),
+                "Basic ZmxvY2k6YmFja2luZw=="));
+        HttpServer dataPlane = dataPlane(manager, false, null);
+        try {
+            // Status, challenge and body read in one chain, so the body is never sent before its handler is set.
+            String[] answer = httpClient.request(new RequestOptions().setHost("127.0.0.1")
+                            .setPort(dataPlane.actualPort()).setMethod(HttpMethod.GET)
+                            .setURI("/v2/platform/api/manifests/latest"))
+                    .compose(request -> request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566")
+                            .send()
+                            .compose(response -> response.body().map(content -> new String[] {
+                                    String.valueOf(response.statusCode()), response.getHeader("WWW-Authenticate"),
+                                    content.toString()})))
+                    .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            String body = answer[2];
+
+            assertEquals("503", answer[0]);
+            assertNull(answer[1]);
+            assertFalse(body.contains("backing-registry-detail"), body);
+            assertFalse(body.contains("Basic"), body);
+            assertEquals("UNAVAILABLE",
+                    new JsonObject(body).getJsonArray("errors").getJsonObject(0).getString("code"));
+        } finally {
+            dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"GET", "PUT"})
     void aNameTheUnreadCatalogCannotPlaceIsUnavailableRatherThanUnknown(String method) throws Exception {
@@ -1270,9 +1362,20 @@ class EcrRegistryDataPlaneTest {
     }
 
     private RegistryResponse request(int port, HttpMethod method, String path) throws Exception {
+        return request(port, method, path, null);
+    }
+
+    /** As above, carrying {@code authorization} as the client's own when it is not null. */
+    private RegistryResponse request(int port, HttpMethod method, String path, String authorization)
+            throws Exception {
         return httpClient.request(new RequestOptions().setHost("127.0.0.1").setPort(port)
                         .setMethod(method).setURI(path))
-                .compose(request -> request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send())
+                .compose(request -> {
+                    if (authorization != null) {
+                        request.putHeader("Authorization", authorization);
+                    }
+                    return request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send();
+                })
                 .compose(response -> response.body().map(body -> new RegistryResponse(response.statusCode(),
                         response.getHeader("Content-Type"), response.getHeader("Docker-Distribution-API-Version"),
                         body.toString())))
