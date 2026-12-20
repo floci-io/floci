@@ -1318,12 +1318,12 @@ class AppSyncResolverExecutorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{\"payload\":{}}", "{\"version\":\"2017-02-28\",\"payload\":{}}"})
-    void vtlFunctionRequestRequiresVersion2018BeforeDataSourceInvocation(String template) {
+    @ValueSource(strings = {"{\"payload\":null}", "{\"version\":\"2017-02-28\",\"payload\":null}"})
+    void vtlFunctionUsesItsConfiguredVersionEvenWhenTheTemplateSpecifiesAnother(String template) {
         when(appSync.getDataSource(API_ID, "local"))
                 .thenReturn(dataSource("local", DataSourceType.NONE));
         when(appSync.getFunction(API_ID, "fn1")).thenReturn(vtlFunction("fn1", "local",
-                template, "$util.toJson($ctx.result)"));
+                template, "\"response ran\""));
         Resolver resolver = resolver(ResolverKind.PIPELINE, null);
         resolver.setRequestMappingTemplate("{}");
         resolver.setResponseMappingTemplate("$util.toJson($ctx.result)");
@@ -1331,9 +1331,10 @@ class AppSyncResolverExecutorTest {
 
         ResolverOutcome result = executor.execute(resolver, invocation(Map.of()));
 
-        assertEquals(1, result.errors().size());
-        assertEquals("MappingTemplate", result.errors().get(0).errorType());
-        assertTrue(noneInvoker.requests.isEmpty());
+        assertTrue(result.errors().isEmpty(), () -> result.errors().toString());
+        assertEquals("response ran", result.data());
+        assertEquals(1, noneInvoker.requests.size());
+        assertEquals("2018-05-29", ((Map<?, ?>) noneInvoker.requests.getFirst()).get("version"));
     }
 
     @Test

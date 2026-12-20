@@ -376,8 +376,8 @@ determines when the response template runs and how AppSync reports data source e
   data, or suppress it by returning a value.
 
 Both versions pass a successful non-null result to the response template as `ctx.result`.
-A missing or unsupported version, or a request that fails to render a JSON object, fails the
-field with `errorType: MappingTemplate`.
+For UNIT resolvers, a missing or unsupported version, or a request that fails to render a JSON
+object, fails the field with `errorType: MappingTemplate`.
 
 A VTL PIPELINE resolver evaluates its request mapping template as the before step, then runs each
 configured function's request template, data source, and response template before evaluating the
@@ -385,12 +385,12 @@ resolver response template as the after step. The previous stage's value is avai
 `ctx.prev.result`, and one shared `ctx.stash` survives across every stage. VTL and APPSYNC_JS stages
 can be mixed in the same pipeline.
 
-For VTL functions, Floci requires `2018-05-29` in both the configured `functionVersion` and the
-rendered request document's `version` field.
+VTL functions use their configured `functionVersion`, currently `2018-05-29`. You can omit
+`version` from a function's request template. If you include it, `functionVersion` takes precedence.
 
 Supported request documents are:
 
-- `NONE`: `version` plus an optional `payload`, which is unwrapped into `ctx.result`.
+- `NONE`: an optional `payload`, which is unwrapped into `ctx.result`.
 - DynamoDB: `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, and `Scan` requests.
 - Lambda: `Invoke` with synchronous `RequestResponse` invocation. The function receives
   only the resolved `payload`; `version` and `operation` stay in the AppSync request document.

@@ -378,12 +378,19 @@ public class AppSyncResolverExecutor {
             if (!(request instanceof Map<?, ?> map)) {
                 throw mappingTemplateError("VTL request mapping template must render a JSON object");
             }
-            Object version = map.get("version");
-            boolean supportsLegacy = !stage.function() && VTL_2017_DATA_SOURCES.contains(dataSource.getType());
-            boolean legacy = supportsLegacy && "2017-02-28".equals(version);
-            if (!legacy && !"2018-05-29".equals(version)) {
-                String required = supportsLegacy ? "2017-02-28 or 2018-05-29" : "2018-05-29";
-                throw mappingTemplateError("VTL request mapping template must use version " + required);
+            boolean legacy = false;
+            if (stage.function()) {
+                Map<Object, Object> functionRequest = new LinkedHashMap<>(map);
+                functionRequest.put("version", stage.functionVersion());
+                map = functionRequest;
+            } else {
+                Object version = map.get("version");
+                boolean supportsLegacy = VTL_2017_DATA_SOURCES.contains(dataSource.getType());
+                legacy = supportsLegacy && "2017-02-28".equals(version);
+                if (!legacy && !"2018-05-29".equals(version)) {
+                    String required = supportsLegacy ? "2017-02-28 or 2018-05-29" : "2018-05-29";
+                    throw mappingTemplateError("VTL request mapping template must use version " + required);
+                }
             }
             Object input = switch (dataSource.getType()) {
                 case NONE -> prepareVtlNoneRequest(map);
