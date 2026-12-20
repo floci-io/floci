@@ -3,6 +3,7 @@ package io.floci.aws.services.appsync;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.model.SchemaCreationStatus;
 import io.floci.aws.services.appsync.model.SchemaCreationStatusType;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.core.storage.StorageBackend;
@@ -14,6 +15,10 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.appsync.AppSyncClient;
+import software.amazon.awssdk.services.appsync.model.AuthenticationType;
 import tools.jackson.core.JacksonException;
 
 import java.net.URLEncoder;
@@ -21,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -199,6 +205,25 @@ class AppSyncIntegrationTest {
             .statusCode(200)
             .body("status", equalTo("PROCESSING"));
         assertTerminalStatus(apiId, "SUCCESS");
+    }
+
+    @Test
+    void schemaCreationAcceptsCognitoDirectiveOnInputObject() {
+        String schema = """
+                input BookFilter @aws_cognito_user_pools { author: String }
+                type Query { books(filter: BookFilter): [String] @aws_cognito_user_pools }
+                """;
+        try (AppSyncClient client = AwsTestClients.create(AppSyncClient.builder(), "test", Region.US_EAST_1)) {
+            String id = client.createGraphqlApi(r -> r.name("input-" + UUID.randomUUID())
+                    .authenticationType(AuthenticationType.API_KEY)).graphqlApi().apiId();
+            try {
+                client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String(schema)));
+                Map<String, Object> result = awaitSchemaTerminal(id);
+                assertThat((String) result.get("details"), result.get("status"), equalTo("SUCCESS"));
+            } finally {
+                client.deleteGraphqlApi(r -> r.apiId(id));
+            }
+        }
     }
 
     @Test
