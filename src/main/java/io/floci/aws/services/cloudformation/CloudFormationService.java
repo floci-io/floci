@@ -6692,7 +6692,7 @@ public class CloudFormationService implements ResourceProvider {
         List<String> sorted = new ArrayList<>();
         Set<String> placed = new HashSet<>();
         while (!queue.isEmpty() || !waitConditions.isEmpty()) {
-            String current = !queue.isEmpty() ? queue.poll()
+            String current = !queue.isEmpty() ? nextReadyResource(queue, resources)
                     : nextWaitCondition(waitConditions, resources, activeIds, placed, dependencies);
             sorted.add(current);
             placed.add(current);
@@ -6721,6 +6721,34 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         return new CreationOrder(sorted, circular);
+    }
+
+    private static String nextReadyResource(Deque<String> ready, JsonNode resources) {
+        JsonNode first = resources.path(ready.getFirst());
+        if (!"AWS::ApiGateway::BasePathMapping".equals(JsonNodes.asText(first.path("Type"), null))) {
+            return ready.removeFirst();
+        }
+        JsonNode properties = first.path("Properties");
+        JsonNode restApi = properties.path("RestApiId");
+        JsonNode stageName = properties.path("Stage");
+        if (!stageName.isString() || restApi.isMissingNode() || restApi.isNull()) {
+            return ready.removeFirst();
+        }
+
+        // A literal stage name creates no Ref dependency. Prefer its stage when both resources are ready.
+        Iterator<String> candidates = ready.iterator();
+        while (candidates.hasNext()) {
+            String id = candidates.next();
+            JsonNode candidate = resources.path(id);
+            if ("AWS::ApiGateway::Stage".equals(JsonNodes.asText(candidate.path("Type"), null))) {
+                JsonNode stage = candidate.path("Properties");
+                if (restApi.equals(stage.path("RestApiId")) && stageName.equals(stage.path("StageName"))) {
+                    candidates.remove();
+                    return id;
+                }
+            }
+        }
+        return ready.removeFirst();
     }
 
     private static boolean isWaitCondition(JsonNode resourceDefinition) {
