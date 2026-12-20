@@ -174,6 +174,7 @@ AWS::Lambda::LayerVersion	unchecked:not read yet
 AWS::Lambda::MicrovmImage	own:A reused image can change its physical id from a name to an ARN.
 AWS::Lambda::NetworkConnector	own:A reused connector can change its physical id from an id to an ARN.
 AWS::Lambda::Permission	inline:Provision removes the previous statement before adding its replacement.
+AWS::Lambda::ResourcePolicy	engine
 AWS::Lambda::Url	inline:Moving the URL deletes the configuration on the previous function during provision.
 AWS::Lambda::Version	unchecked:not read yet
 AWS::Lambda::WebFunction	engine

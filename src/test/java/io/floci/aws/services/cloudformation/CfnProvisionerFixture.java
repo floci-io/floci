@@ -106,6 +106,7 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaCodeSigningConfig
 import io.floci.aws.services.cloudformation.provisioners.LambdaEventInvokeConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaEventSourceMappingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaMicrovmsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LambdaResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaVersionAliasCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaWebCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
@@ -532,6 +533,7 @@ final class CfnProvisionerFixture {
             if (lambdaService != null) {
                 discovered.add(new LambdaAddressingCfnProvisioner(lambdaService));
                 discovered.add(new LambdaEventInvokeConfigCfnProvisioner(lambdaService));
+                discovered.add(new LambdaResourcePolicyCfnProvisioner(lambdaService));
                 discovered.add(new LambdaVersionAliasCfnProvisioner(lambdaService));
                 discovered.add(new LambdaEventSourceMappingCfnProvisioner(lambdaService));
                 if (lambdaCodeSigningConfigService != null) {
