@@ -229,8 +229,10 @@ public class CloudWatchLogsHandler {
         String pattern = stringMember(request, "logGroupNamePattern");
         int limit = describeLimit(request, 50);
         String nextToken = describeNextToken(request);
-        PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, pattern, logGroupClass(request), region,
-                limit, nextToken);
+        List<String> identifiers = new ArrayList<>();
+        request.path("logGroupIdentifiers").forEach(n -> identifiers.add(resolveQueryLogGroupName(JsonNodes.asText(n))));
+        PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, pattern, logGroupClass(request),
+                identifiers, region, limit, nextToken);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode groupsArray = objectMapper.createArrayNode();
