@@ -62,6 +62,8 @@ public final class RequestResources {
     /** The variables an ARN format takes from where the resource is, not from what the request names. */
     private static final Set<String> PLACED = Set.of("Partition", "Region", "Account");
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
+    /** The values of a boolean member, which a handler reads letter case aside ({@code Boolean.parseBoolean}). */
+    private static final Set<String> FLAG_VALUES = Set.of("true", "false");
     /** A catalog ID: the account it may lead with, then a colon and the path of nested catalogs after it. */
     private static final Pattern CATALOG_ACCOUNT = Pattern.compile("(\\d{12})(?::(.*))?", Pattern.DOTALL);
     /** An ARN without its leading {@code arn:<partition>:<service>:}, its Region optional: {@code 123456789012:function:f}. */
@@ -1284,6 +1286,25 @@ public final class RequestResources {
     }
 
     /**
+     * The resources of {@code types} of the namespace of {@code action} among {@code values}, which the record of the
+     * resource {@code holder} names holds: an ARN as {@link #arnsOfTypes} keeps it, and an identifier of a resource of
+     * the one type, where its format takes one variable past partition, Region and account, filled into it in the
+     * holder's partition, Region and account: the DB instances an RDS cluster's {@code DBClusterMembers} name.
+     */
+    public static List<String> heldOfTypes(String action, List<String> types, List<String> values, String holder) {
+        AwsArnUtils.Arn held = AwsArnUtils.parse(holder);
+        RequestResourceMembers.ArnFormat format = types.size() != 1 ? null
+                : formats(RequestResourceMembers.table(), action).get(types.getFirst());
+        boolean byIdentifier = format != null && VARIABLE.matcher(format.format()).results()
+                .map(match -> match.group(1)).filter(variable -> !PLACED.contains(variable)).count() == 1;
+        List<String> named = values.stream()
+                .map(value -> AwsArnUtils.isArn(value) || !byIdentifier ? value
+                        : idArn(format.format(), value, held.partition(), held.region(), held.accountId()))
+                .toList();
+        return arnsOfTypes(action, types, named);
+    }
+
+    /**
      * Whether a request of the operation is one of {@code apis}, each a protocol and its API version, as a resource
      * naming them is read for it ({@link #served(String, List, ContainerRequestContext)}), or, where its wire protocol
      * gives no API version, one a client of {@code endpoints} serves: Floci serves API Gateway v2 as JSON too, as its
@@ -1762,23 +1783,34 @@ public final class RequestResources {
     /**
      * Whether each member the resource is named {@code when} by, among those that are a field of each of a list's
      * structures or among the others as {@code elementWise} says, has one of its values as {@code read} reads it, and
-     * none it is named {@code unless} by has one of those.
+     * none it is named {@code unless} by has one of those ({@link #among}).
      */
     private static boolean holds(RequestResourceMembers.Resource resource, boolean elementWise,
                                  UnaryOperator<String> read) {
         for (Map.Entry<String, List<String>> member : resource.when().entrySet()) {
             if (RequestResourceMembers.elementWise(member.getKey()) == elementWise
-                    && !member.getValue().contains(read.apply(member.getKey()))) {
+                    && !among(member.getValue(), read.apply(member.getKey()))) {
                 return false;
             }
         }
         for (Map.Entry<String, List<String>> member : resource.unless().entrySet()) {
             if (RequestResourceMembers.elementWise(member.getKey()) == elementWise
-                    && member.getValue().contains(read.apply(member.getKey()))) {
+                    && among(member.getValue(), read.apply(member.getKey()))) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * Whether a request's {@code given} value is one of {@code values}: the same text, or, for a flag's {@code true} or
+     * {@code false}, the same flag letter case aside, as a handler reads it: a Redshift GetClusterCredentials sending
+     * {@code AutoCreate=TRUE} creates its user as one sending {@code true} does. The one reading of a value both this
+     * table's conditions and the authorized-actions table's flags ({@code IamAuthorizedActions.Companion#setTo}) use.
+     */
+    public static boolean among(List<String> values, String given) {
+        return values.contains(given) || given != null
+                && values.stream().anyMatch(value -> FLAG_VALUES.contains(value) && value.equalsIgnoreCase(given));
     }
 
     private static String first(RequestResourceMembers.Resource resource, Map<String, String> form, JsonNode body,
@@ -1802,16 +1834,16 @@ public final class RequestResources {
     }
 
     /**
-     * One of a list's structures: where a form gives its fields ({@code prefix}, {@code Name.member.N.}), or the
-     * body's structure ({@code node}).
+     * One of a list's structures: where a form gives its fields ({@code prefix}, {@code Name.member.N.}) and the path
+     * the table names them under ({@code path}, {@code Name[].}), or the body's structure ({@code node}).
      */
-    private record Element(String prefix, JsonNode node) {
+    private record Element(String prefix, String path, JsonNode node) {
 
         /** The first value it gives {@code field}, any deep, or {@code ""} for none or a JSON null. */
         String first(Map<String, String> form, RequestResourceMembers.Member field) {
             List<String> values = new ArrayList<>();
             if (node == null) {
-                addFormValues(values, form, prefix, field);
+                addFormValues(values, form, prefix, path, field);
             } else if (!nullOnPath(node, field)) {
                 addElement(values, node, field);
             }
@@ -1829,19 +1861,16 @@ public final class RequestResources {
         RequestResourceMembers.Listed listed = RequestResourceMembers.listed(member);
         String name = listed.name();
         List<Element> elements = new ArrayList<>();
-        if (!form.isEmpty()) {
-            List<AwsQueryLists.IndexedMember> numbered = AwsQueryLists.members(form.keySet(), name, null);
-            if (form instanceof ReadPastAGap) {
-                for (AwsQueryLists.IndexedMember element : numbered) {
-                    elements.add(new Element(element.prefix() + ".", null));
-                }
-                return elements;
+        if (form instanceof ReadPastAGap read) {
+            for (AwsQueryLists.IndexedMember element : read.members(name, name)) {
+                elements.add(new Element(element.prefix() + ".", name + "[].", null));
             }
-            Set<String> given = form instanceof Ec2Form ec2 ? ec2.elements : numbered.stream()
-                    .map(AwsQueryLists.IndexedMember::prefix).collect(Collectors.toSet());
+        } else if (!form.isEmpty()) {
+            Set<String> given = form instanceof Ec2Form ec2 ? ec2.elements : AwsQueryLists.members(form.keySet(), name,
+                    null).stream().map(AwsQueryLists.IndexedMember::prefix).collect(Collectors.toSet());
             String key = name + ".member.";
             for (int i = 1; given.contains(key + i); i++) {
-                elements.add(new Element(key + i + ".", null));
+                elements.add(new Element(key + i + ".", name + "[].", null));
             }
         } else if (body != null) {
             JsonNode node = body;
@@ -1850,7 +1879,7 @@ public final class RequestResources {
             }
             if (node.isObject() && node.path(listed.list().name()).isArray()) {
                 for (JsonNode element : node.path(listed.list().name())) {
-                    elements.add(new Element(null, element));
+                    elements.add(new Element(null, null, element));
                 }
             }
         }
@@ -2295,7 +2324,8 @@ public final class RequestResources {
     /**
      * The resources of the types a request names through a member naming another of its service's own, which runs on
      * them, is in them or reaches them ({@code through}), for each value the request gives it: the ARNs
-     * {@code stored} gives for the caller's resource of that name; none for a value naming no such resource, which
+     * {@code stored} gives for the caller's resource of that name, or, where the resource is {@code described}, the
+     * ARN that resource records in that member of its description; none for a value naming no such resource, which
      * its handler refuses.
      */
     private static void through(Set<String> arns, RequestResourceMembers.Resource resource,
@@ -2305,7 +2335,10 @@ public final class RequestResources {
             return;
         }
         for (String value : values(form, body, resource.through())) {
-            stored.through(resource.through().path(), value, region).stream()
+            List<String> found = resource.described() == null ? stored.through(resource.through().path(), value, region)
+                    : stored.described(resource.through().path(), value, resource.described(), region).stream()
+                            .toList();
+            found.stream()
                     .filter(arn -> resource.types().stream().map(formats::get)
                             .anyMatch(format -> format.pattern().matcher(arn).matches()))
                     .forEach(arns::add);
@@ -2574,26 +2607,40 @@ public final class RequestResources {
     }
 
     /**
-     * A form as the table reads it: EC2's wire members normalized, and, for an operation whose handler reads its lists
-     * through {@link AwsQueryLists}, marked so they are read as it does.
+     * A form as the table reads it: EC2's wire members normalized, and, for an operation whose lists a handler may read
+     * through {@link AwsQueryLists}, marked so they are read as it does, the widest a handler reads a list, so no
+     * member one takes escapes the check: one the table gives botocore's name of the members of a list for
+     * ({@code queryLists}), as Redshift's GetClusterCredentials reads its {@code DbGroups}, and one of a namespace
+     * whose handler reads every list so ({@link #READ_PAST_A_GAP}).
      */
     private static Map<String, String> readForm(RequestResourceMembers.Table table, String operation,
                                                 Map<String, String> sent) {
         Map<String, String> form = ec2Query(table, operation, sent);
-        boolean pastAGap = operation != null
-                && READ_PAST_A_GAP.contains(operation.substring(0, operation.indexOf(':') + 1));
-        return form.isEmpty() || !pastAGap ? form : new ReadPastAGap(form);
+        Map<String, String> lists = operation == null ? null : table.queryLists().get(operation);
+        boolean pastAGap = operation != null && (lists != null
+                || READ_PAST_A_GAP.contains(operation.substring(0, operation.indexOf(':') + 1)));
+        return form.isEmpty() || !pastAGap ? form : new ReadPastAGap(form, lists == null ? Map.of() : lists);
     }
 
     /**
      * A Query form whose handler reads each list through {@link AwsQueryLists}: every member the request numbers, in
-     * the order the indexes read, past a gap and in either spelling, {@code List.member.N} or {@code List.N}. Its
-     * lists of names are read so; none of its namespaces' tables reads a field of each of a list's structures.
+     * the order the indexes read, as spelled, past a gap and in each spelling, {@code List.member.N}, {@code List.N}
+     * and, for a list botocore names the members of ({@code queryLists}, by the list's path, {@code []} after each list
+     * it passes through), {@code List.Name.N}: GetClusterCredentials' {@code DbGroups.DbGroup.N}, as an SDK sends it.
+     * Two spellings of one index are two members, as the handler reads both.
      */
     private static final class ReadPastAGap extends HashMap<String, String> {
 
-        ReadPastAGap(Map<String, String> form) {
+        private final Map<String, String> lists;
+
+        ReadPastAGap(Map<String, String> form, Map<String, String> lists) {
             super(form);
+            this.lists = Map.copyOf(lists);
+        }
+
+        /** The numbered members of the list at {@code key}, whose path the table names it by is {@code path}. */
+        List<AwsQueryLists.IndexedMember> members(String key, String path) {
+            return AwsQueryLists.members(keySet(), key, lists.get(path));
         }
     }
 
@@ -2691,7 +2738,7 @@ public final class RequestResources {
     private static List<String> values(Map<String, String> form, JsonNode body, RequestResourceMembers.Member member) {
         List<String> values = new ArrayList<>();
         if (!form.isEmpty()) {
-            addFormValues(values, form, "", member);
+            addFormValues(values, form, "", "", member);
         } else if (body != null && body.isObject()) {
             addBodyValues(values, body, member);
         }
@@ -2701,12 +2748,18 @@ public final class RequestResources {
     /**
      * The value of a field of each of a list's structures, {@code absent} for one that gives none or a JSON null, as
      * a handler reading it with {@code asText(null)} does: a body's list, or a form's list numbered from 1 to the
-     * first structure it gives nothing of; none for no list.
+     * first structure it gives nothing of, or each it numbers for a {@link ReadPastAGap}; none for no list.
      */
     private static List<String> eachElement(Map<String, String> form, JsonNode body,
                                             RequestResourceMembers.Member member, String absent) {
         List<String> values = new ArrayList<>();
-        if (!form.isEmpty()) {
+        if (form instanceof ReadPastAGap read) {
+            for (AwsQueryLists.IndexedMember element : read.members(member.name(), member.name())) {
+                List<String> found = new ArrayList<>();
+                add(found, form.get(element.prefix() + "." + member.field().name()));
+                values.add(found.isEmpty() ? absent : found.getFirst());
+            }
+        } else if (!form.isEmpty()) {
             String key = member.name() + ".member.";
             for (int i = 1; hasElement(form, key + i + "."); i++) {
                 List<String> found = new ArrayList<>();
@@ -2735,28 +2788,31 @@ public final class RequestResources {
      * A form's values of a member under {@code prefix}: each element of a list from 1 to the first that does not
      * give the member, or its field, as a handler loops over them; for an {@link Ec2Form}'s list of structures, each
      * element from 1 to the first the request sends nothing of, one not giving the field giving nothing; for a
-     * {@link ReadPastAGap}, each element it numbers, one that does not give the field giving nothing.
+     * {@link ReadPastAGap}, each element it numbers, one that does not give the field giving nothing. {@code path} is
+     * where the table names the member's parent ({@code ""}, {@code List[].}), which a {@link ReadPastAGap} finds the
+     * name botocore gives a list's members by.
      */
-    private static void addFormValues(List<String> values, Map<String, String> form, String prefix,
+    private static void addFormValues(List<String> values, Map<String, String> form, String prefix, String path,
                                       RequestResourceMembers.Member member) {
         if (member.map()) {
             return;
         }
         String key = prefix + member.name();
+        String at = path + member.name();
         if (!member.list()) {
             if (member.field() == null) {
                 add(values, form.get(key));
             } else {
-                addFormValues(values, form, key + ".", member.field());
+                addFormValues(values, form, key + ".", at + ".", member.field());
             }
             return;
         }
-        if (form instanceof ReadPastAGap) {
-            for (AwsQueryLists.IndexedMember element : AwsQueryLists.members(form.keySet(), key, null)) {
+        if (form instanceof ReadPastAGap read) {
+            for (AwsQueryLists.IndexedMember element : read.members(key, at)) {
                 if (member.field() == null) {
                     add(values, form.get(element.prefix()));
                 } else {
-                    addFormValues(values, form, element.prefix() + ".", member.field());
+                    addFormValues(values, form, element.prefix() + ".", at + "[].", member.field());
                 }
             }
             return;
@@ -2765,7 +2821,7 @@ public final class RequestResources {
             if (member.field() == null) {
                 add(values, form.get(key + ".member." + i));
             } else {
-                addFormValues(values, form, key + ".member." + i + ".", member.field());
+                addFormValues(values, form, key + ".member." + i + ".", at + "[].", member.field());
             }
         }
     }

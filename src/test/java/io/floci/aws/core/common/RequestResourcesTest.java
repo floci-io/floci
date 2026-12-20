@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -163,6 +164,85 @@ class RequestResourcesTest {
         assertEquals(expected, of("ec2:CreateNetworkInterface", json("""
                 {"SubnetId":"subnet-one","Groups":["sg-one","sg-two"]}
                 """)));
+    }
+
+    /**
+     * A Query request sends a list whose members botocore names under that name, as an SDK sends Redshift's
+     * {@code SnapshotIdentifierList.String.N}, and each is read as one named under {@code member} is.
+     */
+    @Test
+    void queryListsAreReadUnderTheNameBotocoreGivesTheirMembers() {
+        String prefix = "arn:aws:redshift:us-east-1:000000000000:snapshot:*/";
+        List<String> expected = List.of(prefix + "snap-a", prefix + "snap-b");
+        assertEquals(expected, of("redshift:BatchModifyClusterSnapshots", form("Action=BatchModifyClusterSnapshots"
+                + "&SnapshotIdentifierList.String.1=snap-a&SnapshotIdentifierList.String.2=snap-b")));
+        assertEquals(expected, of("redshift:BatchModifyClusterSnapshots", form("Action=BatchModifyClusterSnapshots"
+                + "&SnapshotIdentifierList.member.1=snap-a&SnapshotIdentifierList.member.2=snap-b")));
+    }
+
+    /**
+     * GetClusterCredentials is checked as redshift:JoinGroup on each group it lists, and as redshift:CreateClusterUser
+     * on its user where it creates it, as its botocore documentation says ("If the DbGroups parameter is specified,
+     * the IAM policy must allow the redshift:JoinGroup action with access to the listed dbgroups"); as neither where
+     * it lists no group and creates no user.
+     */
+    @Test
+    void getClusterCredentialsIsCheckedAsTheActionsItsDocumentationGivesWhatItAsks() {
+        String prefix = "arn:aws:redshift:us-east-1:000000000000:";
+        String request = "Action=GetClusterCredentials&ClusterIdentifier=main&DbUser=analyst";
+        assertEquals(Map.of("redshift:GetClusterCredentials", List.of(prefix + "dbuser:main/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials", form(request), "aws", "us-east-1",
+                        "000000000000", null, Map.of())));
+        assertEquals(Map.of("redshift:GetClusterCredentials", List.of(prefix + "dbuser:main/analyst"),
+                        "redshift:JoinGroup", List.of(prefix + "dbgroup:main/readers", prefix + "dbgroup:main/admins"),
+                        "redshift:CreateClusterUser", List.of(prefix + "dbuser:main/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials", form(request
+                        + "&DbGroups.DbGroup.1=readers&DbGroups.DbGroup.2=admins&AutoCreate=true"), "aws",
+                        "us-east-1", "000000000000", null, Map.of())));
+        // Every group the handler reads is checked: past a gap, bare, in both spellings of one index, at any index.
+        assertEquals(Set.of("readers", "ops", "admins", "bare", "late", "zero").stream()
+                        .map(group -> prefix + "dbgroup:main/" + group).collect(Collectors.toSet()),
+                Set.copyOf(checks(RequestResources.targets("redshift:GetClusterCredentials", form(request
+                        + "&DbGroups.DbGroup.1=readers&DbGroups.member.1=ops&DbGroups.DbGroup.3=admins"
+                        + "&DbGroups.5=bare&DbGroups.DbGroup.07=late&DbGroups.DbGroup.0=zero"), "aws", "us-east-1",
+                        "000000000000", null, Map.of())).get("redshift:JoinGroup")));
+        // The handler reads the flag letter case aside, so the check does too.
+        assertEquals(Map.of("redshift:GetClusterCredentials", List.of(prefix + "dbuser:main/analyst"),
+                        "redshift:CreateClusterUser", List.of(prefix + "dbuser:main/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials", form(request + "&AutoCreate=TRUE"),
+                        "aws", "us-east-1", "000000000000", null, Map.of())));
+        assertEquals(Map.of("redshift:GetClusterCredentials", List.of(prefix + "dbuser:main/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials", form(request + "&AutoCreate=false"),
+                        "aws", "us-east-1", "000000000000", null, Map.of())));
+    }
+
+    /**
+     * CancelMessageMoveTask names its task by handle alone, and the dead-letter queue it moves messages out of is the
+     * task's {@code SourceArn}, as ListMessageMoveTasks describes it: the guide's group of actions on the source queue
+     * is each checked there. A handle naming no task names no queue.
+     */
+    @Test
+    void cancellingAMoveTaskIsCheckedOnTheSourceQueueItsDescriptionGives() {
+        String queue = "arn:aws:sqs:us-east-1:000000000000:dlq";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.described("TaskHandle", "handle", "SourceArn", "us-east-1")).thenReturn(Optional.of(queue));
+        when(stored.described("TaskHandle", "none", "SourceArn", "us-east-1")).thenReturn(Optional.empty());
+        Map<String, List<String>> expected = new LinkedHashMap<>();
+        for (String action : List.of("sqs:CancelMessageMoveTask", "sqs:ReceiveMessage", "sqs:DeleteMessage",
+                "sqs:GetQueueAttributes")) {
+            expected.put(action, List.of(queue));
+        }
+        assertEquals(expected, checks(RequestResources.targets("sqs:CancelMessageMoveTask",
+                json("{\"TaskHandle\":\"handle\"}"), "aws", "us-east-1", "000000000000", stored, Map.of())));
+        assertTrue(checks(RequestResources.targets("sqs:CancelMessageMoveTask", json("{\"TaskHandle\":\"none\"}"),
+                "aws", "us-east-1", "000000000000", stored, Map.of())).values().stream().allMatch(List::isEmpty));
+    }
+
+    private static Map<String, List<String>> checks(List<RequestResources.Target> targets) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        targets.forEach(target -> found.computeIfAbsent(target.action(), action -> new ArrayList<>())
+                .addAll(target.resources()));
+        return found;
     }
 
     /**
@@ -2407,11 +2487,15 @@ class RequestResourcesTest {
                         form("Action=DeleteClusterSnapshot&SnapshotClusterIdentifier=prod&SnapshotIdentifier=backup-1")));
         assertEquals(List.of(redshift + "cluster:prod", redshift + "snapshot:prod/*"),
                 of("redshift:DeleteClusterSnapshot", form("Action=DeleteClusterSnapshot&SnapshotClusterIdentifier=prod")));
-        assertEquals(List.of(redshift + "dbuser:prod/analyst"), of("redshift:GetClusterCredentials",
-                form("Action=GetClusterCredentials&ClusterIdentifier=prod&DbUser=analyst")));
-        assertEquals(List.of(redshift + "dbname:prod/dev", redshift + "dbuser:prod/analyst"),
-                of("redshift:GetClusterCredentials",
-                        form("Action=GetClusterCredentials&ClusterIdentifier=prod&DbUser=analyst&DbName=dev")));
+        assertEquals(Map.of("redshift:GetClusterCredentials", List.of(redshift + "dbuser:prod/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials",
+                        form("Action=GetClusterCredentials&ClusterIdentifier=prod&DbUser=analyst"), "aws",
+                        "us-east-1", "000000000000", null, Map.of())));
+        assertEquals(Map.of("redshift:GetClusterCredentials",
+                        List.of(redshift + "dbname:prod/dev", redshift + "dbuser:prod/analyst")),
+                checks(RequestResources.targets("redshift:GetClusterCredentials",
+                        form("Action=GetClusterCredentials&ClusterIdentifier=prod&DbUser=analyst&DbName=dev"), "aws",
+                        "us-east-1", "000000000000", null, Map.of())));
     }
 
     /**
@@ -2626,6 +2710,18 @@ class RequestResourcesTest {
         assertEquals(List.of(privateDomain), RequestResources.arnsOfTypes("apigateway:CreateAccessAssociation",
                 List.of("PrivateDomainName"), List.of(privateDomain,
                         "arn:aws:apigateway:us-east-1::/domainnames/public.example.com", privateDomain)));
+    }
+
+    @Test
+    void whatARecordHoldsByIdentifierIsOfItsTypeInTheHoldersRegionAndAccount() {
+        String cluster = "arn:aws-cn:rds:cn-north-1:123456789012:cluster:c1";
+        String elsewhere = "arn:aws:rds:us-east-1:210987654321:db:other";
+        assertEquals(List.of("arn:aws-cn:rds:cn-north-1:123456789012:db:i1", elsewhere),
+                RequestResources.heldOfTypes("rds:DeleteDBInstance", List.of("db"), List.of("i1", elsewhere),
+                        cluster));
+        // Of two types, an identifier names neither.
+        assertEquals(List.of(), RequestResources.heldOfTypes("rds:DeleteDBInstance", List.of("cluster", "db"),
+                List.of("i1"), cluster));
     }
 
     private static ContainerRequestContext form(String body) {

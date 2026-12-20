@@ -714,8 +714,9 @@ def test_the_vendored_table_covers_its_namespaces():
         "lambda:Request/WebFunctionAuthType", "lambda:Resource/WebFunctionAuthType"]
     assert document["members"]["lambda:CreateWebFunction"] == {
         "lambda:Request/WebFunctionAuthType": ["endpointConfig.authType"]}
-    # CreateClusterUser has no operation of its own, so no request names its DbUser.
-    assert "redshift:CreateClusterUser" not in document["actions"]
+    # CreateClusterUser has no operation of its own: GetClusterCredentials is checked as it too, where its AutoCreate
+    # asks for it, and its request names the DbUser.
+    assert document["members"]["redshift:CreateClusterUser"] == {"redshift:DbUser": ["DbUser"]}
     assert document["members"]["redshift:GetClusterCredentials"]["redshift:DbUser"] == ["DbUser"]
     assert document["actions"]["route53:ChangeResourceRecordSets"] == ROUTE53_ACTIONS[
         "route53:ChangeResourceRecordSets"]

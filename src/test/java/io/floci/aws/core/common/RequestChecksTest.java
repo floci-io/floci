@@ -211,6 +211,25 @@ class RequestChecksTest {
                         .filter(check -> check.action().equals("sts:GetServiceBearerToken")).toList());
     }
 
+    /**
+     * One a flag of the body calls for is checked where the body sets it, letter case aside as a handler reads it: a
+     * FilterLogEvents setting {@code unmask} needs {@code logs:Unmask} on its log group. One leaving it unset or false
+     * needs nothing more.
+     */
+    @Test
+    void anActionAFlagCallsForIsCheckedWhereTheBodySetsIt() throws Exception {
+        String group = "arn:aws:logs:us-east-1:000000000000:log-group:g";
+        for (String unmask : List.of("true", "\"TRUE\"")) {
+            assertEquals(List.of(new RequestChecks.Check("logs:Unmask", group, Map.of())),
+                    checks("logs:FilterLogEvents", "{\"logGroupName\":\"g\",\"unmask\":" + unmask + "}").stream()
+                            .filter(check -> check.action().equals("logs:Unmask")).toList(), unmask);
+        }
+        for (String body : List.of("{\"logGroupName\":\"g\",\"unmask\":false}", "{\"logGroupName\":\"g\"}")) {
+            assertEquals(List.of("logs:FilterLogEvents"), checks("logs:FilterLogEvents", body).stream()
+                    .map(RequestChecks.Check::action).distinct().toList(), body);
+        }
+    }
+
     /** A member only a label of a URI sets is none a body sets: a Converse's {@code /modelId} names no prompt here. */
     @Test
     void aMemberOnlyAUriSetsCallsForNothingInABody() throws Exception {

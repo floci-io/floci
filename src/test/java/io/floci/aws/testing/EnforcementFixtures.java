@@ -572,6 +572,16 @@ public final class EnforcementFixtures {
         return request.when().post("/").then();
     }
 
+    /** A name for one test's resource or user: {@code prefix} and eight characters of a random UUID. */
+    public static String uniqueName(String prefix) {
+        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    /** An IAM policy document of {@code statements}, each as {@link #statement} gives one, joined by commas. */
+    public static String policyOf(String statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
+    }
+
     /** A single-action, single-resource IAM statement, ready to place in a policy's Statement array. */
     public static String statement(String effect, String action, String resource) {
         return JsonNodeFactory.instance.objectNode().put("Effect", effect).put("Action", action)
