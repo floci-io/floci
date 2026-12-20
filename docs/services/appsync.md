@@ -40,7 +40,7 @@ targets and HTTP URLs that use a literal private or loopback address.
 
 | Operation | Description |
 |---|---|
-| `StartSchemaCreation` | Start schema creation: validates and parses SDL via the GraphQL sidecar (invalid SDL returns 400) |
+| `StartSchemaCreation` | Submit SDL for asynchronous validation by the GraphQL sidecar |
 | `GetSchemaCreationStatus` | Get schema creation status |
 | `GetIntrospectionSchema` | Get the schema; `format=SDL` returns the SDL as the raw response body (the `JSON` format is not emulated) |
 
@@ -173,6 +173,12 @@ asynchronously (status `FAILED` with details after `PROCESSING`), using the side
 per-problem errors to build the same `codeErrors` shape this API always returned. Valid schemas
 are registered in Floci's own `SchemaRegistry` (now just a raw-SDL cache; nothing is compiled
 in-process) and persisted to the schema store.
+
+After `StartSchemaCreation` reaches `SUCCESS`, `GetType` and `ListTypes` return types from that schema.
+The SDL format uses the submitted declarations. The JSON format uses GraphQL introspection from the sidecar.
+A failed update keeps the previous schema. A successful update replaces its types.
+Types created with `CreateType` take precedence by name and keep their stored format. Deleting an explicit
+type makes the schema declaration visible again.
 
 At execution time, Floci calls the sidecar's `/v1/plan` to learn which `(type, field)` coordinates
 a query will visit and what directives are on each, computes `@aws_auth`/IAM/Cognito/Lambda

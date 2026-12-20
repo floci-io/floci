@@ -15,10 +15,16 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.appsync.AppSyncClient;
 import software.amazon.awssdk.services.appsync.model.AuthenticationType;
+import software.amazon.awssdk.services.appsync.model.ListTypesResponse;
+import software.amazon.awssdk.services.appsync.model.NotFoundException;
+import software.amazon.awssdk.services.appsync.model.Type;
+import software.amazon.awssdk.services.appsync.model.TypeDefinitionFormat;
 import tools.jackson.core.JacksonException;
 
 import java.net.URLEncoder;
@@ -32,6 +38,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Runs against the real GraphQL sidecar image, started by {@link GraphqlSidecarManager}:
@@ -4110,5 +4117,61 @@ class AppSyncIntegrationTest {
     /** The tag route of a resource, its ARN encoded as an SDK sends it. */
     private static String tagsPath(String arn) {
         return "/v1/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TypeDefinitionFormat.class, names = {"SDL", "JSON"})
+    void schemaTypes(TypeDefinitionFormat format) {
+        try (AppSyncClient client = AwsTestClients.create(AppSyncClient.builder(), "test", Region.US_EAST_1)) {
+            String id = client.createGraphqlApi(r -> r.name("schema-types-" + UUID.randomUUID())
+                    .authenticationType("API_KEY")).graphqlApi().apiId();
+            try {
+                String book = "type Book { title: String! }";
+                String query = "type Query { book: Book }";
+                client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String(query + " " + book)));
+                assertTerminalStatus(id, "SUCCESS");
+
+                ListTypesResponse first = client.listTypes(r -> r.apiId(id).format(format).maxResults(1));
+                assertAll(() -> assertEquals(1, first.types().size()),
+                        () -> assertNotNull(first.nextToken()),
+                        () -> assertEquals("Query", client.getType(r -> r.apiId(id).typeName("Query").format(format))
+                                .type().name()));
+                ListTypesResponse last = client.listTypes(r -> r.apiId(id).format(format).nextToken(first.nextToken()));
+                assertNull(last.nextToken());
+                assertEquals(1, last.types().size());
+                List<Type> types = List.of(first.types().getFirst(), last.types().getFirst());
+                assertThat(types.stream().map(Type::name).toList(), containsInAnyOrder("Query", "Book"));
+                for (Type type : types) {
+                    assertEquals(format, type.format());
+                    assertEquals(type, client.getType(r -> r.apiId(id).typeName(type.name()).format(format)).type());
+                    if (format == TypeDefinitionFormat.SDL) {
+                        assertEquals(type.name().equals("Book") ? book : query, type.definition());
+                    } else {
+                        assertEquals(type.name().equals("Book") ? "title" : "book",
+                                JacksonConfig.jsonMapper().readTree(type.definition()).at("/fields/0/name").asString());
+                    }
+                }
+
+                Type override = client.createType(r -> r.apiId(id).format(TypeDefinitionFormat.SDL)
+                        .definition("type Book { isbn: ID! }")).type();
+                assertEquals(override, client.getType(r -> r.apiId(id).typeName("Book").format(TypeDefinitionFormat.SDL)).type());
+                assertThat(client.listTypes(r -> r.apiId(id).format(TypeDefinitionFormat.SDL)).types(),
+                        containsInAnyOrder(override, client.getType(r -> r.apiId(id).typeName("Query")
+                                .format(TypeDefinitionFormat.SDL)).type()));
+                client.deleteType(r -> r.apiId(id).typeName("Book"));
+
+                client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String("type Query {")));
+                assertTerminalStatus(id, "FAILED");
+                assertEquals(types, client.listTypes(r -> r.apiId(id).format(format)).types());
+
+                client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String("type Query { count: Int }")));
+                assertTerminalStatus(id, "SUCCESS");
+                assertEquals(List.of("Query"), client.listTypes(r -> r.apiId(id).format(format)).types()
+                        .stream().map(Type::name).toList());
+                assertThrows(NotFoundException.class, () -> client.getType(r -> r.apiId(id).typeName("Book").format(format)));
+            } finally {
+                client.deleteGraphqlApi(r -> r.apiId(id));
+            }
+        }
     }
 }

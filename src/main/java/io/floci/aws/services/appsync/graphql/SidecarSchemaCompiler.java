@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -59,6 +60,33 @@ public class SidecarSchemaCompiler {
 
     private static final Pattern DIRECTIVE_USE = Pattern.compile("@(\\w+)");
 
+    private static final Pattern TOKEN = Pattern.compile("[_A-Za-z][_0-9A-Za-z]*|[^\\s,\\uFEFF]");
+    private static final Set<String> DECLARATIONS = Set.of("type", "input", "interface", "enum", "union",
+            "scalar", "schema", "directive", "extend");
+    private static final Set<String> NAME_PREFIXES = Set.of("@", "=", "|", "&", "implements");
+    private static final String INTROSPECTION = """
+            {
+              __schema {
+                types {
+                  name kind description
+                  fields(includeDeprecated: true) {
+                    name description isDeprecated deprecationReason
+                    args { ...inputValue }
+                    type { ...typeRef }
+                  }
+                  inputFields { ...inputValue }
+                  enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason }
+                  interfaces { name kind }
+                  possibleTypes { name kind }
+                }
+              }
+            }
+            fragment inputValue on __InputValue { name description defaultValue type { ...typeRef } }
+            fragment typeRef on __Type {
+              name kind ofType { name kind ofType { name kind ofType { name kind ofType { name kind } } } }
+            }
+            """;
+
     private final GraphqlSidecarClient sidecarClient;
 
     @Inject
@@ -83,7 +111,9 @@ public class SidecarSchemaCompiler {
 
     /** The SDL to actually send the sidecar for plan/execute: same injection as at validation time. */
     public String withDirectivesAndScalars(String sdl) {
-        List<String> declaredScalars = declaredScalars(sdl);
+        List<String> declaredScalars = declarations(sdl).stream()
+                .filter(d -> d.kind().equals("scalar") && sdl.startsWith("scalar", d.start()))
+                .map(Declaration::name).toList();
         StringBuilder sb = new StringBuilder();
         for (AppSyncDirective directive : AppSyncDirective.values()) {
             sb.append(directive.sdl()).append('\n');
@@ -111,72 +141,66 @@ public class SidecarSchemaCompiler {
         }
     }
 
-    private List<String> declaredScalars(String sdl) {
-        String clean = stripIgnoredTokens(sdl);
-        List<String> declaredScalars = new ArrayList<>();
-        int braces = 0;
-        int parentheses = 0;
-        int brackets = 0;
-        String previousTopLevelToken = "";
-        boolean expectingScalarName = false;
-        int index = 0;
-        while (index < clean.length()) {
-            char current = clean.charAt(index);
-            if (current == '{') {
-                expectingScalarName = false;
-                braces++;
-                index++;
-            } else if (current == '}') {
-                expectingScalarName = false;
-                braces--;
-                index++;
-            } else if (current == '(') {
-                expectingScalarName = false;
-                parentheses++;
-                index++;
-            } else if (current == ')') {
-                expectingScalarName = false;
-                parentheses--;
-                index++;
-            } else if (current == '[') {
-                expectingScalarName = false;
-                brackets++;
-                index++;
-            } else if (current == ']') {
-                expectingScalarName = false;
-                brackets--;
-                index++;
-            } else if (isGraphqlNameStart(current)) {
-                int tokenStart = index++;
-                while (index < clean.length() && isGraphqlNamePart(clean.charAt(index))) {
-                    index++;
-                }
-                String token = clean.substring(tokenStart, index);
-                if (braces == 0 && parentheses == 0 && brackets == 0) {
-                    if (expectingScalarName) {
-                        declaredScalars.add(token);
-                    }
-                    expectingScalarName = token.equals("scalar") && !previousTopLevelToken.equals("extend");
-                    previousTopLevelToken = token;
-                }
-            } else {
-                if (braces == 0 && parentheses == 0 && brackets == 0
-                        && !Character.isWhitespace(current) && current != ',') {
-                    expectingScalarName = false;
-                    previousTopLevelToken = String.valueOf(current);
-                }
-                index++;
+    public Map<String, Object> introspect(String sdl) {
+        try {
+            return sidecarClient.execute(withDirectivesAndScalars(sdl), SCALAR_KIND_MAPPING, INTROSPECTION,
+                    Map.of(), null, List.of());
+        } catch (AppSyncTransportException e) {
+            throw new AwsException(e.getErrorType(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
+    public Map<String, String> typeDefinitions(String sdl) {
+        Map<String, String> types = new LinkedHashMap<>();
+        for (Declaration declaration : declarations(sdl)) {
+            if (!declaration.kind().equals("schema") && !declaration.kind().equals("directive")) {
+                types.merge(declaration.name(), sdl.substring(declaration.start(), declaration.end()),
+                        (base, extension) -> base + "\n" + extension);
             }
         }
-        return declaredScalars;
+        return types;
     }
 
-    private boolean isGraphqlNameStart(char value) {
-        return value == '_' || value >= 'A' && value <= 'Z' || value >= 'a' && value <= 'z';
-    }
+    private record Declaration(String kind, String name, int start, int end) {}
 
-    private boolean isGraphqlNamePart(char value) {
-        return isGraphqlNameStart(value) || value >= '0' && value <= '9';
+    // Mask strings and comments without shifting offsets, then slice the original SDL at top-level declarations.
+    private List<Declaration> declarations(String sdl) {
+        Matcher tokens = TOKEN.matcher(stripIgnoredTokens(sdl));
+        List<Declaration> declarations = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        int end = 0;
+        String kind = null;
+        String name = null;
+        String previous = "";
+        while (tokens.find()) {
+            String token = tokens.group();
+            if (depth == 0) {
+                if ("extend".equals(kind)) {
+                    kind = token;
+                } else if (kind != null && name == null) {
+                    name = token;
+                } else if (!NAME_PREFIXES.contains(previous) && DECLARATIONS.contains(token)) {
+                    if (name != null) {
+                        declarations.add(new Declaration(kind, name, start, end));
+                    }
+                    start = tokens.start();
+                    kind = token;
+                    name = null;
+                }
+            }
+            depth += switch (token) {
+                case "{", "(", "[" -> 1;
+                case "}", ")", "]" -> -1;
+                default -> 0;
+            };
+            previous = token;
+            end = tokens.end();
+        }
+        if (name != null) {
+            declarations.add(new Declaration(kind, name, start, end));
+        }
+        return declarations;
     }
 
     /** Replaces GraphQL comments and string tokens while preserving whitespace and line breaks. */
