@@ -1787,6 +1787,32 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<CallerRefusal> signedCallerRefusal(String authorizationHeader, String action, String resource,
                                                        Map<String, List<String>> requestConditions) {
+        return signedCallerRefusal(authorizationHeader, action, resource, requestConditions, null, null);
+    }
+
+    /**
+     * As {@link #signedCallerRefusal(String, String, String, Map)}, for a resource of a kind that holds no
+     * resource-based policy, whatever policy a resource of another kind under the same ARN holds: an HTTP API's route
+     * ("Resource policies aren't currently supported for HTTP APIs", API Gateway developer guide), whose ARN has the
+     * form of a REST API method's. No {@link ResourcePolicyProvider} is asked, so the caller's own policies alone allow
+     * the action within the account {@code resource} names, and a caller of another account is refused, as on a
+     * resource of another account that supplies no policy.
+     */
+    public Optional<CallerRefusal> signedCallerRefusalWithoutResourcePolicy(
+            String authorizationHeader, String action, String resource, Map<String, List<String>> requestConditions) {
+        return signedCallerRefusal(authorizationHeader, action, resource, requestConditions,
+                ResourcePolicyDecision.NEUTRAL, ResourcePolicyProviders.ownerAccount(List.of(), resource));
+    }
+
+    /**
+     * The public overloads' check, with {@code resourcePolicyDecision} and {@code resourceOwnerAccountId} given to
+     * {@link #additionalResourceRefusal} as they are: both null to resolve the resource's policies through
+     * {@link ResourcePolicyProvider}.
+     */
+    private Optional<CallerRefusal> signedCallerRefusal(String authorizationHeader, String action, String resource,
+                                                        Map<String, List<String>> requestConditions,
+                                                        ResourcePolicyDecision resourcePolicyDecision,
+                                                        String resourceOwnerAccountId) {
         if (!enforces()) {
             return Optional.empty();
         }
@@ -1810,8 +1836,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(
                 requestConditions == null ? Map.of() : requestConditions, action, resource);
-        return additionalResourceRefusal(signedCredential, action, resource, null, null, null, conditions, true,
-                requestConnection());
+        return additionalResourceRefusal(signedCredential, action, resource, resourcePolicyDecision,
+                resourceOwnerAccountId, null, conditions, true, requestConnection());
     }
 
     /**

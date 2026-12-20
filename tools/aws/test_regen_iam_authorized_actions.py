@@ -32,6 +32,9 @@ BILLING_CONSOLE = {"Name": "aws-portal", "ServiceName": "Billing Console",
 
 
 # Lambda's two invocation actions with the keys the reference lists for them, which a function URL's invocation reads.
+# The execute-api reference's actions, which an API invocation's action must be among.
+EXECUTE_API = {"Name": "execute-api", "Operations": [], "Actions": [
+    {"Name": "InvalidateCache"}, {"Name": "Invoke"}, {"Name": "ManageConnections"}]}
 LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
     {"Name": "InvokeFunction", "ActionConditionKeys": ["lambda:EventSourceToken", "lambda:InvokedViaFunctionUrl"]},
     {"Name": "InvokeFunctionUrl", "ActionConditionKeys": ["aws:ResourceTag/${TagKey}", "lambda:EventSourceToken",
@@ -159,6 +162,7 @@ ANCHOR_SERVICES = [
     with_resource({**copy.deepcopy(LAMBDA_INVOKE), "Operations": [
         {"Name": "Invoke", "AuthorizedActions": [{"Service": "lambda", "Name": "InvokeFunction"}]}]},
         "InvokeFunction", "function", "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"),
+    EXECUTE_API,
     EC_CONNECT,
     MDB_CONNECT,
     RDS_CONNECT,
@@ -1805,6 +1809,62 @@ def test_a_malformed_function_url_invocation_is_rejected(invocation):
     document = anchored()
     document["functionUrlInvocation"] = invocation
     assert any(problem.startswith("functionUrlInvocation") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# execute_api_invocation: what calling an API Gateway API under IAM authorization is checked for
+# --------------------------------------------------------------------------- #
+def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = None,
+                            uses: dict[str, str] | None = None, namespace: str = "execute-api") -> dict:
+    listed = {"*": "which represents all of the following actions.",
+              "Invoke": "used to invoke an API upon a client request.",
+              "InvalidateCache": "used to invalidate API cache upon a client request."} if uses is None else uses
+    return {"rest": {"paragraph": f"... permit a specified API caller to {verb} the API method ...", "verb": verb,
+                     "authorizationType": "AWS_IAM", "actionsParagraph": "These actions include ...",
+                     "actions": ["execute-api:Invoke", "execute-api:InvalidateCache"] if actions is None else actions},
+            "actionFormat": {"actions": [{"action": action, "use": use} for action, use in listed.items()]},
+            "http": {"sentence": f"... only if the client has {namespace} permission for the route.",
+                     "namespace": namespace, "resourcePolicies": "Resource policies aren't currently supported ..."}}
+
+
+def test_calling_an_api_needs_the_action_the_guide_says_is_used_to_invoke_it():
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions()) == {"action": "execute-api:Invoke"}
+
+
+def test_no_guide_or_no_execute_api_reference_gives_no_api_invocation():
+    assert r.execute_api_invocation([EXECUTE_API], None) == {}
+    assert r.execute_api_invocation([CLOUDWATCH], execute_api_permissions()) == {}
+
+
+@pytest.mark.parametrize(("permissions", "message"), [
+    # The permissions model's verb names no action the format lists, or two.
+    (execute_api_permissions(verb="call"), "names 0 actions used to call an API, not one"),
+    (execute_api_permissions(uses={"Invoke": "used to invoke an API.", "Call": "used to invoke an API."}),
+     "names 2 actions used to invoke an API, not one"),
+    # The model's policies hold no such action, or the HTTP page names another namespace.
+    (execute_api_permissions(actions=["execute-api:InvalidateCache"]), "names .*, not execute-api:Invoke"),
+    (execute_api_permissions(namespace="apigateway"), "names .*, not apigateway:Invoke"),
+    # An action the reference does not list.
+    (execute_api_permissions(uses={"Call": "used to invoke an API upon a client request."},
+                             actions=["execute-api:Call"]), "name execute-api:Call, which the reference does not"),
+])
+def test_execute_api_permissions_that_no_longer_say_one_thing_fail_the_generation(permissions, message):
+    with pytest.raises(ValueError, match=message):
+        r.execute_api_invocation([EXECUTE_API], permissions)
+
+
+@pytest.mark.parametrize("invocation", [
+    None,
+    # The server refuses a table without the action, so a missing guide or reference is no table.
+    {},
+    {"action": "Invoke"},
+    {"action": "execute-api:Invoke", "keys": {}},
+    {"actions": ["execute-api:Invoke"]},
+])
+def test_a_malformed_api_invocation_is_rejected(invocation):
+    document = anchored()
+    document["executeApiInvocation"] = invocation
+    assert any(problem.startswith("executeApiInvocation") for problem in r.validate(document, []))
 
 
 # --------------------------------------------------------------------------- #

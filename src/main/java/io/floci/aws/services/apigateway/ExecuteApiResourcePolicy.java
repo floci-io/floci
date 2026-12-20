@@ -6,6 +6,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -13,15 +14,19 @@ import org.jboss.logging.Logger;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
- * The check a REST API with a resource policy makes before it runs a method, with IAM enforcement on:
- * {@code execute-api:Invoke} on the method's ARN, which names the stage, the request's verb and its path, with the
- * keys the request's connection gives it, as {@link IamEnforcementFilter} adds them to every check from the generated
- * global condition keys table: the caller's address as {@code aws:SourceIp} among them. On an {@code AWS_IAM} method
- * the signing caller's own policies and the API's decide together, as for any resource of the caller's account or
- * another's; a method that authenticates nobody is called by an anonymous principal, which only the API's policy can
- * allow. An API without a policy checks nothing here, and nothing is checked with IAM enforcement off.
+ * The check API Gateway makes before it runs a REST API method or an HTTP API route, with IAM enforcement on: the
+ * action the generated authorized-actions table gives calling an API under IAM authorization
+ * ({@link IamAuthorizedActions#executeApiInvocation}, {@code execute-api:Invoke}) on the method's ARN, which names the
+ * stage, the request's verb and its path, with the keys the request's connection gives it, as
+ * {@link IamEnforcementFilter} adds them to every check from the generated global condition keys table: the caller's
+ * address as {@code aws:SourceIp} among them. On an {@code AWS_IAM} method the signing caller's own policies and the
+ * REST API's resource policy, where it has one, decide together, as for any resource of the caller's account or
+ * another's: with no resource policy, a caller of the API's account needs its own policies' allow, and a caller of
+ * another account is refused. An HTTP API route is always checked so, as an HTTP API holds no resource policy. A method that authenticates nobody is called by an anonymous principal, which only the
+ * API's policy can allow, and which an API without a policy lets through. Nothing is checked with IAM enforcement off.
  *
  * <p>A refusal is worded as API Gateway words it: the caller, the action and the method's ARN with all but the last
  * four digits of its account masked, then the policy type that refused it.
@@ -30,7 +35,6 @@ import java.util.Optional;
 public class ExecuteApiResourcePolicy {
 
     private static final Logger LOG = Logger.getLogger(ExecuteApiResourcePolicy.class);
-    private static final String INVOKE = "execute-api:Invoke";
     private static final String ANONYMOUS = "anonymous";
     private static final String ACCOUNT_MASK = "********";
     private static final int ACCOUNT_DIGITS_SHOWN = 4;
@@ -57,29 +61,57 @@ public class ExecuteApiResourcePolicy {
         }
         AwsArnUtils.Arn method = AwsArnUtils.parse(methodArn);
         String apiId = method.resource().split("/", 2)[0];
-        if (apiGatewayService.findRestApiPolicy(method.accountId(), method.region(), apiId).isEmpty()) {
-            return null;
-        }
+        String invoke = IamAuthorizedActions.executeApiInvocation();
         if (verifiedCaller == null) {
-            ResourcePolicyDecision decision = iamEnforcement.anonymousCallerDecision(INVOKE, methodArn, Map.of());
+            if (apiGatewayService.findRestApiPolicy(method.accountId(), method.region(), apiId).isEmpty()) {
+                return null;
+            }
+            ResourcePolicyDecision decision = iamEnforcement.anonymousCallerDecision(invoke, methodArn, Map.of());
             if (decision == ResourcePolicyDecision.ALLOW) {
                 return null;
             }
-            return AccessDeniedMessages.notAuthorized(ANONYMOUS, INVOKE, masked(method),
+            return AccessDeniedMessages.notAuthorized(ANONYMOUS, invoke, masked(method),
                     decision == ResourcePolicyDecision.EXPLICIT_DENY ? PolicyType.RESOURCE_BASED_POLICY.explicitDeny()
-                            : PolicyType.RESOURCE_BASED_POLICY.noAllow(INVOKE));
+                            : PolicyType.RESOURCE_BASED_POLICY.noAllow(invoke));
         }
+        return callerRefusal(method, methodArn, invoke, () ->
+                iamEnforcement.signedCallerRefusal(verifiedCaller, invoke, methodArn, Map.of()));
+    }
+
+    /**
+     * The message the call to an HTTP API route, {@code routeArn}, is refused with, or null when it may run.
+     * {@code verifiedCaller} is the credential the route's signature check verified, as for {@link #refusal}. An HTTP
+     * API holds no resource policy ("Resource policies aren't currently supported for HTTP APIs"), so the caller's own
+     * policies alone decide, within the API's account, and a REST API's policy is never read for the route, even one
+     * a REST API with the same id holds: the route's ARN has the form of a method's.
+     */
+    public String routeRefusal(String routeArn, String verifiedCaller) {
+        if (!iamEnforcement.enforces()) {
+            return null;
+        }
+        String invoke = IamAuthorizedActions.executeApiInvocation();
+        return callerRefusal(AwsArnUtils.parse(routeArn), routeArn, invoke, () ->
+                iamEnforcement.signedCallerRefusalWithoutResourcePolicy(verifiedCaller, invoke, routeArn, Map.of()));
+    }
+
+    /**
+     * The refusal {@code check} answers for {@code invoke} on {@code arn}, worded as API Gateway words it, or null when
+     * it allows the call. A failure inside Floci is thrown rather than taken for a refusal.
+     */
+    private static String callerRefusal(AwsArnUtils.Arn parsed, String arn, String invoke,
+                                        Supplier<Optional<CallerRefusal>> check) {
         Optional<CallerRefusal> refused;
         try {
-            refused = iamEnforcement.signedCallerRefusal(verifiedCaller, INVOKE, methodArn, Map.of());
+            refused = check.get();
         } catch (AwsException e) {
             if (e.getHttpStatus() >= 500) {
                 throw e;
             }
-            LOG.debugv("REST API {0} could not check the caller of {1}: {2}", apiId, methodArn, e.getErrorCode());
+            LOG.debugv("API {0} could not check the caller of {1}: {2}", parsed.resource().split("/", 2)[0], arn,
+                    e.getErrorCode());
             return e.getMessage();
         }
-        return refused.map(refusal -> AccessDeniedMessages.notAuthorized(refusal.callerArn(), INVOKE, masked(method),
+        return refused.map(refusal -> AccessDeniedMessages.notAuthorized(refusal.callerArn(), invoke, masked(parsed),
                 refusal.reason())).orElse(null);
     }
 

@@ -148,6 +148,13 @@ tools/aws/fetch_lambda_function_url_permissions.py (`functionUrlInvocation`). Ea
 URL botocore's GetFunctionUrlConfig answers with, the one the page says the key describes, or is the one value every
 example gives it.
 
+Calling a deployed API Gateway API is no operation of botocore's either. The API Gateway developer guide says a caller
+of a REST API method under user authentication needs IAM policies permitting it to invoke the method, names the
+actions those policies hold and what each is used for, and says an HTTP API route under IAM authorization is invoked
+only for a client with the namespace's permission, copied into tools/aws/sources/apigateway-invoke-permissions.json by
+tools/aws/fetch_apigateway_invoke_permissions.py (`executeApiInvocation`): the action used for that call, which the
+reference must list.
+
 An ElastiCache, MemoryDB, RDS or Aurora DSQL user whose authentication mode is IAM signs in with an IAM authentication
 token, a presigned request its client hands over as the password, and the connection is no operation of botocore's
 either. Each guide's page on IAM authentication names the action the connection needs and what it is granted on ("The
@@ -274,7 +281,8 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   without resource types are listed for exactly the scopes `rest-routes.json` reads routes for; and
   an operation authorized by method is one a route of its scope serves, named nowhere else here;
   every name `scopeNamespaces` moves is a usable name moved to another namespace; and
-  `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and `authTokens` gives
+  `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and
+  `executeApiInvocation` gives one action; and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
   own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
@@ -284,7 +292,8 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   publishes for that operation, every action listed without resource types must still have none,
   every operation authorized by method must still list its routes' methods, `scopeNamespaces` must still be
   what the reference's clients and botocore's models give, `functionUrlInvocation` what the Lambda developer
-  guide, the reference and botocore's function URL give, `authTokens` what the ElastiCache, MemoryDB, RDS and
+  guide, the reference and botocore's function URL give, `executeApiInvocation` what the API Gateway developer guide
+  and the reference give, `authTokens` what the ElastiCache, MemoryDB, RDS and
   Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock guide and the reference give, and
   `packageEndpoints` what the AWS CodeArtifact guide's pages, the reference and botocore's package formats give. An
   entry AWS has added is reported without failing: being behind leaves that operation authorized as its own name,
@@ -385,6 +394,9 @@ ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissi
 # The AWS Lambda developer guide's actions a function URL invocation needs under each auth type, with its example
 # policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
 FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-permissions.json"
+# The Amazon API Gateway developer guide's permissions model for invoking an API, its actions' format and its sentence
+# on an HTTP API route under IAM authorization, as tools/aws/fetch_apigateway_invoke_permissions.py copies them.
+EXECUTE_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/apigateway-invoke-permissions.json"
 # The ElastiCache, MemoryDB, RDS and Aurora DSQL guides' actions an IAM authentication token needs to connect, with their
 # example policies' statements, as tools/aws/fetch_iam_auth_token_permissions.py copies them.
 AUTH_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-auth-token-permissions.json"
@@ -1355,6 +1367,40 @@ def function_url_invocation(documents: list[dict], source: dict | None,
                 keys[key] = {"member": name}
         invocation.append({"action": action, "keys": dict(sorted(keys.items()))})
     return {"actions": invocation}
+
+
+def load_execute_api_permissions(source: Path = EXECUTE_API_PERMISSIONS) -> dict | None:
+    """The vendored Amazon API Gateway developer guide's invoke permissions, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def execute_api_invocation(documents: list[dict], source: dict | None) -> dict:
+    """The action calling a deployed API Gateway API under IAM authorization is checked for, from the developer guide
+    (`source`, `load_execute_api_permissions`): of the actions the REST permissions model says a caller's policies hold
+    ("These actions include execute-api:Invoke or execute-api:InvalidateCache"), the one its action format says is used
+    for the call that model says the policies permit ("permit a specified API caller to invoke the API method for which
+    user authentication is enabled"; "Invoke, used to invoke an API upon a client request"), in the namespace whose
+    permission the HTTP page says a route under IAM authorization needs ("API Gateway invokes your API route only if
+    the client has execute-api permission for the route"), and listed by the reference. None where the source or the
+    namespace's reference is missing; anything else fails the generation: the pages no longer say one thing."""
+    if not source:
+        return {}
+    rest, http = source["rest"], source["http"]
+    used = [entry["action"] for entry in source["actionFormat"]["actions"]
+            if entry["use"].startswith(f"used to {rest['verb']} ")]
+    if len(used) != 1:
+        raise ValueError(f"the API Gateway action format names {len(used)} actions used to {rest['verb']} an API, not "
+                         f"one")
+    action = f"{http['namespace']}:{used[0]}"
+    if action not in rest["actions"]:
+        raise ValueError(f"the API Gateway permissions model names {rest['actions']}, not {action}, which the action "
+                         f"format and the HTTP page name")
+    document = next((document for document in documents if document.get("Name") == http["namespace"]), None)
+    if document is None:
+        return {}
+    if used[0] not in {listed.get("Name") for listed in document.get("Actions") or []}:
+        raise ValueError(f"the API Gateway pages name {action}, which the reference does not list")
+    return {"action": action}
 
 
 def load_auth_token_permissions(source: Path = AUTH_TOKEN_PERMISSIONS) -> dict | None:
@@ -3842,6 +3888,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
         "webIdentitySession": web_identity_session(load_web_identity_session()),
         "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
+        "executeApiInvocation": execute_api_invocation(documents, load_execute_api_permissions()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
@@ -4140,6 +4187,9 @@ def _section_problems(document: dict) -> list[str]:
     if not _function_url_invocation_holds(document.get("functionUrlInvocation")):
         problems.append("functionUrlInvocation is not the lambda: actions invoking a function URL needs, each named "
                         "once with its keys, each read from a member of the stored URL or given one value")
+    if not _execute_api_invocation_holds(document.get("executeApiInvocation")):
+        problems.append("executeApiInvocation is not the one action calling an API Gateway API under IAM "
+                        "authorization is checked for")
     if not _auth_tokens_hold(document.get("authTokens")):
         problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
                         "authentication token needs to connect, the action of its own for each database role named "
@@ -4240,6 +4290,13 @@ def _function_url_invocation_holds(invocation: object) -> bool:
                     or not (NAME_RE.match(str(source.get("member", ""))) or isinstance(source.get("value"), str)):
                 return False
     return len(named) == len(set(named))
+
+
+def _execute_api_invocation_holds(invocation: object) -> bool:
+    """Whether the API invocation section is one action: Floci refuses a table without it, so the one generated where
+    the guide or the reference is missing is refused here too."""
+    return isinstance(invocation, dict) and set(invocation) == {"action"} \
+        and bool(re.match(r"^[a-z0-9-]+:[A-Za-z]+$", str(invocation["action"])))
 
 
 def _web_identity_session_holds(session: object) -> bool:
@@ -4703,6 +4760,15 @@ def main(argv: list[str] | None = None) -> int:
                           f"Lambda developer guide does (run tools/aws/fetch_lambda_function_url_permissions.py)",
                           file=sys.stderr)
                     return 1
+            execute_api_permissions = load_execute_api_permissions()
+            if args.source_dir is None and execute_api_permissions is not None:
+                import fetch_apigateway_invoke_permissions
+                if fetch_apigateway_invoke_permissions.stale(execute_api_permissions,
+                                                             *fetch_apigateway_invoke_permissions.fetch_all()):
+                    print(f"error: {EXECUTE_API_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon "
+                          f"API Gateway developer guide does (run tools/aws/fetch_apigateway_invoke_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             auth_token_permissions = load_auth_token_permissions()
             if args.source_dir is None and auth_token_permissions is not None:
                 import fetch_iam_auth_token_permissions
@@ -4802,6 +4868,7 @@ def main(argv: list[str] | None = None) -> int:
                     "webIdentityClaims": web_identity_claims(claim_keys),
                     "webIdentitySession": web_identity_session(web_session),
                     "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),
+                    "executeApiInvocation": execute_api_invocation(documents, execute_api_permissions),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),
