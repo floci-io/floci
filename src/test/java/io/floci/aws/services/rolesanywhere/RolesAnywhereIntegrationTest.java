@@ -45,134 +45,137 @@ class RolesAnywhereIntegrationTest {
                 .body("trustAnchor.notificationSettings", hasSize(2))
                 .extract().path("trustAnchor.trustAnchorId");
 
-        String anchorArn = given()
-                .header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().get("/trustanchor/" + anchorId)
-                .then().statusCode(200)
-                .body("trustAnchor.name", equalTo("anchor-" + suffix))
-                .extract().path("trustAnchor.trustAnchorArn");
+        String profileId = null;
+        String crlId = null;
+        try {
+            String anchorArn = given()
+                    .header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .when().get("/trustanchor/" + anchorId)
+                    .then().statusCode(200)
+                    .body("trustAnchor.name", equalTo("anchor-" + suffix))
+                    .extract().path("trustAnchor.trustAnchorArn");
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().post("/trustanchor/" + anchorId + "/enable")
-                .then().statusCode(200)
-                .body("trustAnchor.enabled", equalTo(true));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .when().post("/trustanchor/" + anchorId + "/enable")
+                    .then().statusCode(200)
+                    .body("trustAnchor.enabled", equalTo(true));
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().post("/trustanchor/" + anchorId + "/disable")
-                .then().statusCode(200)
-                .body("trustAnchor.enabled", equalTo(false));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .when().post("/trustanchor/" + anchorId + "/disable")
+                    .then().statusCode(200)
+                    .body("trustAnchor.enabled", equalTo(false));
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .contentType("application/json")
-                .body("{\"name\":\"anchor-upd-" + suffix + "\"}")
-                .when().patch("/trustanchor/" + anchorId)
-                .then().statusCode(200)
-                .body("trustAnchor.name", equalTo("anchor-upd-" + suffix));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .contentType("application/json")
+                    .body("{\"name\":\"anchor-upd-" + suffix + "\"}")
+                    .when().patch("/trustanchor/" + anchorId)
+                    .then().statusCode(200)
+                    .body("trustAnchor.name", equalTo("anchor-upd-" + suffix));
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .contentType("application/json")
-                .body("{\"trustAnchorId\":\"" + anchorId
-                        + "\",\"notificationSettings\":[{\"enabled\":true,\"event\":\"CA_CERTIFICATE_EXPIRY\",\"threshold\":10}]}")
-                .when().patch("/put-notifications-settings")
-                .then().statusCode(200);
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .contentType("application/json")
+                    .body("{\"trustAnchorId\":\"" + anchorId
+                            + "\",\"notificationSettings\":[{\"enabled\":true,\"event\":\"CA_CERTIFICATE_EXPIRY\",\"threshold\":10}]}")
+                    .when().patch("/put-notifications-settings")
+                    .then().statusCode(200);
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .contentType("application/json")
-                .body("{\"trustAnchorId\":\"" + anchorId
-                        + "\",\"notificationSettingKeys\":[{\"event\":\"CA_CERTIFICATE_EXPIRY\"}]}")
-                .when().patch("/reset-notifications-settings")
-                .then().statusCode(200);
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .contentType("application/json")
+                    .body("{\"trustAnchorId\":\"" + anchorId
+                            + "\",\"notificationSettingKeys\":[{\"event\":\"CA_CERTIFICATE_EXPIRY\"}]}")
+                    .when().patch("/reset-notifications-settings")
+                    .then().statusCode(200);
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .queryParam("resourceArn", anchorArn)
-                .when().get("/ListTagsForResource")
-                .then().statusCode(200)
-                .body("tags", hasSize(1));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .queryParam("resourceArn", anchorArn)
+                    .when().get("/ListTagsForResource")
+                    .then().statusCode(200)
+                    .body("tags", hasSize(1));
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .contentType("application/json")
-                .body("{\"resourceArn\":\"" + anchorArn + "\",\"tags\":[{\"key\":\"team\",\"value\":\"platform\"}]}")
-                .when().post("/TagResource")
-                .then().statusCode(201);
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .contentType("application/json")
+                    .body("{\"resourceArn\":\"" + anchorArn + "\",\"tags\":[{\"key\":\"team\",\"value\":\"platform\"}]}")
+                    .when().post("/TagResource")
+                    .then().statusCode(201);
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .contentType("application/json")
-                .body("{\"resourceArn\":\"" + anchorArn + "\",\"tagKeys\":[\"env\"]}")
-                .when().post("/UntagResource")
-                .then().statusCode(200);
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .contentType("application/json")
+                    .body("{\"resourceArn\":\"" + anchorArn + "\",\"tagKeys\":[\"env\"]}")
+                    .when().post("/UntagResource")
+                    .then().statusCode(200);
 
-        String profileId = given()
-                .header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .contentType("application/json")
-                .body("{\"name\":\"profile-" + suffix
-                        + "\",\"roleArns\":[\"arn:aws:iam::" + ACCOUNT + ":role/TestRole\"],\"durationSeconds\":1800}")
-                .when().post("/profiles")
-                .then().statusCode(201)
-                .body("profile.durationSeconds", equalTo(1800))
-                .extract().path("profile.profileId");
+            profileId = given()
+                    .header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .contentType("application/json")
+                    .body("{\"name\":\"profile-" + suffix
+                            + "\",\"roleArns\":[\"arn:aws:iam::" + ACCOUNT + ":role/TestRole\"],\"durationSeconds\":1800}")
+                    .when().post("/profiles")
+                    .then().statusCode(201)
+                    .body("profile.durationSeconds", equalTo(1800))
+                    .extract().path("profile.profileId");
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .contentType("application/json")
-                .body("{\"certificateField\":\"x509Subject\",\"mappingRules\":[{\"specifier\":\"CN\"}]}")
-                .when().put("/profiles/" + profileId + "/mappings")
-                .then().statusCode(200)
-                .body("profile.attributeMappings", hasSize(1));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .contentType("application/json")
+                    .body("{\"certificateField\":\"x509Subject\",\"mappingRules\":[{\"specifier\":\"CN\"}]}")
+                    .when().put("/profiles/" + profileId + "/mappings")
+                    .then().statusCode(200)
+                    .body("profile.attributeMappings", hasSize(1));
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .queryParam("certificateField", "x509Subject")
-                .when().delete("/profiles/" + profileId + "/mappings")
-                .then().statusCode(200)
-                .body("profile.attributeMappings", hasSize(0));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .queryParam("certificateField", "x509Subject")
+                    .when().delete("/profiles/" + profileId + "/mappings")
+                    .then().statusCode(200)
+                    .body("profile.attributeMappings", hasSize(0));
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().post("/profile/" + profileId + "/enable")
-                .then().statusCode(200)
-                .body("profile.enabled", equalTo(true));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .when().post("/profile/" + profileId + "/enable")
+                    .then().statusCode(200)
+                    .body("profile.enabled", equalTo(true));
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().post("/profile/" + profileId + "/disable")
-                .then().statusCode(200)
-                .body("profile.enabled", equalTo(false));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .when().post("/profile/" + profileId + "/disable")
+                    .then().statusCode(200)
+                    .body("profile.enabled", equalTo(false));
 
-        String crlData = Base64.getEncoder().encodeToString("dummy-crl".getBytes(StandardCharsets.UTF_8));
-        String crlId = given()
-                .header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .contentType("application/json")
-                .body("{\"name\":\"crl-" + suffix + "\",\"crlData\":\"" + crlData
-                        + "\",\"trustAnchorArn\":\"" + anchorArn + "\"}")
-                .when().post("/crls")
-                .then().statusCode(201)
-                .extract().path("crl.crlId");
+            String crlData = Base64.getEncoder().encodeToString("dummy-crl".getBytes(StandardCharsets.UTF_8));
+            crlId = given()
+                    .header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .contentType("application/json")
+                    .body("{\"name\":\"crl-" + suffix + "\",\"crlData\":\"" + crlData
+                            + "\",\"trustAnchorArn\":\"" + anchorArn + "\"}")
+                    .when().post("/crls")
+                    .then().statusCode(201)
+                    .extract().path("crl.crlId");
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().post("/crl/" + crlId + "/enable")
-                .then().statusCode(200)
-                .body("crl.enabled", equalTo(true));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .when().post("/crl/" + crlId + "/enable")
+                    .then().statusCode(200)
+                    .body("crl.enabled", equalTo(true));
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().post("/crl/" + crlId + "/disable")
-                .then().statusCode(200)
-                .body("crl.enabled", equalTo(false));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .when().post("/crl/" + crlId + "/disable")
+                    .then().statusCode(200)
+                    .body("crl.enabled", equalTo(false));
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().get("/subjects")
-                .then().statusCode(200)
-                .body("subjects", hasSize(0));
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .when().get("/subjects")
+                    .then().statusCode(200)
+                    .body("subjects", hasSize(0));
 
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().get("/subject/00000000-0000-0000-0000-000000000000")
-                .then().statusCode(404);
-
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().delete("/crl/" + crlId)
-                .then().statusCode(200);
-
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().delete("/profile/" + profileId)
-                .then().statusCode(200);
-
-        given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
-                .when().delete("/trustanchor/" + anchorId)
-                .then().statusCode(200);
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .when().get("/subject/00000000-0000-0000-0000-000000000000")
+                    .then().statusCode(404);
+        } finally {
+            if (crlId != null) {
+                given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                        .when().delete("/crl/" + crlId);
+            }
+            if (profileId != null) {
+                given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                        .when().delete("/profile/" + profileId);
+            }
+            given().header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                    .when().delete("/trustanchor/" + anchorId);
+        }
     }
 }

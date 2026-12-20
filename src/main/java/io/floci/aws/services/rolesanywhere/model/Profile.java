@@ -26,6 +26,10 @@ public class Profile {
     private int durationSeconds;
     private boolean acceptRoleSessionName;
     private List<AttributeMapping> attributeMappings = new ArrayList<>();
+    private String aliasName;
+    private String aliasArn;
+    private String previousAliasName;
+    private TipConfiguration tipConfiguration;
     private Map<String, String> tags = new LinkedHashMap<>();
 
     public Profile() {
@@ -141,6 +145,38 @@ public class Profile {
 
     public void setAttributeMappings(List<AttributeMapping> attributeMappings) {
         this.attributeMappings = attributeMappings;
+    }
+
+    public String getAliasName() {
+        return aliasName;
+    }
+
+    public void setAliasName(String aliasName) {
+        this.aliasName = aliasName;
+    }
+
+    public String getAliasArn() {
+        return aliasArn;
+    }
+
+    public void setAliasArn(String aliasArn) {
+        this.aliasArn = aliasArn;
+    }
+
+    public String getPreviousAliasName() {
+        return previousAliasName;
+    }
+
+    public void setPreviousAliasName(String previousAliasName) {
+        this.previousAliasName = previousAliasName;
+    }
+
+    public TipConfiguration getTipConfiguration() {
+        return tipConfiguration;
+    }
+
+    public void setTipConfiguration(TipConfiguration tipConfiguration) {
+        this.tipConfiguration = tipConfiguration;
     }
 
     public Map<String, String> getTags() {

@@ -130,11 +130,15 @@ class RolesAnywhereIamEnforcementIntegrationTest {
                 .when().post("/profiles")
                 .then().statusCode(403);
 
-        given().header("Authorization", auth(withPassRole, "rolesanywhere"))
+        String profileId = given().header("Authorization", auth(withPassRole, "rolesanywhere"))
                 .contentType("application/json")
                 .body(body)
                 .when().post("/profiles")
-                .then().statusCode(201);
+                .then().statusCode(201)
+                .extract().path("profile.profileId");
+        cleanup.register(() -> given().port(baseUri.getPort())
+                .header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                .delete("/profile/" + profileId));
     }
 
     @Test
@@ -151,11 +155,15 @@ class RolesAnywhereIamEnforcementIntegrationTest {
         String allowedBody = "{\"name\":\"TaggedProd\",\"source\":{\"sourceType\":\"CERTIFICATE_BUNDLE\","
                 + "\"sourceData\":{\"x509CertificateData\":\"AAAA\"}},"
                 + "\"tags\":[{\"key\":\"env\",\"value\":\"prod\"}]}";
-        given().header("Authorization", auth(key, "rolesanywhere"))
+        String anchorId = given().header("Authorization", auth(key, "rolesanywhere"))
                 .contentType("application/json")
                 .body(allowedBody)
                 .when().post("/trustanchors")
-                .then().statusCode(201);
+                .then().statusCode(201)
+                .extract().path("trustAnchor.trustAnchorId");
+        cleanup.register(() -> given().port(baseUri.getPort())
+                .header("Authorization", auth(ACCOUNT, "rolesanywhere"))
+                .delete("/trustanchor/" + anchorId));
 
         String deniedBody = "{\"name\":\"TaggedDev\",\"source\":{\"sourceType\":\"CERTIFICATE_BUNDLE\","
                 + "\"sourceData\":{\"x509CertificateData\":\"AAAA\"}},"

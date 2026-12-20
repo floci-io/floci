@@ -2,8 +2,10 @@ package io.floci.aws.services.rolesanywhere;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.rolesanywhere.model.AttributeMapping;
@@ -14,6 +16,7 @@ import io.floci.aws.services.rolesanywhere.model.Profile;
 import io.floci.aws.services.rolesanywhere.model.Source;
 import io.floci.aws.services.rolesanywhere.model.SourceData;
 import io.floci.aws.services.rolesanywhere.model.Subject;
+import io.floci.aws.services.rolesanywhere.model.TipConfiguration;
 import io.floci.aws.services.rolesanywhere.model.TrustAnchor;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -29,8 +32,11 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -52,22 +58,30 @@ public class RolesAnywhereService implements Resettable {
     private static final int MIN_THRESHOLD = 1;
     private static final int MAX_THRESHOLD = 360;
     private static final int DEFAULT_PAGE_SIZE = 100;
+    private static final int MAX_NEXT_TOKEN_LENGTH = 10000;
+    private static final int MAX_ALIAS_NAME_LENGTH = 256;
     private static final String DEFAULT_CHANNEL = "ALL";
     private static final String EVENT_CA_EXPIRY = "CA_CERTIFICATE_EXPIRY";
     private static final String EVENT_EE_EXPIRY = "END_ENTITY_CERTIFICATE_EXPIRY";
 
     private static final Pattern RESOURCE_NAME_PATTERN = Pattern.compile("[ a-zA-Z0-9-_]*");
+    private static final Pattern ALIAS_NAME_PATTERN =
+            Pattern.compile("(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?");
     private static final Set<String> TRUST_ANCHOR_TYPES = Set.of(
             "AWS_ACM_PCA", "CERTIFICATE_BUNDLE", "SELF_SIGNED_REPOSITORY");
     private static final Set<String> NOTIFICATION_EVENTS = Set.of(EVENT_CA_EXPIRY, EVENT_EE_EXPIRY);
     private static final Set<String> NOTIFICATION_CHANNELS = Set.of(DEFAULT_CHANNEL);
     private static final Set<String> CERTIFICATE_FIELDS = Set.of("x509Subject", "x509Issuer", "x509SAN");
+    private static final Set<String> TIP_STATUSES = Set.of("ENABLED", "DISABLED");
+    private static final Set<String> TIP_SUBJECT_TYPES = Set.of("workload", "user");
+    private static final Set<String> TIP_SUBJECT_SOURCES = Set.of("x509Subject/CN", "x509SAN/URI");
 
     private final AccountAwareStorageBackend<TrustAnchor> trustAnchors;
     private final AccountAwareStorageBackend<Profile> profiles;
     private final AccountAwareStorageBackend<Crl> crls;
     private final AccountAwareStorageBackend<Subject> subjects;
     private final RegionResolver regionResolver;
+    private final ConcurrentHashMap<String, Object> tagLocks = new ConcurrentHashMap<>();
 
     @Inject
     public RolesAnywhereService(StorageFactory storageFactory, RegionResolver regionResolver) {
@@ -137,11 +151,14 @@ public class RolesAnywhereService implements Resettable {
     public TrustAnchor updateTrustAnchor(String trustAnchorId, JsonNode request, String region) {
         TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
         requireObject(request, "Request body");
-        if (hasNonNull(request, "name")) {
-            anchor.setName(validateName(request.get("name").asString()));
+        String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
+        Source newSource = hasNonNull(request, "source") ? parseAndValidateSource(request.get("source")) : null;
+
+        if (newName != null) {
+            anchor.setName(newName);
         }
-        if (hasNonNull(request, "source")) {
-            anchor.setSource(parseAndValidateSource(request.get("source")));
+        if (newSource != null) {
+            anchor.setSource(newSource);
         }
         anchor.setUpdatedAt(Instant.now().toString());
         trustAnchors.put(key(region, trustAnchorId), anchor);
@@ -151,6 +168,7 @@ public class RolesAnywhereService implements Resettable {
     public TrustAnchor deleteTrustAnchor(String trustAnchorId, String region) {
         TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
         trustAnchors.delete(key(region, trustAnchorId));
+        tagLocks.remove(anchor.getTrustAnchorArn());
         return anchor;
     }
 
@@ -173,7 +191,7 @@ public class RolesAnywhereService implements Resettable {
     public Page<TrustAnchor> listTrustAnchors(String region, Integer pageSize, String nextToken) {
         List<TrustAnchor> all = listByRegion(trustAnchors, region,
                 Comparator.comparing(TrustAnchor::getTrustAnchorId));
-        return paginate(all, pageSize, nextToken);
+        return paginate(all, TrustAnchor::getTrustAnchorId, pageSize, nextToken);
     }
 
     public TrustAnchor putNotificationSettings(JsonNode request, String region) {
@@ -205,14 +223,8 @@ public class RolesAnywhereService implements Resettable {
             String channel = hasNonNull(keyNode, "channel")
                     ? validateChannel(keyNode.get("channel").asString())
                     : DEFAULT_CHANNEL;
-            int idx = findNotificationSettingIndex(settings, event, channel);
-            NotificationSettingDetail resetValue = new NotificationSettingDetail(
-                    true, event, DEFAULT_NOTIFICATION_THRESHOLD, channel, defaultConfiguredBy);
-            if (idx >= 0) {
-                settings.set(idx, resetValue);
-            } else {
-                settings.add(resetValue);
-            }
+            upsertNotificationSetting(settings, new NotificationSettingDetail(
+                    true, event, DEFAULT_NOTIFICATION_THRESHOLD, channel, defaultConfiguredBy));
         }
         anchor.setNotificationSettings(settings);
         anchor.setUpdatedAt(Instant.now().toString());
@@ -225,8 +237,9 @@ public class RolesAnywhereService implements Resettable {
     public Profile createProfile(JsonNode request, String region) {
         requireObject(request, "Request body");
         String name = validateName(requiredText(request, "name"));
-        List<String> roleArns = parseStringList(request, "roleArns", true, MAX_ROLE_ARNS);
-        List<String> managedPolicyArns = parseStringList(request, "managedPolicyArns", false, MAX_MANAGED_POLICIES);
+        List<String> roleArns = parseArnList(request, "roleArns", true, MAX_ROLE_ARNS, "role");
+        List<String> managedPolicyArns = parseArnList(
+                request, "managedPolicyArns", false, MAX_MANAGED_POLICIES, "policy");
         int durationSeconds = hasNonNull(request, "durationSeconds")
                 ? validateDuration(request.get("durationSeconds").asInt())
                 : DEFAULT_DURATION_SECONDS;
@@ -236,6 +249,15 @@ public class RolesAnywhereService implements Resettable {
         boolean acceptRoleSessionName = hasNonNull(request, "acceptRoleSessionName")
                 && request.get("acceptRoleSessionName").asBoolean();
         String sessionPolicy = hasNonNull(request, "sessionPolicy") ? request.get("sessionPolicy").asString() : null;
+        String aliasName = hasNonNull(request, "aliasName")
+                ? validateAliasName(request.get("aliasName").asString())
+                : null;
+        String aliasArn = aliasName != null && !aliasName.isEmpty()
+                ? regionResolver.buildArn(SERVICE, region, "alias/profile/" + aliasName)
+                : null;
+        TipConfiguration tipConfiguration = hasNonNull(request, "tipConfiguration")
+                ? parseAndValidateTipConfiguration(request.get("tipConfiguration"))
+                : null;
         Map<String, String> tags = parseAndValidateTags(request.get("tags"));
 
         String id = UUID.randomUUID().toString();
@@ -256,6 +278,9 @@ public class RolesAnywhereService implements Resettable {
         profile.setUpdatedAt(now);
         profile.setDurationSeconds(durationSeconds);
         profile.setAcceptRoleSessionName(acceptRoleSessionName);
+        profile.setAliasName(aliasName);
+        profile.setAliasArn(aliasArn);
+        profile.setTipConfiguration(tipConfiguration);
         profile.setTags(tags);
 
         profiles.put(key(region, id), profile);
@@ -269,25 +294,60 @@ public class RolesAnywhereService implements Resettable {
     public Profile updateProfile(String profileId, JsonNode request, String region) {
         Profile profile = requireProfile(profileId, region);
         requireObject(request, "Request body");
-        if (hasNonNull(request, "name")) {
-            profile.setName(validateName(request.get("name").asString()));
+        // Kiểm tra toàn bộ field trước khi gán lên object trong storage để tránh ghi dở khi validation lỗi.
+        String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
+        boolean hasSessionPolicy = request.has("sessionPolicy");
+        String newSessionPolicy = hasSessionPolicy && !request.get("sessionPolicy").isNull()
+                ? request.get("sessionPolicy").asString()
+                : null;
+        List<String> newRoleArns = hasNonNull(request, "roleArns")
+                ? parseArnList(request, "roleArns", false, MAX_ROLE_ARNS, "role")
+                : null;
+        List<String> newManagedPolicyArns = hasNonNull(request, "managedPolicyArns")
+                ? parseArnList(request, "managedPolicyArns", false, MAX_MANAGED_POLICIES, "policy")
+                : null;
+        Integer newDuration = hasNonNull(request, "durationSeconds")
+                ? validateDuration(request.get("durationSeconds").asInt())
+                : null;
+        Boolean newAcceptRoleSessionName = hasNonNull(request, "acceptRoleSessionName")
+                ? request.get("acceptRoleSessionName").asBoolean()
+                : null;
+        boolean hasAliasName = hasNonNull(request, "aliasName");
+        String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
+        TipConfiguration newTipConfig = hasNonNull(request, "tipConfiguration")
+                ? parseAndValidateTipConfiguration(request.get("tipConfiguration"))
+                : null;
+
+        if (newName != null) {
+            profile.setName(newName);
         }
-        if (request.has("sessionPolicy")) {
-            profile.setSessionPolicy(request.get("sessionPolicy").isNull()
+        if (hasSessionPolicy) {
+            profile.setSessionPolicy(newSessionPolicy);
+        }
+        if (newRoleArns != null) {
+            profile.setRoleArns(newRoleArns);
+        }
+        if (newManagedPolicyArns != null) {
+            profile.setManagedPolicyArns(newManagedPolicyArns);
+        }
+        if (newDuration != null) {
+            profile.setDurationSeconds(newDuration);
+        }
+        if (newAcceptRoleSessionName != null) {
+            profile.setAcceptRoleSessionName(newAcceptRoleSessionName);
+        }
+        if (hasAliasName) {
+            String previous = profile.getAliasName();
+            if (previous != null && !previous.isEmpty() && !previous.equals(newAliasName)) {
+                profile.setPreviousAliasName(previous);
+            }
+            profile.setAliasName(newAliasName);
+            profile.setAliasArn(newAliasName.isEmpty()
                     ? null
-                    : request.get("sessionPolicy").asString());
+                    : regionResolver.buildArn(SERVICE, region, "alias/profile/" + newAliasName));
         }
-        if (hasNonNull(request, "roleArns")) {
-            profile.setRoleArns(parseStringList(request, "roleArns", false, MAX_ROLE_ARNS));
-        }
-        if (hasNonNull(request, "managedPolicyArns")) {
-            profile.setManagedPolicyArns(parseStringList(request, "managedPolicyArns", false, MAX_MANAGED_POLICIES));
-        }
-        if (hasNonNull(request, "durationSeconds")) {
-            profile.setDurationSeconds(validateDuration(request.get("durationSeconds").asInt()));
-        }
-        if (hasNonNull(request, "acceptRoleSessionName")) {
-            profile.setAcceptRoleSessionName(request.get("acceptRoleSessionName").asBoolean());
+        if (newTipConfig != null) {
+            profile.setTipConfiguration(newTipConfig);
         }
         profile.setUpdatedAt(Instant.now().toString());
         profiles.put(key(region, profileId), profile);
@@ -297,6 +357,7 @@ public class RolesAnywhereService implements Resettable {
     public Profile deleteProfile(String profileId, String region) {
         Profile profile = requireProfile(profileId, region);
         profiles.delete(key(region, profileId));
+        tagLocks.remove(profile.getProfileArn());
         return profile;
     }
 
@@ -318,7 +379,7 @@ public class RolesAnywhereService implements Resettable {
 
     public Page<Profile> listProfiles(String region, Integer pageSize, String nextToken) {
         List<Profile> all = listByRegion(profiles, region, Comparator.comparing(Profile::getProfileId));
-        return paginate(all, pageSize, nextToken);
+        return paginate(all, Profile::getProfileId, pageSize, nextToken);
     }
 
     public Profile putAttributeMapping(String profileId, JsonNode request, String region) {
@@ -414,11 +475,16 @@ public class RolesAnywhereService implements Resettable {
     public Crl updateCrl(String crlId, JsonNode request, String region) {
         Crl crl = requireCrl(crlId, region);
         requireObject(request, "Request body");
-        if (hasNonNull(request, "name")) {
-            crl.setName(validateName(request.get("name").asString()));
+        String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
+        String newCrlData = hasNonNull(request, "crlData")
+                ? validateBase64(request.get("crlData").asString(), "crlData")
+                : null;
+
+        if (newName != null) {
+            crl.setName(newName);
         }
-        if (hasNonNull(request, "crlData")) {
-            crl.setCrlData(validateBase64(request.get("crlData").asString(), "crlData"));
+        if (newCrlData != null) {
+            crl.setCrlData(newCrlData);
         }
         crl.setUpdatedAt(Instant.now().toString());
         crls.put(key(region, crlId), crl);
@@ -428,6 +494,7 @@ public class RolesAnywhereService implements Resettable {
     public Crl deleteCrl(String crlId, String region) {
         Crl crl = requireCrl(crlId, region);
         crls.delete(key(region, crlId));
+        tagLocks.remove(crl.getCrlArn());
         return crl;
     }
 
@@ -449,7 +516,7 @@ public class RolesAnywhereService implements Resettable {
 
     public Page<Crl> listCrls(String region, Integer pageSize, String nextToken) {
         List<Crl> all = listByRegion(crls, region, Comparator.comparing(Crl::getCrlId));
-        return paginate(all, pageSize, nextToken);
+        return paginate(all, Crl::getCrlId, pageSize, nextToken);
     }
 
     // -------------------------------------------------------------- subjects
@@ -461,33 +528,44 @@ public class RolesAnywhereService implements Resettable {
 
     public Page<Subject> listSubjects(String region, Integer pageSize, String nextToken) {
         List<Subject> all = listByRegion(subjects, region, Comparator.comparing(Subject::getSubjectId));
-        return paginate(all, pageSize, nextToken);
+        return paginate(all, Subject::getSubjectId, pageSize, nextToken);
     }
 
     // ------------------------------------------------------------------ tags
 
     public void tagResource(String resourceArn, JsonNode tagsNode) {
         Map<String, String> incoming = parseAndValidateTags(tagsNode);
-        TaggedResource target = requireTaggedResource(resourceArn);
-        Map<String, String> merged = new LinkedHashMap<>(target.tags());
-        merged.putAll(incoming);
-        if (merged.size() > MAX_TAGS) {
-            throw new AwsException("TooManyTagsException",
-                    "Resource cannot have more than " + MAX_TAGS + " tags.", 400);
+        if (resourceArn == null || resourceArn.isBlank()) {
+            throw notFound("Resource " + resourceArn + " not found.");
         }
-        target.save(merged);
+        Object lock = tagLocks.computeIfAbsent(resourceArn, k -> new Object());
+        synchronized (lock) {
+            TaggedResource target = requireTaggedResource(resourceArn);
+            Map<String, String> merged = new LinkedHashMap<>(target.tags());
+            merged.putAll(incoming);
+            if (merged.size() > MAX_TAGS) {
+                throw tooManyTags();
+            }
+            target.save(merged);
+        }
     }
 
     public void untagResource(String resourceArn, List<String> tagKeys) {
-        TaggedResource target = requireTaggedResource(resourceArn);
-        if (tagKeys == null || tagKeys.isEmpty()) {
-            return;
+        if (resourceArn == null || resourceArn.isBlank()) {
+            throw notFound("Resource " + resourceArn + " not found.");
         }
-        Map<String, String> updated = new LinkedHashMap<>(target.tags());
-        for (String tagKey : tagKeys) {
-            updated.remove(tagKey);
+        Object lock = tagLocks.computeIfAbsent(resourceArn, k -> new Object());
+        synchronized (lock) {
+            TaggedResource target = requireTaggedResource(resourceArn);
+            if (tagKeys == null || tagKeys.isEmpty()) {
+                return;
+            }
+            Map<String, String> updated = new LinkedHashMap<>(target.tags());
+            for (String tagKey : tagKeys) {
+                updated.remove(tagKey);
+            }
+            target.save(updated);
         }
-        target.save(updated);
     }
 
     public Map<String, String> listTagsForResource(String resourceArn) {
@@ -495,29 +573,9 @@ public class RolesAnywhereService implements Resettable {
     }
 
     Map<String, String> storedResourceTags(String region, String account, String arn) {
-        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
-            return Map.of();
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String resourceType = parsed.resourceType();
-        String id = parsed.resourceId();
-        if (id == null || id.isBlank()) {
-            return Map.of();
-        }
-        String storageKey = key(region, id);
-        if ("trust-anchor".equals(resourceType)) {
-            return AccountAwareStorageBackend.readInAccount(trustAnchors, account, storageKey)
-                    .map(TrustAnchor::getTags).orElse(Map.of());
-        }
-        if ("profile".equals(resourceType)) {
-            return AccountAwareStorageBackend.readInAccount(profiles, account, storageKey)
-                    .map(Profile::getTags).orElse(Map.of());
-        }
-        if ("crl".equals(resourceType)) {
-            return AccountAwareStorageBackend.readInAccount(crls, account, storageKey)
-                    .map(Crl::getTags).orElse(Map.of());
-        }
-        return Map.of();
+        return findTaggedResource(arn, account, region, true)
+                .map(TaggedResource::tags)
+                .orElse(Map.of());
     }
 
     @Override
@@ -526,6 +584,7 @@ public class RolesAnywhereService implements Resettable {
         profiles.clear();
         crls.clear();
         subjects.clear();
+        tagLocks.clear();
     }
 
     // --------------------------------------------------------------- helpers
@@ -541,63 +600,90 @@ public class RolesAnywhereService implements Resettable {
             throw notFound("Resource " + resourceArn + " not found.");
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(resourceArn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId())) {
-            throw notFound("Resource " + resourceArn + " not found.");
+        return findTaggedResource(resourceArn, regionResolver.getAccountId(), parsed.region(), false)
+                .orElseThrow(() -> notFound("Resource " + resourceArn + " not found."));
+    }
+
+    private Optional<TaggedResource> findTaggedResource(String arn, String account, String region,
+                                                        boolean crossAccountRead) {
+        if (arn == null || !AwsArnUtils.isArnFor(arn, SERVICE)) {
+            return Optional.empty();
         }
-        String region = parsed.region();
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.accountId().equals(account)
+                || !parsed.region().equals(region)
+                || !matchesRegionPartition(parsed)) {
+            return Optional.empty();
+        }
         String resourceType = parsed.resourceType();
         String id = parsed.resourceId();
+        if (id == null || id.isBlank()) {
+            return Optional.empty();
+        }
         String storageKey = key(region, id);
 
         if ("trust-anchor".equals(resourceType)) {
-            TrustAnchor anchor = trustAnchors.get(storageKey)
-                    .orElseThrow(() -> notFound("TrustAnchor " + resourceArn + " not found."));
-            return new TaggedResource() {
-                @Override
-                public Map<String, String> tags() {
-                    return anchor.getTags();
-                }
+            Optional<TrustAnchor> found = crossAccountRead
+                    ? AccountAwareStorageBackend.readInAccount(trustAnchors, account, storageKey)
+                    : trustAnchors.get(storageKey);
+            return found.filter(anchor -> arn.equals(anchor.getTrustAnchorArn()))
+                    .map(anchor -> new TaggedResource() {
+                        @Override
+                        public Map<String, String> tags() {
+                            return anchor.getTags();
+                        }
 
-                @Override
-                public void save(Map<String, String> updated) {
-                    anchor.setTags(updated);
-                    trustAnchors.put(storageKey, anchor);
-                }
-            };
+                        @Override
+                        public void save(Map<String, String> updated) {
+                            anchor.setTags(updated);
+                            trustAnchors.put(storageKey, anchor);
+                        }
+                    });
         }
         if ("profile".equals(resourceType)) {
-            Profile profile = profiles.get(storageKey)
-                    .orElseThrow(() -> notFound("Profile " + resourceArn + " not found."));
-            return new TaggedResource() {
-                @Override
-                public Map<String, String> tags() {
-                    return profile.getTags();
-                }
+            Optional<Profile> found = crossAccountRead
+                    ? AccountAwareStorageBackend.readInAccount(profiles, account, storageKey)
+                    : profiles.get(storageKey);
+            return found.filter(profile -> arn.equals(profile.getProfileArn()))
+                    .map(profile -> new TaggedResource() {
+                        @Override
+                        public Map<String, String> tags() {
+                            return profile.getTags();
+                        }
 
-                @Override
-                public void save(Map<String, String> updated) {
-                    profile.setTags(updated);
-                    profiles.put(storageKey, profile);
-                }
-            };
+                        @Override
+                        public void save(Map<String, String> updated) {
+                            profile.setTags(updated);
+                            profiles.put(storageKey, profile);
+                        }
+                    });
         }
         if ("crl".equals(resourceType)) {
-            Crl crl = crls.get(storageKey)
-                    .orElseThrow(() -> notFound("CRL " + resourceArn + " not found."));
-            return new TaggedResource() {
-                @Override
-                public Map<String, String> tags() {
-                    return crl.getTags();
-                }
+            Optional<Crl> found = crossAccountRead
+                    ? AccountAwareStorageBackend.readInAccount(crls, account, storageKey)
+                    : crls.get(storageKey);
+            return found.filter(crl -> arn.equals(crl.getCrlArn()))
+                    .map(crl -> new TaggedResource() {
+                        @Override
+                        public Map<String, String> tags() {
+                            return crl.getTags();
+                        }
 
-                @Override
-                public void save(Map<String, String> updated) {
-                    crl.setTags(updated);
-                    crls.put(storageKey, crl);
-                }
-            };
+                        @Override
+                        public void save(Map<String, String> updated) {
+                            crl.setTags(updated);
+                            crls.put(storageKey, crl);
+                        }
+                    });
         }
-        throw notFound("Resource " + resourceArn + " not found.");
+        return Optional.empty();
+    }
+
+    private boolean matchesRegionPartition(AwsArnUtils.Arn parsed) {
+        if (parsed.region().isBlank()) {
+            return false;
+        }
+        return AwsRegions.partitionFor(parsed.region()).equals(parsed.partition());
     }
 
     private TrustAnchor requireTrustAnchor(String trustAnchorId, String region) {
@@ -611,10 +697,14 @@ public class RolesAnywhereService implements Resettable {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(trustAnchorArn);
         if (!parsed.accountId().equals(regionResolver.getAccountId())
-                || !parsed.region().equals(region)) {
+                || !parsed.region().equals(region)
+                || !matchesRegionPartition(parsed)) {
             throw notFound("TrustAnchor " + trustAnchorArn + " not found.");
         }
-        requireTrustAnchor(parsed.resourceId(), region);
+        TrustAnchor anchor = requireTrustAnchor(parsed.resourceId(), region);
+        if (!trustAnchorArn.equals(anchor.getTrustAnchorArn())) {
+            throw notFound("TrustAnchor " + trustAnchorArn + " not found.");
+        }
     }
 
     private Profile requireProfile(String profileId, String region) {
@@ -657,33 +747,31 @@ public class RolesAnywhereService implements Resettable {
             Integer threshold = null;
             if (hasNonNull(entry, "threshold")) {
                 int value = entry.get("threshold").asInt();
-                if (value < MIN_THRESHOLD || value > MAX_THRESHOLD) {
-                    throw validation("threshold must be between " + MIN_THRESHOLD + " and " + MAX_THRESHOLD);
+                String violation = SmithyValidationErrors.outOfRange(
+                        "notificationSettings.threshold", value, MIN_THRESHOLD, MAX_THRESHOLD);
+                if (violation != null) {
+                    throw SmithyValidationErrors.validationException(violation);
                 }
                 threshold = value;
             } else if (enabled) {
                 throw validation("threshold is required when notification setting is enabled");
             }
-            NotificationSettingDetail detail = new NotificationSettingDetail(
-                    enabled, event, threshold, channel, configuredBy);
-            int idx = findNotificationSettingIndex(target, event, channel);
-            if (idx >= 0) {
-                target.set(idx, detail);
-            } else {
-                target.add(detail);
-            }
+            upsertNotificationSetting(target, new NotificationSettingDetail(
+                    enabled, event, threshold, channel, configuredBy));
         }
     }
 
-    private int findNotificationSettingIndex(List<NotificationSettingDetail> list,
-                                             String event, String channel) {
-        for (int i = 0; i < list.size(); i++) {
-            NotificationSettingDetail item = list.get(i);
-            if (event.equals(item.getEvent()) && channel.equals(item.getChannel())) {
-                return i;
+    private void upsertNotificationSetting(List<NotificationSettingDetail> target,
+                                           NotificationSettingDetail detail) {
+        for (int i = 0; i < target.size(); i++) {
+            NotificationSettingDetail item = target.get(i);
+            if (detail.getEvent().equals(item.getEvent())
+                    && detail.getChannel().equals(item.getChannel())) {
+                target.set(i, detail);
+                return;
             }
         }
-        return -1;
+        target.add(detail);
     }
 
     private Source parseAndValidateSource(JsonNode sourceNode) {
@@ -717,6 +805,31 @@ public class RolesAnywhereService implements Resettable {
         return source;
     }
 
+    private TipConfiguration parseAndValidateTipConfiguration(JsonNode tipNode) {
+        if (!tipNode.isObject()) {
+            throw validation("tipConfiguration must be a JSON object");
+        }
+        String status = requiredText(tipNode, "status");
+        if (!TIP_STATUSES.contains(status)) {
+            throw validation("Invalid tipConfiguration.status: " + status);
+        }
+        String subjectType = null;
+        if (hasNonNull(tipNode, "subjectType")) {
+            subjectType = tipNode.get("subjectType").asString();
+            if (!TIP_SUBJECT_TYPES.contains(subjectType)) {
+                throw validation("Invalid tipConfiguration.subjectType: " + subjectType);
+            }
+        }
+        String subjectSource = null;
+        if (hasNonNull(tipNode, "subjectSource")) {
+            subjectSource = tipNode.get("subjectSource").asString();
+            if (!TIP_SUBJECT_SOURCES.contains(subjectSource)) {
+                throw validation("Invalid tipConfiguration.subjectSource: " + subjectSource);
+            }
+        }
+        return new TipConfiguration(status, subjectType, subjectSource);
+    }
+
     private Map<String, String> parseAndValidateTags(JsonNode tagsNode) {
         Map<String, String> result = new LinkedHashMap<>();
         if (tagsNode == null || tagsNode.isNull()) {
@@ -726,8 +839,7 @@ public class RolesAnywhereService implements Resettable {
             throw validation("tags must be an array");
         }
         if (tagsNode.size() > MAX_TAGS) {
-            throw new AwsException("TooManyTagsException",
-                    "Resource cannot have more than " + MAX_TAGS + " tags.", 400);
+            throw tooManyTags();
         }
         for (JsonNode tag : tagsNode) {
             String tagKey = requiredText(tag, "key");
@@ -739,7 +851,8 @@ public class RolesAnywhereService implements Resettable {
         return result;
     }
 
-    private List<String> parseStringList(JsonNode request, String field, boolean required, int maxSize) {
+    private List<String> parseArnList(JsonNode request, String field, boolean required,
+                                      int maxSize, String expectedResourceType) {
         if (!request.has(field) || request.get(field).isNull()) {
             if (required) {
                 throw validation(field + " is required");
@@ -755,22 +868,37 @@ public class RolesAnywhereService implements Resettable {
         }
         List<String> list = new ArrayList<>();
         for (JsonNode item : node) {
-            list.add(item.asString());
+            if (item == null || item.isNull()) {
+                throw validation(field + " entries must be valid IAM " + expectedResourceType + " ARNs");
+            }
+            String arn = item.asString();
+            if (arn.isBlank() || !AwsArnUtils.isArnFor(arn, "iam", expectedResourceType)) {
+                throw validation("Invalid IAM " + expectedResourceType + " ARN in " + field + ": " + arn);
+            }
+            list.add(arn);
         }
         return list;
     }
 
     private String validateName(String name) {
-        if (name.isEmpty() || name.length() > 255 || !RESOURCE_NAME_PATTERN.matcher(name).matches()) {
+        if (name.isBlank() || name.length() > 255 || !RESOURCE_NAME_PATTERN.matcher(name).matches()) {
             throw validation("Invalid name: " + name);
         }
         return name;
     }
 
+    private String validateAliasName(String aliasName) {
+        if (aliasName.length() > MAX_ALIAS_NAME_LENGTH || !ALIAS_NAME_PATTERN.matcher(aliasName).matches()) {
+            throw validation("Invalid aliasName: " + aliasName);
+        }
+        return aliasName;
+    }
+
     private int validateDuration(int duration) {
-        if (duration < MIN_DURATION_SECONDS || duration > MAX_DURATION_SECONDS) {
-            throw validation("durationSeconds must be between "
-                    + MIN_DURATION_SECONDS + " and " + MAX_DURATION_SECONDS);
+        String violation = SmithyValidationErrors.outOfRange(
+                "durationSeconds", duration, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
         }
         return duration;
     }
@@ -818,25 +946,29 @@ public class RolesAnywhereService implements Resettable {
         return result;
     }
 
-    private <T> Page<T> paginate(List<T> all, Integer pageSize, String nextToken) {
+    private <T> Page<T> paginate(List<T> all, Function<T, String> keyExtractor,
+                                 Integer pageSize, String nextToken) {
         int limit = pageSize == null ? DEFAULT_PAGE_SIZE : pageSize;
         if (limit < 1) {
             throw validation("pageSize must be positive");
         }
-        int offset = 0;
-        if (nextToken != null && !nextToken.isBlank()) {
-            try {
-                offset = Integer.parseInt(nextToken);
-            } catch (NumberFormatException e) {
+        int start = 0;
+        if (nextToken != null) {
+            if (nextToken.isBlank() || nextToken.length() > MAX_NEXT_TOKEN_LENGTH) {
                 throw validation("Invalid nextToken");
             }
-            if (offset < 0 || offset > all.size()) {
-                throw validation("Invalid nextToken");
+            start = all.size();
+            for (int i = 0; i < all.size(); i++) {
+                if (keyExtractor.apply(all.get(i)).compareTo(nextToken) > 0) {
+                    start = i;
+                    break;
+                }
             }
         }
-        int end = Math.min(all.size(), offset + limit);
-        List<T> items = new ArrayList<>(all.subList(offset, end));
-        String outToken = end < all.size() ? Integer.toString(end) : null;
+        int count = Math.min(limit, all.size() - start);
+        int end = start + count;
+        List<T> items = new ArrayList<>(all.subList(start, end));
+        String outToken = end < all.size() ? keyExtractor.apply(all.get(end - 1)) : null;
         return new Page<>(items, outToken);
     }
 
@@ -871,5 +1003,10 @@ public class RolesAnywhereService implements Resettable {
 
     private static AwsException notFound(String message) {
         return new AwsException("ResourceNotFoundException", message, 404);
+    }
+
+    private static AwsException tooManyTags() {
+        return new AwsException("TooManyTagsException",
+                "Resource cannot have more than " + MAX_TAGS + " tags.", 400);
     }
 }

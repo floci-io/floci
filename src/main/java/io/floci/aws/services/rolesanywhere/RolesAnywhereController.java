@@ -13,6 +13,7 @@ import io.floci.aws.services.rolesanywhere.model.Profile;
 import io.floci.aws.services.rolesanywhere.model.Source;
 import io.floci.aws.services.rolesanywhere.model.SourceData;
 import io.floci.aws.services.rolesanywhere.model.Subject;
+import io.floci.aws.services.rolesanywhere.model.TipConfiguration;
 import io.floci.aws.services.rolesanywhere.model.TrustAnchor;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -493,6 +494,26 @@ public class RolesAnywhereController {
             ArrayNode rules = mappingNode.putArray("mappingRules");
             for (MappingRule rule : mapping.getMappingRules()) {
                 rules.addObject().put("specifier", rule.getSpecifier());
+            }
+        }
+        if (profile.getAliasName() != null) {
+            node.put("aliasName", profile.getAliasName());
+        }
+        if (profile.getAliasArn() != null) {
+            node.put("aliasArn", profile.getAliasArn());
+        }
+        if (profile.getPreviousAliasName() != null) {
+            node.put("previousAliasName", profile.getPreviousAliasName());
+        }
+        if (profile.getTipConfiguration() != null) {
+            TipConfiguration tip = profile.getTipConfiguration();
+            ObjectNode tipNode = node.putObject("tipConfiguration");
+            tipNode.put("status", tip.getStatus());
+            if (tip.getSubjectType() != null) {
+                tipNode.put("subjectType", tip.getSubjectType());
+            }
+            if (tip.getSubjectSource() != null) {
+                tipNode.put("subjectSource", tip.getSubjectSource());
             }
         }
         return node;

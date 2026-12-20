@@ -1308,7 +1308,7 @@
     },
     "bedrock-anthropic": {
       "credentialScope": "bedrock",
-      "documented": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-api-reference.html", "routes": "tools\\aws\\sources\\bedrock-managed-agents-routes.json"},
+      "documented": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-api-reference.html", "routes": "tools/aws/sources/bedrock-managed-agents-routes.json"},
       "operations": {
         "ArchiveAnthropicAgent": {"method": "POST", "requestUri": "/anthropic/v1/agents/{id}/archive", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
         "ArchiveAnthropicMemoryStore": {"method": "POST", "requestUri": "/anthropic/v1/memory_stores/{id}/archive", "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}"}},
@@ -1372,7 +1372,7 @@
     },
     "bedrock-runtime-openai": {
       "credentialScope": "bedrock",
-      "documented": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html", "routes": "tools\\aws\\sources\\bedrock-responses-routes.json"},
+      "documented": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html", "routes": "tools/aws/sources/bedrock-responses-routes.json"},
       "operations": {
         "CancelInvoke": {"method": "POST", "requestUri": "/openai/v1/responses/{id}/cancel", "located": {"id": "{id}"}},
         "DeleteInvoke": {"method": "DELETE", "requestUri": "/openai/v1/responses/{id}", "located": {"id": "{id}"}},

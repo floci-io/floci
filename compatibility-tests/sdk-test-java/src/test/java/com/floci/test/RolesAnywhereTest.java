@@ -40,41 +40,52 @@ class RolesAnywhereTest {
                     .tags(Tag.builder().key("env").value("test").build()));
             String anchorId = createdAnchor.trustAnchor().trustAnchorId();
             String anchorArn = createdAnchor.trustAnchor().trustAnchorArn();
-            assertNotNull(anchorId);
-            assertFalse(createdAnchor.trustAnchor().enabled());
+            String profileId = null;
+            String crlId = null;
+            try {
+                assertNotNull(anchorId);
+                assertFalse(createdAnchor.trustAnchor().enabled());
 
-            assertTrue(client.enableTrustAnchor(r -> r.trustAnchorId(anchorId)).trustAnchor().enabled());
-            assertEquals(1, client.listTagsForResource(r -> r.resourceArn(anchorArn)).tags().size());
+                assertTrue(client.enableTrustAnchor(r -> r.trustAnchorId(anchorId)).trustAnchor().enabled());
+                assertEquals(1, client.listTagsForResource(r -> r.resourceArn(anchorArn)).tags().size());
 
-            CreateProfileResponse createdProfile = client.createProfile(r -> r
-                    .name("profile-" + suffix)
-                    .roleArns("arn:aws:iam::000000000000:role/TestRole")
-                    .durationSeconds(1800));
-            String profileId = createdProfile.profile().profileId();
-            assertNotNull(profileId);
-            assertEquals(1800, createdProfile.profile().durationSeconds());
+                CreateProfileResponse createdProfile = client.createProfile(r -> r
+                        .name("profile-" + suffix)
+                        .roleArns("arn:aws:iam::000000000000:role/TestRole")
+                        .durationSeconds(1800));
+                profileId = createdProfile.profile().profileId();
+                assertNotNull(profileId);
+                assertEquals(1800, createdProfile.profile().durationSeconds());
 
-            client.putAttributeMapping(r -> r
-                    .profileId(profileId)
-                    .certificateField(CertificateField.X509_SUBJECT)
-                    .mappingRules(MappingRule.builder().specifier("CN").build()));
-            assertEquals(1, client.getProfile(r -> r.profileId(profileId)).profile().attributeMappings().size());
+                String finalProfileId = profileId;
+                client.putAttributeMapping(r -> r
+                        .profileId(finalProfileId)
+                        .certificateField(CertificateField.X509_SUBJECT)
+                        .mappingRules(MappingRule.builder().specifier("CN").build()));
+                assertEquals(1, client.getProfile(r -> r.profileId(finalProfileId)).profile().attributeMappings().size());
 
-            ImportCrlResponse createdCrl = client.importCrl(r -> r
-                    .name("crl-" + suffix)
-                    .trustAnchorArn(anchorArn)
-                    .crlData(SdkBytes.fromString("dummy-crl", StandardCharsets.UTF_8)));
-            String crlId = createdCrl.crl().crlId();
-            assertNotNull(crlId);
+                ImportCrlResponse createdCrl = client.importCrl(r -> r
+                        .name("crl-" + suffix)
+                        .trustAnchorArn(anchorArn)
+                        .crlData(SdkBytes.fromString("dummy-crl", StandardCharsets.UTF_8)));
+                crlId = createdCrl.crl().crlId();
+                assertNotNull(crlId);
 
-            assertNotNull(client.listSubjects(r -> {}).subjects());
-
-            client.deleteCrl(r -> r.crlId(crlId));
-            client.deleteAttributeMapping(r -> r
-                    .profileId(profileId)
-                    .certificateField(CertificateField.X509_SUBJECT));
-            client.deleteProfile(r -> r.profileId(profileId));
-            client.deleteTrustAnchor(r -> r.trustAnchorId(anchorId));
+                assertNotNull(client.listSubjects(r -> {}).subjects());
+            } finally {
+                if (crlId != null) {
+                    String id = crlId;
+                    client.deleteCrl(r -> r.crlId(id));
+                }
+                if (profileId != null) {
+                    String id = profileId;
+                    client.deleteAttributeMapping(r -> r
+                            .profileId(id)
+                            .certificateField(CertificateField.X509_SUBJECT));
+                    client.deleteProfile(r -> r.profileId(id));
+                }
+                client.deleteTrustAnchor(r -> r.trustAnchorId(anchorId));
+            }
         }
     }
 }
