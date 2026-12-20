@@ -14,7 +14,7 @@ Floci Batch implements the AWS Batch control plane for local integration tests. 
 | `UpdateComputeEnvironment` | `POST /v1/updatecomputeenvironment` | Update a compute environment's state, service role, and compute resources |
 | `DeleteComputeEnvironment` | `POST /v1/deletecomputeenvironment` | Delete a `DISABLED` compute environment not referenced by any job queue; deleting a missing one is a no-op |
 | `CreateJobQueue` | `POST /v1/createjobqueue` | Store a local job queue attached to compute environments, with an optional scheduling policy |
-| `UpdateJobQueue` | `POST /v1/updatejobqueue` | Update a job queue's state, priority, compute environment order, and scheduling policy |
+| `UpdateJobQueue` | `POST /v1/updatejobqueue` | Update a job queue's state, priority, compute environment order, and fair-share scheduling policy. A queue created without one stays FIFO |
 | `DeleteJobQueue` | `POST /v1/deletejobqueue` | Delete a `DISABLED` job queue; deleting a missing queue is a no-op |
 | `DescribeJobQueues` | `POST /v1/describejobqueues` | Describe all or selected job queues |
 | `CreateSchedulingPolicy` | `POST /v1/createschedulingpolicy` | Create a fair-share or quota-share scheduling policy |
