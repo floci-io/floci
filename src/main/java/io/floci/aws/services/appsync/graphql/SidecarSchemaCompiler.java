@@ -6,6 +6,10 @@ import io.floci.aws.services.appsync.GraphqlSidecarClient.SchemaIssue;
 import io.floci.aws.services.appsync.GraphqlSidecarClient.SchemaValidationException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -60,6 +64,7 @@ public class SidecarSchemaCompiler {
 
     private static final Pattern DIRECTIVE_USE = Pattern.compile("@(\\w+)");
 
+    private static final Pattern FIELD_SUFFIX = Pattern.compile("[\\s,]*[:(]");
     private static final Pattern TOKEN = Pattern.compile("[_A-Za-z][_0-9A-Za-z]*|[^\\s,\\uFEFF]");
     private static final Set<String> DECLARATIONS = Set.of("type", "input", "interface", "enum", "union",
             "scalar", "schema", "directive", "extend");
@@ -176,6 +181,125 @@ public class SidecarSchemaCompiler {
         return types;
     }
 
+    // AppSync prints the declaration header and each member with a blank line after it.
+    public String printDefinition(String definition) {
+        String clean = stripIgnoredTokens(definition);
+        Matcher tokens = TOKEN.matcher(clean);
+        Matcher fieldSuffix = FIELD_SUFFIX.matcher(clean);
+        StringBuilder printed = new StringBuilder();
+        int depth = 0;
+        int start = 0;
+        String previous = "";
+        boolean enumeration = false;
+        while (tokens.find()) {
+            String token = tokens.group();
+            if (depth == 0 && previous.equals("\"")) {
+                printed.append(definition.substring(start, tokens.start()).strip()).append('\n');
+                start = tokens.start();
+            }
+            if (depth == 0 && token.equals("enum")) {
+                enumeration = true;
+            }
+            if (depth == 0 && token.equals("{")) {
+                printed.append(definition.substring(start, tokens.start()).strip()).append("\n\n{\n");
+                start = tokens.end();
+            } else if (depth == 1 && token.equals("}")) {
+                appendMember(printed, definition.substring(start, tokens.start()));
+                printed.append("}\n");
+                start = tokens.end();
+            } else if (depth == 1 && !previous.equals("@")
+                    && (enumeration && Character.isJavaIdentifierStart(token.charAt(0)) || isField(tokens, fieldSuffix))) {
+                appendMember(printed, definition.substring(start, tokens.start()));
+                start = tokens.start();
+            }
+            depth += depthChange(token);
+            previous = token;
+        }
+        if (start < definition.length()) {
+            printed.append(definition.substring(start).strip()).append('\n');
+        }
+        return printed.toString();
+    }
+
+    private boolean isField(Matcher tokens, Matcher suffix) {
+        return Character.isJavaIdentifierStart(tokens.group().charAt(0))
+                && suffix.region(tokens.end(), tokens.regionEnd()).lookingAt();
+    }
+
+    private void appendMember(StringBuilder printed, String member) {
+        String text = member.strip().replaceFirst(",+$", "");
+        if (!text.isEmpty()) {
+            printed.append(text.replaceFirst("^([_A-Za-z][_0-9A-Za-z]*)\\s*:\\s*", "$1: ")).append("\n\n");
+        }
+    }
+
+    public String jsonDefinition(String sdl, JsonNode node) {
+        Map<String, ArrayNode> directives = new LinkedHashMap<>();
+        String clean = stripIgnoredTokens(sdl);
+        Matcher tokens = TOKEN.matcher(clean);
+        Matcher fieldSuffix = FIELD_SUFFIX.matcher(clean);
+        String field = "";
+        String previous = "";
+        int depth = 0;
+        while (tokens.find()) {
+            String token = tokens.group();
+            if (previous.equals("@") && depth <= 1) {
+                directives.computeIfAbsent(field, ignored -> JsonNodeFactory.instance.arrayNode())
+                        .addObject().put("name", token);
+            } else if (depth == 1 && isField(tokens, fieldSuffix)) {
+                field = token;
+            }
+            depth += depthChange(token);
+            if (depth == 0) {
+                field = "";
+            }
+            previous = token;
+        }
+        ObjectNode type = compact(node);
+        type.set("directives", directives.getOrDefault("", JsonNodeFactory.instance.arrayNode()));
+        for (JsonNode member : type.path("fields")) {
+            if (member instanceof ObjectNode object) {
+                object.set("directives", directives.getOrDefault(member.path("name").asString(),
+                        JsonNodeFactory.instance.arrayNode()));
+            }
+        }
+        return type.toString();
+    }
+
+    private ObjectNode compact(JsonNode source) {
+        ObjectNode result = JsonNodeFactory.instance.objectNode();
+        source.properties().forEach(entry -> {
+            String key = entry.getKey();
+            JsonNode value = entry.getValue();
+            if (value.isNull()) {
+                return;
+            }
+            if (value.isArray()) {
+                ArrayNode array = result.putArray(key);
+                for (JsonNode member : value) {
+                    array.add(compact(member));
+                }
+            } else if (value.isObject()) {
+                if (value.hasNonNull("name")) {
+                    result.putObject(key).set("name", value.get("name"));
+                } else {
+                    result.set(key, compact(value));
+                }
+            } else {
+                result.set(key, value);
+            }
+        });
+        return result;
+    }
+
+    private int depthChange(String token) {
+        return switch (token) {
+            case "{", "(", "[" -> 1;
+            case "}", ")", "]" -> -1;
+            default -> 0;
+        };
+    }
+
     private record Declaration(String kind, String name, int start, int end) {}
 
     // Mask strings and comments without shifting offsets, then slice the original SDL at top-level declarations.
@@ -210,11 +334,7 @@ public class SidecarSchemaCompiler {
                     name = null;
                 }
             }
-            depth += switch (token) {
-                case "{", "(", "[" -> 1;
-                case "}", ")", "]" -> -1;
-                default -> 0;
-            };
+            depth += depthChange(token);
             previous = token;
             end = tokens.end();
         }

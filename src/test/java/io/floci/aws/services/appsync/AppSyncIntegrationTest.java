@@ -17,11 +17,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.appsync.AppSyncClient;
 import software.amazon.awssdk.services.appsync.model.AuthenticationType;
-import software.amazon.awssdk.services.appsync.model.BadRequestException;
+import software.amazon.awssdk.services.appsync.model.GetTypeResponse;
 import software.amazon.awssdk.services.appsync.model.ListTypesResponse;
 import software.amazon.awssdk.services.appsync.model.NotFoundException;
 import software.amazon.awssdk.services.appsync.model.Type;
@@ -510,7 +511,7 @@ class AppSyncIntegrationTest {
         .then()
             .statusCode(404)
             .body("__type", equalTo("NotFoundException"))
-            .body("message", containsString("Type not found:"));
+            .body("message", equalTo("Type not found."));
     }
 
     // ── Resolvers ────────────────────────────────────────────────────────────
@@ -1078,7 +1079,7 @@ class AppSyncIntegrationTest {
         .then()
             .statusCode(404)
             .body("__type", equalTo("NotFoundException"))
-            .body("message", containsString("Type not found:"));
+            .body("message", equalTo("Type not found."));
     }
 
     // ── Delete Standalone ──────────────────────────────────────────────────
@@ -1218,7 +1219,7 @@ class AppSyncIntegrationTest {
         .then()
             .statusCode(404)
             .body("__type", equalTo("NotFoundException"))
-            .body("message", containsString("Type not found:"));
+            .body("message", equalTo("Type not found."));
     }
 
     @Test
@@ -4113,7 +4114,7 @@ class AppSyncIntegrationTest {
         .then()
             .statusCode(404)
             .body("__type", equalTo("NotFoundException"))
-            .body("message", containsString("Type not found:"));
+            .body("message", equalTo("Type not found."));
     }
 
     /** The tag route of a resource, its ARN encoded as an SDK sends it. */
@@ -4147,7 +4148,8 @@ class AppSyncIntegrationTest {
                     assertEquals(format, type.format());
                     assertEquals(type, client.getType(r -> r.apiId(id).typeName(type.name()).format(format)).type());
                     if (format == TypeDefinitionFormat.SDL) {
-                        assertEquals(type.name().equals("Book") ? book : query, type.definition());
+                        assertEquals(type.name().equals("Book") ? "type Book\n\n{\ntitle: String!\n\n}\n"
+                                : "type Query\n\n{\nbook: Book\n\n}\n", type.definition());
                     } else {
                         assertEquals(type.name().equals("Book") ? "title" : "book",
                                 JacksonConfig.jsonMapper().readTree(type.definition()).at("/fields/0/name").asString());
@@ -4170,7 +4172,10 @@ class AppSyncIntegrationTest {
                 assertTerminalStatus(id, "SUCCESS");
                 assertEquals(List.of("Query"), client.listTypes(r -> r.apiId(id).format(format)).types()
                         .stream().map(Type::name).toList());
-                assertThrows(NotFoundException.class, () -> client.getType(r -> r.apiId(id).typeName("Book").format(format)));
+                NotFoundException missing = assertThrows(NotFoundException.class,
+                        () -> client.getType(r -> r.apiId(id).typeName("Book").format(format)));
+                assertEquals(404, missing.statusCode());
+                assertEquals("Type not found.", missing.awsErrorDetails().errorMessage());
             } finally {
                 client.deleteGraphqlApi(r -> r.apiId(id));
             }
@@ -4193,7 +4198,8 @@ class AppSyncIntegrationTest {
                         .format(TypeDefinitionFormat.JSON).typeName("Query")).type().definition()).at("/fields/0");
                 JsonNode filter = JacksonConfig.jsonMapper().readTree(client.getType(r -> r.apiId(id)
                         .format(TypeDefinitionFormat.JSON).typeName("Filter")).type().definition());
-                assertAll(() -> assertEquals(query, root.definition()),
+                assertAll(() -> assertEquals("\"Forecast data\"\ntype Query\n\n{\n"
+                                + "readings(old: Int @deprecated, filter: Filter): [[Float!]!]!\n\n}\n", root.definition()),
                         () -> assertEquals("Float", field.at("/type/ofType/ofType/ofType/ofType/ofType/name").asString()),
                         () -> assertEquals(2, field.path("args").size()),
                         () -> assertEquals(2, filter.path("inputFields").size()));
@@ -4203,21 +4209,39 @@ class AppSyncIntegrationTest {
         }
     }
 
-    @Test
-    void typeReadsRejectUnsupportedFormats() {
+    @ParameterizedTest
+    @ValueSource(strings = {"XML", "YAML", "SDL", "JSON"})
+    void typeReadsEchoTheFormatAndReturnTheSameDefinition(String format) {
         try (AppSyncClient client = AwsTestClients.create(AppSyncClient.builder(), "test", Region.US_EAST_1)) {
             String id = client.createGraphqlApi(r -> r.name("type-format-" + UUID.randomUUID())
                     .authenticationType("API_KEY")).graphqlApi().apiId();
             try {
-                client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String("type Query { id: ID }")));
+                String sdl = "type Query @aws_api_key { article(id: ID): Article @aws_iam } type Article{key:ID!}";
+                client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String(sdl)));
                 assertTerminalStatus(id, "SUCCESS");
-                BadRequestException getError = assertThrows(BadRequestException.class, () -> client.getType(r -> r
-                        .apiId(id).typeName("Query").format("XML")));
-                BadRequestException listError = assertThrows(BadRequestException.class,
-                        () -> client.listTypes(r -> r.apiId(id).format("XML")));
-                for (BadRequestException error : List.of(getError, listError)) {
-                    assertEquals(400, error.statusCode());
-                    assertEquals("Invalid value 'XML' for TypeFormat", error.awsErrorDetails().errorMessage());
+                GetTypeResponse get = client.getType(r -> r.apiId(id).typeName("Article").format(format));
+                ListTypesResponse list = client.listTypes(r -> r.apiId(id).format(format));
+                assertEquals(200, get.sdkHttpResponse().statusCode());
+                assertEquals(200, list.sdkHttpResponse().statusCode());
+                assertEquals(format, get.type().formatAsString());
+                assertEquals(2, list.types().size());
+                assertTrue(list.types().contains(get.type()));
+                assertTrue(list.types().stream().allMatch(type -> format.equals(type.formatAsString())));
+                if ("JSON".equals(format)) {
+                    JsonNode root = JacksonConfig.jsonMapper().readTree(list.types().stream()
+                            .filter(type -> type.name().equals("Query")).findFirst().orElseThrow().definition());
+                    assertEquals("aws_api_key", root.at("/directives/0/name").asString());
+                    assertEquals("aws_iam", root.at("/fields/0/directives/0/name").asString());
+                    assertEquals(JacksonConfig.jsonMapper().readTree("{\"name\":\"Article\"}"),
+                            root.at("/fields/0/type"));
+                    assertEquals(JacksonConfig.jsonMapper().readTree("""
+                            {"name":"Article","kind":"OBJECT","fields":[
+                              {"name":"key","type":{"kind":"NON_NULL","ofType":{"name":"ID"}},
+                               "args":[],"directives":[],"isDeprecated":false}
+                            ],"interfaces":[],"directives":[]}
+                            """), JacksonConfig.jsonMapper().readTree(get.type().definition()));
+                } else {
+                    assertEquals("type Article\n\n{\nkey: ID!\n\n}\n", get.type().definition());
                 }
             } finally {
                 client.deleteGraphqlApi(r -> r.apiId(id));

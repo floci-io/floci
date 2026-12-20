@@ -658,7 +658,7 @@ public class AppSyncService {
         type.setName(name);
         type.setDefinition(definition);
         type.setDescription((String) request.get("description"));
-        type.setFormat(format);
+        type.setFormat(format.name());
 
         typeStore.put(typeKey, type);
         return type;
@@ -670,14 +670,9 @@ public class AppSyncService {
 
     public AppSyncType getType(String apiId, String typeName, String format) {
         assertSchemaNotBusy(apiId);
-        TypeFormat requested = typeFormat(format);
         return typeStore.get(apiKey(apiId, typeName))
-                .or(() -> regionalApi(apiId).map(api -> schemaTypes(apiId, requested).get(typeName)))
-                .orElseThrow(() -> typeNotFound(typeName));
-    }
-
-    private AwsException typeNotFound(String typeName) {
-        return new AwsException("NotFoundException", "Type not found: " + typeName, 404);
+                .or(() -> regionalApi(apiId).map(api -> schemaTypes(apiId, format).get(typeName)))
+                .orElseThrow(() -> new AwsException("NotFoundException", "Type not found.", 404));
     }
 
     public Page<AppSyncType> listTypes(String apiId, Integer maxResults, String nextToken) {
@@ -687,31 +682,27 @@ public class AppSyncService {
     public Page<AppSyncType> listTypes(String apiId, Integer maxResults, String nextToken, String format) {
         getGraphqlApi(apiId);
         assertSchemaNotBusy(apiId);
-        Map<String, AppSyncType> types = schemaTypes(apiId, typeFormat(format));
+        Map<String, AppSyncType> types = schemaTypes(apiId, format);
         for (AppSyncType explicit : typeStore.scan(k -> k.startsWith(apiId + "::"))) {
             types.put(explicit.getName(), explicit);
         }
         return paginate(new ArrayList<>(types.values()), nextToken, maxResults);
     }
 
-    private TypeFormat typeFormat(String format) {
-        return format == null ? TypeFormat.SDL : parseEnum(TypeFormat.class, format);
-    }
-
-    private Map<String, AppSyncType> schemaTypes(String apiId, TypeFormat requested) {
+    private Map<String, AppSyncType> schemaTypes(String apiId, String format) {
         Map<String, AppSyncType> types = new LinkedHashMap<>();
         String sdl = schemaStore.get(apiId).orElse(null);
         if (sdl == null) {
             return types;
         }
-        Map<String, String> definitions = requested == TypeFormat.JSON
-                ? jsonTypeDefinitions(sdl) : schemaCompiler.typeDefinitions(sdl);
+        boolean json = "JSON".equals(format);
+        Map<String, String> definitions = json ? jsonTypeDefinitions(sdl) : schemaCompiler.typeDefinitions(sdl);
         definitions.forEach((name, definition) -> {
             AppSyncType type = new AppSyncType();
             type.setApiId(apiId);
             type.setName(name);
-            type.setFormat(requested);
-            type.setDefinition(definition);
+            type.setFormat(format == null ? "SDL" : format);
+            type.setDefinition(json ? definition : schemaCompiler.printDefinition(definition));
             types.put(name, type);
         });
         return types;
@@ -729,7 +720,7 @@ public class AppSyncService {
         for (JsonNode node : result.at("/data/__schema/types")) {
             String name = node.path("name").asString();
             if (definitions.containsKey(name)) {
-                json.put(name, node.toString());
+                json.put(name, schemaCompiler.jsonDefinition(definitions.get(name), node));
             }
         }
         if (json.size() != definitions.size()) {
@@ -741,7 +732,8 @@ public class AppSyncService {
     }
 
     private AppSyncType explicitType(String apiId, String typeName) {
-        return typeStore.get(apiKey(apiId, typeName)).orElseThrow(() -> typeNotFound(typeName));
+        return typeStore.get(apiKey(apiId, typeName))
+                .orElseThrow(() -> new AwsException("NotFoundException", "Type not found: " + typeName, 404));
     }
 
     public synchronized AppSyncType updateType(String apiId, String typeName, Map<String, Object> request) {
@@ -758,7 +750,7 @@ public class AppSyncService {
         if (request.containsKey("description")) {
             existing.setDescription((String) request.get("description"));
         }
-        existing.setFormat(format);
+        existing.setFormat(format.name());
         typeStore.put(apiKey(apiId, typeName), existing);
         return existing;
     }
