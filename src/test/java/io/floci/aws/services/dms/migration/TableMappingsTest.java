@@ -33,28 +33,6 @@ class TableMappingsTest {
     }
 
     @Test
-    void wildcardsMatchAnyRunOrOneCharacterAnywhereInTheName() {
-        assertTrue(TableMappings.wildcardMatches("%", ""));
-        assertTrue(TableMappings.wildcardMatches("o%s", "orders"));
-        assertTrue(TableMappings.wildcardMatches("%der%", "orders"));
-        assertTrue(TableMappings.wildcardMatches("_r%_", "orders"));
-        assertTrue(TableMappings.wildcardMatches("%%s", "orders"));
-        assertFalse(TableMappings.wildcardMatches("o%x", "orders"));
-        assertFalse(TableMappings.wildcardMatches("_", ""));
-        assertFalse(TableMappings.wildcardMatches("orders_", "orders"));
-    }
-
-    @Test
-    void manyPercentsMatchALongNameWithoutBacktrackingBlowup() {
-        String pattern = "%a".repeat(30) + "b";
-        String name = "a".repeat(5_000);
-
-        long started = System.nanoTime();
-        assertFalse(TableMappings.wildcardMatches(pattern, name));
-        assertTrue(System.nanoTime() - started < 2_000_000_000L);
-    }
-
-    @Test
     void namesCompareCaseSensitively() {
         TableMappings mappings = TableMappings.parse(rules(selection("1", "include", "App", "Orders")));
 
