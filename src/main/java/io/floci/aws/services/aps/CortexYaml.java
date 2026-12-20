@@ -58,8 +58,22 @@ final class CortexYaml {
      * @throws IllegalArgumentException when the text is no single YAML document
      */
     static Node compose(String document) {
+        return compose(document, new LoaderOptions().getCodePointLimit());
+    }
+
+    /**
+     * {@link #compose(String)} for a document already read whole, such as Cortex's answer, whatever its length: the
+     * loader's limit on one guards reading a stream, and this one is read.
+     *
+     * @throws IllegalArgumentException when the text is no single YAML document
+     */
+    static Node composeWhole(String document) {
+        return compose(document, Math.max(document.length(), new LoaderOptions().getCodePointLimit()));
+    }
+
+    private static Node compose(String document, int codePointLimit) {
         try {
-            return yaml().compose(new StringReader(document));
+            return yaml(codePointLimit).compose(new StringReader(document));
         } catch (YAMLException e) {
             throw new IllegalArgumentException(e.getMessage(), e);
         }
@@ -68,14 +82,19 @@ final class CortexYaml {
     /** The node as a YAML document of its own, in block style. */
     static String serialize(Node node) {
         StringWriter out = new StringWriter();
-        yaml().serialize(node, out);
+        yaml(new LoaderOptions().getCodePointLimit()).serialize(node, out);
         return out.toString();
+    }
+
+    /** The text of a scalar node, such as a mapping's key; null for any other node. */
+    static String text(Node node) {
+        return node instanceof ScalarNode scalar ? scalar.getValue() : null;
     }
 
     /** The mapping's entry whose key is the scalar {@code name}, or null. */
     static NodeTuple tuple(MappingNode mapping, String name) {
         for (NodeTuple entry : mapping.getValue()) {
-            if (entry.getKeyNode() instanceof ScalarNode key && name.equals(key.getValue())) {
+            if (name.equals(text(entry.getKeyNode()))) {
                 return entry;
             }
         }
@@ -90,7 +109,7 @@ final class CortexYaml {
 
     /** The text of the mapping's entry {@code name} when it is a scalar, or null. */
     static String scalar(MappingNode mapping, String name) {
-        return member(mapping, name) instanceof ScalarNode value ? value.getValue() : null;
+        return text(member(mapping, name));
     }
 
     /** Whether the node is YAML's null: absent, or a plain scalar YAML reads as null. */
@@ -99,9 +118,10 @@ final class CortexYaml {
                 && scalar.getScalarStyle() == DumperOptions.ScalarStyle.PLAIN && NULLS.contains(scalar.getValue());
     }
 
-    private static Yaml yaml() {
+    private static Yaml yaml(int codePointLimit) {
         LoaderOptions loading = new LoaderOptions();
         loading.setAllowRecursiveKeys(false);
+        loading.setCodePointLimit(codePointLimit);
         DumperOptions dumping = new DumperOptions();
         dumping.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
         dumping.setWidth(Integer.MAX_VALUE);
