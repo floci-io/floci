@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -108,7 +109,7 @@ class SecurityGroupNftCompilerTest {
 
         assertTrue(nft.contains("add rule inet floci_sg egress ip daddr 169.254.170.2 tcp dport 80 accept\n"), nft);
         // An EKS node forwards the Pod Identity agent's address to Floci with NAT before this filter sees it.
-        assertTrue(nft.contains("add rule inet floci_sg egress ct original ip daddr 169.254.170.23"
+        assertTrue(nft.contains("add rule inet floci_sg egress ct status dnat ct original ip daddr 169.254.170.23"
                 + " ct original proto-dst 80 meta l4proto tcp accept\n"), nft);
         assertFalse(nft.contains("daddr 169.254.170.2 accept"), "only the endpoint's listener is allowed");
         assertFalse(nft.contains("saddr 169.254.170.2"), "replies ride the established rule; nothing opens ingress");
@@ -234,6 +235,10 @@ class SecurityGroupNftCompilerTest {
     private static final String FORWARD_CHAIN =
             "add chain inet floci_sg forward { type filter hook forward priority -10; policy accept; }\n";
 
+    /** The one forwarded link-local connection: an EKS worker's pod request that the node's forward rewrote. */
+    private static final String FORWARD_POD_IDENTITY = "add rule inet floci_sg forward ct status dnat"
+            + " ct original ip daddr 169.254.170.23 ct original proto-dst 80 meta l4proto tcp accept";
+
     /** Source, destination, and the original destination of a connection a NAT rule rewrote, for each range. */
     private static final List<String> FORWARD_DROPS = List.of(
             "add rule inet floci_sg forward ip saddr 169.254.0.0/16 drop",
@@ -255,7 +260,7 @@ class SecurityGroupNftCompilerTest {
         String initial = SecurityGroupNftCompiler.initialRuleset();
 
         assertTrue(initial.contains(FORWARD_CHAIN), initial);
-        assertEquals(FORWARD_DROPS, forwardRules(initial), initial);
+        assertEquals(forwardPolicy(), forwardRules(initial), initial);
     }
 
     @Test
@@ -270,9 +275,69 @@ class SecurityGroupNftCompilerTest {
         // again leaves one copy of each rule.
         assertTrue(nft.contains(FORWARD_CHAIN), nft);
         assertTrue(nft.indexOf("flush chain inet floci_sg forward\n") > nft.indexOf(FORWARD_CHAIN), nft);
-        assertTrue(nft.indexOf("flush chain inet floci_sg forward\n") < nft.indexOf(FORWARD_DROPS.get(0)), nft);
-        // The groups allow all traffic, and still no forward rule accepts anything or depends on them.
-        assertEquals(FORWARD_DROPS, forwardRules(nft), nft);
+        assertTrue(nft.indexOf("flush chain inet floci_sg forward\n") < nft.indexOf(FORWARD_POD_IDENTITY), nft);
+        // The groups allow all traffic, and still no forward rule depends on them: the one accept is Floci's own.
+        assertEquals(forwardPolicy(), forwardRules(nft), nft);
+    }
+
+    /**
+     * On an EKS worker whose security groups are enforced, the node's forward rewrites its pods' requests for the Pod
+     * Identity address to Floci's credentials endpoint in the firewall helper's namespace, and forwards them. Those
+     * connections pass, their replies too, since the rule matches the connection: it comes before every drop.
+     */
+    @Test
+    void anEnforcedWorkersPodIdentityRewriteIsForwarded() {
+        String nft = SecurityGroupNftCompiler.compile(endpoint("eni-w", "10.0.0.9", "172.17.0.9", group()),
+                List.of(), Map.of(), List.of("172.17.0.1"));
+
+        List<String> forward = forwardRules(nft);
+        assertEquals(FORWARD_POD_IDENTITY, forward.getFirst(), nft);
+        assertEquals(1, forward.stream().filter(rule -> rule.endsWith(" accept")).count(), nft);
+    }
+
+    /**
+     * Every other link-local destination is still dropped on the forward path: the accept takes only a connection a
+     * NAT rule rewrote, only from the Pod Identity address's port 80 over TCP. A packet for that address that no rule
+     * rewrote, another port of it, or any other link-local address meets the drops.
+     */
+    @Test
+    void everyOtherLinkLocalDestinationIsStillDroppedOnTheForwardPath() {
+        String nft = SecurityGroupNftCompiler.compile(endpoint("eni-w", "10.0.0.9", "172.17.0.9", group()),
+                List.of(), Map.of(), List.of("172.17.0.1"));
+
+        List<String> forward = forwardRules(nft);
+        assertEquals(FORWARD_DROPS, forward.subList(1, forward.size()), nft);
+        assertTrue(FORWARD_POD_IDENTITY.contains(" ct status dnat ")
+                && FORWARD_POD_IDENTITY.contains(" ct original ip daddr 169.254.170.23 ")
+                && FORWARD_POD_IDENTITY.contains(" ct original proto-dst 80 ")
+                && FORWARD_POD_IDENTITY.contains(" meta l4proto tcp "), FORWARD_POD_IDENTITY);
+    }
+
+    /**
+     * The Pod Identity address is exempt from the egress rules only for a connection a NAT rule rewrote, as an EKS
+     * node's forward does. An instance with no forward that sends to the address is held to its groups' egress rules,
+     * and here none allows it.
+     */
+    @Test
+    void aRequestToThePodIdentityAddressThatNoNatRuleRewroteStaysUnderTheEgressRules() {
+        String nft = SecurityGroupNftCompiler.compile(endpoint("eni-a", "10.0.0.2", "172.17.0.2", group()),
+                List.of(), Map.of(), List.of());
+
+        assertEquals(List.of("add rule inet floci_sg egress ct status dnat ct original ip daddr 169.254.170.23"
+                        + " ct original proto-dst 80 meta l4proto tcp accept"),
+                nft.lines().filter(rule -> rule.startsWith("add rule inet floci_sg egress ")
+                        && rule.contains("169.254.170.23")).toList(), nft);
+        // The group has no egress rule, so no other rule accepts a connection to the address that no rule rewrote.
+        assertTrue(nft.lines().noneMatch(rule -> rule.startsWith("add rule inet floci_sg egress ip daddr 0.0.0.0/0")),
+                nft);
+    }
+
+    /** The forward chain's rules: Floci's own Pod Identity rewrite, then the drops. */
+    private static List<String> forwardPolicy() {
+        List<String> rules = new ArrayList<>();
+        rules.add(FORWARD_POD_IDENTITY);
+        rules.addAll(FORWARD_DROPS);
+        return rules;
     }
 
     private static List<String> forwardRules(String nft) {

@@ -19,8 +19,18 @@ public final class SecurityGroupNftCompiler {
     /** The ECS task metadata and credentials endpoint, which security groups do not filter on AWS. */
     static final String ECS_TASK_METADATA_ADDRESS = "169.254.170.2";
     static final String EKS_POD_IDENTITY_ADDRESS = "169.254.170.23";
-    /** The link-local ranges, and the IPv6 range of EC2's own link-level services, that no network routes. */
-    /** The link-local ranges no namespace forwards a packet from or to, IPv4's first. */
+    /**
+     * A connection to the EKS Pod Identity address that a NAT rule rewrote, as an EKS node's forward sends it to Floci's
+     * credentials endpoint: matched by its original destination, which the rewrite leaves in the connection, and only
+     * once rewritten. In a security-group namespace only Floci can write a NAT rule, and the node's forward is its one
+     * rule that rewrites this address.
+     */
+    private static final String POD_IDENTITY_REWRITE = "ct status dnat ct original ip daddr " + EKS_POD_IDENTITY_ADDRESS
+            + " ct original proto-dst 80 meta l4proto tcp";
+    /**
+     * The link-local ranges, and the IPv6 range of EC2's own link-level services, that no network routes and no
+     * namespace forwards a packet from or to, IPv4's first.
+     */
     private static final List<String> UNROUTED = List.of("169.254.0.0/16", "fe80::/10", "fd00:ec2::/32");
 
     private SecurityGroupNftCompiler() {}
@@ -112,6 +122,11 @@ public final class SecurityGroupNftCompiler {
      * original destination is matched too, so a connection a NAT rule rewrote is dropped as well. Every other
      * forwarded packet is left as it is.
      *
+     * <p>The one exception is Floci's own: on an EKS worker whose security groups are enforced, the node's forward
+     * rewrites its pods' requests for the Pod Identity address to Floci's credentials endpoint in this namespace, and
+     * those are forwarded ({@link #POD_IDENTITY_REWRITE}). Its connections, replies included, pass; one to that address
+     * that no rule rewrote is still dropped, as is every other link-local destination.
+     *
      * <p>It is the same for every endpoint, so it is part of the initial ruleset, before any workload runs, and of
      * every policy, for a namespace an earlier Floci set up without it. It applies no security group: any other packet
      * routed through the namespace is forwarded as before.
@@ -119,7 +134,8 @@ public final class SecurityGroupNftCompiler {
     static String linkLocalForwardPolicy() {
         StringBuilder rules = new StringBuilder(
                 "add chain inet floci_sg forward { type filter hook forward priority -10; policy accept; }\n")
-                .append("flush chain inet floci_sg forward\n");
+                .append("flush chain inet floci_sg forward\n")
+                .append("add rule inet floci_sg forward ").append(POD_IDENTITY_REWRITE).append(" accept\n");
         for (String range : UNROUTED) {
             appendRule(rules, "forward", "saddr", range, "drop");
             appendRule(rules, "forward", "daddr", range, "drop");
@@ -166,9 +182,9 @@ public final class SecurityGroupNftCompiler {
                 .append("add rule inet floci_sg egress ip daddr ").append(ECS_TASK_METADATA_ADDRESS)
                 .append(" tcp dport 80 accept\n")
                 // The EKS Pod Identity agent's address, which an EKS node forwards to Floci's credentials endpoint
-                // with NAT: matched by the connection's original destination, since the NAT rule rewrites it first.
-                .append("add rule inet floci_sg egress ct original ip daddr ").append(EKS_POD_IDENTITY_ADDRESS)
-                .append(" ct original proto-dst 80 meta l4proto tcp accept\n");
+                // with NAT: only a connection the node's forward rewrote. One an instance with no forward sends there
+                // is left to its groups' egress rules.
+                .append("add rule inet floci_sg egress ").append(POD_IDENTITY_REWRITE).append(" accept\n");
 
         List<Endpoint> managed = peers == null ? List.of() : peers.stream()
                 .filter(peer -> !target.eniId().equals(peer.eniId()))

@@ -3,6 +3,7 @@ add chain inet floci_sg ingress { type filter hook input priority -10; policy dr
 add chain inet floci_sg egress { type filter hook output priority -10; policy drop; }
 add chain inet floci_sg forward { type filter hook forward priority -10; policy accept; }
 flush chain inet floci_sg forward
+add rule inet floci_sg forward ct status dnat ct original ip daddr 169.254.170.23 ct original proto-dst 80 meta l4proto tcp accept
 add rule inet floci_sg forward ip saddr 169.254.0.0/16 drop
 add rule inet floci_sg forward ip daddr 169.254.0.0/16 drop
 add rule inet floci_sg forward ct original ip daddr 169.254.0.0/16 drop
