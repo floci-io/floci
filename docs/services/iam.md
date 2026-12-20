@@ -3274,10 +3274,19 @@ and on each peer `multiRegionProperties.clusters` lists ("When specifying multiR
 `CreateCluster` needs `dsql:PutWitnessRegion` where `multiRegionProperties.witnessRegion` sets one. A sentence saying
 what the action is required to do names the member by its words: ElastiCache's `DeleteReplicationGroup` and
 `DeleteServerlessCache` and MemoryDB's `DeleteCluster` need their snapshot action where the request names a final
-snapshot ("CreateSnapshot permission is required to create a final snapshot"). An entry saying neither is not read: the
-Aurora DSQL guide's policy allowing a user to create clusters grants `dsql:CreateCluster` without the actions such
-entries list beside it. A resource the request names only through a thing of its service's own is the one the
-description botocore gives of that thing holds: `CancelMessageMoveTask` names its task by its `TaskHandle`, and the
+snapshot ("CreateSnapshot permission is required to create a final snapshot"). A sentence saying the operation requires
+a list of actions gives each on every request, where the operation is, or on `*` where the Service Reference gives the
+action no resource type: CloudFront's `CopyDistribution` needs `cloudfront:GetDistribution` on the distribution it
+copies and `cloudfront:CreateDistribution` on `*` ("This API operation requires the following IAM permissions"). An
+entry saying neither is not read: the Aurora DSQL guide's policy allowing a user to create clusters grants
+`dsql:CreateCluster` without the actions such entries list beside it. A guide's
+troubleshooting saying a request was refused for a permission gives that action where the request names the thing the
+action's name past its verb names: RDS's `StopDBInstance` needs `rds:CreateDBSnapshot` on the DB instance and the
+snapshot where its `DBSnapshotIdentifier` names one, as the Instance Scheduler on AWS implementation guide reports
+("(AccessDenied) errors when calling the StopDBInstance operation due to not having rds:CreateDBSnapshot permission"),
+which its own script vendors (`tools/aws/fetch_instance_scheduler_permissions.py`). A resource the request names only
+through a thing of its service's own is the one the description botocore gives of that thing holds:
+`CancelMessageMoveTask` names its task by its `TaskHandle`, and the
 Amazon SQS developer guide's actions on the dead-letter queue are each checked on the task's `SourceArn`, as
 `ListMessageMoveTasks` describes it. An API reference's minimum permissions give an action on each resource a request
 names: AWS Resource Explorer's `BatchGetView` needs `resource-explorer-2:GetView` on each view its `ViewArns` gives
@@ -3293,11 +3302,18 @@ authorized-actions table's `returnedOnlyIf`, where botocore's response has a mem
 Reference lists the action among the operation's; the handler leaves it out for a caller not allowed the action on
 what the operation reads, as `GetFunction` does with `Tags`. A Lambda
 operation the Service Reference lists as authorized by an action is also checked as it on the resource the Lambda
-developer guide asks permission to call that action's API on, which its own script vendors
-(`tools/aws/fetch_lambda_layer_permissions.py`): "Make sure that you have permission to call the GetLayerVersion API
-on the layer version". The resource is each value of the request's member holding botocore's ARN shape for its type
-(`LayerVersionArn`), so `CreateFunction` and `UpdateFunctionConfiguration` are checked as `lambda:GetLayerVersion` on
-each layer version their `Layers` give, and a request giving none is not checked as it. RDS's
+developer guide asks permission for, which its own script vendors (`tools/aws/fetch_lambda_permissions.py`): "Make
+sure that you have permission to call the GetLayerVersion API on the layer version", and, on the requests its page on
+customer-managed runtimes names, "lambda:AssociateRuntimeVersion - Lets the caller set a function to a specific
+runtime version by using the Manual runtime update mode. The resource is the runtime version ARN" for
+"PutRuntimeManagementConfig, to set a function to a specific runtime version". The resource is each value of the
+request's member holding botocore's ARN shape for its type (`LayerVersionArn`, `RuntimeVersionArn`), so
+`CreateFunction` and `UpdateFunctionConfiguration` are checked as `lambda:GetLayerVersion` on each layer version their
+`Layers` give, and a request giving none is not checked as it; `PutRuntimeManagementConfig` is checked as
+`lambda:AssociateRuntimeVersion` on a customer-managed runtime version its `RuntimeVersionArn` gives, and not on a
+Lambda-managed one, whose ARN is not of that type. `lambda:AssociateRuntimeAlias` is not checked: the runtime alias is
+named by `RuntimeConfig`'s runtime ARN and alias name, no member holds its ARN, and Floci does not take `RuntimeConfig`.
+RDS's
 `CreateDBClusterGroup` is checked on `*`, as the Aurora User Guide's IAM page for database cluster groups authorizes
 it ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), whose table its own script vendors
 (`tools/aws/fetch_rds_cluster_group_permissions.py`): the Service Reference lists `cluster-group` for the action, and

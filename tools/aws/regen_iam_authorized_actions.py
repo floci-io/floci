@@ -418,6 +418,9 @@ BEDROCK_SCOPE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-scope-permiss
 # it renders prompts for, and the member of each Amazon Bedrock Runtime request naming the prompt, as
 # tools/aws/fetch_bedrock_prompt_permissions.py copies them.
 BEDROCK_PROMPT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-prompt-permissions.json"
+# The requests the Instance Scheduler on AWS implementation guide says were refused for a permission, each with the
+# operation and the action missing, as tools/aws/fetch_instance_scheduler_permissions.py copies them.
+INSTANCE_SCHEDULER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/instance-scheduler-permissions.json"
 # The Service Authorization Reference's description of every API Gateway action, the action the developer guide says
 # updating a resource's tags needs, and the OpenAPI extension giving a REST API's resource policy, as
 # tools/aws/fetch_apigateway_authorization.py copies them.
@@ -1702,6 +1705,12 @@ def load_bedrock_permissions(source: Path) -> dict:
     organization and project scope permissions (`BEDROCK_SCOPE_PERMISSIONS`) or its prompt permissions
     (`BEDROCK_PROMPT_PERMISSIONS`). A missing file fails the generation rather than leaving out the actions it
     gives."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_refusals(source: Path) -> dict:
+    """A vendored guide's requests refused for a permission (`INSTANCE_SCHEDULER_PERMISSIONS`). A missing file fails
+    the generation rather than leaving out the actions it gives."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -3179,7 +3188,8 @@ def companions(documents: list[dict], page: dict | None,
                scopes: dict | None = None, prompts: dict | None = None,
                models: dict[str, dict] | None = None, apigateway: dict | None = None,
                apigateway_roles: dict | None = None,
-               renamed: dict[str, dict[str, str]] | None = None) -> dict[str, dict[str, list[dict]]]:
+               renamed: dict[str, dict[str, str]] | None = None,
+               refusals: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -3203,10 +3213,12 @@ def companions(documents: list[dict], page: dict | None,
     prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`). And
     the actions an API Gateway operation needs beside the one its route's method names, each with the member it guards
     (`apigateway`, `APIGATEWAY_AUTHORIZATION`, with `apigateway_roles`, `APIGATEWAY_ROLES`, and the authorized actions
-    `renamed`: `apigateway_companions`). And the actions botocore's documentation of an operation says it needs for a
-    member (`documented_companions`), and those a request asks for by a boolean member named after them, where it sets
-    it to true (`member_flag_companions`). Each request is read in botocore's model of its client
-    (`models` by client, botocore's own unless given)."""
+    `renamed`: `apigateway_companions`). And the actions a guide's troubleshooting says a request was refused for not
+    having (`refusals`, `INSTANCE_SCHEDULER_PERMISSIONS`, `refused_companions`). And the actions botocore's
+    documentation of an operation says it needs, for a member or on every request (`documented_companions`), those
+    the operation is not itself checked as, and those a request asks for by a boolean member named after them, where
+    it sets it to true (`member_flag_companions`). Each request is read in botocore's model of its client (`models`
+    by client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
         for operation, needed in operations.items():
@@ -3221,13 +3233,19 @@ def companions(documents: list[dict], page: dict | None,
                                   *bedrock_scope_companions(documents, scopes, models).items(),
                                   *bedrock_prompt_companions(documents, prompts, models).items(),
                                   *apigateway_companions(documents, apigateway, apigateway_roles, renamed,
-                                                         models)[0].items()]:
+                                                         models)[0].items(),
+                                  *refused_companions(documents, refusals, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for reading in (documented_companions, member_flag_companions):
         for namespace, operations in reading(documents, models, found).items():
             for operation, needed in operations.items():
-                found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
+                # An operation checked as another's action (CloudFront's CreateDistributionWithTags, as
+                # cloudfront:CreateDistribution) needs that one already.
+                own = (renamed or {}).get(namespace, {}).get(operation, f"{namespace}:{operation}")
+                needed = [companion for companion in needed if companion["action"] != own]
+                if needed:
+                    found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     if not page:
         return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
     action = page["permission"]["action"]
@@ -3412,6 +3430,12 @@ LISTED_RE = re.compile(rf"When you list [^.]+? in (?P<path>{MEMBER_PATH}) ?, you
                        r"for every (?P<words>[a-z]+(?: [a-z]+)*) in your request\.")
 REQUIRED_TO_RE = re.compile(r"(?:^|\. )(?P<action>[A-Z][A-Za-z]+) permission is required to [a-z]+ (?:an? |the )?"
                             r"(?P<words>[a-z]+(?: [a-z]+)*)\.")
+# A sentence of the operation's saying every request of it needs each action of the list after it, each named as the
+# operation of its name ("This API operation requires the following IAM permissions:" GetDistribution,
+# CreateDistribution, CopyDistribution), and an entry of that list.
+REQUIRES_ALL_RE = re.compile(r"This API operation requires the following IAM permissions:\s*(?:</p>)?\s*"
+                             r"<ul>(?P<list>.*?)</ul>", re.S)
+REQUIRES_ITEM_RE = re.compile(r"<li>(?P<item>.*?)</li>", re.S)
 
 
 def _plain(html: str) -> str:
@@ -3442,6 +3466,47 @@ def _arn_entries(shapes: dict, spec: dict, path: str) -> bool:
     return shape["type"] == "list" and shape["member"]["shape"].endswith("Arn")
 
 
+def refused_companions(documents: list[dict], source: dict | None,
+                       models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a guide's troubleshooting says a request of an operation was refused for not having (`source`,
+    `INSTANCE_SCHEDULER_PERMISSIONS`: "(AccessDenied) errors when calling the StopDBInstance operation due to not
+    having rds:CreateDBSnapshot permission", under "RDS Instances not stopping when Create RDS Snapshots is Enabled"),
+    where the reference lists the action among the operation's and does not mark it as tagging, which the tag-on-create
+    table checks, in botocore's model of each client the reference lists the operation for (`models` by client,
+    botocore's own unless given): needed where the request gives the member the action's name past its verb names, as
+    the generators' names go (`stem`: CreateDBSnapshot's DBSnapshot is StopDBInstance's `DBSnapshotIdentifier`, the
+    snapshot taken before the instance stops), on the operation's own resources of the types the reference gives both
+    it and the operation's own action (step 3.1). An action whose name past its verb names no member of the request, or
+    more than one, or that shares no type with the operation's own action, fails the generation: the guide says when
+    the request is refused, and the file would not say it."""
+    if not source:
+        return {}
+    from regen_iam_request_resources import stem
+    refused: dict[tuple[str, str], set[str]] = {}
+    for entry in source["refusals"]:
+        refused.setdefault((entry["action"].split(":", 1)[0], entry["operation"]), set()).add(entry["action"])
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+        for action in sorted(refused.get((namespace, name), ())):
+            each = action.split(":", 1)[1]
+            if each not in listed or _tagging(actions, each):
+                continue
+            thing = re.sub(r"^[A-Z][a-z]+", "", each)
+            named = sorted({member for shapes, spec in requests
+                            for member in shapes[spec["input"]["shape"]].get("members", {})
+                            if stem(member) == stem(thing)})
+            if len(named) != 1:
+                raise ValueError(f"{namespace}:{name} is refused without {action}, whose {thing} names "
+                                 f"{named or 'no member'} of its request in botocore")
+            _, own = _own_types(actions, each, name)
+            if not own:
+                raise ValueError(f"{namespace}:{name} is refused without {action}, which the reference gives no type "
+                                 f"of the operation's own resources")
+            found.setdefault(namespace, {}).setdefault(name, []).append(
+                {"action": action, "member": named[0], "types": own, "callerPolicyWhenChained": False})
+    return found
+
+
 def documented_companions(documents: list[dict], models: dict[str, dict] | None = None,
                           given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions botocore's documentation of an operation (step 2.2) says it needs beside its own, for each action
@@ -3457,16 +3522,29 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
     own resources of the types the reference gives both it and the operation's own action (step 3.1), and on each ARN
     the member lists where the words name what it lists ("exact ARN of each specified peer cluster", "every peer
     cluster": step 3.2). An entry naming no member ("Permission to retrieve cluster information") says no when, and
-    one placed on neither is left unread. A path the request does not hold fails the generation: botocore's
-    documentation names a member its model does not."""
+    one placed on neither is left unread. And a sentence saying every request of the operation needs each action of
+    a list ("This API operation requires the following IAM permissions:", CloudFront's CopyDistribution:
+    GetDistribution, CreateDistribution), each needed on every request, where the operation is (`always`), or on `*`
+    where the reference gives the action no type (`anyResource`), and left unread where it gives the action only types
+    the operation's own action is not given. A path the
+    request does not hold, or a list's entry naming no action, fails the generation: botocore's documentation names a
+    member its model does not, or its list changed."""
     from regen_iam_request_resources import related, stem
     found: dict[str, dict[str, list[dict]]] = {}
     for namespace, actions, name, listed, requests in _extra_requests(documents, models):
         already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
         triggers: dict[str, set[tuple[str, str | None]]] = {}
+        every: set[str] = set()
         for shapes, spec in requests:
             text = spec.get("documentation") or ""
             plain = _plain(text)
+            for sentence in REQUIRES_ALL_RE.finditer(text):
+                for item in REQUIRES_ITEM_RE.finditer(sentence["list"]):
+                    each = _plain(item["item"])
+                    if re.fullmatch(r"[A-Z][A-Za-z0-9]+", each) is None:
+                        raise ValueError(f"botocore's documentation of {namespace}:{name} lists '{each}' among the "
+                                         f"IAM permissions it requires, which names no action")
+                    every.add(f"{namespace}:{each}")
             for entry in REQUIRED_ENTRY_RE.finditer(text):
                 body = _plain(entry["body"])
                 when = WHEN_SPECIFYING_RE.match(body)
@@ -3503,8 +3581,21 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
                                    "callerPolicyWhenChained": False})
                 if not needed:
                     del found[namespace][name]
-            if not found.get(namespace):
-                found.pop(namespace, None)
+        for action in sorted(every - set(triggers)):
+            each = action.split(":", 1)[1]
+            if each not in listed or _tagging(actions, each) or action in already:
+                continue
+            # Checked where the operation is, on its own resources of the action's types (step 3.1), or on `*` where
+            # the reference gives the action none, as `member_flag_companions` places its actions; one whose types the
+            # operation's own action is given none of acts on nothing the operation names, and is left unread.
+            types, own = _own_types(actions, each, name)
+            if types and not own:
+                continue
+            found.setdefault(namespace, {}).setdefault(name, []).append(
+                {"action": action, "always": True, **({} if types else {"anyResource": True, "keys": {}}),
+                 "callerPolicyWhenChained": False})
+        if not found.get(namespace):
+            found.pop(namespace, None)
     return found
 
 
@@ -3522,7 +3613,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         scopes=load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS),
         prompts=load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS),
         apigateway=load_apigateway_source(APIGATEWAY_AUTHORIZATION),
-        apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed)
+        apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed,
+        refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS))
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -4814,6 +4906,15 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the Amazon Bedrock user "
                               f"guide and API reference do (run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
                         return 1
+            if args.source_dir is None:
+                import fetch_instance_scheduler_permissions
+                refusals = load_refusals(INSTANCE_SCHEDULER_PERMISSIONS)
+                fetcher = fetch_instance_scheduler_permissions
+                if fetcher.stale(refusals, fetcher.fetch_all()):
+                    print(f"error: {INSTANCE_SCHEDULER_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
+                          f"Instance Scheduler on AWS implementation guide does (run "
+                          f"tools/aws/fetch_instance_scheduler_permissions.py)", file=sys.stderr)
+                    return 1
             conditional_requests = load_s3_conditional_requests()
             if args.source_dir is None:
                 import fetch_s3_conditional_requests

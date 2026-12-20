@@ -911,6 +911,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/fetch_eks_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/bedrock-prompt-permissions.json tools/aws/fetch_bedrock_prompt_permissions.py \
 	tools/aws/test_fetch_bedrock_prompt_permissions.py \
+	tools/aws/sources/instance-scheduler-permissions.json tools/aws/fetch_instance_scheduler_permissions.py \
+	tools/aws/test_fetch_instance_scheduler_permissions.py \
 	tools/aws/sources/apigateway-authorization.json tools/aws/fetch_apigateway_authorization.py \
 	tools/aws/test_fetch_apigateway_authorization.py tools/aws/sources/apigateway-roles.json \
 	tools/aws/fetch_apigateway_roles.py
@@ -1050,8 +1052,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_kms_conditions.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
-	tools/aws/sources/lambda-layer-permissions.json tools/aws/fetch_lambda_layer_permissions.py \
-	tools/aws/test_fetch_lambda_layer_permissions.py \
+	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
+	tools/aws/test_fetch_lambda_permissions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \
 	tools/aws/test_fetch_rds_cluster_group_permissions.py \
 	tools/aws/sources/verifiedpermissions-alias-permissions.json \

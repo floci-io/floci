@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Tests for fetch_lambda_permissions.py, on pages in the AWS Lambda Developer Guide's markup."""
+from __future__ import annotations
+
+import pytest
+
+import fetch_lambda_permissions as f
+
+ASKS = ("<p>Make sure that you have permission to call the <code>GetLayerVersion</code> API on the\n"
+        " layer version. For Event Functions in your AWS account, you must have this permission in\n"
+        " your <a href=\"#\">user policy</a>. To use a layer in another account, the owner of that account must "
+        "grant your account permission in a resource-based policy.</p>")
+
+ALIAS = ('<li class="listitem">\n <p><code class="code">lambda:AssociateRuntimeAlias</code> \u2013 Lets the caller '
+         'configure a function to use a runtime alias. The resource is the alias ARN.</p>\n </li>')
+VERSION = ('<li class="listitem">\n <p><code class="code">lambda:AssociateRuntimeVersion</code> \u2013 Lets the caller '
+           'set a function to a specific runtime version by using the <a href="./cmr-using.html#cmr-using-pin">Manual '
+           'runtime update mode</a>. The resource is the runtime version ARN.</p>\n </li>')
+ON_ALIAS = ('<li class="listitem">\n <p><code class="code">CreateFunction</code> or <code class="code">'
+            'UpdateFunctionConfiguration</code>, with a runtime alias in the function\'s runtime configuration</p>\n'
+            ' </li>')
+ON_VERSION = ('<li class="listitem">\n <p><code class="code">PutRuntimeManagementConfig</code>, to set a function to a '
+              'specific runtime version</p>\n </li>')
+ACCOUNTS = ('<li class="listitem"><p><b>Same account</b> \u2013 If the function and the runtime are in the same '
+            'account, either policy must allow the actions.</p></li>')
+
+
+def page(*paragraphs: str) -> str:
+    return (f'<div id="main-col-body"><h1>Adding layers</h1><p>You can add layers.</p>{"".join(paragraphs)}'
+            f'<h2>Finding layer information</h2></div><div class="prev-next"></div>')
+
+
+def runtimes(actions: tuple[str, ...] = (ALIAS, VERSION), requests: tuple[str, ...] = (ON_ALIAS, ON_VERSION)) -> str:
+    return ('<div id="main-col-body"><h1>Permissions and access control</h1><p>Runtimes are shared.</p>'
+            '<h2 id="cmr-permissions-how">How access to customer-managed runtimes works</h2>'
+            '<p>To configure a Lambda Event Function to use a customer-managed runtime, the caller needs permission '
+            'for one of the following IAM actions:</p>'
+            f'<div class="itemizedlist"><ul class="itemizedlist">{"".join(actions)}</ul></div>'
+            "<p>These actions don't correspond to API operations. Instead, Lambda checks them when a principal makes "
+            'one of the following requests:</p>'
+            f'<div class="itemizedlist"><ul class="itemizedlist">{"".join(requests)}</ul></div>'
+            '<p>How Lambda checks these actions depends on whether the function and the runtime are in the same '
+            'account:</p>'
+            f'<div class="itemizedlist"><ul class="itemizedlist">{ACCOUNTS}</ul></div>'
+            '<h2 id="cmr-permissions-sharing">Sharing a customer-managed runtime</h2>'
+            '<ul><li><p><code>lambda:GetRuntime</code> \u2013 Lets the caller read a runtime.</p></li></ul>'
+            '</div><div class="prev-next"></div>')
+
+
+def test_the_sentence_asking_for_permission_to_call_an_api_is_read_with_its_action_and_resource():
+    built = f.build(page(ASKS), runtimes())
+    assert built["apiPermissions"][0] == {
+        "paragraph": "Make sure that you have permission to call the GetLayerVersion API on the layer version. For "
+                     "Event Functions in your AWS account, you must have this permission in your user policy. To use "
+                     "a layer in another account, the owner of that account must grant your account permission in a "
+                     "resource-based policy.",
+        "sentence": "Make sure that you have permission to call the GetLayerVersion API on the layer version.",
+        "action": "lambda:GetLayerVersion", "on": "layer version"}
+
+
+def test_each_runtime_action_is_read_with_its_resource_and_the_requests_naming_it():
+    built = f.build(page(ASKS), runtimes())
+    assert built["apiPermissions"][1:] == [
+        {"paragraph": "lambda:AssociateRuntimeAlias \u2013 Lets the caller configure a function to use a runtime "
+                      "alias. The resource is the alias ARN.",
+         "sentence": "CreateFunction or UpdateFunctionConfiguration, with a runtime alias in the function's runtime "
+                     "configuration",
+         "action": "lambda:AssociateRuntimeAlias", "on": "alias",
+         "operations": ["CreateFunction", "UpdateFunctionConfiguration"]},
+        {"paragraph": "lambda:AssociateRuntimeVersion \u2013 Lets the caller set a function to a specific runtime "
+                      "version by using the Manual runtime update mode. The resource is the runtime version ARN.",
+         "sentence": "PutRuntimeManagementConfig, to set a function to a specific runtime version",
+         "action": "lambda:AssociateRuntimeVersion", "on": "runtime version",
+         "operations": ["PutRuntimeManagementConfig"]}]
+
+
+def test_an_item_whose_tag_changed_is_still_read():
+    changed = runtimes(actions=(ALIAS, VERSION.replace('<li class="listitem">', '<li class="listitem" id="v">')))
+    assert f.build(page(ASKS), changed)["apiPermissions"] == f.build(page(ASKS), runtimes())["apiPermissions"]
+
+
+def test_a_page_whose_layout_or_wording_changed_is_refused():
+    with pytest.raises(ValueError, match="asks for permission to call no API"):
+        f.build(page("<p>Layers are versioned.</p>"), runtimes())
+    # A sentence asking for an API AWS rewords is refused rather than dropping its action.
+    with pytest.raises(ValueError, match="in no wording it used"):
+        f.build(page(ASKS.replace("Make sure that you have", "You need")), runtimes())
+
+
+@pytest.mark.parametrize("changed, message", [
+    (runtimes().replace('id="cmr-permissions-how"', 'id="cmr-access"'), "no section on how access"),
+    (runtimes(actions=(ALIAS, VERSION.replace("The resource is the", "It acts on the"))),
+     "whose resource it gives in no wording"),
+    (runtimes(requests=(ON_ALIAS, ON_VERSION.replace("</code>, to", "</code> to"))), "a request it checks"),
+    (runtimes(requests=(ON_ALIAS,)), "on no request naming"),
+    # A request naming no action's resource fails the build, beside requests that still pair with each action.
+    (runtimes(requests=(ON_ALIAS, ON_VERSION.replace("runtime version", "runtime"))), "resources of no action"),
+    (runtimes(requests=(ON_ALIAS, ON_VERSION, ON_VERSION.replace("PutRuntimeManagementConfig", "DeleteFunction")
+                        .replace("to set a function to a specific runtime version", "to delete a function"))),
+     "resources of no action"),
+    (runtimes(requests=(ON_ALIAS, ON_VERSION.replace("runtime version", "runtime version alias"))),
+     "names the resources of"),
+    (runtimes().replace("</li></ul></div><p>How", "</ul></div><p>How"), "an item it does not close"),
+    (runtimes().replace("checks them when a principal makes", "checks them on"), "no actions or no requests"),
+])
+def test_a_runtimes_page_whose_layout_or_wording_changed_is_refused(changed, message):
+    with pytest.raises(ValueError, match=message):
+        f.build(page(ASKS), changed)
+
+
+def test_the_file_is_stale_when_a_page_says_something_else():
+    vendored = f.build(page(ASKS), runtimes())
+    assert not f.stale(vendored, page(ASKS), runtimes())
+    assert f.stale(vendored, page(ASKS.replace("on the\n layer version", "on the\n layer")), runtimes())
+    renamed = ON_VERSION.replace("PutRuntimeManagementConfig", "PutRuntimeVersionConfig")
+    assert f.stale(vendored, page(ASKS), runtimes(requests=(ON_ALIAS, renamed)))
+
+
+def test_verify_reads_both_pages(tmp_path, monkeypatch, capsys):
+    pages = {f.PAGE: page(ASKS), f.RUNTIMES_PAGE: runtimes()}
+    output = tmp_path / "lambda-permissions.json"
+    monkeypatch.setattr(f, "OUTPUT", output)
+    monkeypatch.setattr(f.vendored_sources, "REPO_ROOT", tmp_path)
+    assert f.main([], fetch=pages.__getitem__) == 0
+    assert f.main(["--verify"], fetch=pages.__getitem__) == 0
+    pages[f.RUNTIMES_PAGE] = runtimes(requests=(ON_ALIAS, ON_VERSION.replace("PutRuntimeManagementConfig",
+                                                                             "PutRuntimeVersionConfig")))
+    assert f.main(["--verify"], fetch=pages.__getitem__) == 1
+    assert "no longer matches the AWS Lambda Developer Guide" in capsys.readouterr().err
+
+    def unreachable(url: str) -> str:
+        raise OSError("unreachable")
+    assert f.main(["--verify"], fetch=unreachable) == 2
+    assert "could not read the AWS Lambda Developer Guide" in capsys.readouterr().err
