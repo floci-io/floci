@@ -93,6 +93,45 @@ class NestedExecutionInputTest {
         assertEquals("hello", child.asString());
     }
 
+    // ── JSONata nested startExecution (no Parameters, so no JsonToString provenance) ──
+
+    @Test
+    void jsonataChildInput_singleJsonObjectStringPassesThroughUnchanged() throws Exception {
+        // The reported shape: a string Input that already holds one JSON object must reach the child as that object.
+        String text = j("{'a':1}");
+        assertEquals(text, NestedExecutionInput.jsonataChildInput(StringNode.valueOf(text), OM));
+        JsonNode child = parse(NestedExecutionInput.jsonataChildInput(StringNode.valueOf(j("  {'a':1}\n")), OM));
+        assertTrue(child.isObject(), "surrounding whitespace is allowed around the single value");
+        assertEquals(1, child.get("a").asInt());
+    }
+
+    @Test
+    void jsonataChildInput_trailingTokensAreQuotedNotPassedThrough() throws Exception {
+        // readTree would accept the leading object; the whole text must hold exactly one value.
+        JsonNode child = parse(NestedExecutionInput.jsonataChildInput(StringNode.valueOf(j("{} {}")), OM));
+        assertTrue(child.isString(), "trailing tokens must keep the quoted-string handling");
+        assertEquals(j("{} {}"), child.asString());
+    }
+
+    @Test
+    void jsonataChildInput_plainAndBlankTextAreQuoted() throws Exception {
+        JsonNode hello = parse(NestedExecutionInput.jsonataChildInput(StringNode.valueOf("hello"), OM));
+        assertTrue(hello.isString());
+        assertEquals("hello", hello.asString());
+
+        JsonNode blank = parse(NestedExecutionInput.jsonataChildInput(StringNode.valueOf(""), OM));
+        assertTrue(blank.isString(), "blank text is not a JSON value and must be quoted");
+        assertEquals("", blank.asString());
+    }
+
+    @Test
+    void jsonataChildInput_nonStringInputIsSerializedAsBefore() throws Exception {
+        JsonNode object = node(j("{'a':1}"));
+        assertEquals(NestedExecutionInput.childInput(object, false, OM),
+                NestedExecutionInput.jsonataChildInput(object, OM));
+        assertEquals("{}", NestedExecutionInput.jsonataChildInput(MissingNode.getInstance(), OM));
+    }
+
     private JsonNode node(String json) {
         try {
             return OM.readTree(json);

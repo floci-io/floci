@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
@@ -139,6 +140,24 @@ class AslExecutorNestedStartExecutionTest {
                 "{\"s\":\"hello\"}");
         assertTrue(mapper.readTree(captured[1]).isString(), "a plain string Input must not be turned into an object");
         assertEquals("hello", mapper.readTree(captured[1]).asString());
+    }
+
+    @Test
+    void jsonataStringInputHoldingAJsonObjectReachesTheChildAsAnObject() throws Exception {
+        // JSONata Tasks use Arguments (no Parameters). A string Input that already holds one JSON object
+        // must reach the child as that object, not as a quoted string.
+        String definition = "{\"StartAt\":\"Nest\",\"States\":{\"Nest\":{\"Type\":\"Task\","
+                + "\"QueryLanguage\":\"JSONata\","
+                + "\"Resource\":\"arn:aws:states:::states:startExecution\","
+                + "\"Arguments\":{\"StateMachineArn\":\"" + CHILD_ARN + "\","
+                + "\"Input\":\"{% $states.input.s %}\"},\"End\":true}}}";
+        Execution exec = runParent(definition, "{\"s\":\"{\\\"a\\\":1}\"}");
+        assertEquals("SUCCEEDED", exec.getStatus(), "parent must not fail: " + exec.getError());
+        ArgumentCaptor<String> childInput = ArgumentCaptor.forClass(String.class);
+        verify(childSfn).startExecution(any(), any(), childInput.capture(), any());
+        JsonNode child = mapper.readTree(childInput.getValue());
+        assertTrue(child.isObject(), "JSONata string Input holding one JSON object must reach the child as an object");
+        assertEquals(1, child.get("a").asInt());
     }
 
     @Test

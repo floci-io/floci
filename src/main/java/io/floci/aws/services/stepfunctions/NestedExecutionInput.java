@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -81,6 +82,31 @@ public final class NestedExecutionInput {
             return JsonNodes.asText(inputNode);
         }
         return mapper.writeValueAsString(inputNode);
+    }
+
+    /**
+     * The wire input string for a JSONata nested startExecution. A textual Input that holds exactly one JSON
+     * value (surrounding whitespace allowed) is already the child's input text and is passed through
+     * unchanged; anything else, including blank text, trailing text such as {@code {} {}} and plain text,
+     * keeps {@link #childInput} handling.
+     */
+    public static String jsonataChildInput(JsonNode inputNode, ObjectMapper mapper) {
+        if (inputNode != null && inputNode.isString() && isSingleJsonValue(JsonNodes.asText(inputNode), mapper)) {
+            return JsonNodes.asText(inputNode);
+        }
+        return childInput(inputNode, false, mapper);
+    }
+
+    private static boolean isSingleJsonValue(String text, ObjectMapper mapper) {
+        try (JsonParser parser = mapper.createParser(text)) {
+            if (parser.nextToken() == null) {
+                return false;
+            }
+            parser.skipChildren();
+            return parser.nextToken() == null;
+        } catch (JacksonException e) {
+            return false;
+        }
     }
 
     private static boolean isJsonText(String text, ObjectMapper mapper) {

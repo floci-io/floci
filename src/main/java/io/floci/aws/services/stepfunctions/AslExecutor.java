@@ -1146,7 +1146,7 @@ public class AslExecutor {
                                 effectiveResource, resourceInput, sm, resourceToken,
                                 JsonNodes.asText(context.path("Execution").path("Id"), null),
                                 executionDeadlineNanos, taskDeadlineNanos,
-                                jsonata ? null : stateDef.path("Parameters"), taskCredentials, resourceAccount,
+                                jsonata ? null : stateDef.path("Parameters"), jsonata, taskCredentials, resourceAccount,
                                 jobResponse -> RequestScopes.runAs(
                                         AwsArnUtils.parse(sm.getStateMachineArn()).accountId(),
                                         () -> addTaskSubmittedEvent(chain, profile, jobResponse))));
@@ -1533,7 +1533,7 @@ public class AslExecutor {
      */
     private JsonNode invokeResource(String resource, JsonNode input, StateMachine sm, String taskToken,
                                     String executionArn, long executionDeadlineNanos, long taskDeadlineNanos,
-                                    JsonNode rawParameters, JsonNode credentials, String taskAccount,
+                                    JsonNode rawParameters, boolean jsonata, JsonNode credentials, String taskAccount,
                                     Consumer<JsonNode> jobSubmitted) throws Exception {
         String credentialsRoleArn = credentials == null ? null : JsonNodes.asText(credentials.path("RoleArn"), null);
         // Support Lambda resources: direct ARN or optimized integration
@@ -1812,7 +1812,7 @@ public class AslExecutor {
             String mode = integration.suffix();
             String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeNestedStateMachine(mode, input, region, executionArn, executionDeadlineNanos,
-                    taskDeadlineNanos, rawParameters, jobSubmitted);
+                    taskDeadlineNanos, rawParameters, jsonata, jobSubmitted);
         }
 
         throw new FailStateException("States.TaskFailed", "Unsupported resource: " + resource);
@@ -2298,7 +2298,7 @@ public class AslExecutor {
 
     private JsonNode invokeNestedStateMachine(String mode, JsonNode input, String region, String executionArn,
                                               long executionDeadlineNanos, long taskDeadlineNanos,
-                                              JsonNode rawParameters, Consumer<JsonNode> jobSubmitted)
+                                              JsonNode rawParameters, boolean jsonata, Consumer<JsonNode> jobSubmitted)
             throws Exception {
         long waitGeneration = nestedWaitGeneration();
         String smArn = JsonNodes.asText(input.path("StateMachineArn"), null);
@@ -2310,7 +2310,10 @@ public class AslExecutor {
         // child's wire input (so the child parses it back to an object); any other value is serialized as
         // a JSON value. Also honor Name/Name.$ instead of always generating a random execution name.
         boolean fromJsonToString = NestedExecutionInput.isJsonToStringInput(rawParameters);
-        String childInput = NestedExecutionInput.childInput(input.path("Input"), fromJsonToString, objectMapper);
+        // JSONata Tasks have no Parameters, so their Input is passed through by NestedExecutionInput.jsonataChildInput.
+        String childInput = jsonata
+                ? NestedExecutionInput.jsonataChildInput(input.path("Input"), objectMapper)
+                : NestedExecutionInput.childInput(input.path("Input"), fromJsonToString, objectMapper);
 
         // Honor Name/Name.$ without coercion: use it only when it resolves to a non-empty string. A Name
         // that was SUPPLIED (Name or Name.$ in the raw Parameters) but did not resolve to such a string is
