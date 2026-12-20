@@ -43,8 +43,8 @@ class Route53ResolverRecordRegionTest {
         domainLists.put("rslvr-fdl-broken", record("rslvr-fdl-broken", arn));
 
         for (String region : REGIONS) {
-            List<String> listed = service.listResolverRules(null, region).stream()
-                    .map(rule -> rule.get("Id").asString()).toList();
+            List<String> listed = service.listResolverRules(null, null, null, region).get("ResolverRules")
+                    .valueStream().map(rule -> rule.get("Id").asString()).toList();
             assertEquals("eu-west-1".equals(region) ? List.of(healthyId) : List.of(), listed, region);
             assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
                     () -> service.getResolverRule("rslvr-rr-broken", region)).getErrorCode(), region);
