@@ -6252,12 +6252,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // task still RUNNING (protected from stopping) is in runningCount but not here. No
         // instances is vacuously converged, as REPLICA at desiredCount 0.
         boolean converged = currentRunning == activeInstances.size() && !hasProtectedStaleTask(svc);
-        if (converged && launchedThisPass) {
-            // The pass launched the deployment's tasks and converged in one go: AWS still announces
-            // IN_PROGRESS before COMPLETED, as the REPLICA path does across its two ticks.
-            emitDeploymentProgress(key, svc, currentDeploymentId, false, region);
+        // Under UpdateService's locks: a forced update that landed mid-pass leaves a launch stamped
+        // with the deployment it replaced, which the count above takes for converged. Announce
+        // only while the evaluated deployment is still the service's current one.
+        synchronized (serviceLock(key)) {
+            synchronized (svc) {
+                if (currentDeploymentId.equals(deploymentId(svc))) {
+                    if (converged && launchedThisPass) {
+                        // The pass launched the deployment's tasks and converged in one go: AWS still
+                        // announces IN_PROGRESS before COMPLETED, as the REPLICA path does across its two ticks.
+                        emitDeploymentProgress(key, svc, currentDeploymentId, false, region);
+                    }
+                    emitDeploymentProgress(key, svc, currentDeploymentId, converged, region);
+                }
+            }
         }
-        emitDeploymentProgress(key, svc, currentDeploymentId, converged, region);
         // Settle on every tick, as REPLICA does: the completion marker above stops a restart from
         // rebuilding the record, so the converged revision must be retained now for rollback.
         ServiceDeployment settled = deploymentRecordOf(svc);

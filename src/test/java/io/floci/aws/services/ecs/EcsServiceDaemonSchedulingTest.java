@@ -317,11 +317,7 @@ class EcsServiceDaemonSchedulingTest {
     void daemonRolloutEmitsInProgressThenCompletedOnce() {
         EcsEventPublisher publisher = mock(EcsEventPublisher.class);
         EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
-        service.createCluster("daemon-events", REGION);
-        service.registerContainerInstance("daemon-events", null, List.of(), REGION);
-        registerTaskDef(service);
-        service.createService("daemon-events", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
-                List.of(), null, null, "DAEMON", null, null, REGION);
+        startDaemonService(service, "daemon-events", 1);
         service.reconcileServices();
         EcsTask old = runningTasks(service).getFirst();
 
@@ -351,11 +347,7 @@ class EcsServiceDaemonSchedulingTest {
     void protectedStaleDaemonTaskDoesNotCompleteTheNewDeployment() {
         EcsEventPublisher publisher = mock(EcsEventPublisher.class);
         EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
-        service.createCluster("daemon-protected", REGION);
-        service.registerContainerInstance("daemon-protected", null, List.of(), REGION);
-        registerTaskDef(service);
-        service.createService("daemon-protected", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
-                List.of(), null, null, "DAEMON", null, null, REGION);
+        startDaemonService(service, "daemon-protected", 1);
         service.reconcileServices();
         EcsTask old = runningTasks(service).getFirst();
         service.updateTaskProtection("daemon-protected", List.of(old.getTaskArn()), true, 60, REGION);
@@ -381,11 +373,7 @@ class EcsServiceDaemonSchedulingTest {
     void daemonConvergingInOneTickStillAnnouncesInProgressBeforeCompleted() {
         EcsEventPublisher publisher = mock(EcsEventPublisher.class);
         EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
-        service.createCluster("daemon-one-tick", REGION);
-        service.registerContainerInstance("daemon-one-tick", null, List.of(), REGION);
-        registerTaskDef(service);
-        service.createService("daemon-one-tick", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
-                List.of(), null, null, "DAEMON", null, null, REGION);
+        startDaemonService(service, "daemon-one-tick", 1);
         service.reconcileServices();
         service.reconcileServices();
 
@@ -402,10 +390,7 @@ class EcsServiceDaemonSchedulingTest {
     void instanceRegisteredAfterVacuousCompletionDoesNotReannounceInProgress() {
         EcsEventPublisher publisher = mock(EcsEventPublisher.class);
         EcsService service = newDockerModeServiceWhoseStopsFail(publisher);
-        service.createCluster("daemon-late", REGION);
-        registerTaskDef(service);
-        service.createService("daemon-late", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
-                List.of(), null, null, "DAEMON", null, null, REGION);
+        startDaemonService(service, "daemon-late", 0);
         service.reconcileServices();
         service.registerContainerInstance("daemon-late", null, List.of(), REGION);
         service.reconcileServices();
@@ -425,10 +410,7 @@ class EcsServiceDaemonSchedulingTest {
         when(manager.startTask(any(), any(), any(), anyString())).thenThrow(new RuntimeException("no docker"));
         EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(manager)
                 .eventPublisher(publisher).build();
-        service.createCluster("daemon-late-fail", REGION);
-        registerTaskDef(service);
-        service.createService("daemon-late-fail", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
-                List.of(), null, null, "DAEMON", null, null, REGION);
+        startDaemonService(service, "daemon-late-fail", 0);
         service.reconcileServices();
         service.registerContainerInstance("daemon-late-fail", null, List.of(), REGION);
         service.reconcileServices();
@@ -440,11 +422,7 @@ class EcsServiceDaemonSchedulingTest {
     @Test
     void daemonTickRetainsTheConvergedRevisionForRollback() {
         EcsService service = newDockerModeServiceWhoseStopsFail(mock(EcsEventPublisher.class));
-        service.createCluster("daemon-retain", REGION);
-        service.registerContainerInstance("daemon-retain", null, List.of(), REGION);
-        registerTaskDef(service);
-        service.createService("daemon-retain", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
-                List.of(), null, null, "DAEMON", null, null, REGION);
+        startDaemonService(service, "daemon-retain", 1);
         service.reconcileServices();
 
         // The completion marker is set by this tick, so no later read may be needed to keep the revision.
@@ -467,12 +445,7 @@ class EcsServiceDaemonSchedulingTest {
             }
             return new EcsTaskHandle(inv.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of());
         });
-        service.createCluster("daemon-race", REGION);
-        service.registerContainerInstance("daemon-race", null, List.of(), REGION);
-        service.registerContainerInstance("daemon-race", null, List.of(), REGION);
-        registerTaskDef(service);
-        service.createService("daemon-race", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
-                List.of(), null, null, "DAEMON", null, null, REGION);
+        startDaemonService(service, "daemon-race", 2);
         String evaluated = service.describeServices("daemon-race", List.of("daemon-svc"), REGION)
                 .getFirst().getDeploymentId();
         service.reconcileServices();
@@ -482,13 +455,35 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     @Test
+    void forcedUpdateDuringTheOnlyInstancesLaunchDoesNotCompleteTheReplacedDeployment() {
+        EcsEventPublisher publisher = mock(EcsEventPublisher.class);
+        EcsContainerManager manager = mock(EcsContainerManager.class);
+        when(manager.removeLeftoverContainers()).thenReturn(true);
+        EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(manager)
+                .eventPublisher(publisher).build();
+        AtomicBoolean updated = new AtomicBoolean();
+        when(manager.startTask(any(), any(), any(), anyString())).thenAnswer(inv -> {
+            if (updated.compareAndSet(false, true)) {
+                service.updateService("daemon-race-one", "daemon-svc", null, null, null, null, true, REGION);
+            }
+            return new EcsTaskHandle(inv.<EcsTask>getArgument(0).getTaskArn(), Map.of("agent", "cid"), Map.of());
+        });
+        startDaemonService(service, "daemon-race-one", 1);
+        String evaluated = service.describeServices("daemon-race-one", List.of("daemon-svc"), REGION)
+                .getFirst().getDeploymentId();
+        service.reconcileServices();
+
+        verify(publisher, never()).emitDeploymentStateChange(any(), eq(evaluated),
+                eq("SERVICE_DEPLOYMENT_COMPLETED"), any(), eq(REGION));
+        verify(publisher, never()).emitDeploymentStateChange(any(), eq(evaluated),
+                eq("SERVICE_DEPLOYMENT_IN_PROGRESS"), any(), eq(REGION));
+    }
+
+    @Test
     void daemonWithNoInstancesCompletesVacuously() {
         EcsEventPublisher publisher = mock(EcsEventPublisher.class);
         EcsService service = newMockModeService(publisher);
-        service.createCluster("daemon-empty", REGION);
-        registerTaskDef(service);
-        service.createService("daemon-empty", "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
-                List.of(), null, null, "DAEMON", null, null, REGION);
+        startDaemonService(service, "daemon-empty", 0);
         service.reconcileServices();
         service.reconcileServices();
 
@@ -546,6 +541,16 @@ class EcsServiceDaemonSchedulingTest {
         return service.describeTasks(null, service.listTasks(null, null, null, null, REGION), REGION).stream()
                 .filter(t -> "RUNNING".equals(t.getLastStatus()))
                 .toList();
+    }
+
+    private static void startDaemonService(EcsService service, String cluster, int instances) {
+        service.createCluster(cluster, REGION);
+        for (int i = 0; i < instances; i++) {
+            service.registerContainerInstance(cluster, null, List.of(), REGION);
+        }
+        registerTaskDef(service);
+        service.createService(cluster, "daemon-svc", "daemon-fam", 1, LaunchType.EC2,
+                List.of(), null, null, "DAEMON", null, null, REGION);
     }
 
     private static TaskDefinition registerTaskDef(EcsService service) {
