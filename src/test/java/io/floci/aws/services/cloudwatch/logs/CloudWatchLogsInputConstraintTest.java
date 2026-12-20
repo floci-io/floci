@@ -15,6 +15,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -93,6 +95,43 @@ class CloudWatchLogsInputConstraintTest {
         AwsException e = expect400(() -> handler.handle("PutLogEvents", putLogEvents(now + 1_000, now), REGION));
         assertEquals("Log events in a single PutLogEvents request must be in chronological order.",
                 e.getMessage());
+    }
+
+    @Test
+    void describeLogGroups_emptyIdentifiers_isRejected() {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("logGroupIdentifiers");
+        AwsException e = expect400(() -> handler.handle("DescribeLogGroups", request, REGION));
+        assertEquals("1 validation error detected: Value at 'logGroupIdentifiers' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 1", e.getMessage());
+    }
+
+    @Test
+    void describeLogGroups_malformedIdentifiers_areRefusedNotIgnored() {
+        ObjectNode scalar = MAPPER.createObjectNode();
+        scalar.put("logGroupIdentifiers", GROUP);
+        ObjectNode nonString = MAPPER.createObjectNode();
+        nonString.putArray("logGroupIdentifiers").addNull();
+        for (ObjectNode request : List.of(scalar, nonString)) {
+            AwsException e = assertThrows(AwsException.class,
+                    () -> handler.handle("DescribeLogGroups", request, REGION));
+            assertEquals("SerializationException", e.getErrorCode());
+        }
+    }
+
+    @Test
+    void describeLogGroups_arnOfAnotherAccountOrRegion_selectsNoLocalGroup() {
+        for (String arn : List.of("arn:aws:logs:" + REGION + ":111111111111:log-group:" + GROUP,
+                "arn:aws:logs:eu-west-1:" + ACCOUNT + ":log-group:" + GROUP)) {
+            ObjectNode request = MAPPER.createObjectNode();
+            request.putArray("logGroupIdentifiers").add(arn);
+            ObjectNode body = (ObjectNode) handler.handle("DescribeLogGroups", request, REGION).getEntity();
+            assertEquals(0, body.get("logGroups").size());
+        }
+        ObjectNode local = MAPPER.createObjectNode();
+        local.putArray("logGroupIdentifiers").add("arn:aws:logs:" + REGION + ":" + ACCOUNT + ":log-group:" + GROUP);
+        assertEquals(1, ((ObjectNode) handler.handle("DescribeLogGroups", local, REGION).getEntity())
+                .get("logGroups").size());
     }
 
     /** A PutLogEvents request for the test stream, one event per timestamp given. */

@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.StreamSupport;
 
 @ApplicationScoped
 public class CloudWatchLogsHandler {
@@ -217,6 +218,44 @@ public class CloudWatchLogsHandler {
         return limit;
     }
 
+    /**
+     * The local group names {@code logGroupIdentifiers} selects, or null when the request has none. An ARN of another
+     * account or Region selects no local group, so it contributes no name.
+     */
+    private List<String> describeIdentifiers(JsonNode request, String region) {
+        JsonNode node = request.get("logGroupIdentifiers");
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isArray() || StreamSupport.stream(node.spliterator(), false).anyMatch(n -> !n.isString())) {
+            throw new AwsException("SerializationException", "logGroupIdentifiers must be a list of strings.", 400);
+        }
+        String violation = SmithyValidationErrors.sizeOutOfRange("logGroupIdentifiers", node.size(), 1, 50);
+        if (violation != null) {
+            throw SmithyValidationErrors.exception("InvalidParameterException", violation);
+        }
+        List<String> names = new ArrayList<>();
+        for (JsonNode identifier : node) {
+            String value = identifier.stringValue(null);
+            if (isLocalIdentifier(value, region)) {
+                names.add(resolveQueryLogGroupName(value));
+            }
+        }
+        return names;
+    }
+
+    private boolean isLocalIdentifier(String identifier, String region) {
+        if (!AwsArnUtils.looksLikeArn(identifier)) {
+            return true;
+        }
+        try {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(identifier);
+            return region.equals(arn.region()) && logsService.regionResolver().getAccountId().equals(arn.accountId());
+        } catch (IllegalArgumentException malformed) {
+            return true;
+        }
+    }
+
     private static String describeNextToken(JsonNode request) {
         if (request.hasNonNull("nextToken") && !request.get("nextToken").isString()) {
             throw CloudWatchLogsService.invalidNextToken();
@@ -229,8 +268,9 @@ public class CloudWatchLogsHandler {
         String pattern = stringMember(request, "logGroupNamePattern");
         int limit = describeLimit(request, 50);
         String nextToken = describeNextToken(request);
-        PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, pattern, logGroupClass(request), region,
-                limit, nextToken);
+        List<String> identifiers = describeIdentifiers(request, region);
+        PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, pattern, logGroupClass(request),
+                identifiers, region, limit, nextToken);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode groupsArray = objectMapper.createArrayNode();

@@ -80,6 +80,9 @@ then carries only `arn`, `creationTime` and `logGroupName`, as on AWS. It cannot
 `logGroupNamePrefix`: that request is an `InvalidParameterException`. Continue a page with the
 same pattern.
 
+`logGroupIdentifiers` keeps only the groups it names, by name or by ARN. An ARN of another account or Region names no local group, and an empty or malformed list is refused rather than ignored. Floci does not refuse it
+alongside the other filters; AWS documents `includeLinkedAccounts` as the only one allowed with it.
+
 `CreateLogGroup` stores `logGroupClass` as `STANDARD` (the default), `INFREQUENT_ACCESS`, or
 `DELIVERY`. `DescribeLogGroups` returns the stored class and applies an optional `logGroupClass`
 filter before pagination. Continue with the same class filter when using `nextToken`.
