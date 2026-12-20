@@ -10,11 +10,11 @@ import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.RdsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
-import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,8 +25,6 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.Statement;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -80,7 +78,7 @@ class DmsMySqlToRedshiftDockerNightlyIntegrationTest {
                     null, null, null);
             return rds.ensureInstanceBackend(myId, REGION);
         });
-        awaitSourceReady();
+        RdsRequests.awaitServerReady(source, DatabaseEngine.MYSQL, "shop", MY_USER, MY_PASSWORD);
         fixture = new DmsRedshiftTargetFixture(redshift, s3, iam, suffix);
         fixture.start(Map.of());
         fixture.createSourceEndpoint(Map.of("EngineName", "mysql", "ServerName", source.getEndpoint().address(),
@@ -143,22 +141,6 @@ class DmsMySqlToRedshiftDockerNightlyIntegrationTest {
         } finally {
             fixture.deleteTask(taskArn);
         }
-    }
-
-    /**
-     * Floci reports an instance before its image has initialized the data directory, so a refused connection is
-     * tried again until the server answers.
-     */
-    private void awaitSourceReady() {
-        Awaitility.await().atMost(Duration.ofSeconds(120)).pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofSeconds(1))
-                .ignoreExceptionsInstanceOf(SQLException.class)
-                .until(() -> {
-                    try (Connection connection = openSource();
-                         Statement statement = connection.createStatement()) {
-                        return statement.execute("SELECT 1");
-                    }
-                });
     }
 
     private Connection openSource() throws SQLException {
