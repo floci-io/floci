@@ -1554,8 +1554,11 @@ class BatchServiceTest {
         assertTrue(queues.get(1).path("schedulingPolicyArn").isMissingNode());
 
         assertPlain("ClientException", "SchedulingPolicy " + missing + " not found.", 400,
-                () -> service.updateJobQueue(json("{\"jobQueue\":\"plain\",\"schedulingPolicyArn\":\""
-                        + missing + "\"}")));
+                () -> service.updateJobQueue(json("{\"jobQueue\":\"plain\",\"state\":\"DISABLED\",\"priority\":9,"
+                        + "\"schedulingPolicyArn\":\"" + missing + "\"}")));
+        JsonNode refused = service.describeJobQueues(json("{\"jobQueues\":[\"plain\"]}")).path("jobQueues").get(0);
+        assertEquals("ENABLED", refused.path("state").asString());
+        assertEquals(1, refused.path("priority").asInt());
         service.updateJobQueue(json("{\"jobQueue\":\"plain\",\"schedulingPolicyArn\":\"" + arn + "\"}"));
         assertEquals(arn, service.describeJobQueues(json("{\"jobQueues\":[\"plain\"]}"))
                 .path("jobQueues").get(0).path("schedulingPolicyArn").asString());

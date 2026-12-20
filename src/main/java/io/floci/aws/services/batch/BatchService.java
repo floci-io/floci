@@ -290,6 +290,8 @@ public class BatchService {
 
     public synchronized ObjectNode updateJobQueue(JsonNode request) {
         BatchJobQueue queue = resolveJobQueue(requiredText(request, "jobQueue"));
+        String schedulingPolicyArn = textOrNull(request, "schedulingPolicyArn");
+        requireSchedulingPolicy(schedulingPolicyArn);
         if (request.hasNonNull("state")) {
             queue.setState(JsonNodes.asText(request.path("state")));
         }
@@ -307,9 +309,7 @@ public class BatchService {
             }
             queue.setComputeEnvironmentOrder(orders);
         }
-        if (request.hasNonNull("schedulingPolicyArn")) {
-            String schedulingPolicyArn = JsonNodes.asText(request.path("schedulingPolicyArn"));
-            requireSchedulingPolicy(schedulingPolicyArn);
+        if (schedulingPolicyArn != null) {
             queue.setSchedulingPolicyArn(schedulingPolicyArn);
         }
         jobQueueStore.put(queue.getJobQueueArn(), queue);
