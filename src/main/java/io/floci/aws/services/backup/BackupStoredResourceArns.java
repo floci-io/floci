@@ -9,17 +9,19 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks Backup of the resources a request names: the tags Backup holds on a backup vault or a backup plan,
- * which an {@code aws:ResourceTag} condition reads.
+ * What IAM asks Backup of the resources a request names: the tags Backup holds on a backup vault, a backup plan, a
+ * framework or a report plan, which an {@code aws:ResourceTag} condition reads.
  */
 @ApplicationScoped
 public class BackupStoredResourceArns implements StoredResourceArns {
 
     private final BackupService backup;
+    private final BackupAuditService audit;
 
     @Inject
-    public BackupStoredResourceArns(BackupService backup) {
+    public BackupStoredResourceArns(BackupService backup, BackupAuditService audit) {
         this.backup = backup;
+        this.audit = audit;
     }
 
     @Override
@@ -35,6 +37,6 @@ public class BackupStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Map<String, String> storedTags(String arn) {
-        return backup.storedTags(arn);
+        return BackupAuditService.isAuditArn(arn) ? audit.storedTags(arn) : backup.storedTags(arn);
     }
 }

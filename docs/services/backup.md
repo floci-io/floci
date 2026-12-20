@@ -82,13 +82,33 @@ that allows another account any action lets that account call it. See
 | `ListRecoveryPointsByBackupVault` | `GET` | `/backup-vaults/{backupVaultName}/recovery-points/` | List recovery points in a vault |
 | `DeleteRecoveryPoint` | `DELETE` | `/backup-vaults/{backupVaultName}/recovery-points/{recoveryPointArn}` | Delete a recovery point |
 
+### Audit Manager: Frameworks
+
+| Action | Method | Path | Description |
+|---|---|---|---|
+| `CreateFramework` | `POST` | `/audit/frameworks` | Create a framework of controls; deployed at once |
+| `DescribeFramework` | `GET` | `/audit/frameworks/{frameworkName}` | Describe a framework and its controls as sent |
+| `UpdateFramework` | `PUT` | `/audit/frameworks/{frameworkName}` | Replace the description or the controls sent |
+| `DeleteFramework` | `DELETE` | `/audit/frameworks/{frameworkName}` | Delete a framework |
+| `ListFrameworks` | `GET` | `/audit/frameworks` | List frameworks; pages with `MaxResults` and `NextToken` |
+
+### Audit Manager: Report Plans
+
+| Action | Method | Path | Description |
+|---|---|---|---|
+| `CreateReportPlan` | `POST` | `/audit/report-plans` | Create a report plan; deployed at once |
+| `DescribeReportPlan` | `GET` | `/audit/report-plans/{reportPlanName}` | Describe a report plan with AWS's defaults |
+| `UpdateReportPlan` | `PUT` | `/audit/report-plans/{reportPlanName}` | Replace the description, delivery channel or report setting sent |
+| `DeleteReportPlan` | `DELETE` | `/audit/report-plans/{reportPlanName}` | Delete a report plan |
+| `ListReportPlans` | `GET` | `/audit/report-plans` | List report plans; pages with `MaxResults` and `NextToken` |
+
 ### Tagging
 
 | Action | Method | Path | Description |
 |---|---|---|---|
-| `ListTags` | `GET` | `/tags/{resourceArn}` | List tags on a backup resource |
-| `TagResource` | `POST` | `/tags/{resourceArn}` | Add tags to a backup resource |
-| `UntagResource` | `POST` | `/untag/{resourceArn}` | Remove tags from a backup resource |
+| `ListTags` | `GET` | `/tags/{resourceArn}` | List tags on a vault, backup plan, framework or report plan |
+| `TagResource` | `POST` | `/tags/{resourceArn}` | Add tags to a vault, backup plan, framework or report plan |
+| `UntagResource` | `POST` | `/untag/{resourceArn}` | Remove tags from a vault, backup plan, framework or report plan |
 
 ### Other
 
@@ -231,6 +251,138 @@ Actual backup is simulated — no data is read from or written to the referenced
   `MaxRetentionDays`) are on the vault, also matching AWS. A standard vault reports
   `VaultType` `BACKUP_VAULT` in `DescribeBackupVault` and `ListBackupVaults`.
 
+## Frameworks and Report Plans
+
+Backup Audit Manager frameworks and report plans are stored, never evaluated or run: no control
+is checked against a resource and no report is produced. The answers and refusals below were
+probed against AWS; anything marked (inferred) was not.
+
+**Deployment.** AWS deploys a framework or report plan in the background: Describe answers
+`CREATE_IN_PROGRESS`, `UPDATE_IN_PROGRESS` or `DELETE_IN_PROGRESS` for 5 to 30 seconds, and a
+change meanwhile is refused with `ConflictException`. Floci deploys at once, as it does vaults:
+Describe and List answer `DeploymentStatus` `COMPLETED`, a framework's `FrameworkStatus` is
+`ACTIVE`, and no change is refused as in progress. On an account that records nothing in AWS
+Config, AWS settles a framework at `FAILED` and `INACTIVE`; Floci answers the state of an
+account that records the resources its controls govern. Clients that poll Describe until a
+terminal state, such as the Terraform provider, see it on the first poll.
+
+### Frameworks
+
+- `CreateFramework` answers `FrameworkName` and `FrameworkArn`,
+  `arn:aws:backup:{region}:{account}:framework:{name}-{uuid}`. `FrameworkTags` are stored with it.
+- `DescribeFramework` answers the controls as sent: `ControlInputParameters` is `[]` when none
+  were sent, `ControlScope` is null when none was sent, and a member a sent scope leaves out is
+  null. `IdempotencyToken` is always null, as on AWS, even for a framework created with one.
+- AWS scopes the controls that report on resources to a list of resource types when the scope
+  sent names none (no scope, `{}`, or tags only); Floci does the same, keeping the IDs and tags
+  sent:
+    - `BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN`, `BACKUP_RESOURCES_PROTECTED_BY_BACKUP_VAULT_LOCK`,
+      `BACKUP_LAST_RECOVERY_POINT_CREATED`, `BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION` and
+      `BACKUP_RESOURCES_PROTECTED_BY_CROSS_ACCOUNT`: `RDS`, `S3`, `Aurora`, `EFS`, `EC2`,
+      `Storage Gateway`, `EBS`, `DynamoDB`, `FSx`, `VirtualMachine`.
+    - `RESTORE_TIME_FOR_RESOURCES_MEET_TARGET`: the same without `Storage Gateway` and
+      `VirtualMachine`.
+    - The other controls keep the scope as sent. Only the absent scope was probed for the
+      controls other than `BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN`; that `{}` and tags-only
+      scopes get the types too is (inferred) for them.
+- A control's parameters are kept in the order sent. AWS answered the parameters of some
+  controls in another order; the order carries no meaning, and the Terraform provider reads them
+  as a set.
+- `ListFrameworks` answers `CreationTime`, `DeploymentStatus`, `FrameworkArn`,
+  `FrameworkDescription`, `FrameworkName` and `NumberOfControls`, in name order (the order AWS
+  answered in every probe). `MaxResults` runs from 1 to 1000, the default; `NextToken` is null on
+  the last page.
+- `UpdateFramework` replaces the description and the controls it sends and keeps what it leaves
+  out. It answers `CreationTime`, `FrameworkArn` and `FrameworkName`.
+- `DeleteFramework` answers 200 with an empty body.
+- A create that repeats an `IdempotencyToken` with the same name and controls answers the
+  existing framework; with another name or other controls it is refused as a duplicate. Which
+  members besides the name and controls count is (inferred).
+- Two frameworks cannot hold the same controls: a create, or an update of another framework,
+  with the controls of an existing one is refused, whatever their order. That the order of a
+  control's parameters does not matter either is (inferred).
+
+### Report plans
+
+- `CreateReportPlan` answers `ReportPlanName`, `ReportPlanArn`
+  (`arn:aws:backup:{region}:{account}:report-plan:{name}-{uuid}`) and `CreationTime`.
+  `ReportPlanTags` are stored with it.
+- `DescribeReportPlan` answers AWS's defaults: `Formats` `["CSV"]` when none (or `[]`) were
+  sent, `S3KeyPrefix` null when not sent, `Accounts`, `FrameworkArns`, `OrganizationUnits` and
+  `Regions` `[]` when not sent, `NumberOfFrameworks` the number of `FrameworkArns`, `ReportTiming`
+  `{ReportFrequencyHours: 24, ReportStartHour: 0}`, and null `LastAttemptedExecutionTime` and
+  `LastSuccessfulExecutionTime`.
+- `ListReportPlans` answers each plan as Describe does, except that `Accounts`, `FrameworkArns`,
+  `OrganizationUnits` and `Regions` are always null, as AWS answers them in a list; it keeps
+  `NumberOfFrameworks`. Plans come in name order; `MaxResults` runs from 1 to 1000.
+- `UpdateReportPlan` replaces each of the description, the delivery channel and the report
+  setting it sends, whole, and keeps what it leaves out: a channel sent without `S3KeyPrefix`
+  clears it, and a setting sent without `Regions` clears them. The template cannot change.
+- `DeleteReportPlan` answers 200 with an empty body.
+- A create that repeats an `IdempotencyToken` with the same name answers the existing plan
+  (AWS answers a new `CreationTime` in that reply; Floci answers the stored one). With another
+  name it is refused. Whether other members are compared is (inferred).
+- Not checked, as on AWS: whether the S3 bucket exists, and whether a framework ARN in
+  `FrameworkArns` names a framework. Not checked by Floci (inferred): the values in `Accounts`
+  and `OrganizationUnits`.
+
+### Refusals
+
+Every refusal is a 400 with the error type in `X-Amzn-ErrorType` and AWS's body,
+`{"Code":null,"Context":null,"Message":"...","Type":null}`; an `AlreadyExistsException` adds
+`Arn` and `CreatorRequestId`, both null. AWS appends
+`:http://internal.amazon.com/coral/com.amazonaws.services.cryo/` to the header's type; Floci
+sends the type alone, which is what the SDKs read.
+
+| Condition | Error | Message |
+|---|---|---|
+| No `FrameworkName` | `MissingParameterValueException` | `A framework name is required.` |
+| A name that does not start with a letter or has characters other than letters, digits and `_` | `InvalidParameterValueException` | `Invalid framework name {name}. Framework names must be between 1 and 256 characters, start with a letter (A-Z and a-z), and consist only of letters, numbers (0-9), and underscores (_). Type a valid framework name.` (report plans: `report plan` in place of `framework`) |
+| No controls, or `[]` | `MissingParameterValueException` | `A framework must have at least one control. Create a control.` |
+| A control name AWS does not offer | `InvalidParameterValueException` | `You can't create the framework control {control} because it is unsupported.` |
+| A parameter with no name, or one the control does not take | `InvalidParameterValueException` | `Parameter name-value pair must be either both empty or both non-empty in control {control}.` |
+| `requiredRetentionDays` or `requiredFrequencyValue` not an integer | `InvalidParameterValueException` | `Parameter {parameter} in control {control} must be an integer.` |
+| `requiredRetentionDays` below 1 | `InvalidParameterValueException` | `Parameter requiredRetentionDays in control {control} must be a positive integer.` (probed with -1; 0 is (inferred)) |
+| `requiredFrequencyUnit` other than `hours` or `days` | `InvalidParameterValueException` | `Invalid parameter requiredFrequencyUnit in control {control}. Received {value} but expected one of [hours, days].` |
+| `maxRestoreTime` not an integer | `InvalidParameterValueException` | `Parameter name-value pair must be either both empty or both non-empty in control maxRestoreTime.` (AWS names the parameter here) |
+| `RESOURCES_IN_LOGICALLY_AIR_GAPPED_VAULT` with no scope | `InvalidParameterValueException` | `Invalid control scope null. The control scope must include one or more resource types with or without a single tag key/value pair, or a combination of one resource type and one resource ID. Choose a valid control scope.` |
+| A framework name already used, the controls of another framework, or a reused token with another request | `AlreadyExistsException` | `A framework with these controls and configurations already exists in this account {account}. To create new framework {name}, change the number or scope of the controls.` |
+| No `ReportPlanName` | `MissingParameterValueException` | `A report plan name is required.` |
+| No `ReportDeliveryChannel` | `MissingParameterValueException` | `A report delivery channel is required.` |
+| No `S3BucketName` in the channel | `MissingParameterValueException` | `An S3 bucket name is required.` |
+| No `ReportSetting` | `MissingParameterValueException` | `A report setting is required.` |
+| No `ReportTemplate` in the setting | `MissingParameterValueException` | `A report template is required.` |
+| A template AWS does not offer | `InvalidParameterValueException` | `Invalid report template {template}. Supported report templates are RESOURCE_COMPLIANCE_REPORT, CONTROL_COMPLIANCE_REPORT, BACKUP_JOB_REPORT, COPY_JOB_REPORT, RESTORE_JOB_REPORT, RECOVERY_POINTS_REPORT, SCAN_JOB_REPORT. Type a valid report template.` |
+| A format other than `CSV` and `JSON` | `InvalidParameterValueException` | `Invalid delivery format {format}. Choose one or both of the valid formats, JSON and/or CSV.` |
+| A Region that is not an AWS Region | `InvalidParameterValueException` | `Invalid parameter Regions in this request.` |
+| A compliance template (`RESOURCE_COMPLIANCE_REPORT`, `CONTROL_COMPLIANCE_REPORT`) without `FrameworkArns`, or with `[]` | `InvalidParameterValueException` | `A collection of framework ARNs is required.` |
+| A compliance template with a value that is not a Backup framework ARN | `InvalidParameterValueException` | `Invalid framework ARN {value}. Make sure framework ARN is valid and try again.` |
+| A job template with `FrameworkArns` | `InvalidParameterValueException` | `Invalid report coverage [{arn}, ...] for selected template {template}. Remove it and try again.` |
+| An update that changes the template | `InvalidParameterValueException` | `A report plan template cannot be updated` |
+| A report plan name already used | `AlreadyExistsException` | `Report plan with name {name} already exists in account {account} .` |
+| A reused token with another report plan name | `InvalidParameterValueException` | `Idempotent token {token} has already been used in account {account}. Use a unique idempotent token.` |
+| A name that names nothing | `ResourceNotFoundException` | `Framework {name} not found in account {account}.` or `Report plan {name} not found in account {account}.` |
+| `ListTags`, `TagResource` or `UntagResource` on a framework or report plan ARN that names nothing | `ResourceNotFoundException` | `Cannot find resource`, with `Code` `ERROR_2902` |
+| `ListReportPlans` `MaxResults` outside 1 to 1000 | `InvalidParameterValueException` | `Invalid max results {n}. Max results must be between 1 and 1,000 (inclusive). Choose a valid max results.` |
+| A `NextToken` the list did not issue | `InvalidParameterValueException` | `Malformed Next Token` |
+
+`ListFrameworks` with `MaxResults` below 1 answers `ValidationException`, `1 validation error
+detected: Value '0' at 'maxResults' failed to satisfy constraint: Member must have value greater
+than or equal to 1`, in the `{"__type":...,"message":...}` body Floci gives validation errors
+(AWS's body has `message` alone); above 1000 the bound is (inferred) from the AWS model.
+
+Where Floci differs or does not check:
+
+- An update whose `ReportSetting` has no `ReportTemplate` is refused with the create's
+  `A report template is required.`; in the probe AWS answered `AccessDeniedException`
+  `Insufficient privileges to perform this action.`
+- AWS's message gives names 1 to 256 characters, but it accepted a 257-character framework name,
+  so Floci checks the grammar only. That report plan names are not limited either is (inferred).
+- Values of parameters other than the four in the table are not checked (inferred). Neither is
+  the rest of AWS's scope grammar, such as which resource types each control accepts (AWS
+  refuses `EBS` for `BACKUP_RECOVERY_POINT_ENCRYPTED` with `Invalid compliance resource type EBS
+  in control BACKUP_RECOVERY_POINT_ENCRYPTED.`).
+
 ## Configuration
 
 | Property | Env var | Default | Description |
@@ -252,8 +404,9 @@ Actual backup is simulated — no data is read from or written to the referenced
   exist) is logged and dropped without affecting the job.
 - Restore jobs (`StartRestoreJob`, `DescribeRestoreJob`, `ListRestoreJobs`)
 - Copy jobs (`StartCopyJob`, `DescribeCopyJob`, `ListCopyJobs`)
-- Report plans (`CreateReportPlan`, `DescribeReportPlan`, etc.)
-- Framework operations (`CreateFramework`, etc.)
+- Report jobs (`StartReportJob`, `DescribeReportJob`, `ListReportJobs`): report plans are
+  stored, but no report is produced or delivered
+- Evaluating framework controls or compliance: frameworks are stored, never evaluated
 - Legal holds
 - Pagination tokens on list operations other than `ListBackupVaults` and `ListBackupPlans`
 

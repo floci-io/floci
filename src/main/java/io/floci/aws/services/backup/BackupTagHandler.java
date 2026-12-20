@@ -11,10 +11,12 @@ import java.util.Map;
 public class BackupTagHandler implements TagHandler {
 
     private final BackupService service;
+    private final BackupAuditService audit;
 
     @Inject
-    public BackupTagHandler(BackupService service) {
+    public BackupTagHandler(BackupService service, BackupAuditService audit) {
         this.service = service;
+        this.audit = audit;
     }
 
     @Override
@@ -29,16 +31,24 @@ public class BackupTagHandler implements TagHandler {
 
     @Override
     public Map<String, String> listTags(String region, String arn) {
-        return service.listTags(arn);
+        return BackupAuditService.isAuditArn(arn) ? audit.listTags(arn) : service.listTags(arn);
     }
 
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
-        service.tagResource(arn, tags);
+        if (BackupAuditService.isAuditArn(arn)) {
+            audit.tagResource(arn, tags);
+        } else {
+            service.tagResource(arn, tags);
+        }
     }
 
     @Override
     public void untagResource(String region, String arn, List<String> tagKeys) {
-        service.untagResource(arn, tagKeys);
+        if (BackupAuditService.isAuditArn(arn)) {
+            audit.untagResource(arn, tagKeys);
+        } else {
+            service.untagResource(arn, tagKeys);
+        }
     }
 }

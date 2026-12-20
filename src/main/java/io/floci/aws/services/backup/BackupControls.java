@@ -1,0 +1,163 @@
+package io.floci.aws.services.backup;
+
+import io.floci.aws.services.backup.model.ControlInputParameter;
+import io.floci.aws.services.backup.model.ControlScope;
+import io.floci.aws.services.backup.model.FrameworkControl;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * The controls an AWS Backup Audit Manager framework may hold, the input parameters each takes, and how AWS checks
+ * and stores them, as probed in us-east-1. AWS refuses a parameter the control does not take, checks the values of
+ * some parameters, and scopes the controls that report on resources to a default list of resource types when the
+ * scope sent names none.
+ */
+final class BackupControls {
+
+    private static final List<String> ALL_TYPES = List.of("RDS", "S3", "Aurora", "EFS", "EC2", "Storage Gateway",
+            "EBS", "DynamoDB", "FSx", "VirtualMachine");
+    private static final List<String> RESTORE_TYPES = List.of("RDS", "S3", "Aurora", "EFS", "EC2", "EBS", "DynamoDB",
+            "FSx");
+    private static final String AIR_GAPPED = "RESOURCES_IN_LOGICALLY_AIR_GAPPED_VAULT";
+
+    /**
+     * Each control's parameter names, and the resource types AWS scopes it to when the scope sent names none (null:
+     * the scope is stored as sent). The names of the controls whose API page shows no parameters were probed.
+     */
+    private record Rules(Set<String> parameters, List<String> defaultTypes) {
+    }
+
+    private static final Map<String, Rules> CONTROLS = Map.ofEntries(
+            Map.entry("BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN", new Rules(Set.of(), ALL_TYPES)),
+            Map.entry("BACKUP_PLAN_MIN_FREQUENCY_AND_MIN_RETENTION_CHECK", new Rules(
+                    Set.of("requiredRetentionDays", "requiredFrequencyUnit", "requiredFrequencyValue"), null)),
+            Map.entry("BACKUP_RECOVERY_POINT_MANUAL_DELETION_DISABLED", new Rules(Set.of("principalArnList"), null)),
+            Map.entry("BACKUP_RECOVERY_POINT_ENCRYPTED", new Rules(Set.of(), null)),
+            Map.entry("BACKUP_RECOVERY_POINT_MINIMUM_RETENTION_CHECK", new Rules(Set.of("requiredRetentionDays"), null)),
+            Map.entry("BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION", new Rules(Set.of("crossRegionList"), ALL_TYPES)),
+            Map.entry("BACKUP_RESOURCES_PROTECTED_BY_CROSS_ACCOUNT", new Rules(Set.of("crossAccountList"), ALL_TYPES)),
+            Map.entry("BACKUP_RESOURCES_PROTECTED_BY_BACKUP_VAULT_LOCK", new Rules(
+                    Set.of("minRetentionDays", "maxRetentionDays"), ALL_TYPES)),
+            Map.entry("BACKUP_LAST_RECOVERY_POINT_CREATED", new Rules(
+                    Set.of("recoveryPointAgeUnit", "recoveryPointAgeValue"), ALL_TYPES)),
+            Map.entry("RESTORE_TIME_FOR_RESOURCES_MEET_TARGET", new Rules(Set.of("maxRestoreTime"), RESTORE_TYPES)),
+            Map.entry(AIR_GAPPED, new Rules(Set.of("recoveryPointAgeValue", "recoveryPointAgeUnit"), null)));
+
+    private BackupControls() {
+    }
+
+    /** The controls as AWS stores them, or AWS's refusal of the first one it does not accept. */
+    static List<FrameworkControl> validate(List<FrameworkControl> controls) {
+        if (controls == null || controls.isEmpty()) {
+            throw BackupAuditException.missing("A framework must have at least one control. Create a control.");
+        }
+        List<FrameworkControl> stored = new ArrayList<>();
+        for (FrameworkControl control : controls) {
+            String name = control.controlName();
+            Rules rules = name == null ? null : CONTROLS.get(name);
+            if (rules == null) {
+                throw BackupAuditException.invalid("You can't create the framework control " + name
+                        + " because it is unsupported.");
+            }
+            for (ControlInputParameter parameter : control.controlInputParameters()) {
+                String parameterName = parameter.parameterName();
+                if (parameterName == null || !rules.parameters().contains(parameterName)) {
+                    throw BackupAuditException.invalid("Parameter name-value pair must be either both empty or both"
+                            + " non-empty in control " + name + ".");
+                }
+                checkValue(name, parameterName, parameter.parameterValue());
+            }
+            stored.add(new FrameworkControl(List.copyOf(control.controlInputParameters()), name,
+                    storedScope(name, rules, control.controlScope())));
+        }
+        return stored;
+    }
+
+    /** The value checks AWS was seen to make, each worded as AWS words it. Other values are not checked. */
+    private static void checkValue(String control, String parameter, String value) {
+        switch (parameter) {
+            case "requiredRetentionDays" -> {
+                Long days = integerOrNull(value);
+                if (days == null) {
+                    throw notAnInteger(control, parameter);
+                }
+                if (days < 1) {
+                    throw BackupAuditException.invalid("Parameter " + parameter + " in control " + control
+                            + " must be a positive integer.");
+                }
+            }
+            case "requiredFrequencyValue" -> {
+                if (integerOrNull(value) == null) {
+                    throw notAnInteger(control, parameter);
+                }
+            }
+            case "requiredFrequencyUnit" -> {
+                if (!"hours".equals(value) && !"days".equals(value)) {
+                    throw BackupAuditException.invalid("Invalid parameter " + parameter + " in control " + control
+                            + ". Received " + (value == null ? "" : value) + " but expected one of [hours, days].");
+                }
+            }
+            // AWS names the parameter where its other refusals name the control.
+            case "maxRestoreTime" -> {
+                if (integerOrNull(value) == null) {
+                    throw BackupAuditException.invalid("Parameter name-value pair must be either both empty or both"
+                            + " non-empty in control " + parameter + ".");
+                }
+            }
+            default -> {
+                // AWS was not seen checking the values of the other parameters.
+            }
+        }
+    }
+
+    private static ControlScope storedScope(String control, Rules rules, ControlScope scope) {
+        if (scope == null && AIR_GAPPED.equals(control)) {
+            throw BackupAuditException.invalid("Invalid control scope null. The control scope must include one or"
+                    + " more resource types with or without a single tag key/value pair, or a combination of one"
+                    + " resource type and one resource ID. Choose a valid control scope.");
+        }
+        if (rules.defaultTypes() == null || (scope != null && scope.complianceResourceTypes() != null)) {
+            return scope;
+        }
+        return scope == null ? new ControlScope(null, rules.defaultTypes(), null)
+                : new ControlScope(scope.complianceResourceIds(), rules.defaultTypes(), scope.tags());
+    }
+
+    /**
+     * Whether two frameworks hold the same controls, which AWS refuses in a second framework. The order of the
+     * controls is not significant (probed); neither is the order of a control's parameters (inferred).
+     */
+    static boolean sameControls(List<FrameworkControl> left, List<FrameworkControl> right) {
+        return canonical(left).equals(canonical(right));
+    }
+
+    private static List<String> canonical(List<FrameworkControl> controls) {
+        return controls.stream()
+                .map(control -> new FrameworkControl(control.controlInputParameters().stream()
+                        .sorted(Comparator.comparing(ControlInputParameter::parameterName)
+                                .thenComparing(p -> String.valueOf(p.parameterValue())))
+                        .toList(), control.controlName(), control.controlScope()).toString())
+                .sorted()
+                .toList();
+    }
+
+    private static BackupAuditException notAnInteger(String control, String parameter) {
+        return BackupAuditException.invalid("Parameter " + parameter + " in control " + control + " must be an integer.");
+    }
+
+    private static Long integerOrNull(String value) {
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException expected) {
+            // Not an integer: the caller refuses the value with AWS's message.
+            return null;
+        }
+    }
+}
