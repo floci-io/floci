@@ -25,6 +25,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
 import io.floci.aws.services.lambda.durable.DurableWire;
@@ -148,9 +149,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // Create/UpdateAlias FunctionVersion (VersionWithLatestPublished: 1-1024, pattern below) and Description (max 256).
     private static final Pattern ALIAS_FUNCTION_VERSION_PATTERN = Pattern.compile("(\\$LATEST(\\.PUBLISHED)?|[0-9]+)");
     private static final int DEFAULT_SQS_BATCH_SIZE = 10;
-    // What Lambda checks a mapped queue's execution role for, in the order it names the first missing one.
-    private static final List<String> SQS_MAPPING_ACTIONS =
-            List.of("ReceiveMessage", "DeleteMessage", "GetQueueAttributes");
     private static final int DEFAULT_STREAM_BATCH_SIZE = 100;
     // The model's own Role pattern, which AWS quotes verbatim in its validation message; it
     // already accepts every partition.
@@ -2091,18 +2089,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /**
      * With IAM enforcement on, refuses to map a queue to a function whose execution role may not read it, as Lambda
-     * refuses CreateEventSourceMapping, whether the mapping is enabled or not. Measured in us-east-1 on 2026-12-20:
-     * Lambda asks for ReceiveMessage, then DeleteMessage, then GetQueueAttributes, and names the first one the role
-     * lacks.
+     * refuses CreateEventSourceMapping, whether the mapping is enabled or not: the role is checked for each action the
+     * managed policy the Lambda developer guide names allows on a queue
+     * ({@link IamAuthorizedActions#eventSourceMappingRoleActions}). Measured in us-east-1 on 2026-12-20: Lambda asks
+     * for ReceiveMessage, then DeleteMessage, then GetQueueAttributes, the policy's order, and names the first one the
+     * role lacks.
      */
     private void requireQueueAccess(String roleArn, String queueArn, String region) {
         if (roleAccess == null || !config.services().iam().enforcementEnabled()) {
             return;
         }
-        for (String action : SQS_MAPPING_ACTIONS) {
-            if (roleAccess.resourceRefusal(roleArn, "sqs:" + action, queueArn, region).isPresent()) {
+        String namespace = AwsArnUtils.parse(queueArn).service();
+        for (String action : IamAuthorizedActions.eventSourceMappingRoleActions(namespace)) {
+            if (roleAccess.resourceRefusal(roleArn, action, queueArn, region).isPresent()) {
                 throw new AwsException("InvalidParameterValueException",
-                        "The function execution role does not have permissions to call " + action + " on SQS", 400);
+                        "The function execution role does not have permissions to call "
+                                + action.substring(namespace.length() + 1) + " on SQS", 400);
             }
         }
     }

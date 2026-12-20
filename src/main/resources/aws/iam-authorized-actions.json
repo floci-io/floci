@@ -4489,6 +4489,13 @@
   "executeApiInvocation": {
     "action": "execute-api:Invoke"
   },
+  "eventSourceMappingRoleActions": {
+    "sqs": [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes"
+    ]
+  },
   "authTokens": {
     "dsql": {
       "action": "dsql:DbConnect",

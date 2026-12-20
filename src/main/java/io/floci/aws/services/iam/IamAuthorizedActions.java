@@ -98,8 +98,9 @@ public final class IamAuthorizedActions {
      * claims are read as, the claims it names, limits and authorizes its session with, null where the file gives
      * none, the namespace each name a client signs or is routed under that is no namespace is authorized under, the
      * actions invoking a function URL needs, the action calling an API Gateway API under IAM authorization is checked
-     * for, null where the file gives none, what an IAM authentication token needs and carries to connect, keyed by
-     * its namespace, and what a call made with a bearer token is checked for, keyed by its namespace, and what an
+     * for, null where the file gives none, what an event source mapping's execution role needs on the resource it
+     * reads, keyed by that resource's namespace, what an IAM authentication token needs and carries to connect, keyed
+     * by its namespace, and what a call made with a bearer token is checked for, keyed by its namespace, and what an
      * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}, what a read of a parameter
      * referencing another service's resource needs on it, keyed by {@code <namespace>:<Operation>}, what a bucket
      * policy grants Elastic Load Balancing for access logs, and what an EventBridge V2 subscriber's delivery role is
@@ -112,7 +113,7 @@ public final class IamAuthorizedActions {
                  WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, String executeApiInvocation,
-                 Map<String, AuthToken> authTokens,
+                 Map<String, List<String>> eventSourceMappingRoleActions, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
                  Map<String, List<SettingHeaders>> settingHeaders,
@@ -645,8 +646,9 @@ public final class IamAuthorizedActions {
      * The vendored file's entries, which must give the names clients sign under that are no namespace: without them a
      * request signed {@code iotdata} would be checked under a namespace no action is listed under, and let through.
      * They must also give the actions invoking a function URL needs, without which every invocation would be, the
-     * action calling an API under IAM authorization is checked for, without which every such call would be, and the
-     * action an IAM authentication token needs, without which every token connection would be.
+     * action calling an API under IAM authorization is checked for, without which every such call would be, what an
+     * event source mapping's execution role needs on the resource it reads, without which every mapping would be
+     * created, and the action an IAM authentication token needs, without which every token connection would be.
      */
     static Table vendored(InputStream in) throws IOException {
         Table table = parse(in);
@@ -658,6 +660,9 @@ public final class IamAuthorizedActions {
         }
         if (table.executeApiInvocation() == null) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no executeApiInvocation");
+        }
+        if (table.eventSourceMappingRoleActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no eventSourceMappingRoleActions");
         }
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
@@ -961,6 +966,16 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The actions an event source mapping's execution role must be allowed on a resource of {@code namespace} for the
+     * mapping to read it, in the order Lambda checks them: those the AWS managed policy the Lambda developer guide
+     * names allows on it ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda
+     * needs to read from your Amazon SQS queue"). None where the file gives none.
+     */
+    public static List<String> eventSourceMappingRoleActions(String namespace) {
+        return Holder.TABLE.eventSourceMappingRoleActions().getOrDefault(namespace, List.of());
+    }
+
+    /**
      * The actions a package manager's read of a repository's endpoint of {@code namespace} is checked for, each with
      * the resource type it is checked on; none where the file gives none.
      */
@@ -1141,7 +1156,9 @@ public final class IamAuthorizedActions {
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
-                executeApiInvocation(document.path("executeApiInvocation")), authTokens(document.path("authTokens")),
+                executeApiInvocation(document.path("executeApiInvocation")),
+                eventSourceMappingRoleActions(document.path("eventSourceMappingRoleActions")),
+                authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
                 conditionallyRequired(document.path("conditionallyRequired")),
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
@@ -1621,6 +1638,33 @@ public final class IamAuthorizedActions {
                     + ", which is no one action");
         }
         return action;
+    }
+
+    /**
+     * The actions an event source mapping's execution role needs on the resource it reads, by that resource's
+     * namespace, each an action of that namespace named once.
+     */
+    private static Map<String, List<String>> eventSourceMappingRoleActions(JsonNode namespaces) {
+        if (namespaces.isMissingNode()) {
+            return Map.of();
+        }
+        if (!namespaces.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has eventSourceMappingRoleActions as something other "
+                    + "than a map");
+        }
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            List<String> actions = texts(namespace.getValue());
+            String prefix = namespace.getKey() + ":";
+            if (actions.isEmpty() || new HashSet<>(actions).size() != actions.size() || actions.stream()
+                    .anyMatch(action -> !action.startsWith(prefix) || !ACTION.matcher(action).matches())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives eventSourceMappingRoleActions."
+                        + namespace.getKey() + " " + namespace.getValue()
+                        + ", which is not actions of its own namespace, each named once");
+            }
+            found.put(namespace.getKey(), actions);
+        });
+        return Map.copyOf(found);
     }
 
     /** Each name a client signs or is routed under that is no namespace, with the namespace it is authorized under. */
