@@ -11773,6 +11773,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The available gateway endpoints of {@code accountId}'s VPC {@code vpcId} in {@code region} for the endpoint
+     * service {@code serviceName} whose route tables include the one that applies to {@code subnetId}: its explicitly
+     * associated table, or else the VPC's main one ({@link VpcRoutes#applicableTables}). "All instances in the subnets
+     * associated with a route table associated with a gateway endpoint automatically use the gateway endpoint to access
+     * the service" (AWS PrivateLink guide, "Gateway endpoints").
+     */
+    public List<VpcEndpoint> gatewayEndpointsRouting(String accountId, String region, String vpcId, String subnetId,
+                                                     String serviceName) {
+        if (accountId == null || region == null || vpcId == null || subnetId == null || serviceName == null) {
+            return List.of();
+        }
+        List<RouteTable> vpcTables = describeRouteTables(accountId, region, List.of(),
+                Map.of("vpc-id", List.of(vpcId)));
+        Set<String> tables = VpcRoutes.applicableTables(vpcId, List.of(subnetId), vpcTables).stream()
+                .map(RouteTable::getRouteTableId)
+                .collect(Collectors.toSet());
+        return AccountAwareStorageBackend.scanInAccount(vpcEndpoints, accountId, k -> true).stream()
+                .filter(endpoint -> region.equals(endpoint.getRegion()) && vpcId.equals(endpoint.getVpcId())
+                        && serviceName.equals(endpoint.getServiceName())
+                        && "Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType())
+                        && "available".equals(endpoint.getState())
+                        && endpoint.getRouteTableIds() != null
+                        && endpoint.getRouteTableIds().stream().anyMatch(tables::contains))
+                .toList();
+    }
+
+    /**
      * The routes {@code instance}'s namespace holds from Floci: those its last program that succeeded reported it set
      * from its subnet's table ({@link Ec2InstanceRoutes}); empty while it isn't running, or Floci programs no routes
      * in instances.

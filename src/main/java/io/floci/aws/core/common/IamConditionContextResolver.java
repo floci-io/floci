@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.IamGlobalConditionKeys.EndpointValue;
 import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
@@ -1462,15 +1463,37 @@ public class IamConditionContextResolver {
      * made off a request or a request Floci makes for a service. A value the context already holds is kept.
      */
     public static void putConnectionKeys(Map<String, List<String>> conditions, RequestConnection connection) {
+        putConnectionKeys(conditions, connection, null);
+    }
+
+    /**
+     * As above, for a request for {@code action}. Made through a VPC endpoint ({@link RequestConnection#endpoint}), a
+     * key the guide says such a request does not carry is left out
+     * ({@link IamGlobalConditionKeys#notCarriedThroughEndpoint}), and each it says only such a request carries, for the
+     * action ({@link IamGlobalConditionKeys#carriedThroughEndpoint}), takes what the endpoint gives it
+     * ({@link IamGlobalConditionKeys#endpointKeys}), none when the endpoint gives nothing.
+     */
+    public static void putConnectionKeys(Map<String, List<String>> conditions, RequestConnection connection,
+                                         String action) {
         if (connection == null) {
             return;
         }
         boolean viaService = isForwardedCall(conditions);
-        IamGlobalConditionKeys.requesterAddressKeys().forEach(key ->
-                putConnectionKey(conditions, key, connection.sourceIp(), viaService));
+        RequestEndpoint endpoint = connection.endpoint();
+        IamGlobalConditionKeys.requesterAddressKeys().stream()
+                .filter(key -> endpoint == null || !IamGlobalConditionKeys.notCarriedThroughEndpoint(key))
+                .forEach(key -> putConnectionKey(conditions, key, connection.sourceIp(), viaService));
         IamGlobalConditionKeys.sentOverTlsKeys().forEach(key ->
                 putConnectionKey(conditions, key, Boolean.toString(connection.secure()), viaService));
         connection.headerKeys().forEach((key, value) -> putConnectionKey(conditions, key, value, viaService));
+        if (endpoint == null) {
+            return;
+        }
+        for (EndpointValue value : EndpointValue.values()) {
+            IamGlobalConditionKeys.endpointKeys(value).stream()
+                    .filter(key -> IamGlobalConditionKeys.carriedThroughEndpoint(key, action))
+                    .forEach(key -> putConnectionKey(conditions, key, endpoint.value(value), viaService));
+        }
     }
 
     private static boolean isForwardedCall(Map<String, List<String>> conditions) {

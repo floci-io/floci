@@ -708,6 +708,11 @@ them, endpoint connections (`DescribeVpcEndpointConnections`, `AcceptVpcEndpoint
 `RejectVpcEndpointConnections`) are not served, and deleting a load balancer an endpoint service uses is
 not refused.
 
+With IAM enforcement on, an `available` gateway endpoint for S3 or DynamoDB routes the requests of the instances in
+the subnets of its route tables: such a request carries the endpoint's condition keys (`aws:SourceVpce`,
+`aws:SourceVpc` and the rest) instead of `aws:SourceIp`, and the endpoint's `PolicyDocument` decides beside the
+caller's policies. See [VPC gateway endpoints](iam.md#vpc-gateway-endpoints).
+
 ### Subnets
 
 | Action | Description |
