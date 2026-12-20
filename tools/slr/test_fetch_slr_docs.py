@@ -282,6 +282,14 @@ class TestDiscovery:
         assert fetch.fetch_many(["a/found.html", "a/missing.html"], fetch_page) == {
             "a/found.html": "page", "a/missing.html": None}
 
+    def test_a_page_redirecting_off_aws_documentation_is_none(self):
+        def fetch_page(url):
+            if url.endswith("retired.html"):
+                raise fetch.LeftDocumentation(f"{url} redirects off AWS's documentation")
+            return "page"
+        assert fetch.fetch_many(["a/found.html", "a/retired.html"], fetch_page) == {
+            "a/found.html": "page", "a/retired.html": None}
+
     def test_any_other_failure_is_raised(self):
         def fetch_page(url):
             raise urllib.error.HTTPError(url, 500, "Server Error", {}, None)
@@ -406,16 +414,24 @@ class TestDocumentationOnly:
         with pytest.raises(ValueError):
             fetch.documentation(url)
 
-    def test_a_redirect_off_aws_documentation_is_refused(self):
-        request = urllib.request.Request(GUARDDUTY_URL)
-        with pytest.raises(ValueError):
-            fetch.DocumentationRedirects().redirect_request(request, None, 301, "Moved", {}, "https://example.com/x")
-
     def test_a_redirect_within_aws_documentation_is_followed(self):
         request = urllib.request.Request(GUARDDUTY_URL)
         moved = fetch.DocumentationRedirects().redirect_request(request, None, 301, "Moved", {},
                                                                 GUARDDUTY_URL.replace("slr-", "service-linked-"))
         assert moved.full_url.startswith(fetch.DOCS)
+
+    def test_a_redirect_to_aws_documentation_over_http_is_followed_over_https(self):
+        guide = "docs.aws.amazon.com/detective/latest/userguide"
+        request = urllib.request.Request("https://" + guide)
+        moved = fetch.DocumentationRedirects().redirect_request(request, None, 302, "Found", {}, f"http://{guide}/")
+        assert moved.full_url == f"https://{guide}/"
+
+    @pytest.mark.parametrize("target", ["https://example.com/x", "http://example.com/x",
+                                        "https://aws.amazon.com/snowball/"])
+    def test_a_redirect_off_aws_documentation_leaves_it(self, target):
+        request = urllib.request.Request(GUARDDUTY_URL)
+        with pytest.raises(fetch.LeftDocumentation):
+            fetch.DocumentationRedirects().redirect_request(request, None, 301, "Moved", {}, target)
 
 
 def test_the_vendored_file_is_what_the_fetcher_writes():
