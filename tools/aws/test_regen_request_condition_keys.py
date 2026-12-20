@@ -1747,3 +1747,51 @@ def test_the_vendored_table_reads_a_fleets_and_an_images_attributes_from_their_r
     assert "ec2:Attribute/LaunchPermission" not in document["members"]["ec2:ModifyImageAttribute"]
     assert document["protocols"]["ec2:ModifyFleet"] == "ec2"
     assert document["keyTypes"]["ec2:Attribute/ExcessCapacityTerminationPolicy"] == ["String"]
+
+
+def test_a_key_listed_in_some_resource_rows_names_those_types(monkeypatch):
+    # ModifyInstanceAttribute's ec2:Attribute keys are in its instance row, not in its security group's or volume's.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "authorized_as", lambda: {"ec2": {"CopyThing": "ec2:ModifyInstanceAttribute"}})
+    reference = {"Name": "ec2", "Resources": [{"Name": "volume", "ConditionKeys": ["ec2:Attribute"]}],
+                 "Actions": [
+                     {"Name": "ModifyInstanceAttribute", "ActionConditionKeys": ["ec2:Region"], "Resources": [
+                         {"Name": "instance", "ConditionKeys": ["ec2:Attribute", "ec2:Attribute/${AttributeName}"]},
+                         {"Name": "security-group", "ConditionKeys": ["aws:ResourceTag/${TagKey}"]},
+                         {"Name": "subnet", "ConditionKeys": ["ec2:Attribute/${AttributeName}"]}]},
+                     {"Name": "ModifyVpcAttribute", "Resources": [
+                         {"Name": "vpc", "ConditionKeys": ["ec2:Attribute/${AttributeName}"]}]},
+                     {"Name": "ModifyEverywhere", "ActionConditionKeys": ["ec2:Attribute"], "Resources": [
+                         {"Name": "instance", "ConditionKeys": []}, {"Name": "vpc", "ConditionKeys": []}]},
+                     {"Name": "ModifyVolume", "Resources": [{"Name": "instance", "ConditionKeys": ["ec2:Attribute"]},
+                                                            {"Name": "volume"}]}]}
+    actions = {"ec2:ModifyInstanceAttribute": ["ec2:Attribute", "ec2:attribute/instanceType", "ec2:Region"],
+               "ec2:ModifyVpcAttribute": ["ec2:Attribute/EnableDnsHostnames"],
+               "ec2:ModifyEverywhere": ["ec2:Attribute"], "ec2:ModifyVolume": ["ec2:Attribute"],
+               "ec2:CopyThing": ["ec2:Attribute/Kernel"], "ec2:Unlisted": ["ec2:Attribute"]}
+    # A key with a property's name is listed as the key with its variable, letter case aside; one listed on the action
+    # itself, on its one row, or on every row (a row listing none takes its type's own keys) is in every check. An
+    # operation AWS authorizes under another action's name takes that action's rows.
+    assert r.key_resource_types(actions, {"ec2": reference}) == {"ec2:ModifyInstanceAttribute": {
+        "ec2:Attribute": ["instance"], "ec2:Attribute/Kernel": ["instance", "subnet"],
+        "ec2:attribute/instanceType": ["instance", "subnet"]}}
+
+
+def test_a_key_given_resource_types_must_be_one_an_action_takes():
+    import regen_request_condition_keys as r
+    document = json.loads(OUTPUT.read_text(encoding="utf-8"))
+    assert document["keyResourceTypes"]["ec2:ModifyInstanceAttribute"]["ec2:Attribute"] == ["instance"]
+    assert not r.validate(document)
+    for broken in ({"ec2:ModifyInstanceAttribute": {"ec2:Unknown": ["instance"]}},
+                   {"ec2:ModifyInstanceAttribute": {"ec2:Attribute": []}},
+                   {"ec2:ModifyInstanceAttribute": {"ec2:Attribute": ["volume", "instance"]}}):
+        assert any("ec2:ModifyInstanceAttribute gives" in problem
+                   for problem in r.validate({**document, "keyResourceTypes": broken}))
+    # A key under an action that does not take it, or under a misspelled one, is refused, as is a missing section.
+    for action in ("lambda:CreateWebFunctionEndpoint", "ec2:ModifyInstanceAtribute"):
+        assert any(f"{action} gives ec2:Attribute" in problem for problem in r.validate(
+            {**document, "keyResourceTypes": {action: {"ec2:Attribute": ["instance"]}}}))
+    assert "keyResourceTypes is missing" in r.validate(
+        {key: value for key, value in document.items() if key != "keyResourceTypes"})
+    # The action an operation is authorized as takes that operation's keys: CopyObject's copy source, as s3:PutObject.
+    assert not r.validate({**document, "keyResourceTypes": {"s3:PutObject": {"s3:x-amz-copy-source": ["object"]}}})

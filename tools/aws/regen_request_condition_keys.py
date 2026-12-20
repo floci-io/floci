@@ -137,14 +137,20 @@ as that table reads it: the type of the action's namespace whose ARN ends in the
 action's own resources, or in all of its namespace's for an action whose own fill none from it
 (`arn_key_resources`). A key whose member is a format of members, where a vendored page gives its type, gives the
 format's first place the ARN of the resource of the ID it holds (Bedrock's guardrail, ahead of its version).
+`keyResourceTypes` gives, for each action, the keys of `actions` the reference lists on some of the resource types
+the action acts on, neither on all of them nor on the action itself, with those types: such a key is in the context
+of a check on a resource of those types alone ("Pay close attention to whether the key is in the same row as a
+specific resource type"), so ModifyInstanceAttribute's `ec2:Attribute/InstanceType` is not in the context of the
+security groups it names (`key_resource_types`).
 
 The two gates split along the sources:
 
 - `--check` is offline and needs the pinned botocore: `members`, `memberShapes`, `memberTypes` and `protocols` must be
-  exactly what botocore and the vendored sources give for `actions`, and `keyTypes` must give each key of `actions`.
+  exactly what botocore and the vendored sources give for `actions`, `keyTypes` must give each key of `actions`, and
+  `keyResourceTypes` must be there, each of its keys taken by its action or by an operation authorized as it.
 - `--verify` is online and needs the pinned botocore too, since the name reading decides which keys an action's
-  request carries: `actions` and `keyTypes` must be exactly what the reference gives, and each vendored source must
-  still say what its page does.
+  request carries: `actions`, `keyTypes` and `keyResourceTypes` must be exactly what the reference gives, and each
+  vendored source must still say what its page does.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_request_condition_keys.py           # rewrite the vendored file in place
@@ -161,7 +167,7 @@ import json
 import re
 import sys
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import fetch_bedrock_conditions
@@ -1339,6 +1345,19 @@ def validate(document: dict) -> list[str]:
     if problems:
         return problems
     actions, members = document["actions"], document["members"]
+    key_kinds = document.get("keyResourceTypes")
+    if not isinstance(key_kinds, dict):
+        problems.append("keyResourceTypes is missing")
+        key_kinds = {}
+    entries: dict[str, list[str]] = {}
+    for entry, action in _authorized_names().items():
+        entries.setdefault(action, []).append(entry)
+    for action, keys in key_kinds.items():
+        takes = set(actions.get(action, [])).union(*(actions.get(entry, []) for entry in entries.get(action, [])))
+        for key, kinds in keys.items():
+            if key not in takes or not kinds or kinds != sorted(set(kinds)):
+                problems.append(f"{action} gives {key} the resource types {kinds}, but neither it nor an operation "
+                                f"authorized as it takes the key, or they are no sorted list of types")
     if "lambda:Request/WebFunctionAuthType" not in actions.get("lambda:CreateWebFunctionEndpoint", []):
         problems.append("lambda:CreateWebFunctionEndpoint takes no lambda:Request/WebFunctionAuthType")
     if "lambda:Resource/WebFunctionAuthType" not in actions.get("lambda:GetWebFunctionEndpoint", []):
@@ -1519,16 +1538,19 @@ def parameter_model(document: dict) -> dict:
         "String": {"type": "string"}}}
 
 
-def _actions(source_dir: Path | None, botocore_data: Path | None) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """The `actions` and `keyTypes` sections the reference gives: each key of an action, with the types the reference
-    of the key's namespace gives it, letter case aside, as IAM matches keys (an action of EC2 Instance Connect takes
-    `MaxTunnelDuration`, its list of keys gives `maxTunnelDuration`)."""
+def _actions(source_dir: Path | None, botocore_data: Path | None) \
+        -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, dict[str, list[str]]]]:
+    """The `actions`, `keyTypes` and `keyResourceTypes` sections the reference gives: each key of an action, with the
+    types the reference of the key's namespace gives it, letter case aside, as IAM matches keys (an action of EC2
+    Instance Connect takes `MaxTunnelDuration`, its list of keys gives `maxTunnelDuration`), and the resource types it
+    lists a key on where that is some of the action's (`key_resource_types`)."""
     data, _ = resolve_botocore_data(botocore_data)
     actions, types = {}, {}
     candidates: dict[str, set[str]] = {}
     loaded: dict[str, dict[str, dict]] = {}
+    references: dict[str, dict] = {}
     for namespace in sorted(set(SERVICES) | set(named_namespaces()) | set(PARAMETER_SOURCES)):
-        reference = _reference(namespace, source_dir)
+        reference = references[namespace] = _reference(namespace, source_dir)
         loaded[namespace] = _models(data, namespace)
         actions.update(action_keys(namespace, reference, loaded[namespace]))
         defined = {entry["Name"].lower(): list(entry.get("Types") or [])
@@ -1552,7 +1574,61 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) -> tuple[dict[
         raise ValueError(f"a vendored page names {', '.join(unread)} for its key, but no action taking it is that "
                          f"operation's or authorizes it: the page or its operation names changed")
     keys = {key for taken in actions.values() for key in taken}
-    return dict(sorted(actions.items())), {key: types[key.lower()] for key in sorted(keys) if types.get(key.lower())}
+    return (dict(sorted(actions.items())), {key: types[key.lower()] for key in sorted(keys) if types.get(key.lower())},
+            key_resource_types(actions, references))
+
+
+def key_resource_types(actions: dict[str, list[str]], references: dict[str, dict]) -> dict[str, dict[str, list[str]]]:
+    """For each action, the keys the table reads that the reference lists on some of the resource types the action acts
+    on, not on all of them and not on the action itself, each with those types: a key is in a resource's context only
+    where the reference lists it in that resource's row ("Condition keys might be supported with an action, or with
+    an action and a specific resource. Pay close attention to whether the key is in the same row as a specific
+    resource type"), so ModifyInstanceAttribute's `ec2:Attribute/InstanceType`, in its `instance` row, is not in the
+    context of a security group it names. A row's keys are those it lists, or the resource type's own where it lists
+    none (`_condition_keys`); a key with a property's name is listed as the key with its variable
+    (`ec2:Attribute/${AttributeName}`), letter case aside. An operation AWS authorizes under another action's name
+    takes the keys of that action's rows."""
+    named = _authorized_names()
+    found: dict[str, dict[str, list[str]]] = {}
+    for entry, keys in actions.items():
+        action = entry
+        listed = _reference_action(references, entry)
+        if listed is None and named.get(entry, "").count(":") == 1:
+            action = named[entry]
+            listed = _reference_action(references, action)
+        if listed is None:
+            continue
+        resource_keys = _resource_keys([references[action.split(":", 1)[0]]])
+        rows = {resource["Name"]: _condition_keys(action.split(":", 1)[0], {"Resources": [resource]}, resource_keys)
+                for resource in listed.get("Resources") or [] if isinstance(resource, dict)}
+        for key in keys:
+            if _listed_in(key, listed.get("ActionConditionKeys") or []):
+                continue
+            kinds = sorted(kind for kind, row in rows.items() if _listed_in(key, row))
+            if kinds and len(kinds) < len(rows):
+                found.setdefault(action, {})[key] = kinds
+    return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
+def _authorized_names() -> dict[str, str]:
+    """The action each operation AWS authorizes under another action's name is authorized as, by its
+    `namespace:operation`."""
+    return {f"{namespace}:{operation}": action for namespace, operations in authorized_as().items()
+            for operation, action in operations.items() if isinstance(action, str)}
+
+
+def _reference_action(references: dict[str, dict], action: str) -> dict | None:
+    """The Service Reference's entry for `action` (`namespace:Name`), or None where its namespace lists no such
+    action."""
+    namespace, name = action.split(":", 1)
+    return next((each for each in references.get(namespace, {}).get("Actions", []) if each["Name"] == name), None)
+
+
+def _listed_in(key: str, listed: Iterable[str]) -> bool:
+    """Whether the reference lists the key among `listed`, itself or as a key with a variable in place of a name it
+    has (`ec2:Attribute/${AttributeName}` for `ec2:Attribute/InstanceType`), letter case aside."""
+    return any(re.fullmatch(re.sub(r"\\\$\\\{\w+\\}", ".+", re.escape(each)), key, re.IGNORECASE)
+               for each in listed)
 
 
 @functools.cache
@@ -2150,18 +2226,20 @@ def main(argv: list[str] | None = None) -> int:
                 if document.get(section) != expected:
                     problems.append(f"{section} differ from {provenance}")
         if args.verify:
-            actions, key_types = _actions(args.source_dir, args.botocore_data)
+            actions, key_types, key_kinds = _actions(args.source_dir, args.botocore_data)
             if document.get("actions") != actions:
                 problems.append("actions differ from the AWS Service Reference")
             if document.get("keyTypes") != key_types:
                 problems.append("keyTypes differ from the AWS Service Reference")
+            if document.get("keyResourceTypes") != key_kinds:
+                problems.append("keyResourceTypes differ from the AWS Service Reference")
         if args.verify:
             problems += verify_condition_sources()
         for problem in problems:
             print(f"{OUTPUT.name}: {problem}", file=sys.stderr)
         return 1 if problems else 0
 
-    actions, key_types = _actions(args.source_dir, args.botocore_data)
+    actions, key_types, key_kinds = _actions(args.source_dir, args.botocore_data)
     sections, provenance = _members(actions, args.botocore_data, key_types)
     sections["arnKeyResources"] = arn_key_resources(sections["members"], key_types)
     document = {"_source": {"generator": "tools/aws/regen_request_condition_keys.py", "reference": REFERENCE,
@@ -2169,7 +2247,7 @@ def main(argv: list[str] | None = None) -> int:
                             "note": "make request-condition-keys-check re-derives members, their shapes and the "
                                     "protocols from botocore; make request-condition-keys-verify checks actions "
                                     "against AWS."},
-                "actions": actions, "keyTypes": key_types, **sections}
+                "actions": actions, "keyTypes": key_types, "keyResourceTypes": key_kinds, **sections}
     problems = validate(document)
     if problems:
         for problem in problems:

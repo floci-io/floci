@@ -1619,11 +1619,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     : conditionContextResolver.withMade(credentialScope, operationAction, resource, region,
                             accountId, made, resourceContexts);
             for (Map<String, List<String>> targetContext : resourceContexts) {
-                Map<String, List<String>> taggedContext = targetContext;
+                // A key the Service Reference lists on other resource types alone is in none of this one's checks.
+                Map<String, List<String>> taggedContext = IamConditionContextResolver.withoutKeysOfOtherTypes(
+                        targetContext, action, resource);
                 if ("ec2".equals(credentialScope) && !target && AwsArnUtils.isArn(resource)) {
                     taggedContext = conditionContextResolver.withEc2ResourceContext(credentialScope, operationAction,
                             resource, region, accountId, IamConditionContextResolver.formParameters(ctx),
-                            targetContext);
+                            taggedContext);
                 }
                 if (RequestResources.takesParameters(operationAction) && AwsArnUtils.isArn(resource)) {
                     taggedContext = conditionContextResolver.withInheritedKeys(operationAction, resource, ctx, region,

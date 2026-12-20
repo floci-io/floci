@@ -3966,6 +3966,287 @@
       "String"
     ]
   },
+  "keyResourceTypes": {
+    "ec2:ModifyApplicationStatusCheck": {
+      "ec2:Attribute/Aggregation": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/DeviceIndex": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/FailureThreshold": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/InitializationGracePeriodSeconds": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/Interval": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/IpScope": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/IpVersion": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/Path": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/Port": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/Protocol": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/StatusCodeMatcher": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/SuccessThreshold": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/Timeout": [
+        "application-status-check"
+      ]
+    },
+    "ec2:ModifyCapacityReservation": {
+      "ec2:Attribute/Accept": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/AcceptModificationTerms": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/AdditionalInfo": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/EndDateType": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/InstanceCount": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/InstanceMatchCriteria": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/QuoteId": [
+        "capacity-reservation"
+      ]
+    },
+    "ec2:ModifyClientVpnEndpoint": {
+      "ec2:Attribute/Description": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/DisconnectOnSessionTimeout": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/SelfServicePortal": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/ServerCertificateArn": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/SessionTimeoutHours": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/SplitTunnel": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/VpcId": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/VpnPort": [
+        "client-vpn-endpoint"
+      ]
+    },
+    "ec2:ModifyFleet": {
+      "ec2:Attribute/Context": [
+        "fleet"
+      ],
+      "ec2:Attribute/ExcessCapacityTerminationPolicy": [
+        "fleet"
+      ]
+    },
+    "ec2:ModifyInstanceAttribute": {
+      "ec2:Attribute": [
+        "instance"
+      ],
+      "ec2:Attribute/DisableApiStop": [
+        "instance"
+      ],
+      "ec2:Attribute/DisableApiTermination": [
+        "instance"
+      ],
+      "ec2:Attribute/EbsOptimized": [
+        "instance"
+      ],
+      "ec2:Attribute/EnaSupport": [
+        "instance"
+      ],
+      "ec2:Attribute/InstanceInitiatedShutdownBehavior": [
+        "instance"
+      ],
+      "ec2:Attribute/InstanceType": [
+        "instance"
+      ],
+      "ec2:Attribute/Kernel": [
+        "instance"
+      ],
+      "ec2:Attribute/Ramdisk": [
+        "instance"
+      ],
+      "ec2:Attribute/SourceDestCheck": [
+        "instance"
+      ],
+      "ec2:Attribute/SriovNetSupport": [
+        "instance"
+      ],
+      "ec2:Attribute/Value": [
+        "instance"
+      ]
+    },
+    "ec2:ModifyInstanceConnectEndpoint": {
+      "ec2:Attribute/IpAddressType": [
+        "instance-connect-endpoint"
+      ],
+      "ec2:Attribute/PreserveClientIp": [
+        "instance-connect-endpoint"
+      ]
+    },
+    "ec2:ModifyInstancePlacement": {
+      "ec2:Attribute/Affinity": [
+        "instance"
+      ],
+      "ec2:Attribute/GroupId": [
+        "instance"
+      ],
+      "ec2:Attribute/GroupName": [
+        "instance"
+      ],
+      "ec2:Attribute/HostId": [
+        "instance"
+      ],
+      "ec2:Attribute/HostResourceGroupArn": [
+        "instance"
+      ],
+      "ec2:Attribute/PartitionNumber": [
+        "instance"
+      ],
+      "ec2:Attribute/Tenancy": [
+        "instance"
+      ]
+    },
+    "ec2:ModifyIpamPrefixListResolver": {
+      "ec2:Attribute/Description": [
+        "ipam-prefix-list-resolver"
+      ]
+    },
+    "ec2:ModifyLocalGatewayRoute": {
+      "ec2:Attribute/DestinationCidrBlock": [
+        "local-gateway-route-table"
+      ],
+      "ec2:Attribute/DestinationPrefixListId": [
+        "local-gateway-route-table"
+      ],
+      "ec2:Attribute/LocalGatewayVirtualInterfaceGroupId": [
+        "local-gateway-route-table"
+      ],
+      "ec2:Attribute/NetworkInterfaceId": [
+        "local-gateway-route-table"
+      ]
+    },
+    "ec2:ModifyNetworkInterfaceAttribute": {
+      "ec2:Attribute/AssociatePublicIpAddress": [
+        "network-interface"
+      ],
+      "ec2:Attribute/Description": [
+        "network-interface"
+      ],
+      "ec2:Attribute/EnablePrimaryIpv6": [
+        "network-interface"
+      ],
+      "ec2:Attribute/SourceDestCheck": [
+        "network-interface"
+      ]
+    },
+    "ec2:ModifySpotFleetRequest": {
+      "ec2:Attribute/Context": [
+        "spot-fleet-request"
+      ],
+      "ec2:Attribute/ExcessCapacityTerminationPolicy": [
+        "spot-fleet-request"
+      ],
+      "ec2:Attribute/OnDemandTargetCapacity": [
+        "spot-fleet-request"
+      ],
+      "ec2:Attribute/TargetCapacity": [
+        "spot-fleet-request"
+      ]
+    },
+    "ec2:ModifyTrafficMirrorSession": {
+      "ec2:Attribute/Description": [
+        "traffic-mirror-session"
+      ],
+      "ec2:Attribute/PacketLength": [
+        "traffic-mirror-session"
+      ],
+      "ec2:Attribute/SessionNumber": [
+        "traffic-mirror-session"
+      ],
+      "ec2:Attribute/TrafficMirrorFilterId": [
+        "traffic-mirror-session"
+      ],
+      "ec2:Attribute/TrafficMirrorTargetId": [
+        "traffic-mirror-session"
+      ],
+      "ec2:Attribute/VirtualNetworkId": [
+        "traffic-mirror-session"
+      ]
+    },
+    "ec2:ModifyTransitGateway": {
+      "ec2:Attribute/Description": [
+        "transit-gateway"
+      ]
+    },
+    "ec2:ModifyTransitGatewayPrefixListReference": {
+      "ec2:Attribute/Blackhole": [
+        "prefix-list",
+        "transit-gateway-route-table"
+      ],
+      "ec2:Attribute/TransitGatewayAttachmentId": [
+        "prefix-list",
+        "transit-gateway-route-table"
+      ]
+    },
+    "ec2:ModifyVerifiedAccessEndpoint": {
+      "ec2:Attribute/Description": [
+        "verified-access-endpoint"
+      ],
+      "ec2:Attribute/VerifiedAccessGroupId": [
+        "verified-access-endpoint"
+      ]
+    },
+    "ec2:ModifyVerifiedAccessGroup": {
+      "ec2:Attribute/Description": [
+        "verified-access-group"
+      ],
+      "ec2:Attribute/VerifiedAccessInstanceId": [
+        "verified-access-group"
+      ]
+    },
+    "ec2:ModifyVpcEndpoint": {
+      "ec2:Attribute/IpAddressType": [
+        "vpc-endpoint"
+      ],
+      "ec2:Attribute/PolicyDocument": [
+        "vpc-endpoint"
+      ],
+      "ec2:Attribute/PrivateDnsEnabled": [
+        "vpc-endpoint"
+      ],
+      "ec2:Attribute/ResetPolicy": [
+        "vpc-endpoint"
+      ]
+    }
+  },
   "members": {
     "acm:RequestCertificate": {
       "acm:Export": [

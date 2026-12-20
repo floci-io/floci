@@ -5393,10 +5393,17 @@ floci populates:
   `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,
   gives the parameters the AWS CLI puts in the URL and the keys the
   [EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permissions-for-ec2-instance-connect-endpoint.html)
-  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, 760 keys of 406
-  actions over 53 namespaces are read from their requests. The actions and request members come from
-  `request-condition-keys.json`, which `tools/aws/regen_request_condition_keys.py` generates from the Service
-  Reference, pinned botocore and those vendored sources. Regenerate with `make request-condition-keys-sync`.
+  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, the actions
+  whose keys are read from their requests, and the request members, come from `request-condition-keys.json`, which
+  `tools/aws/regen_request_condition_keys.py` generates from the Service Reference, pinned botocore and those
+  vendored sources. Regenerate with `make request-condition-keys-sync`.
+  A key the Service Reference lists on some of the resource types an action acts on, neither on all of them nor on
+  the action itself, is in the check of a resource of those types alone, as the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
+  says: "Pay close attention to whether the key is in the same row as a specific resource type".
+  `ModifyInstanceAttribute`'s `ec2:Attribute` keys, in its `instance` row, are in no check of a security group or a
+  volume it names. The table's `keyResourceTypes` section gives each such key with its types; a resource of no type
+  the request resources table knows, or `*`, keeps every key.
 - `lambda:Request/WebFunctionAuthType`: the `authType` a `CreateWebFunction`,
   `CreateWebFunctionEndpoint` or `UpdateWebFunctionEndpoint` request names, absent from an update
   that names none. `lambda:Resource/WebFunctionAuthType`: the endpoint's `authType` before the
