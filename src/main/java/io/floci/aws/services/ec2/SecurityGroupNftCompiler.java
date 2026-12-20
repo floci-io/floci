@@ -19,6 +19,9 @@ public final class SecurityGroupNftCompiler {
     /** The ECS task metadata and credentials endpoint, which security groups do not filter on AWS. */
     static final String ECS_TASK_METADATA_ADDRESS = "169.254.170.2";
     static final String EKS_POD_IDENTITY_ADDRESS = "169.254.170.23";
+    /** The link-local ranges, and the IPv6 range of EC2's own link-level services, that no network routes. */
+    private static final List<String> UNROUTED_IPV4 = List.of("169.254.0.0/16");
+    private static final List<String> UNROUTED_IPV6 = List.of("fe80::/10", "fd00:ec2::/32");
 
     private SecurityGroupNftCompiler() {}
 
@@ -98,7 +101,36 @@ public final class SecurityGroupNftCompiler {
     public static String initialRuleset() {
         return "add table inet floci_sg\n"
                 + "add chain inet floci_sg ingress { type filter hook input priority -10; policy drop; }\n"
-                + "add chain inet floci_sg egress { type filter hook output priority -10; policy drop; }\n";
+                + "add chain inet floci_sg egress { type filter hook output priority -10; policy drop; }\n"
+                + linkLocalForwardPolicy();
+    }
+
+    /**
+     * The namespace's forward hook: no packet from or to a link-local address is forwarded, whichever device it
+     * arrives on or leaves by, as on AWS, where a link-local address never leaves its host. Without it, a packet
+     * routed into the namespace for such an address would leave it again for the Docker network. The connection's
+     * original destination is matched too, so a connection a NAT rule rewrote is dropped as well. Every other
+     * forwarded packet is left as it is.
+     *
+     * <p>It is the same for every endpoint, so it is part of the initial ruleset, before any workload runs, and of
+     * every policy, for a namespace an earlier Floci set up without it. It applies no security group: any other packet
+     * routed through the namespace is forwarded as before.
+     */
+    static String linkLocalForwardPolicy() {
+        StringBuilder rules = new StringBuilder(
+                "add chain inet floci_sg forward { type filter hook forward priority -10; policy accept; }\n")
+                .append("flush chain inet floci_sg forward\n");
+        for (String range : UNROUTED_IPV4) {
+            rules.append("add rule inet floci_sg forward ip saddr ").append(range).append(" drop\n")
+                    .append("add rule inet floci_sg forward ip daddr ").append(range).append(" drop\n")
+                    .append("add rule inet floci_sg forward ct original ip daddr ").append(range).append(" drop\n");
+        }
+        for (String range : UNROUTED_IPV6) {
+            rules.append("add rule inet floci_sg forward ip6 saddr ").append(range).append(" drop\n")
+                    .append("add rule inet floci_sg forward ip6 daddr ").append(range).append(" drop\n")
+                    .append("add rule inet floci_sg forward ct original ip6 daddr ").append(range).append(" drop\n");
+        }
+        return rules.toString();
     }
 
     public static String compile(Endpoint target, Collection<Endpoint> peers,
@@ -113,6 +145,7 @@ public final class SecurityGroupNftCompiler {
         }
         StringBuilder rules = new StringBuilder("flush chain inet floci_sg ingress\n")
                 .append("flush chain inet floci_sg egress\n")
+                .append(linkLocalForwardPolicy())
                 .append("add rule inet floci_sg ingress iifname lo accept\n")
                 .append("add rule inet floci_sg egress oifname lo accept\n")
                 .append("add rule inet floci_sg ingress ct state established,related accept\n")
