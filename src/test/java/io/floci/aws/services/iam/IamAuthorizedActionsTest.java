@@ -1096,10 +1096,11 @@ class IamAuthorizedActionsTest {
             "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}";
     /**
      * The action calling an API under IAM authorization needs, with the ARN format of a WebSocket route it is checked
-     * on, as the file gives them, for a fixture that needs one.
+     * on and the action a Lambda authorizer's policy is checked for, as the file gives them, for a fixture that needs
+     * one.
      */
     private static final String API_INVOCATION = "\"executeApiInvocation\": {\"action\": \"execute-api:Invoke\", "
-            + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"}";
+            + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", \"authorizerPolicy\": \"execute-api:Invoke\"}";
 
     /** The action an IAM authentication token needs as the file gives it, for a fixture that has to carry one. */
     private static final String AUTH_TOKENS = """
@@ -1167,27 +1168,35 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
-        assertEquals(new IamAuthorizedActions.ExecuteApiInvocation("execute-api:Invoke", WEB_SOCKET_ROUTE),
+        assertEquals(new IamAuthorizedActions.ExecuteApiInvocation("execute-api:Invoke", WEB_SOCKET_ROUTE,
+                        "execute-api:Invoke"),
                 IamAuthorizedActions.vendored(json(actions + "," + API_INVOCATION + "}")).executeApiInvocation());
     }
 
     @Test
-    void anApiInvocationIsOneActionWithTheArnFormatOfAWebSocketRouteInItsNamespace() throws IOException {
+    void anApiInvocationIsOneActionWithTheArnFormatOfAWebSocketRouteAndAnAuthorizersActionInItsNamespace()
+            throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "executeApiInvocation": %s}""";
-        String route = ", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"}";
+        String authorizer = ", \"authorizerPolicy\": \"execute-api:Invoke\"}";
+        String route = ", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"" + authorizer;
+        String invoke = "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"";
         for (String malformed : List.of("{\"action\": \"Invoke\"" + route, "{\"action\": \"execute-api:\"" + route,
                 "{\"action\": \"execute-api:Invoke\", \"keys\": {}" + route,
                 "{\"actions\": [\"execute-api:Invoke\"]" + route, "[\"execute-api:Invoke\"]",
-                "{\"action\": \"execute-api:Invoke\"}",
+                "{\"action\": \"execute-api:Invoke\"" + authorizer,
                 "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
-                        + WEB_SOCKET_ROUTE.replace("execute-api", "apigateway") + "\"}",
+                        + WEB_SOCKET_ROUTE.replace("execute-api", "apigateway") + "\"" + authorizer,
                 "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
-                        + WEB_SOCKET_ROUTE.replace("${Partition}", "aws") + "\"}",
+                        + WEB_SOCKET_ROUTE.replace("${Partition}", "aws") + "\"" + authorizer,
                 "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
-                        + WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}") + "\"}",
-                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": [\"" + WEB_SOCKET_ROUTE + "\"]}")) {
+                        + WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}") + "\"" + authorizer,
+                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": [\"" + WEB_SOCKET_ROUTE + "\"]" + authorizer,
+                // The action of a Lambda authorizer's policy: missing, no action, or of another namespace.
+                invoke + "}", invoke + ", \"authorizerPolicy\": \"Invoke\"}",
+                invoke + ", \"authorizerPolicy\": \"apigateway:Invoke\"}",
+                invoke + ", \"authorizerPolicy\": [\"execute-api:Invoke\"]}")) {
             assertThrows(IllegalStateException.class,
                     () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
         }
@@ -1204,6 +1213,12 @@ class IamAuthorizedActionsTest {
     @Test
     void theShippedFileGivesAWebSocketRouteTheGuidesArnFormat() {
         assertEquals(WEB_SOCKET_ROUTE, IamAuthorizedActions.executeApiWebSocketRoute());
+    }
+
+    /** The developer guide's action of a Lambda authorizer's returned policy: its statement's verb, {@code invoke}. */
+    @Test
+    void theShippedFileChecksALambdaAuthorizersPolicyForInvoke() {
+        assertEquals("execute-api:Invoke", IamAuthorizedActions.executeApiAuthorizerPolicy());
     }
 
     @Test

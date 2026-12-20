@@ -81,6 +81,49 @@ def http_page(paragraphs: list[str] | None = None) -> str:
     return page("".join(f"<p>{paragraph}</p>" for paragraph in said))
 
 
+STATEMENT = ('Here, a policy statement specifies whether to allow or deny (<code class="code">Effect</code>) the API '
+             'Gateway execution service\n      to invoke (<code class="code">Action</code>) the specified API method '
+             '(<code class="code">Resource</code>).')
+RETURNED = ('If you choose the <code class="code">1.0</code> format version, Lambda authorizers must return an IAM '
+            "policy that allows\n        or denies access to your API route.")
+AUTHORIZER_SIMILAR = ('A Lambda authorizer function in WebSocket APIs is similar to that for <a href="./x.html">REST '
+                      "APIs</a>,\n            with the following exceptions:")
+AUTHORIZER_EXCEPTIONS = ['<p>You can only use a Lambda authorizer function for the <code class="code">$connect</code> '
+                         "route.</p>",
+                         '<p>In the case of <code class="code">$connect</code>, <code class="code">methodArn</code> '
+                         'ends with <code class="code">"$connect"</code>:</p><pre class="programlisting">'
+                         '<code>arn:aws:execute-api:<code class="replaceable">region</code>:<code class="replaceable">'
+                         'account-id</code>:api-id/stage-name/$connect</code></pre>']
+JSON_EXAMPLE = ('<pre class="programlisting"><code class="json "><code class="userinput"><span>{</span>\n'
+                '  "policyDocument": <span>{</span>\n    "Statement": [\n      <span>{</span>\n'
+                '        "Action": "execute-api:Invoke",\n        "Effect": "Allow|Deny"}]}}</code></code></pre>')
+JS_EXAMPLE = ("<pre class=\"programlisting\"><code>var statementOne = <span>{</span>};\n"
+              "        statementOne.Action = 'execute-api:Invoke'; // default action</code></pre>")
+PYTHON_EXAMPLE = ("<pre class=\"programlisting\"><code>statementOne = <span>{</span>}\n"
+                  "        statementOne['Action'] = 'execute-api:Invoke'</code></pre>")
+
+
+def rest_authorizer_page(statement: str = STATEMENT, examples: str = JSON_EXAMPLE) -> str:
+    return page(f"<p>A Lambda authorizer function's output is a dictionary-like object.</p>{examples}"
+                f"<p> {statement} You might need to control access to multiple resources.</p>")
+
+
+def http_authorizer_page(returned: str = RETURNED, examples: str = JSON_EXAMPLE) -> str:
+    return page('<h3 id="http-api-lambda-authorizer.v1">Lambda function response for format 1.0</h3>'
+                f"<p>{returned} You can use standard IAM policy syntax in the policy.</p>{examples}"
+                '<h3 id="http-api-lambda-authorizer.v2">Lambda function response for format 2.0</h3>'
+                '<pre class="programlisting"><code>{"isAuthorized": true}</code></pre>')
+
+
+def websocket_authorizer_page(exceptions: list[str] | None = None, opening: str = AUTHORIZER_SIMILAR,
+                              examples: str = JS_EXAMPLE + PYTHON_EXAMPLE) -> str:
+    listed = AUTHORIZER_EXCEPTIONS if exceptions is None else exceptions
+    return page(f"<p>{opening}</p><div class=\"itemizedlist\">\n           \n        <ul class=\"itemizedlist\">"
+                + "".join(f'<li class="listitem">\n{entry}\n</li>' for entry in listed)
+                + '</ul></div><p>The following example shows an input.</p><div class="itemizedlist">'
+                '<ul class="itemizedlist"><li class="listitem"><p>Another list.</p></li></ul></div>' + examples)
+
+
 def websocket_page(items: list[str] | None = None, opening: str = SIMILAR, signed: str = SIGNED) -> str:
     listed = WEBSOCKET_ITEMS if items is None else items
     return page(f'<h1 id="apigateway-websocket-control-access-iam">IAM</h1><p>{opening}</p><div class="itemizedlist">'
@@ -90,10 +133,12 @@ def websocket_page(items: list[str] | None = None, opening: str = SIMILAR, signe
                 f"<p>{signed}</p></div></div><p>For example, you could set up the following policy.</p>")
 
 
-def pages(**changed: str) -> tuple[str, str, str, str]:
-    """The four pages, each as the guide gives it unless `changed` gives another."""
+def pages(**changed: str) -> tuple[str, ...]:
+    """The seven pages, each as the guide gives it unless `changed` gives another."""
     return (changed.get("rest", rest_page()), changed.get("format", format_page()), changed.get("http", http_page()),
-            changed.get("websocket", websocket_page()))
+            changed.get("websocket", websocket_page()), changed.get("rest_authorizer", rest_authorizer_page()),
+            changed.get("http_authorizer", http_authorizer_page()),
+            changed.get("websocket_authorizer", websocket_authorizer_page()))
 
 
 def test_the_rest_permissions_model_is_copied_with_its_verb_its_authorization_type_and_its_actions():
@@ -134,7 +179,8 @@ def test_the_http_route_sentence_is_copied_with_its_namespace_and_the_note_on_po
         "sentence": "API Gateway invokes your API route only if the client has execute-api permission for the route.",
         "namespace": "execute-api",
         "resourcePolicies": NO_POLICY}
-    assert built["_source"]["pages"] == [f.REST_PAGE, f.FORMAT_PAGE, f.HTTP_PAGE, f.WEBSOCKET_PAGE]
+    assert built["_source"]["pages"] == [f.REST_PAGE, f.FORMAT_PAGE, f.HTTP_PAGE, f.WEBSOCKET_PAGE,
+                                         f.REST_AUTHORIZER_PAGE, f.HTTP_AUTHORIZER_PAGE, f.WEBSOCKET_AUTHORIZER_PAGE]
 
 
 def test_the_websocket_page_is_copied_with_each_exception_and_its_formats_placeholders():
@@ -152,6 +198,38 @@ def test_the_websocket_page_is_copied_with_each_exception_and_its_formats_placeh
                               "format": "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/POST/"
                                         "@connections"},
         "signing": "When you use IAM authorization, you must sign requests with Signature Version 4 (SigV4)."}
+
+
+def test_what_each_kind_of_apis_lambda_authorizer_returns_is_copied_with_its_examples_actions():
+    assert f.build(*pages())["lambdaAuthorizers"] == {
+        "rest": {"page": f.REST_AUTHORIZER_PAGE,
+                 "sentence": "a policy statement specifies whether to allow or deny (Effect) the API Gateway "
+                             "execution service to invoke (Action) the specified API method (Resource).",
+                 "verb": "invoke", "exampleActions": ["execute-api:Invoke"]},
+        "http": {"page": f.HTTP_AUTHORIZER_PAGE,
+                 "sentence": "If you choose the 1.0 format version, Lambda authorizers must return an IAM policy that "
+                             "allows or denies access to your API route.",
+                 "formatVersion": "1.0", "exampleActions": ["execute-api:Invoke"]},
+        "webSocket": {"page": f.WEBSOCKET_AUTHORIZER_PAGE,
+                      "paragraph": "A Lambda authorizer function in WebSocket APIs is similar to that for REST APIs, "
+                                   "with the following exceptions:",
+                      "like": "REST APIs",
+                      "exceptions": ["You can only use a Lambda authorizer function for the $connect route.",
+                                     'In the case of $connect, methodArn ends with "$connect": '
+                                     "arn:aws:execute-api:{region}:{account-id}:api-id/stage-name/$connect"],
+                      "exampleActions": ["execute-api:Invoke"]}}
+
+
+def test_every_action_an_example_returns_is_copied_whichever_language_writes_it():
+    other = JS_EXAMPLE.replace("execute-api:Invoke", "execute-api:InvalidateCache")
+    assert f.build(*pages(websocket_authorizer=websocket_authorizer_page(examples=PYTHON_EXAMPLE + other)))[
+        "lambdaAuthorizers"]["webSocket"]["exampleActions"] == ["execute-api:InvalidateCache", "execute-api:Invoke"]
+
+
+def test_an_examples_list_of_actions_is_copied_whole_beside_a_single_action():
+    listed = JSON_EXAMPLE.replace('"execute-api:Invoke"', '[ "execute-api:InvalidateCache",\n "execute-api:Invoke" ]')
+    assert f.build(*pages(rest_authorizer=rest_authorizer_page(examples=JS_EXAMPLE + listed)))[
+        "lambdaAuthorizers"]["rest"]["exampleActions"] == ["execute-api:InvalidateCache", "execute-api:Invoke"]
 
 
 def test_the_websocket_exceptions_are_read_in_any_order():
@@ -190,6 +268,29 @@ def test_the_websocket_exceptions_are_read_in_any_order():
      "gives an ARN format in 2 blocks"),
     (pages(websocket=websocket_page().replace("</li></ul>", "</ul>")), "in an item it does not close"),
     (pages(websocket=websocket_page(signed="Sign requests.")), "the note on signing 0 times"),
+    (pages(rest_authorizer=rest_authorizer_page(statement="A statement allows the call.")),
+     "the sentence on a returned policy statement 0 times"),
+    (pages(rest_authorizer=rest_authorizer_page(examples="")), "gives no example of a returned policy statement"),
+    (pages(http_authorizer=http_authorizer_page(returned="Lambda authorizers return a policy.")),
+     "the sentence on an authorizer returning an IAM policy 0 times"),
+    (pages(http_authorizer=http_authorizer_page(examples="")), "gives no example of a returned policy statement"),
+    (pages(websocket_authorizer=websocket_authorizer_page(opening="WebSocket authorizers are their own.")),
+     "the opening on Lambda authorizers 0 times"),
+    (pages(websocket_authorizer=page(f"<p>{AUTHORIZER_SIMILAR}</p><p>No list.</p>{JS_EXAMPLE}")),
+     "gives no list of exceptions after its opening"),
+    (pages(websocket_authorizer=websocket_authorizer_page().replace("</li></ul>", "</ul>", 1)),
+     "lists an exception in an item it does not close"),
+    (pages(websocket_authorizer=websocket_authorizer_page(examples="")),
+     "gives no example of a returned policy statement"),
+    # An example's Action the fetcher cannot read is refused rather than skipped, beside one it reads.
+    (pages(rest_authorizer=rest_authorizer_page(examples=JS_EXAMPLE + JS_EXAMPLE.replace(
+        "'execute-api:Invoke'", "action"))), r"gives an example's Action as 'action', which this fetcher cannot read"),
+    (pages(rest_authorizer=rest_authorizer_page(examples=JSON_EXAMPLE.replace(
+        '"execute-api:Invoke"', '["execute-api:Invoke", action]'))), "which this fetcher cannot read"),
+    (pages(rest_authorizer=rest_authorizer_page(examples=JSON_EXAMPLE.replace('"execute-api:Invoke"', '[]'))),
+     "which this fetcher cannot read"),
+    (pages(rest_authorizer=rest_authorizer_page(examples=JSON_EXAMPLE.replace('"execute-api:Invoke"', '""'))),
+     "which this fetcher cannot read"),
 ])
 def test_a_page_whose_layout_or_wording_changed_is_refused(changed, message):
     with pytest.raises(ValueError, match=message):
@@ -203,14 +304,16 @@ def test_the_file_is_stale_when_a_page_says_something_else():
     assert f.stale(vendored, *pages(http=http_page([ROUTE.replace("execute-api", "apigateway"), NO_POLICY])))
     assert f.stale(vendored, *pages(websocket=websocket_page(
         [WEBSOCKET_ACTIONS, ROUTE_FORMAT.replace("route-key", "route-id"), CONNECTIONS_FORMAT])))
+    assert f.stale(vendored, *pages(http_authorizer=http_authorizer_page(
+        examples=JSON_EXAMPLE.replace("Invoke", "InvalidateCache"))))
+    assert f.stale(vendored, *pages(websocket_authorizer=websocket_authorizer_page(AUTHORIZER_EXCEPTIONS[:1])))
     # The date it was read on alone is no change.
     vendored["_source"]["retrieved"] = "2000-01-01"
     assert not f.stale(vendored, *pages())
 
 
 def test_verify_fails_on_a_stale_file_and_cannot_run_without_the_guide(tmp_path, monkeypatch, capsys):
-    served = {f.REST_PAGE: rest_page(), f.FORMAT_PAGE: format_page(), f.HTTP_PAGE: http_page(),
-              f.WEBSOCKET_PAGE: websocket_page()}
+    served = dict(zip(f.PAGES, pages()))
     output = tmp_path / "apigateway-invoke-permissions.json"
     monkeypatch.setattr(f, "OUTPUT", output)
     monkeypatch.setattr(f, "REPO_ROOT", tmp_path)
