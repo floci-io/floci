@@ -1554,15 +1554,36 @@ class BatchServiceTest {
         assertEquals(arn, queues.get(0).path("schedulingPolicyArn").asString());
         assertTrue(queues.get(1).path("schedulingPolicyArn").isMissingNode());
 
-        assertPlain("ClientException", "SchedulingPolicy " + missing + " not found.", 400,
+        assertPlain("ClientException", "FIFO job queues cannot have a scheduling policy.", 400,
                 () -> service.updateJobQueue(json("{\"jobQueue\":\"plain\",\"state\":\"DISABLED\",\"priority\":9,"
-                        + "\"schedulingPolicyArn\":\"" + missing + "\"}")));
+                        + "\"schedulingPolicyArn\":\"" + arn + "\"}")));
         JsonNode refused = service.describeJobQueues(json("{\"jobQueues\":[\"plain\"]}")).path("jobQueues").get(0);
         assertEquals("ENABLED", refused.path("state").asString());
         assertEquals(1, refused.path("priority").asInt());
-        service.updateJobQueue(json("{\"jobQueue\":\"plain\",\"schedulingPolicyArn\":\"" + arn + "\"}"));
-        assertEquals(arn, service.describeJobQueues(json("{\"jobQueues\":[\"plain\"]}"))
+        assertTrue(refused.path("schedulingPolicyArn").isMissingNode());
+
+        String other = service.createSchedulingPolicy(json("{\"name\":\"other\"}"), REGION).path("arn").asString();
+        String quota = service.createSchedulingPolicy(json("{\"name\":\"quota\","
+                + "\"quotaSharePolicy\":{\"idleResourceAssignmentStrategy\":\"FIFO\"}}"), REGION).path("arn").asString();
+        assertPlain("ClientException", "SchedulingPolicy " + missing + " not found.", 400,
+                () -> service.updateJobQueue(json("{\"jobQueue\":\"q\",\"priority\":9,\"schedulingPolicyArn\":\""
+                        + missing + "\"}")));
+        assertPlain("ClientException", "Only scheduling policy Arn is allowed.", 400,
+                () -> service.updateJobQueue(json("{\"jobQueue\":\"q\",\"schedulingPolicyArn\":\"\"}")));
+        assertPlain("ClientException", "Cannot change from fairshare to quota management scheduling policy.", 400,
+                () -> service.updateJobQueue(json("{\"jobQueue\":\"q\",\"schedulingPolicyArn\":\"" + quota + "\"}")));
+        assertEquals(1, service.describeJobQueues(json("{\"jobQueues\":[\"q\"]}"))
+                .path("jobQueues").get(0).path("priority").asInt());
+        service.updateJobQueue(json("{\"jobQueue\":\"q\",\"schedulingPolicyArn\":\"" + other + "\"}"));
+        assertEquals(other, service.describeJobQueues(json("{\"jobQueues\":[\"q\"]}"))
                 .path("jobQueues").get(0).path("schedulingPolicyArn").asString());
+
+        assertPlain("ClientException", "Only scheduling policy Arn can be allowed.", 400,
+                () -> service.createJobQueue(json("{\"jobQueueName\":\"empty\",\"priority\":1,"
+                        + "\"schedulingPolicyArn\":\"\"," + order + "}"), REGION));
+        assertPlain("ClientException", "Quota Management feature is only supported for SageMaker Training job queues.", 400,
+                () -> service.createJobQueue(json("{\"jobQueueName\":\"quotaq\",\"priority\":1,"
+                        + "\"schedulingPolicyArn\":\"" + quota + "\"," + order + "}"), REGION));
     }
 
     @Test

@@ -263,7 +263,11 @@ public class BatchService {
         }
 
         String schedulingPolicyArn = textOrNull(request, "schedulingPolicyArn");
-        requireSchedulingPolicy(schedulingPolicyArn);
+        if (schedulingPolicyArn != null
+                && jobQueueSchedulingPolicy(schedulingPolicyArn, "Only scheduling policy Arn can be allowed.")
+                .isQuotaShare()) {
+            throw client("Quota Management feature is only supported for SageMaker Training job queues.");
+        }
 
         BatchJobQueue queue = new BatchJobQueue();
         queue.setJobQueueName(name);
@@ -291,7 +295,14 @@ public class BatchService {
     public synchronized ObjectNode updateJobQueue(JsonNode request) {
         BatchJobQueue queue = resolveJobQueue(requiredText(request, "jobQueue"));
         String schedulingPolicyArn = textOrNull(request, "schedulingPolicyArn");
-        requireSchedulingPolicy(schedulingPolicyArn);
+        if (schedulingPolicyArn != null) {
+            if (queue.getSchedulingPolicyArn() == null) {
+                throw client("FIFO job queues cannot have a scheduling policy.");
+            }
+            if (jobQueueSchedulingPolicy(schedulingPolicyArn, "Only scheduling policy Arn is allowed.").isQuotaShare()) {
+                throw client("Cannot change from fairshare to quota management scheduling policy.");
+            }
+        }
         if (request.hasNonNull("state")) {
             queue.setState(JsonNodes.asText(request.path("state")));
         }
@@ -825,10 +836,11 @@ public class BatchService {
         }
     }
 
-    private void requireSchedulingPolicy(String arn) {
-        if (arn != null && findSchedulingPolicy(arn).isEmpty()) {
-            throw client("SchedulingPolicy " + arn + " not found.");
+    private BatchSchedulingPolicy jobQueueSchedulingPolicy(String arn, String notAnArn) {
+        if (!AwsArnUtils.isArnFor(arn, "batch", "scheduling-policy")) {
+            throw client(notAnArn);
         }
+        return findSchedulingPolicy(arn).orElseThrow(() -> client("SchedulingPolicy " + arn + " not found."));
     }
 
     private Optional<BatchSchedulingPolicy> findSchedulingPolicy(String arn) {
