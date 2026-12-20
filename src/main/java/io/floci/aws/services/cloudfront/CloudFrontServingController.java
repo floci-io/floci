@@ -147,6 +147,7 @@ public class CloudFrontServingController {
     private final TlsProxyServer tlsProxyServer;
     private final S3PresignRelay presignRelay;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final CloudFrontLambdaEdgeInvoker lambdaEdge;
     private final CloudFrontOriginHttpClient httpClient;
     private final CloudFrontOriginHttpClient flociClient = CloudFrontOriginHttpClient.toFloci();
 
@@ -157,8 +158,10 @@ public class CloudFrontServingController {
                                        ApiGatewayExecuteApiHostFilter executeApiHostFilter,
                                        EmulatorConfig emulatorConfig, CurrentVertxRequest currentVertxRequest,
                                        HttpServer httpServer, TlsProxyServer tlsProxyServer,
-                                       S3PresignRelay presignRelay, IamEnforcementFilter iamEnforcementFilter) {
+                                       S3PresignRelay presignRelay, IamEnforcementFilter iamEnforcementFilter,
+                                       CloudFrontLambdaEdgeInvoker lambdaEdge) {
         this.service = service;
+        this.lambdaEdge = lambdaEdge;
         this.presignRelay = presignRelay;
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.s3Service = s3Service;
@@ -195,10 +198,10 @@ public class CloudFrontServingController {
         String rawViewerPath = rawViewerPath(request.uri());
         return serve(distId, rawViewerPath, decodedViewerPath(rawViewerPath),
                 uriInfo.getRequestUri().getScheme(),
-                RequestHost.of(request),
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION),
-                request.getHeader("Origin"), "GET", null, null,
-                request.getHeader("Pragma"), null);
+                 RequestHost.of(request),
+                 headers.getHeaderString(HttpHeaders.AUTHORIZATION),
+                 request.getHeader("Origin"), "GET", null,
+                 request.getHeader("Pragma"), null);
     }
 
     @HEAD
@@ -209,10 +212,10 @@ public class CloudFrontServingController {
         String rawViewerPath = rawViewerPath(request.uri());
         return serve(distId, rawViewerPath, decodedViewerPath(rawViewerPath),
                 uriInfo.getRequestUri().getScheme(),
-                RequestHost.of(request),
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION),
-                request.getHeader("Origin"), "HEAD", null, null,
-                request.getHeader("Pragma"), null);
+                 RequestHost.of(request),
+                 headers.getHeaderString(HttpHeaders.AUTHORIZATION),
+                 request.getHeader("Origin"), "HEAD", null,
+                 request.getHeader("Pragma"), null);
     }
 
     @OPTIONS
@@ -224,11 +227,10 @@ public class CloudFrontServingController {
         return serve(distId, rawViewerPath, decodedViewerPath(rawViewerPath),
                 uriInfo.getRequestUri().getScheme(),
                 RequestHost.of(request),
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION),
-                request.getHeader("Origin"), "OPTIONS",
-                request.getHeader("Access-Control-Request-Method"),
-                request.getHeader("Access-Control-Request-Headers"),
-                request.getHeader("Pragma"), null);
+                 headers.getHeaderString(HttpHeaders.AUTHORIZATION),
+                 request.getHeader("Origin"), "OPTIONS",
+                 request.getHeader("Access-Control-Request-Method"),
+                 request.getHeader("Pragma"), null);
     }
 
     @POST
@@ -269,11 +271,11 @@ public class CloudFrontServingController {
         String rawViewerPath = rawViewerPath(request.uri());
         return serve(distId, rawViewerPath, decodedViewerPath(rawViewerPath),
                 uriInfo.getRequestUri().getScheme(),
-                RequestHost.of(request),
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION),
-                request.getHeader("Origin"), method, null, null,
-                request.getHeader("Pragma"),
-                viewerBody(body, headers.getHeaderString("Transfer-Encoding"),
+                 RequestHost.of(request),
+                 headers.getHeaderString(HttpHeaders.AUTHORIZATION),
+                 request.getHeader("Origin"), method, null,
+                 request.getHeader("Pragma"),
+                 viewerBody(body, headers.getHeaderString("Transfer-Encoding"),
                         headers.getHeaderString(HttpHeaders.CONTENT_LENGTH)));
     }
 
@@ -322,13 +324,12 @@ public class CloudFrontServingController {
     }
 
     private Response serve(String distId, String rawViewerPath, String decodedViewerPath,
-                           String viewerScheme, String viewerHost,
-                           String viewerAuthorization,
-                           String viewerOrigin, String method,
-                           String accessControlRequestMethod,
-                           String accessControlRequestHeaders,
-                           String pragma,
-                           ViewerBody viewerBody) {
+                            String viewerScheme, String viewerHost,
+                            String viewerAuthorization,
+                            String viewerOrigin, String method,
+                            String accessControlRequestMethod,
+                            String pragma,
+                            ViewerBody viewerBody) {
         boolean includeBody = !"HEAD".equals(method);
         boolean preflightRequest = "OPTIONS".equals(method)
                 && viewerOrigin != null && !viewerOrigin.isBlank()
@@ -369,9 +370,26 @@ public class CloudFrontServingController {
             }
         }
 
+        CloudFrontOriginRequestBuilder.ViewerRequest viewer =
+                viewerRequest(currentVertxRequest.getCurrent().request(), method, viewerScheme);
+        String viewerRequestFunction =
+                CloudFrontRequestRouter.matchLambdaFunctionArn(config, normalized, "viewer-request");
+        if (viewerRequestFunction != null) {
+            CloudFrontViewerRequestResult edge = lambdaEdge.viewerRequest(viewerRequestFunction, dist, viewerHost,
+                    new CloudFrontViewerRequestResult.Request(rawViewerPath, viewer));
+            if (edge.response() != null) {
+                // A generated response goes to the viewer as it is: custom error responses do not apply.
+                return toResponse(generatedResponse(edge.response()), includeBody, directives);
+            }
+            rawViewerPath = edge.request().uri();
+            decodedViewerPath = decodedViewerPath(rawViewerPath);
+            viewer = edge.request().viewer();
+        }
+
+        // The behavior and its origin stay the ones the viewer's path matched; the request the
+        // viewer-request function returned decides what is asked of that origin.
         OriginResponse origin = route(dist, normalized, rawViewerPath, decodedViewerPath,
-                viewerScheme, viewerAuthorization, method, viewerOrigin,
-                accessControlRequestMethod, accessControlRequestHeaders, viewerBody);
+                viewer, viewerScheme, viewerAuthorization, method, viewerBody);
 
         if (origin.status() >= 400) {
             Response fallback;
@@ -514,10 +532,9 @@ public class CloudFrontServingController {
     /** Selects an origin with the normalized path, then forwards the original viewer path. */
     private OriginResponse route(Distribution distribution, String normalized,
                                  String rawViewerPath, String decodedViewerPath,
+                                 CloudFrontOriginRequestBuilder.ViewerRequest viewer,
                                  String viewerScheme, String viewerAuthorization,
-                                 String method, String viewerOrigin,
-                                 String accessControlRequestMethod,
-                                 String accessControlRequestHeaders,
+                                 String method,
                                  ViewerBody viewerBody) {
         DistributionConfig config = distribution.getConfig();
         String originId = CloudFrontRequestRouter.matchTargetOriginId(config, normalized);
@@ -527,14 +544,14 @@ public class CloudFrontServingController {
         }
         if (CloudFrontRequestRouter.isS3Origin(origin)) {
             if ("OPTIONS".equals(method)) {
-                return fetchS3Preflight(origin, viewerOrigin, accessControlRequestMethod,
-                        accessControlRequestHeaders);
+                return fetchS3Preflight(origin, headerValue(viewer, "Origin"),
+                        headerValue(viewer, "Access-Control-Request-Method"),
+                        headerValue(viewer, "Access-Control-Request-Headers"));
             }
-            HttpServerRequest viewer = currentVertxRequest.getCurrent().request();
-            if (presignParameters(viewer.query()).keySet().stream()
+            if (presignParameters(viewer.rawQuery()).keySet().stream()
                     .anyMatch(SigV4SignedRequest.PRESIGN_SIGNAL_PARAMETERS::contains)) {
                 CloudFrontOriginRequestBuilder.OriginRequest originRequest = CloudFrontOriginRequestBuilder.build(
-                        viewerRequest(viewer, method, viewerScheme), forwarding(config, normalized),
+                        viewer, forwarding(config, normalized),
                         distribution.getDomainName());
                 Map<String, String> forwarded = presignParameters(originRequest.rawQuery());
                 boolean signal = forwarded.keySet().stream()
@@ -572,14 +589,13 @@ public class CloudFrontServingController {
             String key = CloudFrontRequestRouter.resolveOriginKey(
                     origin.getOriginPath(), decodedViewerPath, config.getDefaultRootObject());
             return fetchFromS3(distribution, origin, key, viewerAuthorization, !"HEAD".equals(method),
-                    new ViewerRange(viewer.getHeader("Range"), viewer.getHeader("If-Range")));
+                    new ViewerRange(headerValue(viewer, "Range"), headerValue(viewer, "If-Range")));
         }
         String forwardUri = CloudFrontRequestRouter.resolveForwardUri(
                 origin.getOriginPath(), rawViewerPath, config.getDefaultRootObject());
         CloudFrontOriginRequestBuilder.OriginRequest originRequest =
                 CloudFrontOriginRequestBuilder.build(
-                        viewerRequest(currentVertxRequest.getCurrent().request(), method, viewerScheme),
-                        forwarding(config, normalized), distribution.getDomainName());
+                        viewer, forwarding(config, normalized), distribution.getDomainName());
         return fetchFromCustomOrigin(
                 distribution, origin, forwardUri, originRequest, viewerScheme, method, viewerBody);
     }
@@ -598,6 +614,30 @@ public class CloudFrontServingController {
                 client != null ? client.host() : null,
                 client != null ? client.port() : -1,
                 viewerScheme, httpVersion(request.version()));
+    }
+
+    private static String headerValue(CloudFrontOriginRequestBuilder.ViewerRequest viewer, String name) {
+        for (CloudFrontOriginRequestBuilder.Header header : viewer.headers()) {
+            if (header.name().equalsIgnoreCase(name)) {
+                return header.value();
+            }
+        }
+        return null;
+    }
+
+    /** A response a viewer-request function generated, as the response CloudFront sends the viewer. */
+    private static OriginResponse generatedResponse(CloudFrontViewerRequestResult.Generated generated) {
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+        String contentType = null;
+        for (Map.Entry<String, List<String>> header : generated.headers().entrySet()) {
+            if ("content-type".equalsIgnoreCase(header.getKey())) {
+                contentType = header.getValue().isEmpty() ? null : header.getValue().get(0);
+            } else {
+                headers.put(header.getKey(), header.getValue());
+            }
+        }
+        return new OriginResponse(generated.status(), contentType, generated.body(), generated.body().length,
+                headers);
     }
 
     private static String httpVersion(HttpVersion version) {

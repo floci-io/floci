@@ -441,6 +441,18 @@ These operations store what they are given and return it, so code that manages t
   owner to the target distribution, except a domain a distribution tenant holds, which is refused
   with `CNAMEAlreadyExists`. Exact aliases take precedence over the most-specific matching
   wildcard alias.
+- A `viewer-request` Lambda@Edge association on the matched cache behavior runs the function through
+  Floci's Lambda, with the account and Region its ARN names, before the request reaches the origin.
+  The function receives the CloudFront `viewer-request` event (`Records[0].cf.config` and
+  `Records[0].cf.request` with `clientIp`, `headers`, `method`, `querystring` and `uri`). A returned
+  request carries on to the behavior's origin with the function's `uri`, `querystring` and `headers`.
+  The behavior stays the one the viewer's path matched. A returned response (`status`, `headers`,
+  `body`, `bodyEncoding`) goes to the viewer as it is, with the behavior's response headers policy
+  and without custom error responses. A function that fails, times out, cannot be invoked or is not
+  in the distribution's account answers 503, and a result that is not a valid request or response
+  answers 502. That includes a generated response whose headers and body exceed 40 KB, and a
+  request that adds, changes or removes a read-only header (`Host`, `Via`, `CDN-Loop`,
+  `Content-Length`, `Transfer-Encoding`, `CloudFront-Viewer-Country`) or adds a disallowed one.
 - Viewer requests addressed to an enabled distribution's generated domain or alias are routed to the
   matching S3 or custom origin when the matched cache behavior's `AllowedMethods` includes the
   method; any other method returns 403 `Invalid method.`. A behavior without `AllowedMethods` allows
@@ -1008,8 +1020,10 @@ signatures must still return 403. Verify those cases through the proxy after con
   `InvalidArgument`
 - Running CloudFront Functions, so the key value store can only be read and written through its API, not
   from a function with `cf.kvs()`
-- Running Lambda@Edge functions: a `LambdaFunctionAssociations` entry is validated and stored, and a
-  request is served without invoking it
+- Running Lambda@Edge functions on the `viewer-response`, `origin-request` and `origin-response`
+  events: those associations are validated and stored, and a request is served without invoking them.
+  A `viewer-request` function associated with `IncludeBody` is invoked without the viewer's request
+  body
 - CloudFormation provisioning of `AWS::CloudFront::KeyValueStore`, and `KeyValueStoreAssociations` on
   `AWS::CloudFront::Function`
 - Publishing the additional metrics a monitoring subscription turns on

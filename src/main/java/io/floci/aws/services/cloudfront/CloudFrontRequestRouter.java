@@ -197,6 +197,37 @@ public final class CloudFrontRequestRouter {
                 dflt.getForwardedValues(), dflt.getCachedMethods());
     }
 
+    /**
+     * The ARN of the Lambda@Edge function that the cache behavior serving a normalized path associates
+     * with {@code eventType}, or {@code null} when it associates none.
+     */
+    public static String matchLambdaFunctionArn(DistributionConfig config, String normalizedPath,
+                                                String eventType) {
+        List<CacheBehavior> behaviors = config.getCacheBehaviors();
+        if (behaviors != null) {
+            for (CacheBehavior behavior : behaviors) {
+                if (pathPatternMatches(behavior.getPathPattern(), normalizedPath)) {
+                    return lambdaFunctionArn(behavior.getLambdaFunctionAssociations(), eventType);
+                }
+            }
+        }
+        DefaultCacheBehavior dflt = config.getDefaultCacheBehavior();
+        return dflt != null ? lambdaFunctionArn(dflt.getLambdaFunctionAssociations(), eventType) : null;
+    }
+
+    private static String lambdaFunctionArn(List<Map<String, Object>> associations, String eventType) {
+        if (associations == null) {
+            return null;
+        }
+        for (Map<String, Object> association : associations) {
+            Object arn = association.get("LambdaFunctionARN");
+            if (arn != null && eventType.equals(String.valueOf(association.get("EventType")))) {
+                return arn.toString();
+            }
+        }
+        return null;
+    }
+
     private static List<String> allowedMethodsOrDefault(List<String> methods) {
         return methods == null || methods.isEmpty() ? List.of("GET", "HEAD") : methods;
     }

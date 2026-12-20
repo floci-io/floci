@@ -177,6 +177,7 @@ quarkus:
       - --initialize-at-run-time=io.floci.aws.services.kms.KmsService
       - --initialize-at-run-time=io.floci.aws.services.bedrockagentcore.BedrockAgentCoreEventService
       - --initialize-at-run-time=io.floci.aws.services.cloudfront.CloudFrontService
+      - --initialize-at-run-time=io.floci.aws.services.cloudfront.CloudFrontLambdaEdgeInvoker
       - --initialize-at-run-time=io.floci.aws.services.emr.EmrService
       - --initialize-at-run-time=io.floci.aws.services.emrserverless.EmrServerlessSparkRunner
       - --initialize-at-run-time=io.floci.aws.services.elasticbeanstalk.ElasticBeanstalkService
