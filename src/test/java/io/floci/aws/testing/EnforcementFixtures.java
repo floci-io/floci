@@ -531,6 +531,26 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Replaces a queue's access policy.
+     *
+     * @param authorization an SQS-scoped header for the queue's owner
+     */
+    public static void setQueuePolicy(int port, String authorization, String queueUrl, String policy) {
+        query(port, authorization, "SetQueueAttributes", "QueueUrl", queueUrl,
+                "Attribute.1.Name", "Policy", "Attribute.1.Value", policy).statusCode(200);
+    }
+
+    /**
+     * A queue policy that lets SNS send {@code topicArn}'s notifications, which AWS requires of every queue a topic
+     * delivers to, and IAM enforcement checks.
+     */
+    public static String snsDeliveryPolicy(String topicArn) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"Service\":\"sns.amazonaws.com\"},\"Action\":\"sqs:SendMessage\","
+                + "\"Resource\":\"*\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + topicArn + "\"}}}]}";
+    }
+
+    /**
      * Receives one message from a queue, waiting up to {@code waitSeconds} for it, and returns its
      * body, or an empty string when none arrives.
      *

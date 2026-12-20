@@ -13,6 +13,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
@@ -23,6 +24,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -211,6 +213,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final SnsMessageSigner messageSigner;
+    // Decides whether an endpoint's resource policy lets SNS deliver to it; null in unit tests, which allow every delivery.
+    private final ServiceCallAuthorizer serviceCallAuthorizer;
     private final Map<String, Instant> fifoDeduplicationCache = new ConcurrentHashMap<>();
     private final RetryScheduler retryScheduler;
     // HTTP and HTTPS retries waiting on the scheduler, bounded so a failing endpoint cannot pile them up.
@@ -223,7 +227,8 @@ public class SnsService implements Resettable, ResourceProvider {
     public SnsService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, SqsService sqsService,
                       LambdaService lambdaService, FirehoseService firehoseService,
-                      ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
+                      ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+                      ServiceCallAuthorizer serviceCallAuthorizer) {
         this(
                 storageFactory.create("sns", "sns-topics.json",
                         new TypeReference<Map<String, Topic>>() {
@@ -254,7 +259,8 @@ public class SnsService implements Resettable, ResourceProvider {
                 objectMapper,
                 messageSigner,
                 ContainerCaBundle.sslContext(config).orElse(null),
-                RetryScheduler.daemon()
+                RetryScheduler.daemon(),
+                serviceCallAuthorizer
         );
     }
 
@@ -312,6 +318,7 @@ public class SnsService implements Resettable, ResourceProvider {
         this.httpClient = null;
         this.messageSigner = SnsMessageSigner.inMemory(baseUrl);
         this.retryScheduler = RetryScheduler.daemon();
+        this.serviceCallAuthorizer = null;
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -378,7 +385,7 @@ public class SnsService implements Resettable, ResourceProvider {
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon());
+                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon(), null);
     }
 
     /** Package-private constructor for testing with a scheduler that need not wait out real retry delays. */
@@ -394,7 +401,7 @@ public class SnsService implements Resettable, ResourceProvider {
                RetryScheduler retryScheduler) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler);
+                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler, null);
     }
 
     private SnsService(StorageBackend<String, Topic> topicStore,
@@ -407,7 +414,8 @@ public class SnsService implements Resettable, ResourceProvider {
                        RegionResolver regionResolver, SqsService sqsService,
                        LambdaService lambdaService, FirehoseService firehoseService,
                        String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-                       SSLContext sslContext, RetryScheduler retryScheduler) {
+                       SSLContext sslContext, RetryScheduler retryScheduler,
+                       ServiceCallAuthorizer serviceCallAuthorizer) {
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -424,6 +432,7 @@ public class SnsService implements Resettable, ResourceProvider {
         this.httpClient = deliveryClient(sslContext);
         this.messageSigner = messageSigner;
         this.retryScheduler = retryScheduler;
+        this.serviceCallAuthorizer = serviceCallAuthorizer;
     }
 
     // The client HTTP and HTTPS subscriptions are posted to. Pin to HTTP/1.1 like AWS SNS: the default
@@ -3189,6 +3198,16 @@ public class SnsService implements Resettable, ResourceProvider {
                                           String messageGroupId, String messageDeduplicationId,
                                           Map<String, MessageAttributeValue> sqsAttributes,
                                           String region, boolean rawDelivery) {
+        if (!queueAdmitsTopic(sub.getEndpoint(), sub.getTopicArn())) {
+            // A refusal is not retried: the delivery is refused for as long as the policy stands.
+            String what = "a refusal by the queue policy";
+            if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId, messageDeduplicationId,
+                    sqsAttributes, region, what)) {
+                LOG.warnv("SNS did not deliver to {0}: its queue policy does not allow sns:SendMessage from {1}",
+                        sub.getEndpoint(), sub.getTopicArn());
+            }
+            return;
+        }
         RuntimeException deliveryFailure = null;
         for (int attempt = 1; attempt <= SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS; attempt++) {
             try {
@@ -3222,6 +3241,11 @@ public class SnsService implements Resettable, ResourceProvider {
         if (deadLetterTargetArn == null || sqsService == null) {
             return false;
         }
+        if (!queueAdmitsTopic(deadLetterTargetArn, sub.getTopicArn())) {
+            LOG.warnv("SNS delivery to {0} failed after {1}; subscription DLQ {2} does not allow sns:SendMessage from {3}",
+                    sub.getEndpoint(), what, deadLetterTargetArn, sub.getTopicArn());
+            return false;
+        }
         try {
             String deadLetterRegion = extractRegionFromArn(deadLetterTargetArn);
             if (deadLetterRegion == null) {
@@ -3250,6 +3274,17 @@ public class SnsService implements Resettable, ResourceProvider {
                     sub.getEndpoint(), deadLetterTargetArn, deadLetterFailure.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Whether the queue's policy lets SNS send the topic's notifications, which AWS requires of every queue a
+     * topic delivers to, one in the topic's own account included: a queue with no policy, or one whose
+     * statements name another topic as {@code aws:SourceArn} or grant only an account, receives nothing
+     * (measured, us-east-1, 2026-12-20). Decided only under IAM enforcement.
+     */
+    private boolean queueAdmitsTopic(String queueArn, String topicArn) {
+        return serviceCallAuthorizer == null || serviceCallAuthorizer.authorize("sns", "sqs:SendMessage", queueArn,
+                topicArn, AwsArnUtils.parse(topicArn).accountId()) == Decision.ALLOW;
     }
 
     private String subscriptionDeadLetterTargetArn(Subscription sub) {

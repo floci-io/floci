@@ -66,6 +66,7 @@ class S3CrossAccountWriteNotificationIntegrationTest {
         String topicQueueUrl = createQueue(cleanup, port, sqs, topicQueueName);
         String topicArn = EnforcementFixtures.createTopic(cleanup, port, auth(OWNER_ACCOUNT, "sns"),
                 "xacct-notify-" + suffix);
+        EnforcementFixtures.setQueuePolicy(port, sqs, topicQueueUrl, EnforcementFixtures.snsDeliveryPolicy(topicArn));
         subscribe(topicArn, queueArn(topicQueueName));
         String ruleName = "xacct-notify-" + suffix;
         routeS3EventsTo(ruleName, queueArn(busQueueName));
