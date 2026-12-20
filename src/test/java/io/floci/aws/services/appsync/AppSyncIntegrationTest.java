@@ -19,8 +19,6 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.appsync.AppSyncClient;
 import software.amazon.awssdk.services.appsync.model.AuthenticationType;
-import software.amazon.awssdk.services.appsync.model.GetSchemaCreationStatusResponse;
-import software.amazon.awssdk.services.appsync.model.SchemaStatus;
 import tools.jackson.core.JacksonException;
 
 import java.net.URLEncoder;
@@ -220,10 +218,8 @@ class AppSyncIntegrationTest {
                     .authenticationType(AuthenticationType.API_KEY)).graphqlApi().apiId();
             try {
                 client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String(schema)));
-                GetSchemaCreationStatusResponse result = await().atMost(Duration.ofSeconds(10))
-                        .until(() -> client.getSchemaCreationStatus(r -> r.apiId(id)),
-                                response -> response.status() != SchemaStatus.PROCESSING);
-                assertThat(result.details(), result.status(), equalTo(SchemaStatus.SUCCESS));
+                Map<String, Object> result = awaitSchemaTerminal(id);
+                assertThat((String) result.get("details"), result.get("status"), equalTo("SUCCESS"));
             } finally {
                 client.deleteGraphqlApi(r -> r.apiId(id));
             }
