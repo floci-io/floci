@@ -69,6 +69,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -3776,9 +3777,12 @@ public class SnsService implements Resettable, ResourceProvider {
         return "sub::" + region + "::" + subscriptionArn;
     }
 
-    /** All SMS messages published since last clear. Used by SnsInspectionController. */
+    /** All SMS messages published since last clear, oldest first. Used by SnsInspectionController. */
     public List<SentSms> getSentMessages() {
-        return smsStore.scan(k -> k.startsWith("sms::"));
+        return smsStore.scan(k -> k.startsWith("sms::")).stream()
+                .sorted(Comparator.comparing(SentSms::getSentAt,
+                        Comparator.nullsFirst(Comparator.<Instant>naturalOrder())))
+                .toList();
     }
 
     /** Drop all stored SMS records. Used by SnsInspectionController. */

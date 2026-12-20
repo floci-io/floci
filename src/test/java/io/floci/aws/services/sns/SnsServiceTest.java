@@ -11,6 +11,7 @@ import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.sns.model.SentSms;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
@@ -30,6 +31,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +71,25 @@ class SnsServiceTest {
             null,
             null
         );
+    }
+
+    @Test
+    void getSentMessages_listsOldestFirstWhateverTheStoreOrder() {
+        InMemoryStorage<String, SentSms> smsStore = new InMemoryStorage<>();
+        SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), smsStore,
+                new RegionResolver(REGION, ACCOUNT), null, null, BASE_URL, new ObjectMapper());
+        Instant base = Instant.parse("2026-12-19T20:31:27Z");
+        int[] sentAtSeconds = {0, 5, 3, 1, 4, 2};
+        for (int i = 0; i < sentAtSeconds.length; i++) {
+            String id = "message-" + sentAtSeconds[i];
+            smsStore.put("sms::" + REGION + "::" + id, new SentSms(id, REGION, "+61400000001",
+                    "message " + sentAtSeconds[i], null, base.plusSeconds(sentAtSeconds[i])));
+        }
+
+        List<String> order = service.getSentMessages().stream().map(SentSms::getMessage).toList();
+
+        assertEquals(List.of("message 0", "message 1", "message 2", "message 3", "message 4", "message 5"), order);
     }
 
     @Test
