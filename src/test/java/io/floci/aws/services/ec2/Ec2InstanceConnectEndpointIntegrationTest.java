@@ -165,19 +165,29 @@ class Ec2InstanceConnectEndpointIntegrationTest {
         String subnetId = ec2("CreateSubnet", "test", "us-east-1").formParam("VpcId", vpcId)
                 .formParam("CidrBlock", "10.82.1.0/24").formParam("Ipv6CidrBlock", subnetCidr)
                 .post("/").then().statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
-        for (String type : new String[] {"dualstack", "ipv6"}) {
-            String id = ec2("CreateInstanceConnectEndpoint", "test", "us-east-1")
-                    .formParam("SubnetId", subnetId).formParam("IpAddressType", type)
-                    .post("/").then().statusCode(200)
-                    .extract().path(CREATED + ".instanceConnectEndpointId");
-            ec2("DescribeInstanceConnectEndpoints", "test", "us-east-1")
-                    .formParam("InstanceConnectEndpointId.1", id)
-                    .post("/").then().statusCode(200)
-                    .body(ITEM + ".ipAddressType", equalTo(type))
-                    .body(ITEM + ".publicDnsNames.ipv4.dnsName", equalTo(id + ".localhost.floci.io"))
-                    .body(ITEM + ".publicDnsNames.dualstack.dnsName", equalTo(id + "-dualstack.localhost.floci.io"))
-                    .body(ITEM + ".publicDnsNames.dualstack.fipsDnsName",
-                            equalTo(id + "-fips-dualstack.localhost.floci.io"));
+        try {
+            for (String type : new String[] {"dualstack", "ipv6"}) {
+                String id = ec2("CreateInstanceConnectEndpoint", "test", "us-east-1")
+                        .formParam("SubnetId", subnetId).formParam("IpAddressType", type)
+                        .post("/").then().statusCode(200)
+                        .extract().path(CREATED + ".instanceConnectEndpointId");
+                try {
+                    ec2("DescribeInstanceConnectEndpoints", "test", "us-east-1")
+                            .formParam("InstanceConnectEndpointId.1", id)
+                            .post("/").then().statusCode(200)
+                            .body(ITEM + ".ipAddressType", equalTo(type))
+                            .body(ITEM + ".publicDnsNames.ipv4.dnsName", equalTo(id + ".localhost.floci.io"))
+                            .body(ITEM + ".publicDnsNames.dualstack.dnsName",
+                                    equalTo(id + "-dualstack.localhost.floci.io"))
+                            .body(ITEM + ".publicDnsNames.dualstack.fipsDnsName",
+                                    equalTo(id + "-fips-dualstack.localhost.floci.io"));
+                } finally {
+                    ec2("DeleteInstanceConnectEndpoint", "test", "us-east-1")
+                            .formParam("InstanceConnectEndpointId", id).post("/").then().statusCode(200);
+                }
+            }
+        } finally {
+            deleteAll(List.of(), subnetId, vpcId);
         }
     }
 
