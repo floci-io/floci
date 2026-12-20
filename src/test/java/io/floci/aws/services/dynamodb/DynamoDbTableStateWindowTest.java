@@ -27,6 +27,8 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.dynamodb.DynamoDbResourcePolicyFixture.policyOn;
+import static io.floci.aws.services.dynamodb.DynamoDbResourcePolicyFixture.request;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
@@ -1030,25 +1032,11 @@ class DynamoDbTableStateWindowTest {
             "One or more parameter values were invalid: Invalid policy document: This policy contains invalid Json";
 
     private static String policyDocument(String action, String resource) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"000000000000\"},\"Action\":\"" + action
-                + "\",\"Resource\":\"" + resource + "\"}]}";
+        return policyOn(resource, "\"000000000000\"", "\"" + action + "\"", null);
     }
 
-    private String policyRequest(String arn, String policy, String expectedRevisionId) {
-        ObjectNode request = mapper.createObjectNode();
-        request.put("ResourceArn", arn);
-        if (policy != null) {
-            request.put("Policy", policy);
-        }
-        if (expectedRevisionId != null) {
-            request.put("ExpectedRevisionId", expectedRevisionId);
-        }
-        return request.toString();
-    }
-
-    private void assertRefused(String action, String request, String code, String message) {
-        AwsException refused = refused(action, request);
+    private void assertRefused(String action, ObjectNode request, String code, String message) {
+        AwsException refused = refused(action, request.toString());
         assertThat(refused.getErrorCode(), is(code));
         assertThat(refused.getMessage(), is(message));
     }
@@ -1069,33 +1057,33 @@ class DynamoDbTableStateWindowTest {
         String inUse = "ResourceInUseException";
         String creatingTbl = "Attempt to change a resource which is still in use: Table is being created: Tbl";
 
-        assertRefused("PutResourcePolicy", policyRequest(tblArn, tablePolicy, null), inUse, creatingTbl);
-        assertRefused("PutResourcePolicy", policyRequest(tblArn, tablePolicy, "123"), inUse, creatingTbl);
-        assertRefused("DeleteResourcePolicy", policyRequest(tblArn, null, null), inUse, creatingTbl);
-        assertRefused("DeleteResourcePolicy", policyRequest(tblArn, null, "123"), inUse, creatingTbl);
-        assertRefused("PutResourcePolicy", policyRequest(tblArn, "{", null), "ValidationException", INVALID_JSON);
+        assertRefused("PutResourcePolicy", request(tblArn, tablePolicy, null), inUse, creatingTbl);
+        assertRefused("PutResourcePolicy", request(tblArn, tablePolicy, "123"), inUse, creatingTbl);
+        assertRefused("DeleteResourcePolicy", request(tblArn, null, null), inUse, creatingTbl);
+        assertRefused("DeleteResourcePolicy", request(tblArn, null, "123"), inUse, creatingTbl);
+        assertRefused("PutResourcePolicy", request(tblArn, "{", null), "ValidationException", INVALID_JSON);
 
         String creatingPol = "Attempt to change a resource which is still in use: Table is being created: Pol";
-        assertRefused("PutResourcePolicy", policyRequest(polArn, polPolicy, null), inUse, creatingPol);
-        assertRefused("DeleteResourcePolicy", policyRequest(polArn, null, null), inUse, creatingPol);
+        assertRefused("PutResourcePolicy", request(polArn, polPolicy, null), inUse, creatingPol);
+        assertRefused("DeleteResourcePolicy", request(polArn, null, null), inUse, creatingPol);
         assertThat(call("GetResourcePolicy", "{\"ResourceArn\": \"" + polArn + "\"}").has("Policy"), is(true));
 
         String streamPolicy = policyDocument("dynamodb:GetRecords", streamArn);
         String enabling = "Attempt to change a resource which is still in use: Cannot update/delete policy while Stream: "
                 + label + " is being enabled for Table: Tbl";
-        assertRefused("PutResourcePolicy", policyRequest(streamArn, streamPolicy, null), inUse, enabling);
-        assertRefused("DeleteResourcePolicy", policyRequest(streamArn, null, null), inUse, enabling);
+        assertRefused("PutResourcePolicy", request(streamArn, streamPolicy, null), inUse, enabling);
+        assertRefused("DeleteResourcePolicy", request(streamArn, null, null), inUse, enabling);
 
         String unknownStream = tblArn + "/stream/2020-01-01T00:00:00.000";
         assertRefused("PutResourcePolicy",
-                policyRequest(unknownStream, policyDocument("dynamodb:GetRecords", unknownStream), null),
+                request(unknownStream, policyDocument("dynamodb:GetRecords", unknownStream), null),
                 "ResourceNotFoundException",
                 "Requested resource not found: Stream: 2020-01-01T00:00:00.000 not found for Table: Tbl");
 
         timer.endWindows();
 
-        assertThat(call("PutResourcePolicy", policyRequest(tblArn, tablePolicy, null)).has("RevisionId"), is(true));
-        assertThat(call("PutResourcePolicy", policyRequest(streamArn, streamPolicy, null)).has("RevisionId"),
+        assertThat(call("PutResourcePolicy", request(tblArn, tablePolicy, null).toString()).has("RevisionId"), is(true));
+        assertThat(call("PutResourcePolicy", request(streamArn, streamPolicy, null).toString()).has("RevisionId"),
                 is(true));
     }
 
@@ -1105,17 +1093,17 @@ class DynamoDbTableStateWindowTest {
         String arn = call("CreateTable", createRequest("Tbl", "")).path("TableDescription").path("TableArn").asText();
         String policy = policyDocument("dynamodb:GetItem", arn);
         String other = policyDocument("dynamodb:PutItem", arn);
-        String revisionId = call("PutResourcePolicy", policyRequest(arn, policy, null)).path("RevisionId").asText();
+        String revisionId = call("PutResourcePolicy", request(arn, policy, null).toString()).path("RevisionId").asText();
         call("DeleteTable", named("Tbl"));
         String inUse = "ResourceInUseException";
         String deleting = "Attempt to change a resource which is still in use: Table is being deleted: Tbl";
 
-        assertRefused("PutResourcePolicy", policyRequest(arn, other, null), inUse, deleting);
-        assertRefused("PutResourcePolicy", policyRequest(arn, other, "123"), inUse, deleting);
-        assertRefused("DeleteResourcePolicy", policyRequest(arn, null, null), inUse, deleting);
-        assertRefused("DeleteResourcePolicy", policyRequest(arn, null, "123"), inUse, deleting);
-        assertRefused("DeleteResourcePolicy", policyRequest(arn, null, revisionId), inUse, deleting);
-        assertRefused("PutResourcePolicy", policyRequest(arn, "{", null), "ValidationException", INVALID_JSON);
+        assertRefused("PutResourcePolicy", request(arn, other, null), inUse, deleting);
+        assertRefused("PutResourcePolicy", request(arn, other, "123"), inUse, deleting);
+        assertRefused("DeleteResourcePolicy", request(arn, null, null), inUse, deleting);
+        assertRefused("DeleteResourcePolicy", request(arn, null, "123"), inUse, deleting);
+        assertRefused("DeleteResourcePolicy", request(arn, null, revisionId), inUse, deleting);
+        assertRefused("PutResourcePolicy", request(arn, "{", null), "ValidationException", INVALID_JSON);
         assertThat(call("GetResourcePolicy", "{\"ResourceArn\": \"" + arn + "\"}").has("Policy"), is(true));
     }
 }
