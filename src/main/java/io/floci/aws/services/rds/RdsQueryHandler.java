@@ -950,9 +950,16 @@ public class RdsQueryHandler {
         Boolean publiclyAccessible;
         Boolean deletionProtection;
         try {
-            // These request members are accepted, but their modify behavior is not yet emulated.
+            // MultiAZ is accepted, but its modify behavior is not yet emulated; the managed-password members are validated below.
             parseOptionalBoolean(params, "MultiAZ");
-            parseOptionalBoolean(params, "ManageMasterUserPassword");
+            Boolean manage = parseOptionalBoolean(params, "ManageMasterUserPassword");
+            String secretKey = params.getFirst("MasterUserSecretKmsKeyId");
+            RdsService.validatePasswordNotManaged(manage, newPassword);
+            if (secretKey != null || Boolean.FALSE.equals(manage)) {
+                boolean currentlyManaged = service.getDbInstance(id, region).getMasterUserSecretArn() != null;
+                RdsService.validateSecretKeyNeedsManagement(manage, secretKey, currentlyManaged);
+                RdsService.validatePasswordNeededToUnmanage(manage, newPassword, currentlyManaged);
+            }
             iamEnabled = parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication");
             autoMinorVersionUpgrade = parseOptionalBoolean(params, "AutoMinorVersionUpgrade");
             publiclyAccessible = parseOptionalBoolean(params, "PubliclyAccessible");
@@ -1670,6 +1677,7 @@ public class RdsQueryHandler {
         Boolean manageMasterUserPassword = manageStr != null ? Boolean.parseBoolean(manageStr) : null;
         String masterUserSecretKmsKeyId = params.getFirst("MasterUserSecretKmsKeyId");
         try {
+            RdsService.validatePasswordNotManaged(manageMasterUserPassword, newPassword);
             Boolean copyTagsToSnapshot = parseOptionalBoolean(params, "CopyTagsToSnapshot");
             LogExportChanges exportChanges = cloudwatchLogsExportChanges(params);
             Double serverlessV2Min = parseDoubleParam(params, "ServerlessV2ScalingConfiguration.MinCapacity");

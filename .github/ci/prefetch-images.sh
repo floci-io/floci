@@ -310,8 +310,10 @@ DSQL_IMAGE="$(awk '/^    dsql:/ { in_dsql=1; next } in_dsql && /^    [a-z]/ { ex
 starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransactionAgeIntegrationTest \
     EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$DSQL_IMAGE" ] && pull "$DSQL_IMAGE"
-# AMP's Prometheus-compatible APIs run on the configured Cortex image.
-starts ApsCortexDockerNightlyIntegrationTest && configured_image aps cortex-image
+# AMP's Prometheus-compatible APIs run on the configured Cortex image, and a scraper's collector on the configured
+# Prometheus image, against a k3s cluster (pulled below).
+starts ApsCortexDockerNightlyIntegrationTest ApsScraperDockerNightlyIntegrationTest && configured_image aps cortex-image
+starts ApsScraperDockerNightlyIntegrationTest && configured_image aps scraper-image
 # CodeArtifact's real registry fixtures each use one configured sidecar image.
 # Keep unrelated unit-test shards from pulling registries they do not use.
 starts CodeArtifactMavenDockerIntegrationTest CodeArtifactMavenExternalConnectionDockerIntegrationTest \
@@ -351,6 +353,7 @@ INFLUX_IMAGE="$(grep -oE 'default-image: *"influxdb:[^"]+"' src/main/resources/a
 grep -q '/timestreaminfluxdb/' "$SHARD_FILE" && [ -n "$INFLUX_IMAGE" ] && pull "$INFLUX_IMAGE"
 K3S_IMAGE="$(grep -oE 'default-image: *"rancher/k3s:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 grep -q '/eks/' "$SHARD_FILE" && [ -n "$K3S_IMAGE" ] && pull "$K3S_IMAGE"
+starts ApsScraperDockerNightlyIntegrationTest && [ -n "$K3S_IMAGE" ] && pull "$K3S_IMAGE"
 # The nightly AmazonMqBrokerRestartNightlyIntegrationTest runs a broker in the RabbitMQ image Amazon MQ defaults to,
 # pinned in application.yml too.
 RABBITMQ_IMAGE="$(grep -oE 'default-image: *"rabbitmq:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

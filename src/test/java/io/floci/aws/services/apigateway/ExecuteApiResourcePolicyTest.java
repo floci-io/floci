@@ -3,6 +3,7 @@ package io.floci.aws.services.apigateway;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,10 +23,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * What a call to a REST API method or an HTTP API route under IAM authorization is answered with: nothing while the
- * REST API's resource policy and the signing caller's own policies allow it, or there is nothing to check, and
- * otherwise the message API Gateway refuses with, which names the caller and the method's ARN with all but the last
- * four digits of its account masked.
+ * What a call to a REST API method, an HTTP API route or a WebSocket API's route under IAM authorization is answered
+ * with: nothing while the REST API's resource policy and the signing caller's own policies allow it, or there is
+ * nothing to check, and otherwise the message API Gateway refuses with, which names the caller and the method's ARN
+ * with all but the last four digits of its account masked.
  */
 class ExecuteApiResourcePolicyTest {
 
@@ -38,6 +39,10 @@ class ExecuteApiResourcePolicyTest {
     private static final String ROLE_SESSION = "arn:aws:sts::" + ACCOUNT + ":assumed-role/role-b/session";
     private static final String VERIFIED_CALLER = "AWS4-HMAC-SHA256 Credential=ASIAROLEB/20261002/" + REGION
             + "/execute-api/aws4_request";
+    /** The developer guide's {@code arn:aws:execute-api:region:account-id:api-id/stage-name/route-key}. */
+    private static final String CONNECT_ARN = "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + API
+            + "/v1/$connect";
+    private static final RequestConnection UPGRADE = new RequestConnection("203.0.113.7", true, Map.of());
 
     private IamEnforcementFilter enforcement;
     private ApiGatewayService apiGatewayService;
@@ -187,6 +192,67 @@ class ExecuteApiResourcePolicyTest {
                 () -> resourcePolicy.routeRefusal(METHOD_ARN, VERIFIED_CALLER)));
     }
 
+    /**
+     * A WebSocket API's route is checked on its ARN as the guide writes one, with the connection the client asks to
+     * upgrade, by the caller's own policies alone: a WebSocket API holds no resource policy, so no REST API's policy
+     * is read for it, even one a REST API with the same id holds.
+     */
+    @Test
+    void aWebSocketRouteIsCheckedOnItsArnWithTheUpgradeByTheCallersOwnPoliciesAlone() {
+        String reason = "because no identity-based policy allows the execute-api:Invoke action";
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(VERIFIED_CALLER, INVOKE, CONNECT_ARN, Map.of(),
+                UPGRADE)).thenReturn(Optional.of(new CallerRefusal(ROLE_SESSION, reason, "unused")));
+
+        assertEquals("User: " + ROLE_SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
+                + "arn:aws:execute-api:" + REGION + ":********3333:" + API + "/v1/$connect " + reason,
+                connectRefusal("aws", REGION));
+        verify(enforcement, never()).signedCallerRefusal(any(), any(), any(), any());
+        verify(enforcement, never()).signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any());
+        verify(apiGatewayService, never()).findRestApiPolicy(any(), any(), any());
+    }
+
+    @Test
+    void aWebSocketRouteTheCallersPoliciesAllowIsNotRefused() {
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(VERIFIED_CALLER, INVOKE, CONNECT_ARN, Map.of(),
+                UPGRADE)).thenReturn(Optional.empty());
+
+        assertNull(connectRefusal("aws", REGION));
+    }
+
+    @Test
+    void aWebSocketRouteIsNamedInThePartitionAndRegionOfItsApi() {
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+
+        assertNull(connectRefusal("aws-cn", "cn-north-1"));
+        verify(enforcement).signedCallerRefusalWithoutResourcePolicy(VERIFIED_CALLER, INVOKE,
+                "arn:aws-cn:execute-api:cn-north-1:" + ACCOUNT + ":" + API + "/v1/$connect", Map.of(), UPGRADE);
+    }
+
+    @Test
+    void aWebSocketRouteWhoseCallerCannotBeCheckedIsRefusedWithWhatIamSays() {
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("UnrecognizedClientException", "invalid token", 403));
+
+        assertEquals("invalid token", connectRefusal("aws", REGION));
+    }
+
+    @Test
+    void aFailureInsideFlociOnAWebSocketRouteIsNotARefusal() {
+        AwsException failure = new AwsException("InternalFailure", "storage is gone", 500);
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any(), any()))
+                .thenThrow(failure);
+
+        assertSame(failure, assertThrows(AwsException.class, () -> connectRefusal("aws", REGION)));
+    }
+
+    /** The shipped table's format, filled: the route's key kept as it is, {@code $connect} with its dollar sign. */
+    @Test
+    void aWebSocketRoutesArnIsTheTablesFormatFilled() {
+        assertEquals(Optional.of(CONNECT_ARN),
+                ExecuteApiResourcePolicy.webSocketRouteArn("aws", REGION, ACCOUNT, API, "v1", "$connect"));
+    }
+
     @Test
     void nothingIsCheckedWithEnforcementOff() {
         when(enforcement.enforces()).thenReturn(false);
@@ -194,6 +260,8 @@ class ExecuteApiResourcePolicyTest {
         assertNull(refusal(VERIFIED_CALLER));
         assertNull(refusal(null));
         assertNull(resourcePolicy.routeRefusal(METHOD_ARN, VERIFIED_CALLER));
+        assertNull(connectRefusal("aws", REGION));
+        verify(enforcement, never()).signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any(), any());
         verify(apiGatewayService, never()).findRestApiPolicy(any(), any(), any());
         verify(enforcement, never()).signedCallerRefusal(any(), any(), any(), any());
         verify(enforcement, never()).signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any());
@@ -232,5 +300,10 @@ class ExecuteApiResourcePolicyTest {
 
     private String refusal(String verifiedCaller) {
         return resourcePolicy.refusal(METHOD_ARN, verifiedCaller);
+    }
+
+    private String connectRefusal(String partition, String region) {
+        return resourcePolicy.webSocketRouteRefusal(partition, region, ACCOUNT, API, "v1", "$connect",
+                VERIFIED_CALLER, UPGRADE);
     }
 }

@@ -1,5 +1,7 @@
 package io.floci.aws.testing;
 
+import io.restassured.RestAssured;
+import io.restassured.http.ContentType;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 
@@ -24,7 +26,10 @@ public final class LogsRequests {
     }
 
     private static RequestSpecification request(String region, String action) {
-        return given().contentType("application/x-amz-json-1.1")
+        // Its own encoder, so a request does not depend on an earlier test having registered the AWS content types.
+        return given().config(RestAssured.config().encoderConfig(RestAssured.config().getEncoderConfig()
+                        .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.JSON)))
+                .contentType("application/x-amz-json-1.1")
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20261103/" + region + "/logs/aws4_request")
                 .header("X-Amz-Target", "Logs_20140328." + action);
     }

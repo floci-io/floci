@@ -937,6 +937,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                           DbInstanceSettings settings,
                                           Boolean publiclyAccessible, Integer requestedPort,
                                           Boolean deletionProtection, boolean acknowledgeCreate) {
+        validatePasswordNotManaged(manageMasterUserPassword, masterPassword);
+        validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId, false);
         String effectiveRegion = effectiveRegion(region);
         String dbiResourceId = "db-" + UUID.randomUUID().toString()
                 .replace("-", "").substring(0, 24).toUpperCase();
@@ -6646,6 +6648,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                         boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                         String engineMode, boolean storageEncrypted, Integer requestedPort,
                                         boolean deletionProtection) {
+        validatePasswordNotManaged(manageMasterUserPassword, masterPassword);
+        validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId, false);
         String effectiveRegion = effectiveRegion(region);
         String clusterResourceId = "cluster-" + UUID.randomUUID().toString()
                 .replace("-", "").substring(0, 24).toUpperCase();
@@ -7179,6 +7183,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                      String dbClusterParameterGroupName, boolean rotateMasterUserPassword,
                                      boolean applyImmediately, String region) {
         String effectiveRegion = effectiveRegion(region);
+        validatePasswordNotManaged(manageMasterUserPassword, newPassword);
         while (true) {
             DbCluster cluster = getDbCluster(id, effectiveRegion);
             // Wait for same-cluster publication before entering the global mutation monitor.
@@ -7196,6 +7201,58 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    private static final int MIN_MASTER_PASSWORD_LENGTH = 8;
+
+    static void validatePasswordNotManaged(Boolean manageMasterUserPassword, String masterPassword) {
+        if (Boolean.TRUE.equals(manageMasterUserPassword) && masterPassword != null) {
+            throw new AwsException("InvalidParameterValue",
+                    "MasterUserPassword and ManageMasterUserPassword are mutually exclusive. "
+                            + "Specify only one of these parameters.", 400);
+        }
+    }
+
+    /**
+     * Refuses a managed-secret key without {@code ManageMasterUserPassword=true}. A modify of a
+     * resource that already manages its password ({@code currentlyManaged}) may carry a key
+     * without repeating it; a create passes false. Callers run it after the record lookup.
+     */
+    static void validateSecretKeyNeedsManagement(Boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                                 boolean currentlyManaged) {
+        if (!Boolean.TRUE.equals(manageMasterUserPassword) && !currentlyManaged
+                && masterUserSecretKmsKeyId != null) {
+            throw new AwsException("InvalidParameterCombination",
+                    "You can't specify MasterUserSecretKmsKeyId without also specifying "
+                            + "ManageMasterUserPassword as true.", 400);
+        }
+    }
+
+    /**
+     * Refuses turning management of the master password off without a password to use instead. Only a
+     * resource that currently manages its password is refused. Runs after the secret-key rule.
+     */
+    static void validatePasswordNeededToUnmanage(Boolean manageMasterUserPassword, String masterPassword,
+                                                 boolean currentlyManaged) {
+        if (Boolean.FALSE.equals(manageMasterUserPassword) && currentlyManaged
+                && masterPassword == null) {
+            throw new AwsException("InvalidParameterCombination",
+                    "You must specify MasterUserPassword when you stop managing the master user password "
+                            + "with Amazon Web Services Secrets Manager.", 400);
+        }
+        if (Boolean.FALSE.equals(manageMasterUserPassword) && currentlyManaged
+                && masterPassword.length() < MIN_MASTER_PASSWORD_LENGTH) {
+            throw new AwsException("InvalidParameterValue",
+                    "The parameter MasterUserPassword is not a valid password because it is shorter "
+                            + "than " + MIN_MASTER_PASSWORD_LENGTH + " characters.", 400);
+        }
+        // also covers a blank password, which the modify paths would treat as none
+        if (Boolean.FALSE.equals(manageMasterUserPassword) && currentlyManaged
+                && masterPassword.chars().anyMatch(c -> c < '!' || c > '~' || c == '/' || c == '@' || c == '"')) {
+            throw new AwsException("InvalidParameterValue",
+                    "The parameter MasterUserPassword is not a valid password. Only printable ASCII "
+                            + "characters besides '/', '@', '\"', ' ' may be used.", 400);
+        }
+    }
+
     private DbCluster doModifyDbCluster(String id, String newPassword, Boolean iamEnabled,
                                      Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
                                      Integer serverlessV2SecondsUntilAutoPause,
@@ -7204,6 +7261,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                      boolean applyImmediately, String region) {
         String effectiveRegion = effectiveRegion(region);
         DbCluster cluster = getDbCluster(id, effectiveRegion);
+        validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId,
+                cluster.getMasterUserSecretArn() != null);
+        validatePasswordNeededToUnmanage(manageMasterUserPassword, newPassword,
+                cluster.getMasterUserSecretArn() != null);
         if (rotateMasterUserPassword) {
             if (!applyImmediately || newPassword != null || Boolean.FALSE.equals(manageMasterUserPassword)) {
                 throw new AwsException("InvalidParameterCombination",

@@ -12,6 +12,8 @@ import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.net.HostAndPort;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -21,6 +23,10 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.time.Instant;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
@@ -34,7 +40,8 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_
  * and a presigned query string ({@code X-Amz-Algorithm=AWS4-HMAC-SHA256}). The canonical request is
  * rebuilt from the request exactly as it arrived (the raw path the client signed, its raw query
  * string, the headers named in {@code SignedHeaders}, and the SHA-256 of the body), and the derived
- * signature is compared in constant time.
+ * signature is compared in constant time. A REST or HTTP API's request is read as JAX-RS gives it, and a
+ * WebSocket API's connection as its client asks to upgrade it ({@link Request#of(HttpServerRequest)}).
  *
  * <p>A temporary credential must also present the session token it was issued with, and a long-term
  * one must present none. {@link #checkSessionToken} checks this.
@@ -45,9 +52,9 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_
  *       access key is accepted here; {@code execute-api:Invoke} is not evaluated against the caller's
  *       IAM policies or a resource policy. Floci's IAM policy evaluation is opt-in and off by
  *       default, so gating the data plane on it would make the common case unusable. With IAM
- *       enforcement on, the verified caller of a REST API method or an HTTP API route is authorized
- *       afterwards, in {@link ExecuteApiResourcePolicy}, by its own policies and the REST API's
- *       resource policy, where it has one.</li>
+ *       enforcement on, the verified caller of a REST API method, an HTTP API route or a WebSocket
+ *       API's {@code $connect} route is authorized afterwards, in {@link ExecuteApiResourcePolicy}, by
+ *       its own policies and the REST API's resource policy, where it has one.</li>
  *   <li><strong>The credential scope's region is not pinned</strong> to the API's region. Floci
  *       resolves a request's region <em>from</em> that scope, so pinning it would be circular.</li>
  *   <li>The well-known local-dev {@code test}/{@code test} credential pair is honoured, mirroring
@@ -114,10 +121,60 @@ public class ExecuteApiSigV4Authorizer {
         }
     }
 
+    /**
+     * What the check reads of a request: a header by name, its values joined by commas when it came more than once,
+     * and a query parameter's first value by name, decoded, each null when the request carries none; the query
+     * string and the path as the client sent them; and the {@code host} the client signed.
+     */
+    public record Request(Function<String, String> header, Function<String, String> queryParameter, String rawQuery,
+                          String rawPath, String host) {
+
+        /**
+         * A REST or HTTP API's request as JAX-RS gives it, its path the one the client signed
+         * ({@code signedRequestPath}) where that differs from the one it reached Floci under.
+         */
+        static Request of(HttpHeaders headers, UriInfo uriInfo, String signedRequestPath) {
+            MultivaluedMap<String, String> queryParameters = ResteasyRequests.queryParameters(uriInfo);
+            URI requestUri = uriInfo.getRequestUri();
+            return new Request(name -> headers == null ? null : headers.getHeaderString(name),
+                    queryParameters::getFirst, requestUri.getRawQuery(),
+                    signedRequestPath != null ? signedRequestPath : requestUri.getRawPath(),
+                    hostHeader(headers == null ? null : headers.getHeaderString("Host"), requestUri));
+        }
+
+        /**
+         * The request a WebSocket API's client asks to upgrade its connection with, copied as it stands, so the
+         * check can run off the event loop: its headers, its query parameters, decoded as the signature's canonical
+         * query decodes them (a literal {@code +} stays a plus), its query string and path, and the host it names,
+         * from its {@code :authority} where an HTTP/2 request gives no {@code Host}.
+         */
+        public static Request of(HttpServerRequest request) {
+            Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            request.headers().names()
+                    .forEach(name -> headers.put(name, String.join(",", request.headers().getAll(name))));
+            Map<String, String> queryParameters = SigV4Canonicalization.queryParameters(request.query());
+            HostAndPort authority = request.authority();
+            String host = headers.get("Host");
+            if (isBlank(host) && authority != null) {
+                host = authority.port() > 0 ? authority.host() + ":" + authority.port() : authority.host();
+            }
+            return new Request(headers::get, queryParameters::get, request.query(), request.path(), host);
+        }
+    }
+
     public Result authorize(String httpMethod, HttpHeaders headers, UriInfo uriInfo, byte[] body,
                             String signedRequestPath) {
+        return authorize(httpMethod, () -> Request.of(headers, uriInfo, signedRequestPath), body);
+    }
+
+    /** As {@link #authorize(String, HttpHeaders, UriInfo, byte[], String)}, for a request read as {@code request}. */
+    public Result authorize(String httpMethod, Request request, byte[] body) {
+        return authorize(httpMethod, () -> request, body);
+    }
+
+    private Result authorize(String httpMethod, Supplier<Request> request, byte[] body) {
         try {
-            return verify(httpMethod, headers, uriInfo, body, signedRequestPath);
+            return verify(httpMethod, request.get(), body);
         } catch (Exception e) {
             // A malformed credential, an unparsable date, an unsupported charset: every one of
             // these is a request we could not verify, and an unverifiable request is not
@@ -127,19 +184,19 @@ public class ExecuteApiSigV4Authorizer {
         }
     }
 
-    private Result verify(String httpMethod, HttpHeaders headers, UriInfo uriInfo, byte[] body,
-                          String signedRequestPath) throws Exception {
-        MultivaluedMap<String, String> queryParameters = ResteasyRequests.queryParameters(uriInfo);
-        String authorization = headers == null ? null : headers.getHeaderString(HttpHeaders.AUTHORIZATION);
-        boolean presigned = SigV4SignedRequest.ALGORITHM.equals(queryParameters.getFirst("X-Amz-Algorithm"));
+    private Result verify(String httpMethod, Request request, byte[] body) throws Exception {
+        Function<String, String> header = request.header();
+        Function<String, String> queryParameter = request.queryParameter();
+        String authorization = header.apply(HttpHeaders.AUTHORIZATION);
+        boolean presigned = SigV4SignedRequest.ALGORITHM.equals(queryParameter.apply("X-Amz-Algorithm"));
 
         if (!presigned && (authorization == null || authorization.isBlank())) {
             return Result.rejected(Failure.MISSING, "request is not SigV4-signed");
         }
 
         SigV4SignedRequest signed = presigned
-                ? SigV4SignedRequest.fromQuery(queryParameters::getFirst)
-                : SigV4SignedRequest.fromHeader(authorization, amzDate(headers));
+                ? SigV4SignedRequest.fromQuery(queryParameter::apply)
+                : SigV4SignedRequest.fromHeader(authorization, amzDate(header));
         if (signed == null) {
             return Result.rejected(Failure.MALFORMED, "SigV4 credentials are incomplete");
         }
@@ -178,24 +235,20 @@ public class ExecuteApiSigV4Authorizer {
         }
 
         Result sessionToken = checkSessionToken(scope.accessKeyId(), presigned
-                ? queryParameters.getFirst(SECURITY_TOKEN)
-                : headers == null ? null : headers.getHeaderString(SECURITY_TOKEN));
+                ? queryParameter.apply(SECURITY_TOKEN)
+                : header.apply(SECURITY_TOKEN));
         if (sessionToken != null) {
             return sessionToken;
         }
 
-        String payloadHash = SigV4Canonicalization.payloadHash(
-                headers == null ? null : headers.getHeaderString("x-amz-content-sha256"),
+        String payloadHash = SigV4Canonicalization.payloadHash(header.apply("x-amz-content-sha256"),
                 signed.signedHeaders(), body, presigned);
         String canonicalHeaders = SigV4Canonicalization.canonicalHeaders(signed.signedHeaders(),
-                name -> "host".equals(name) ? hostHeader(headers, uriInfo) : headerValue(headers, name));
-        String canonicalQueryString = SigV4Canonicalization.canonicalQueryString(
-                uriInfo.getRequestUri().getRawQuery(), presigned);
+                name -> "host".equals(name) ? request.host() : headerValue(header, name));
+        String canonicalQueryString = SigV4Canonicalization.canonicalQueryString(request.rawQuery(), presigned);
 
-        String rawPath = signedRequestPath != null
-                ? signedRequestPath
-                : uriInfo.getRequestUri().getRawPath();
-        if (SigV4Canonicalization.signatureMatches(httpMethod, rawPath, canonicalQueryString, canonicalHeaders,
+        if (SigV4Canonicalization.signatureMatches(httpMethod, request.rawPath(), canonicalQueryString,
+                canonicalHeaders,
                 signed.signedHeaders(), payloadHash, signed.amzDate(), scope, secretKey, signed.signature())) {
             return new Result(null, null, resolveIdentity(scope.accessKeyId()), signed.credential());
         }
@@ -292,15 +345,15 @@ public class ExecuteApiSigV4Authorizer {
     }
 
     /** The signing time of a header signature: {@code X-Amz-Date}, or {@code Date} when it is absent. */
-    private static String amzDate(HttpHeaders headers) {
-        String amzDate = headers.getHeaderString("X-Amz-Date");
-        return isBlank(amzDate) ? headers.getHeaderString("Date") : amzDate;
+    private static String amzDate(Function<String, String> header) {
+        String amzDate = header.apply("X-Amz-Date");
+        return isBlank(amzDate) ? header.apply("Date") : amzDate;
     }
 
     // ──────────────────────────── Canonical request ────────────────────────────
 
-    private static String headerValue(HttpHeaders headers, String name) {
-        String value = headers == null ? null : headers.getHeaderString(name);
+    private static String headerValue(Function<String, String> header, String name) {
+        String value = header.apply(name);
         return value == null ? "" : value;
     }
 
@@ -309,12 +362,10 @@ public class ExecuteApiSigV4Authorizer {
      * carried rather than from the resolved URI, because that is what the signer hashed; the URI
      * is only a fallback for callers (notably unit tests) that build a request without one.
      */
-    private static String hostHeader(HttpHeaders headers, UriInfo uriInfo) {
-        String host = headers == null ? null : headers.getHeaderString("Host");
+    private static String hostHeader(String host, URI requestUri) {
         if (host != null && !host.isBlank()) {
             return host;
         }
-        URI requestUri = uriInfo.getRequestUri();
         int port = requestUri.getPort();
         return port > 0 && port != 80 && port != 443
                 ? requestUri.getHost() + ":" + port

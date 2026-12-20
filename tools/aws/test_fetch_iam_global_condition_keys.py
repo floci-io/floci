@@ -23,14 +23,66 @@ def entry(key: str, anchor: str, *paragraphs: str, availability: str, data_type:
             + "</ul></div>")
 
 
+# The sentence of each key's entry giving what it takes its value from, of the keys the page lays out alike.
+OTHER_VALUE_SENTENCES = (
+    ("aws:PrincipalOrgID", "Use this key to compare the identifier of the organization in AWS Organizations to which "
+                           "the requesting principal belongs with the identifier specified in the policy."),
+    ("aws:PrincipalOrgPaths", "Use this key to compare the AWS Organizations path for the principal who is making the "
+                              "request to the path in the policy."),
+    ("aws:PrincipalTag/tag-key", "Use this key to compare the tag attached to the principal making the request with "
+                                 "the tag that you specify in the policy."),
+    ("aws:PrincipalType", "Use this key to compare the type of principal making the request with the principal type "
+                          "that you specify in the policy."),
+    ("aws:userid", "Use this key to compare the requester's principal identifier with the ID that you specify in the "
+                   "policy."),
+    ("aws:username", "Use this key to compare the requester's user name with the user name that you specify in the "
+                     "policy."),
+    ("aws:PrincipalIsAWSService", "Use this key to check whether the call to your resource is being made directly by "
+                                  "an AWS service principal."),
+    ("aws:PrincipalServiceName", "Use this key to compare the service principal name in the policy with the service "
+                                 "principal that is making requests to your resources."),
+    ("aws:PrincipalServiceNamesList", "This key provides a list of all service principal names that belong to the "
+                                      "service."),
+    ("aws:SourceAccount", "Use this key to compare the account ID of the resource making a service-to-service request "
+                          "with the account ID that you specify in the policy, but only when the request is made by "
+                          "an AWS service principal."),
+    ("aws:SourceArn", "Use this key to compare the Amazon Resource Name (ARN) of the resource making a "
+                      "service-to-service request with the ARN that you specify in the policy, but only when the "
+                      "request is made by an AWS service principal."),
+    ("aws:TokenIssueTime", "Use this key to compare the date and time that temporary security credentials were issued "
+                           "with the date and time that you specify in the policy."),
+    ("aws:MultiFactorAuthAge", "Use this key to compare the number of seconds since the requesting principal was "
+                               "authorized using MFA with the number that you specify in the policy."),
+    ("aws:MultiFactorAuthPresent", "Use this key to check whether multi-factor authentication (MFA) was used to "
+                                   "validate the temporary security credentials that made the request."),
+    ("aws:SourceIdentity", "Use this key to compare the source identity that was set by the principal with the source "
+                           "identity that you specify in the policy."),
+    ("aws:CurrentTime", "Use this key to compare the date and time of the request with the date and time that you "
+                        "specify in the policy."),
+    ("aws:EpochTime", "Use this key to compare the date and time of the request in epoch or Unix time with the value "
+                      "that you specify in the policy."),
+    ("aws:RequestTag/tag-key", "Use this key to compare the tag key-value pair that was passed in the request with the "
+                               "tag pair that you specify in the policy."),
+    ("aws:TagKeys", "Use this key to compare the tag keys in a request with the keys that you specify in the policy."),
+    ("aws:ResourceAccount", "Use this key to compare the requested resource owner's AWS account ID with the resource "
+                            "account in the policy."),
+    ("aws:ResourceTag/tag-key", "Use this key to compare the tag key-value pair that you specify in the policy with "
+                                "the key-value pair attached to the resource."))
+
 KEYS = ('<html><body><h2 id="condition-keys-principal-properties">Properties of the principal</h2>'
         + entry("aws:PrincipalAccount", "principalaccount",
-                "Use this key to compare the account. For anonymous requests, the request context returns anonymous.",
+                "Use this key to compare the account to which the requesting principal belongs with the account "
+                "identifier that you specify in the policy. For anonymous requests, the request context returns "
+                "anonymous.",
                 availability="This key is included in the request context for all requests, including anonymous "
                              "requests.")
-        + entry("aws:PrincipalArn", "principalarn", "Use this key to compare the ARN.",
+        + entry("aws:PrincipalArn", "principalarn", "Use this key to compare the Amazon Resource Name (ARN) of the "
+                "principal that made the request with the ARN that you specify in the policy.",
                 availability="This key is included in the request context for all signed requests. Anonymous "
                              "requests do not include this key.", data_type="ARN")
+        + "".join(entry(key, key.lower().removeprefix("aws:").replace("/", "-"), sentence,
+                        availability="This key is included in the request context.")
+                  for key, sentence in OTHER_VALUE_SENTENCES)
         + '<h2 id="condition-keys-network-properties">Properties of the network</h2>'
         + entry("aws:SourceIp", "sourceip",
                 "Use this key to compare the requester's IP address with the IP address that you specify in the "
@@ -146,7 +198,8 @@ def fetcher(keys: str = KEYS, variables: str = VARIABLES, notes: str = NOTES, s3
 def test_every_entry_is_copied_with_the_sentence_stating_each_fact():
     built = f.build(fetcher())
     keys = built["keys"]
-    assert list(keys) == ["aws:PrincipalAccount", "aws:PrincipalArn", "aws:SourceIp", "aws:SourceVpc",
+    assert list(keys) == ["aws:PrincipalAccount", "aws:PrincipalArn", *(key for key, _ in OTHER_VALUE_SENTENCES),
+                          "aws:SourceIp", "aws:SourceVpc",
                           "aws:SourceVpcArn", "aws:SourceVpce", "aws:VpceAccount", "aws:VpceOrgID",
                           "aws:VpceOrgPaths", "aws:VpcSourceIp", "aws:ViaAWSService", "aws:RequestedRegion",
                           "aws:SecureTransport", "aws:referer", "aws:UserAgent"]
@@ -175,9 +228,25 @@ def test_the_sentence_giving_what_a_key_takes_its_value_from_is_copied():
     assert not {"requesterAddress", "sentOverTls", "regionCalled"} & set(keys["aws:ViaAWSService"])
 
 
+def test_what_each_other_key_takes_its_value_from_is_copied_from_its_own_sentence():
+    keys = f.build(fetcher())["keys"]
+    sources = {name for _, group in f.VALUE_SOURCE_GROUPS for name, _ in group}
+    taken = {key: [name for name in sources if name in keys[key]] for key, _ in OTHER_VALUE_SENTENCES}
+    assert all(len(names) == 1 for names in taken.values()), taken
+    assert len({names[0] for names in taken.values()}) == len(OTHER_VALUE_SENTENCES)
+    assert keys["aws:PrincipalArn"]["principalArn"].startswith("Use this key to compare the Amazon Resource Name (ARN) "
+                                                               "of the principal that made the request")
+    assert keys["aws:SourceArn"]["sourceArn"].endswith("but only when the request is made by an AWS service principal.")
+    assert keys["aws:CurrentTime"]["requestTime"].startswith("Use this key to compare the date and time of the "
+                                                             "request with")
+    assert "requestTime" not in keys["aws:EpochTime"]
+
+
 def test_the_value_sources_are_listed_with_the_words_each_is_read_by():
     listed = f.build(fetcher())["valueSources"]
-    assert set(listed["request"]) == {"requesterAddress", "sentOverTls", "regionCalled"}
+    assert set(listed["request"]) == {"requesterAddress", "sentOverTls", "regionCalled", "requestTime",
+                                      "requestEpochTime", "requestTag", "requestTagKeys"}
+    assert set(listed) == {"request", "endpoint", "principal", "serviceCall", "session", "resource"}
     assert listed["endpoint"]["endpointId"].startswith("Use this key to compare the VPC endpoint identifier")
     assert not set(listed["request"]) & set(listed["endpoint"])
 
@@ -273,6 +342,9 @@ def test_the_principal_key_values_table_is_copied_with_the_anonymous_callers_row
     (KEYS.replace("when the principal makes the call directly", "otherwise"), VARIABLES, "makes the call"),
     (KEYS.replace("uses forward access sessions", "forwards"), VARIABLES, "forward access"),
     (KEYS.replace("VPC endpoint identifier", "endpoint identifier"), VARIABLES, "VPC endpoint identifier"),
+    (KEYS.replace("of the principal that made the request", "of the caller"), VARIABLES,
+     "of the principal that made the request"),
+    (KEYS.replace("tag keys in a request", "keys of the tags in a request"), VARIABLES, "tag keys in a request"),
     (KEYS.replace("only if the request is made using", "if the request is made using").replace(
         "only if the requester uses", "if the requester uses").replace("when a request is made through", "when made"),
      VARIABLES, "only if the requester"),

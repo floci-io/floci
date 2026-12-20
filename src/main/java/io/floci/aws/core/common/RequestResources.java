@@ -2483,11 +2483,21 @@ public final class RequestResources {
                                             String partition, String region, String accountId) {
         RequestResourceMembers.ArnFormat format = RequestResourceMembers.table().formats()
                 .getOrDefault(namespace, Map.of()).get(type);
-        if (format == null || !VARIABLE.matcher(format.format()).results().map(match -> match.group(1))
+        return format == null ? Optional.empty() : namedArn(format.format(), filling, partition, region, accountId);
+    }
+
+    /**
+     * The ARN a generated table's {@code format} gives in {@code region} and {@code accountId}, each other variable of
+     * it past the partition taking its value in {@code filling}; empty when {@code filling} leaves one of its variables
+     * out, so the caller names nothing rather than every resource.
+     */
+    public static Optional<String> namedArn(String format, Map<String, String> filling, String partition,
+                                            String region, String accountId) {
+        if (!VARIABLE.matcher(format).results().map(match -> match.group(1))
                 .allMatch(variable -> PLACED.contains(variable) || filling.containsKey(variable))) {
             return Optional.empty();
         }
-        return Optional.of(render(format.format(), filling, partition, region, accountId));
+        return Optional.of(render(format, filling, partition, region, accountId));
     }
 
     /**

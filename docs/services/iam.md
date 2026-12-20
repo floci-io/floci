@@ -3274,10 +3274,19 @@ and on each peer `multiRegionProperties.clusters` lists ("When specifying multiR
 `CreateCluster` needs `dsql:PutWitnessRegion` where `multiRegionProperties.witnessRegion` sets one. A sentence saying
 what the action is required to do names the member by its words: ElastiCache's `DeleteReplicationGroup` and
 `DeleteServerlessCache` and MemoryDB's `DeleteCluster` need their snapshot action where the request names a final
-snapshot ("CreateSnapshot permission is required to create a final snapshot"). An entry saying neither is not read: the
-Aurora DSQL guide's policy allowing a user to create clusters grants `dsql:CreateCluster` without the actions such
-entries list beside it. A resource the request names only through a thing of its service's own is the one the
-description botocore gives of that thing holds: `CancelMessageMoveTask` names its task by its `TaskHandle`, and the
+snapshot ("CreateSnapshot permission is required to create a final snapshot"). A sentence saying the operation requires
+a list of actions gives each on every request, where the operation is, or on `*` where the Service Reference gives the
+action no resource type: CloudFront's `CopyDistribution` needs `cloudfront:GetDistribution` on the distribution it
+copies and `cloudfront:CreateDistribution` on `*` ("This API operation requires the following IAM permissions"). An
+entry saying neither is not read: the Aurora DSQL guide's policy allowing a user to create clusters grants
+`dsql:CreateCluster` without the actions such entries list beside it. A guide's
+troubleshooting saying a request was refused for a permission gives that action where the request names the thing the
+action's name past its verb names: RDS's `StopDBInstance` needs `rds:CreateDBSnapshot` on the DB instance and the
+snapshot where its `DBSnapshotIdentifier` names one, as the Instance Scheduler on AWS implementation guide reports
+("(AccessDenied) errors when calling the StopDBInstance operation due to not having rds:CreateDBSnapshot permission"),
+which its own script vendors (`tools/aws/fetch_instance_scheduler_permissions.py`). A resource the request names only
+through a thing of its service's own is the one the description botocore gives of that thing holds:
+`CancelMessageMoveTask` names its task by its `TaskHandle`, and the
 Amazon SQS developer guide's actions on the dead-letter queue are each checked on the task's `SourceArn`, as
 `ListMessageMoveTasks` describes it. An API reference's minimum permissions give an action on each resource a request
 names: AWS Resource Explorer's `BatchGetView` needs `resource-explorer-2:GetView` on each view its `ViewArns` gives
@@ -3293,11 +3302,18 @@ authorized-actions table's `returnedOnlyIf`, where botocore's response has a mem
 Reference lists the action among the operation's; the handler leaves it out for a caller not allowed the action on
 what the operation reads, as `GetFunction` does with `Tags`. A Lambda
 operation the Service Reference lists as authorized by an action is also checked as it on the resource the Lambda
-developer guide asks permission to call that action's API on, which its own script vendors
-(`tools/aws/fetch_lambda_layer_permissions.py`): "Make sure that you have permission to call the GetLayerVersion API
-on the layer version". The resource is each value of the request's member holding botocore's ARN shape for its type
-(`LayerVersionArn`), so `CreateFunction` and `UpdateFunctionConfiguration` are checked as `lambda:GetLayerVersion` on
-each layer version their `Layers` give, and a request giving none is not checked as it. RDS's
+developer guide asks permission for, which its own script vendors (`tools/aws/fetch_lambda_permissions.py`): "Make
+sure that you have permission to call the GetLayerVersion API on the layer version", and, on the requests its page on
+customer-managed runtimes names, "lambda:AssociateRuntimeVersion - Lets the caller set a function to a specific
+runtime version by using the Manual runtime update mode. The resource is the runtime version ARN" for
+"PutRuntimeManagementConfig, to set a function to a specific runtime version". The resource is each value of the
+request's member holding botocore's ARN shape for its type (`LayerVersionArn`, `RuntimeVersionArn`), so
+`CreateFunction` and `UpdateFunctionConfiguration` are checked as `lambda:GetLayerVersion` on each layer version their
+`Layers` give, and a request giving none is not checked as it; `PutRuntimeManagementConfig` is checked as
+`lambda:AssociateRuntimeVersion` on a customer-managed runtime version its `RuntimeVersionArn` gives, and not on a
+Lambda-managed one, whose ARN is not of that type. `lambda:AssociateRuntimeAlias` is not checked: the runtime alias is
+named by `RuntimeConfig`'s runtime ARN and alias name, no member holds its ARN, and Floci does not take `RuntimeConfig`.
+RDS's
 `CreateDBClusterGroup` is checked on `*`, as the Aurora User Guide's IAM page for database cluster groups authorizes
 it ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), whose table its own script vendors
 (`tools/aws/fetch_rds_cluster_group_permissions.py`): the Service Reference lists `cluster-group` for the action, and
@@ -4258,7 +4274,7 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - SQS queue policies take part the same way for a call on the queue; see [SQS](sqs.md#queue-policies-under-iam-enforcement).
 - EventBridge event bus policies, the statements `PutPermission` adds, take part the same way for a call on the bus; see [EventBridge](eventbridge.md#event-bus-policies-under-iam-enforcement).
 - A role's trust policy takes part the same way for `sts:AssumeRole` on the role, with the role as its resource: a trust policy names no `Resource`. It is not consulted for IAM actions on the role, such as `iam:GetRole` or `iam:PassRole`. See [STS trust policy enforcement](sts.md#trust-policy-enforcement).
-- An API Gateway REST API's resource policy takes part for a call to one of the API's methods on the execute path, as `execute-api:Invoke` on the method's ARN: for the signing caller of an `AWS_IAM` method, and for the anonymous caller of a `NONE` method. It is not consulted for the management calls on the API. The signing caller of an `AWS_IAM` method of an API without a policy, and of an HTTP API's `AWS_IAM` route, is checked against its own policies alone, and refused when it is of another account than the API's. The action is the one the generated authorized-actions table reads from the API Gateway developer guide. See [API Gateway](api-gateway.md#resource-policies).
+- An API Gateway REST API's resource policy takes part for a call to one of the API's methods on the execute path, as `execute-api:Invoke` on the method's ARN: for the signing caller of an `AWS_IAM` method, and for the anonymous caller of a `NONE` method. It is not consulted for the management calls on the API. The signing caller of an `AWS_IAM` method of an API without a policy, of an HTTP API's `AWS_IAM` route, and of a WebSocket API's `AWS_IAM` `$connect` route, is checked against its own policies alone, and refused when it is of another account than the API's. The action, and the ARN format of a WebSocket route, are the ones the generated authorized-actions table reads from the API Gateway developer guide. See [API Gateway](api-gateway.md#resource-policies) and [WebSocket APIs under IAM authorization](api-gateway.md#websocket-apis-under-iam-authorization).
 - A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic from SES also carries `aws:SourceOwner`, the key the SNS Developer Guide lists SES among the services setting, which is what the default topic policy checks, so that policy admits SES acting for the topic owner's account and no other. SES, Lambda when it reads the code of a Web Function revision from S3, API Gateway REST API Lambda integrations when they invoke a function, API Gateway REST and WebSocket `AWS` service integrations without credentials, and SNS when it delivers a topic's notification to an SQS queue, a Lambda function or a subscription's dead-letter queue, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [SNS to SQS fan-out](sns.md#sns-sqs-fan-out), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior), [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement) and [API Gateway integration settings](api-gateway.md#integration-settings).
 
 ### VPC gateway endpoints

@@ -3052,6 +3052,34 @@
         }
       ]
     },
+    "cloudfront": {
+      "CopyDistribution": [
+        {
+          "action": "cloudfront:CreateDistribution",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:GetDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateDistributionWithStagingConfig": [
+        {
+          "action": "cloudfront:GetDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:UpdateDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "cloudwatch": {
       "QueryMetrics": [
         {
@@ -3326,6 +3354,17 @@
           ],
           "types": [
             "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "StopDBInstance": [
+        {
+          "action": "rds:CreateDBSnapshot",
+          "member": "DBSnapshotIdentifier",
+          "types": [
+            "db",
+            "snapshot"
           ],
           "callerPolicyWhenChained": false
         }
@@ -4500,7 +4539,8 @@
     ]
   },
   "executeApiInvocation": {
-    "action": "execute-api:Invoke"
+    "action": "execute-api:Invoke",
+    "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}"
   },
   "authTokens": {
     "dsql": {

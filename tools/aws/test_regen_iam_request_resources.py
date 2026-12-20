@@ -6367,6 +6367,49 @@ def test_an_api_asked_for_on_no_type_the_reference_gives_its_action_is_refused()
                                    {"svc:CreateFunction", "svc:GetLayerVersion"}, LAYER_MODELS)
 
 
+RUNTIMES = {"apiPermissions": [
+    {"sentence": "CreateFunction or UpdateFunctionConfiguration, with a runtime alias in the function's runtime "
+                 "configuration", "action": "svc:AssociateRuntimeAlias", "on": "alias",
+     "operations": ["CreateFunction", "UpdateFunctionConfiguration"]},
+    {"sentence": "PutRuntimeManagementConfig, to set a function to a specific runtime version",
+     "action": "svc:AssociateRuntimeVersion", "on": "runtime version", "operations": ["PutRuntimeManagementConfig"]}]}
+RUNTIME_ACTIONS = {"svc:CreateFunction": ["function"], "svc:PutRuntimeManagementConfig": ["function"],
+                   "svc:AssociateRuntimeAlias": ["runtimeAlias"], "svc:AssociateRuntimeVersion": ["runtimeVersion"]}
+RUNTIME_MODELS = {"svc": {"operations": {
+    "CreateFunction": {"input": {"shape": "CreateFunctionRequest"}},
+    "PutRuntimeManagementConfig": {"input": {"shape": "PutRuntimeManagementConfigRequest"}}}, "shapes": {
+    "CreateFunctionRequest": {"type": "structure", "members": {"FunctionName": {"shape": "FunctionName"},
+                                                               "RuntimeVersionArn": {"shape": "RuntimeVersionArn"}}},
+    "PutRuntimeManagementConfigRequest": {"type": "structure", "members": {
+        "FunctionName": {"shape": "FunctionName"}, "RuntimeVersionArn": {"shape": "RuntimeVersionArn"}}},
+    "FunctionName": {"type": "string"},
+    "RuntimeVersionArn": {"type": "string"}}}}
+
+
+def test_an_api_the_guide_checks_on_named_requests_is_read_for_those_alone():
+    read = [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]
+    assert r.api_permission_resources("svc:PutRuntimeManagementConfig", "svc:PutRuntimeManagementConfig", read,
+                                      RUNTIMES, RUNTIME_ACTIONS,
+                                      {"svc:PutRuntimeManagementConfig", "svc:AssociateRuntimeVersion"},
+                                      RUNTIME_MODELS) == (
+        [{"type": "function", "fill": {"FunctionName": "FunctionName"},
+          "action": "svc:PutRuntimeManagementConfig"},
+         {"types": ["runtimeVersion"], "arn": "RuntimeVersionArn", "action": "svc:AssociateRuntimeVersion"}],
+        {"svc:PutRuntimeManagementConfig": ["function"], "svc:AssociateRuntimeVersion": ["runtimeVersion"]})
+    # The reference lists the version's action for a create too, which the guide does not check it on, and the alias's,
+    # whose type ("the alias" of a `runtimeAlias`) no member of the request holds the ARN of.
+    assert r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", read, RUNTIMES, RUNTIME_ACTIONS,
+                                      {"svc:CreateFunction", "svc:AssociateRuntimeAlias",
+                                       "svc:AssociateRuntimeVersion"}, RUNTIME_MODELS) == (read, None)
+
+
+def test_words_ending_the_names_of_two_types_of_the_action_are_refused():
+    with pytest.raises(ValueError, match="check svc:AssociateRuntimeAlias on the alias, more than one type"):
+        r.api_permission_resources("svc:CreateFunction", "svc:CreateFunction", [], RUNTIMES,
+                                   {**RUNTIME_ACTIONS, "svc:AssociateRuntimeAlias": ["runtimeAlias", "functionAlias"]},
+                                   {"svc:CreateFunction", "svc:AssociateRuntimeAlias"}, RUNTIME_MODELS)
+
+
 def test_an_api_check_the_reference_no_longer_lists_as_authorizing_the_operation_is_drift(monkeypatch):
     monkeypatch.setattr(r, "load_permission_source", lambda namespace: LAYERS if namespace == "svc" else None)
     vendored = {"operations": {"svc:CreateFunction": {"action": "svc:CreateFunction", "types": ["function"],
