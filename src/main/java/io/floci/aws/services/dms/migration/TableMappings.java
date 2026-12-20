@@ -1,7 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -43,7 +42,8 @@ public final class TableMappings {
             if ("explicit".equals(action)) {
                 return schemaName.equals(schema) && tableName.equals(table);
             }
-            return wildcardMatches(schemaName, schema) && wildcardMatches(tableName, table);
+            return RuleNames.wildcardMatches(schemaName, schema, true)
+                    && RuleNames.wildcardMatches(tableName, table, true);
         }
     }
 
@@ -77,7 +77,7 @@ public final class TableMappings {
             if (!rule.isObject()) {
                 throw new IllegalArgumentException("Each table mapping rule must be an object.");
             }
-            String ruleType = requiredText(rule, "rule-type", ruleLabel(rule));
+            String ruleType = requiredText(rule, "rule-type", RuleNames.label(rule));
             if ("selection".equals(ruleType)) {
                 selections.add(selectionRule(rule));
             } else {
@@ -127,7 +127,7 @@ public final class TableMappings {
     }
 
     private static SelectionRule selectionRule(JsonNode rule) {
-        String label = ruleLabel(rule);
+        String label = RuleNames.label(rule);
         String action = requiredText(rule, "rule-action", label);
         if (!SELECTION_ACTIONS.contains(action)) {
             throw new IllegalArgumentException("Selection rule " + label + " has rule-action \"" + action
@@ -156,21 +156,8 @@ public final class TableMappings {
         return JsonMembers.boundedInt(rule, "load-order", 0, 0, Integer.MAX_VALUE, "Selection rule " + label);
     }
 
-    private static String ruleLabel(JsonNode rule) {
-        String name = JsonNodes.asText(rule.path("rule-name"), null);
-        if (name != null && !name.isBlank()) {
-            return "\"" + name + "\"";
-        }
-        String id = JsonNodes.asText(rule.path("rule-id"), null);
-        return id == null ? "without a rule-name" : "\"" + id + "\"";
-    }
-
     private static String requiredText(JsonNode node, String member, String label) {
-        String value = optionalText(node, member, label);
-        if (value == null || value.isEmpty()) {
-            throw new IllegalArgumentException("Rule " + label + " must have a " + member + ".");
-        }
-        return value;
+        return JsonMembers.requiredText(node, member, "Rule " + label);
     }
 
     private static String optionalText(JsonNode node, String member, String label) {
@@ -183,36 +170,5 @@ public final class TableMappings {
      */
     private static boolean hasWildcard(String name) {
         return name.indexOf('%') >= 0;
-    }
-
-    /**
-     * Whether {@code name} matches {@code pattern}, where {@code %} matches any run of characters and {@code _} any
-     * one character. The match backtracks only to the latest {@code %}, so it takes at most
-     * {@code pattern.length() * name.length()} steps whatever the pattern.
-     */
-    static boolean wildcardMatches(String pattern, String name) {
-        int p = 0;
-        int n = 0;
-        int star = -1;
-        int resume = 0;
-        while (n < name.length()) {
-            if (p < pattern.length() && (pattern.charAt(p) == '_' || pattern.charAt(p) == name.charAt(n))
-                    && pattern.charAt(p) != '%') {
-                p++;
-                n++;
-            } else if (p < pattern.length() && pattern.charAt(p) == '%') {
-                star = p++;
-                resume = n;
-            } else if (star >= 0) {
-                p = star + 1;
-                n = ++resume;
-            } else {
-                return false;
-            }
-        }
-        while (p < pattern.length() && pattern.charAt(p) == '%') {
-            p++;
-        }
-        return p == pattern.length();
     }
 }

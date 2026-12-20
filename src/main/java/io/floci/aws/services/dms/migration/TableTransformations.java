@@ -61,18 +61,23 @@ public final class TableTransformations {
                 String expression) {
 
         boolean matchesSchema(String schema) {
-            return wildcardMatches(schemaName, schema);
+            return locates(schemaName, schema);
         }
 
         boolean matchesTable(String schema, String table) {
-            return matchesSchema(schema) && wildcardMatches(tableName, table);
+            return matchesSchema(schema) && locates(tableName, table);
         }
 
         boolean matchesColumn(String schema, String table, TargetColumn column) {
-            if (!matchesTable(schema, table) || !wildcardMatches(columnName, column.sourceName())) {
+            if (!matchesTable(schema, table) || !locates(columnName, column.sourceName())) {
                 return false;
             }
             return dataTypeName == null || dataTypeName.equalsIgnoreCase(column.type().name().name());
+        }
+
+        /** A locator name the rule leaves out matches every name; {@code _} is not a wildcard here. */
+        private static boolean locates(String pattern, String name) {
+            return pattern == null || RuleNames.wildcardMatches(pattern, name, false);
         }
     }
 
@@ -262,15 +267,15 @@ public final class TableTransformations {
     }
 
     private static Rule rule(JsonNode node) {
-        String label = label(node);
+        String label = RuleNames.label(node);
         String owner = "Transformation rule " + label;
         long id = ruleId(node, owner);
-        String target = required(node, "rule-target", owner);
+        String target = JsonMembers.requiredText(node, "rule-target", owner);
         if (!TARGETS.contains(target)) {
             throw new IllegalArgumentException(owner + " has rule-target \"" + target
                     + "\"; it must be schema, table, column, table-tablespace or index-tablespace.");
         }
-        String action = required(node, "rule-action", owner);
+        String action = JsonMembers.requiredText(node, "rule-action", owner);
         if (!NAME_ACTIONS.contains(action) && !COLUMN_ACTIONS.contains(action) && !IGNORED_ACTIONS.contains(action)) {
             throw new IllegalArgumentException(owner + " has rule-action \"" + action
                     + "\", which is not a transformation rule action.");
@@ -284,16 +289,16 @@ public final class TableTransformations {
         if (locator == null) {
             throw new IllegalArgumentException(owner + " must have an object-locator.");
         }
-        String schemaName = required(locator, "schema-name", owner);
+        String schemaName = JsonMembers.requiredText(locator, "schema-name", owner);
         boolean needsTable = !"schema".equals(target) && !TABLESPACE_TARGETS.contains(target);
-        String tableName = needsTable ? required(locator, "table-name", owner)
+        String tableName = needsTable ? JsonMembers.requiredText(locator, "table-name", owner)
                 : JsonMembers.optionalText(locator, "table-name", owner);
         boolean needsColumn = "column".equals(target) && !"add-column".equals(action)
                 && !"add-before-image-columns".equals(action);
-        String columnName = needsColumn ? required(locator, "column-name", owner)
+        String columnName = needsColumn ? JsonMembers.requiredText(locator, "column-name", owner)
                 : JsonMembers.optionalText(locator, "column-name", owner);
         if (TABLESPACE_TARGETS.contains(target)) {
-            required(locator, target + "-name", owner);
+            JsonMembers.requiredText(locator, target + "-name", owner);
         }
         String dataTypeName = JsonMembers.optionalText(locator, "data-type", owner);
         if (dataTypeName != null && !DATA_TYPE_NAMES.contains(dataTypeName.toUpperCase(Locale.ROOT))) {
@@ -346,7 +351,7 @@ public final class TableTransformations {
             throw new IllegalArgumentException(owner + " has rule-action define-primary-key, which needs a "
                     + "primary-key-def.");
         }
-        required(definition, "name", owner + " primary-key-def");
+        JsonMembers.requiredText(definition, "name", owner + " primary-key-def");
         JsonNode columns = definition.get("columns");
         boolean named = columns != null && columns.isArray() && !columns.isEmpty();
         if (named) {
@@ -375,7 +380,7 @@ public final class TableTransformations {
      * writes them.
      */
     static DmsDataType dataType(JsonNode node, String owner) {
-        String type = required(node, "type", owner + " data-type");
+        String type = JsonMembers.requiredText(node, "type", owner + " data-type");
         String context = owner + " data-type";
         Name name;
         try {
@@ -421,51 +426,5 @@ public final class TableTransformations {
             return Long.parseLong(id.stringValue(""));
         }
         throw new IllegalArgumentException(owner + " must have a numeric rule-id.");
-    }
-
-    private static String required(JsonNode node, String member, String owner) {
-        String value = JsonMembers.optionalText(node, member, owner);
-        if (value == null || value.isEmpty()) {
-            throw new IllegalArgumentException(owner + " must have a " + member + ".");
-        }
-        return value;
-    }
-
-    private static String label(JsonNode rule) {
-        String name = JsonNodes.asText(rule.path("rule-name"), null);
-        if (name != null && !name.isBlank()) {
-            return "\"" + name + "\"";
-        }
-        String id = JsonNodes.asText(rule.path("rule-id"), null);
-        return id == null ? "without a rule-name" : "\"" + id + "\"";
-    }
-
-    /** Whether {@code name} matches {@code pattern}, where {@code %} matches any run of characters. */
-    static boolean wildcardMatches(String pattern, String name) {
-        if (pattern == null) {
-            return true;
-        }
-        int p = 0;
-        int n = 0;
-        int star = -1;
-        int resume = 0;
-        while (n < name.length()) {
-            if (p < pattern.length() && pattern.charAt(p) != '%' && pattern.charAt(p) == name.charAt(n)) {
-                p++;
-                n++;
-            } else if (p < pattern.length() && pattern.charAt(p) == '%') {
-                star = p++;
-                resume = n;
-            } else if (star >= 0) {
-                p = star + 1;
-                n = ++resume;
-            } else {
-                return false;
-            }
-        }
-        while (p < pattern.length() && pattern.charAt(p) == '%') {
-            p++;
-        }
-        return p == pattern.length();
     }
 }
