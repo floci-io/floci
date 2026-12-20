@@ -21,6 +21,7 @@ import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.QueryLoggingConfiguration;
 import io.floci.aws.services.aps.model.RequestReceipt;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
+import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.services.aps.model.WorkspacePolicy;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -98,6 +99,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
     /** The token of each workspace's last delete of a configuration or policy, so a retry of it answers the same. */
     private final StorageBackend<String, RequestReceipt> receipts;
     private final ApsLoggingStore logging;
+    /** The scrapers, which this service tags as it tags the other AMP resources. */
+    private final ApsScraperStore scrapers;
     /** Whether the calling account has the log group of a name in a Region. */
     private final BiPredicate<String, String> logGroups;
     private final CortexAdminClient cortex;
@@ -120,9 +123,9 @@ public class ApsService implements TagHandler, StoredResourceArns {
     public ApsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
                       TlsCertificateManager certificates, CortexAdminClient cortex,
                       ContainerReachableEndpoint flociEndpoint, ApsLoggingStore logging,
-                      CloudWatchLogsService logsService) {
+                      CloudWatchLogsService logsService, ApsScraperStore scrapers) {
         this(storageFactory, regionResolver, ApsEndpointFormatter.from(config), certificates, cortex,
-                flociEndpoint::baseUrl, logging, logsService::logGroupExists);
+                flociEndpoint::baseUrl, logging, logsService::logGroupExists, scrapers);
     }
 
     /**
@@ -142,6 +145,14 @@ public class ApsService implements TagHandler, StoredResourceArns {
     ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
                TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint,
                ApsLoggingStore logging, BiPredicate<String, String> logGroups) {
+        this(storageFactory, regionResolver, endpoints, certificates, cortex, flociEndpoint, logging, logGroups,
+                new ApsScraperStore(storageFactory));
+    }
+
+    /** As the one above, with the scrapers in {@code scrapers}. */
+    ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
+               TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint,
+               ApsLoggingStore logging, BiPredicate<String, String> logGroups, ApsScraperStore scrapers) {
         this.storage = storageFactory.create("aps", "aps-workspaces.json",
                 new TypeReference<Map<String, PrometheusWorkspace>>() {});
         this.namespaceStorage = storageFactory.create("aps", "aps-rule-groups-namespaces.json",
@@ -155,6 +166,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         this.receipts = storageFactory.create("aps", "aps-request-receipts.json",
                 new TypeReference<Map<String, RequestReceipt>>() {});
         this.logging = logging;
+        this.scrapers = scrapers;
         this.logGroups = logGroups;
         this.regionResolver = regionResolver;
         this.endpoints = endpoints;
@@ -739,13 +751,24 @@ public class ApsService implements TagHandler, StoredResourceArns {
      * has.
      */
     private void settle(LoggingConfiguration configuration, String failed) {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(configuration.getLogGroupArn());
+        Optional<String> missing = missingLogGroup(configuration.getLogGroupArn(), regionResolver, logGroups);
+        configuration.setStatus(missing.isEmpty() ? ACTIVE : failed);
+        configuration.setStatusReason(missing.orElse(null));
+    }
+
+    /**
+     * Why the calling account cannot send to the log group {@code logGroupArn} names, empty when it has the log group,
+     * which {@code logGroups} tells by name and Region. A log group of another account, or of a Region outside the
+     * ARN's partition, is not one the account has. Workspaces and scrapers settle their logging configurations by it.
+     */
+    static Optional<String> missingLogGroup(String logGroupArn, RegionResolver regionResolver,
+                                            BiPredicate<String, String> logGroups) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(logGroupArn);
         String name = logGroupName(arn);
         boolean exists = arn.partition().equals(regionResolver.partitionForRegion(arn.region()))
                 && arn.accountId().equals(regionResolver.getAccountId())
                 && logGroups.test(name, arn.region());
-        configuration.setStatus(exists ? ACTIVE : failed);
-        configuration.setStatusReason(exists ? null : CloudWatchLogsService.missingLogGroupReason(name));
+        return exists ? Optional.empty() : Optional.of(CloudWatchLogsService.missingLogGroupReason(name));
     }
 
     /** The log group name of a log group ARN of the model's pattern, {@code ...:log-group:<name>:*}. */
@@ -1245,6 +1268,9 @@ public class ApsService implements TagHandler, StoredResourceArns {
             throw new AwsException("ValidationException",
                     "The resource ARN does not belong to this AMP account and region: " + arn, 400);
         }
+        if (ApsScraperStore.SCRAPER_TYPE.equals(parsed.resourceType())) {
+            return scraperTaggable(region, arn, parsed.resourceId());
+        }
         List<String> ids = resourceIds(parsed.resource());
         if (ids.size() == 1) {
             PrometheusWorkspace workspace = describeWorkspace(region, ids.get(0));
@@ -1261,7 +1287,28 @@ public class ApsService implements TagHandler, StoredResourceArns {
             });
         }
         throw new AwsException("ValidationException",
-                "Tags are only supported on AMP workspaces and rule groups namespaces: " + arn, 400);
+                "Tags are only supported on AMP workspaces, rule groups namespaces and scrapers: " + arn, 400);
+    }
+
+    /**
+     * The tags of the scraper {@code arn} names, stored under the scraper store's lock, which every write of a scraper
+     * holds, so a tag change and the scraper's status change cannot lose each other.
+     */
+    private Taggable scraperTaggable(String region, String arn, String scraperId) {
+        String key = ApsScraperStore.key(region, scraperId);
+        Scraper scraper = scrapers.scrapers().get(key).filter(stored -> arn.equals(stored.getArn()))
+                .orElseThrow(() -> scraperNotFound(scraperId));
+        return new Taggable(scraper.getTags() == null ? Map.of() : scraper.getTags(), tags -> {
+            synchronized (scrapers.lock()) {
+                Scraper current = scrapers.scrapers().get(key).orElseThrow(() -> scraperNotFound(scraperId));
+                current.setTags(tags);
+                scrapers.scrapers().put(key, current);
+            }
+        });
+    }
+
+    static AwsException scraperNotFound(String scraperId) {
+        return new AwsException("ResourceNotFoundException", "Scraper not found: " + scraperId, 404);
     }
 
     // ── StoredResourceArns: the tags IAM gives a resource-tag condition ──
@@ -1281,6 +1328,22 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     /**
+     * Whether the workspace {@code workspaceArn} names exists, read in the account and Region the ARN names, outside a
+     * request of that account: a scraper's collector checks its destination by it.
+     */
+    public boolean workspaceExists(String workspaceArn) {
+        if (!AwsArnUtils.isArnFor(workspaceArn, "aps")) {
+            return false;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(workspaceArn);
+        List<String> ids = resourceIds(parsed.resource());
+        return ids.size() == 1 && AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(),
+                        key(parsed.region(), ids.get(0)))
+                .filter(workspace -> workspaceArn.equals(workspace.getArn()))
+                .isPresent();
+    }
+
+    /**
      * The tags of the workspace or the rule groups namespace whose ARN is {@code arn}, read in place under its key in
      * the Region the ARN names, in the request's account, where the handlers read: an ARN of another account names
      * none. A tag change stores a whole new map in a volatile field, so the read, which takes no lock, is of one
@@ -1294,6 +1357,12 @@ public class ApsService implements TagHandler, StoredResourceArns {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!parsed.accountId().equals(regionResolver.getAccountId())) {
             return Map.of();
+        }
+        if (ApsScraperStore.SCRAPER_TYPE.equals(parsed.resourceType())) {
+            return scrapers.scraperIn(parsed.accountId(), parsed.region(), parsed.resourceId())
+                    .filter(scraper -> arn.equals(scraper.getArn()) && scraper.getTags() != null)
+                    .<Map<String, String>>map(scraper -> new LinkedHashMap<>(scraper.getTags()))
+                    .orElse(Map.of());
         }
         List<String> ids = resourceIds(parsed.resource());
         if (ids.size() == 1) {

@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -78,6 +79,12 @@ public final class IamAuthorizedActions {
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
     /** An action as the generator writes one: {@code <namespace>:<Action>}. */
     private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z]+");
+    /**
+     * An ARN format in the Service Reference's form, its partition, Region and account placed as the reference places
+     * them and the rest words and variables: the namespace is group 1.
+     */
+    private static final Pattern REFERENCE_ARN_FORMAT = Pattern.compile(
+            "arn:\\$\\{Partition}:([a-z0-9-]+):\\$\\{Region}:\\$\\{Account}:(?:[^${}\\s]|\\$\\{[A-Za-z]+})+");
     private static final Pattern SESSION_CLAIM = Pattern.compile("https://aws\\.amazon\\.com/[a-z][a-z0-9_]*");
     /**
      * A label of a request's URI a companion's {@code on} reads, as the generator writes one: botocore's name of it,
@@ -98,7 +105,8 @@ public final class IamAuthorizedActions {
      * claims are read as, the claims it names, limits and authorizes its session with, null where the file gives
      * none, the namespace each name a client signs or is routed under that is no namespace is authorized under, the
      * actions invoking a function URL needs, the action calling an API Gateway API under IAM authorization is checked
-     * for, null where the file gives none, what an IAM authentication token needs and carries to connect, keyed by
+     * for with the ARN format of a WebSocket route it is checked on, null where the file gives none, what an IAM
+     * authentication token needs and carries to connect, keyed by
      * its namespace, and what a call made with a bearer token is checked for, keyed by its namespace, and what an
      * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}, what a read of a parameter
      * referencing another service's resource needs on it, keyed by {@code <namespace>:<Operation>}, what a bucket
@@ -111,7 +119,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
                  WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
-                 List<UrlInvocationAction> functionUrlInvocation, String executeApiInvocation,
+                 List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
                  Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
@@ -306,6 +314,14 @@ public final class IamAuthorizedActions {
      * permissions"), with the condition keys the invocation carries for it.
      */
     public record UrlInvocationAction(String action, Map<String, UrlKey> keys) {
+    }
+
+    /**
+     * What calling a deployed API Gateway API under IAM authorization is checked for, as the API Gateway developer
+     * guide gives it: the {@code action}, and the ARN format of a WebSocket API's route it is checked on ("WebSocket
+     * routes use a different ARN format"), in the Service Reference's form ({@code webSocketRoute}).
+     */
+    public record ExecuteApiInvocation(String action, String webSocketRoute) {
     }
 
     /**
@@ -957,7 +973,16 @@ public final class IamAuthorizedActions {
      * API method whose authorization type is {@code AWS_IAM}, or an HTTP API route under IAM authorization.
      */
     public static String executeApiInvocation() {
-        return Holder.TABLE.executeApiInvocation();
+        return Holder.TABLE.executeApiInvocation().action();
+    }
+
+    /**
+     * The ARN format of a WebSocket API's route that calling it under IAM authorization is checked on, as the API
+     * Gateway developer guide gives it ({@code arn:aws:execute-api:region:account-id:api-id/stage-name/route-key}), in
+     * the Service Reference's form: {@code arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/...}.
+     */
+    public static String executeApiWebSocketRoute() {
+        return Holder.TABLE.executeApiInvocation().webSocketRoute();
     }
 
     /**
@@ -1610,17 +1635,23 @@ public final class IamAuthorizedActions {
         return List.copyOf(found);
     }
 
-    /** The action calling an API Gateway API under IAM authorization is checked for; null where the file gives none. */
-    private static String executeApiInvocation(JsonNode invocation) {
+    /**
+     * The action calling an API Gateway API under IAM authorization is checked for, with the ARN format of a
+     * WebSocket route in its namespace it is checked on; null where the file gives none.
+     */
+    private static ExecuteApiInvocation executeApiInvocation(JsonNode invocation) {
         if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
             return null;
         }
         String action = JsonNodes.asText(invocation.path("action"), "");
-        if (!invocation.isObject() || invocation.size() != 1 || !ACTION.matcher(action).matches()) {
+        String route = JsonNodes.asText(invocation.path("webSocketRoute"), "");
+        Matcher format = REFERENCE_ARN_FORMAT.matcher(route);
+        if (!invocation.isObject() || invocation.size() != 2 || !ACTION.matcher(action).matches()
+                || !format.matches() || !action.startsWith(format.group(1) + ":")) {
             throw new IllegalStateException(RESOURCE_NAME + " gives executeApiInvocation " + invocation
-                    + ", which is no one action");
+                    + ", which is no one action with the ARN format of a WebSocket route in its namespace");
         }
-        return action;
+        return new ExecuteApiInvocation(action, route);
     }
 
     /** Each name a client signs or is routed under that is no namespace, with the namespace it is authorized under. */

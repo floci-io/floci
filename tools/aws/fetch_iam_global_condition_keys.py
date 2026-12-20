@@ -152,7 +152,52 @@ ENDPOINT_VALUE_SOURCES = (("endpointId", ENDPOINT_ID), ("endpointVpc", ENDPOINT_
                           ("endpointRequesterAddress", ENDPOINT_REQUESTER_ADDRESS),
                           ("endpointOwner", ENDPOINT_OWNER), ("endpointOwnerOrganization", ENDPOINT_OWNER_ORGANIZATION),
                           ("endpointOwnerOrganizationPath", ENDPOINT_OWNER_ORGANIZATION_PATH))
-VALUE_SOURCES = REQUEST_VALUE_SOURCES + ENDPOINT_VALUE_SOURCES
+# What a key's entry says the principal that made the request gives its value, the service principal calling on a
+# resource's behalf and that resource, the temporary credentials of the request, and the resource it acts on.
+PRINCIPAL_VALUE_SOURCES = (
+    ("principalArn", "Use this key to compare the Amazon Resource Name (ARN) of the principal that made the request "
+                     "with "),
+    ("principalAccount", "Use this key to compare the account to which the requesting principal belongs with "),
+    ("principalOrgId", "Use this key to compare the identifier of the organization in AWS Organizations to which the "
+                       "requesting principal belongs with "),
+    ("principalOrgPaths", "Use this key to compare the AWS Organizations path for the principal who is making the "
+                          "request to "),
+    ("principalTag", "Use this key to compare the tag attached to the principal making the request with "),
+    ("principalType", "Use this key to compare the type of principal making the request with "),
+    ("principalId", "Use this key to compare the requester's principal identifier with "),
+    ("userName", "Use this key to compare the requester's user name with "))
+SERVICE_CALL_VALUE_SOURCES = (
+    ("servicePrincipal", "Use this key to check whether the call to your resource is being made directly by an AWS "
+                         "service principal."),
+    ("servicePrincipalName", "Use this key to compare the service principal name in the policy with the service "
+                             "principal that is making requests to your resources."),
+    ("servicePrincipalNames", "This key provides a list of all service principal names that belong to the service."),
+    ("sourceAccount", "Use this key to compare the account ID of the resource making a service-to-service request "
+                      "with "),
+    ("sourceArn", "Use this key to compare the Amazon Resource Name (ARN) of the resource making a service-to-service "
+                  "request with "))
+SESSION_VALUE_SOURCES = (
+    ("tokenIssueTime", "Use this key to compare the date and time that temporary security credentials were issued "
+                       "with "),
+    ("mfaAge", "Use this key to compare the number of seconds since the requesting principal was authorized using MFA "
+               "with "),
+    ("mfaPresent", "Use this key to check whether multi-factor authentication (MFA) was used to validate the temporary "
+                   "security credentials that made the request."),
+    ("sourceIdentity", "Use this key to compare the source identity that was set by the principal with "))
+CALL_VALUE_SOURCES = (
+    ("requestTime", "Use this key to compare the date and time of the request with "),
+    ("requestEpochTime", "Use this key to compare the date and time of the request in epoch or Unix time with "),
+    ("requestTag", "Use this key to compare the tag key-value pair that was passed in the request with "),
+    ("requestTagKeys", "Use this key to compare the tag keys in a request with "))
+RESOURCE_VALUE_SOURCES = (
+    ("resourceAccount", "Use this key to compare the requested resource owner's AWS account ID with "),
+    ("resourceTag", "Use this key to compare the tag key-value pair that you specify in the policy with the key-value "
+                    "pair attached to the resource."))
+# Each group of value sources under the name the vendored file gives it.
+VALUE_SOURCE_GROUPS = (("request", REQUEST_VALUE_SOURCES + CALL_VALUE_SOURCES), ("endpoint", ENDPOINT_VALUE_SOURCES),
+                       ("principal", PRINCIPAL_VALUE_SOURCES), ("serviceCall", SERVICE_CALL_VALUE_SOURCES),
+                       ("session", SESSION_VALUE_SOURCES), ("resource", RESOURCE_VALUE_SOURCES))
+VALUE_SOURCES = tuple(source for _, group in VALUE_SOURCE_GROUPS for source in group)
 CALL_VALUES = (("forwardedCallValue", FORWARDED_CALL_RE), ("directCallValue", DIRECT_CALL_RE))
 # The release notes' words naming the header a key is matched against, and calling it a header.
 HEADER_KEY_RE = re.compile(r"\bmatch the driver's (\S+) in IAM (aws:\w+) policy conditions\b")
@@ -435,7 +480,7 @@ def build(fetch) -> dict:
         "calledInResourceRegion": read_resource_regions(fetch),
         "gatewayEndpoints": read_gateway_endpoints(fetch),
         "endpointPolicy": read_endpoint_policy(fetch(ENDPOINT_POLICY_PAGE)),
-        "valueSources": {"request": dict(REQUEST_VALUE_SOURCES), "endpoint": dict(ENDPOINT_VALUE_SOURCES)},
+        "valueSources": {name: dict(group) for name, group in VALUE_SOURCE_GROUPS},
     }
 
 

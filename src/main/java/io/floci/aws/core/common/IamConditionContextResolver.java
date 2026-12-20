@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamGlobalConditionKeys.EndpointValue;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
@@ -129,8 +130,8 @@ public class IamConditionContextResolver {
     private static final String ENTRY_CONDITIONS = "floci.entryConditions.";
     private static final String INHERITANCE = "floci.inheritance.";
     private static final String ROUTED = "floci.routed.";
-    private static final String REQUEST_TAG_PREFIX = "aws:RequestTag/";
-    private static final String RESOURCE_TAG_PREFIX = "aws:ResourceTag/";
+    private static final String REQUEST_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.REQUEST_TAG);
+    private static final String RESOURCE_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG);
     /**
      * The services that set {@code aws:SourceOwner} when they publish to an SNS topic, a deprecated key
      * SNS keeps for the integrations that had it (SNS Developer Guide, "aws:SourceAccount versus
@@ -1453,7 +1454,7 @@ public class IamConditionContextResolver {
                 ? new LinkedHashMap<>()
                 : new LinkedHashMap<>(serviceContext);
         putResourceAccount(conditions, resourceArn, resourceOwnerAccountId, action);
-        putIfPresent(conditions, "aws:PrincipalAccount", accountId);
+        putIfPresent(conditions, ValueSource.PRINCIPAL_ACCOUNT, accountId);
         if (action != null) {
             for (String key : RequestConditionKeys.callerAccountKeys(action)) {
                 putIfPresent(conditions, key, accountId);
@@ -1462,7 +1463,7 @@ public class IamConditionContextResolver {
         putRegionCalled(conditions, region);
         putDirectCallValues(conditions);
         // Enforcement evaluates signed IAM credentials, not direct AWS service principals.
-        conditions.put("aws:PrincipalIsAWSService", List.of("false"));
+        IamGlobalConditionKeys.put(conditions, ValueSource.SERVICE_PRINCIPAL, List.of("false"));
         putRequestTime(conditions);
         return conditions;
     }
@@ -1659,8 +1660,9 @@ public class IamConditionContextResolver {
      */
     public static void putRequestTime(Map<String, List<String>> conditions) {
         Instant now = Instant.now();
-        conditions.put("aws:CurrentTime", List.of(now.toString()));
-        conditions.put("aws:EpochTime", List.of(Long.toString(now.getEpochSecond())));
+        IamGlobalConditionKeys.put(conditions, ValueSource.REQUEST_TIME, List.of(now.toString()));
+        IamGlobalConditionKeys.put(conditions, ValueSource.REQUEST_EPOCH_TIME,
+                List.of(Long.toString(now.getEpochSecond())));
     }
 
     private static void putResourceAccount(Map<String, List<String>> conditions, String resourceArn,
@@ -1680,7 +1682,7 @@ public class IamConditionContextResolver {
      * the account is unknown.
      */
     public static void putResourceAccountKeys(Map<String, List<String>> conditions, String account, String action) {
-        putIfPresent(conditions, "aws:ResourceAccount", account);
+        putIfPresent(conditions, ValueSource.RESOURCE_ACCOUNT, account);
         if (S3ControlTagConditionKeys.takes(action, "s3:ResourceAccount")) {
             putIfPresent(conditions, "s3:ResourceAccount", account);
         }
@@ -1709,12 +1711,12 @@ public class IamConditionContextResolver {
                                                                String resourceOwnerAccountId,
                                                                String sourceArn, String sourceAccount, String action) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
-        conditions.put("aws:PrincipalIsAWSService", List.of("true"));
+        IamGlobalConditionKeys.put(conditions, ValueSource.SERVICE_PRINCIPAL, List.of("true"));
         putDirectCallValues(conditions);
-        conditions.put("aws:PrincipalServiceName", List.of(servicePrincipal));
-        conditions.put("aws:PrincipalServiceNamesList", List.of(servicePrincipal));
-        putIfPresent(conditions, "aws:SourceArn", sourceArn);
-        putIfPresent(conditions, "aws:SourceAccount", sourceAccount);
+        IamGlobalConditionKeys.put(conditions, ValueSource.SERVICE_PRINCIPAL_NAME, List.of(servicePrincipal));
+        IamGlobalConditionKeys.put(conditions, ValueSource.SERVICE_PRINCIPAL_NAMES, List.of(servicePrincipal));
+        putIfPresent(conditions, ValueSource.SOURCE_ARN, sourceArn);
+        putIfPresent(conditions, ValueSource.SOURCE_ACCOUNT, sourceAccount);
         if (SNS_SOURCE_OWNER_SERVICES.contains(ServicePrincipals.serviceName(servicePrincipal))
                 && AwsArnUtils.isArnFor(resourceArn, "sns")) {
             putIfPresent(conditions, "aws:SourceOwner", sourceAccount);
@@ -1736,12 +1738,12 @@ public class IamConditionContextResolver {
                                                                String resourceOwnerAccountId, String sourceArn,
                                                                String sourceAccount, String action) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
-        conditions.put("aws:PrincipalIsAWSService", List.of("false"));
+        IamGlobalConditionKeys.put(conditions, ValueSource.SERVICE_PRINCIPAL, List.of("false"));
         putDirectCallValues(conditions);
-        conditions.put("aws:PrincipalArn", List.of(principalArn));
-        putIfPresent(conditions, "aws:PrincipalAccount", AwsArnUtils.parse(principalArn).accountId());
-        putIfPresent(conditions, "aws:SourceArn", sourceArn);
-        putIfPresent(conditions, "aws:SourceAccount", sourceAccount);
+        IamGlobalConditionKeys.put(conditions, ValueSource.PRINCIPAL_ARN, List.of(principalArn));
+        putIfPresent(conditions, ValueSource.PRINCIPAL_ACCOUNT, AwsArnUtils.parse(principalArn).accountId());
+        putIfPresent(conditions, ValueSource.SOURCE_ARN, sourceArn);
+        putIfPresent(conditions, ValueSource.SOURCE_ACCOUNT, sourceAccount);
         putResourceAccount(conditions, resourceArn, resourceOwnerAccountId, action);
         putRegionCalled(conditions, AwsArnUtils.regionOrDefault(resourceArn, null));
         putRequestTime(conditions);
@@ -1752,6 +1754,10 @@ public class IamConditionContextResolver {
         if (value != null && !value.isBlank()) {
             conditions.put(key, List.of(value));
         }
+    }
+
+    private static void putIfPresent(Map<String, List<String>> conditions, ValueSource source, String value) {
+        IamGlobalConditionKeys.keys(source).forEach(key -> putIfPresent(conditions, key, value));
     }
 
     // ── Lambda ──────────────────────────────────────────────────────────────────
@@ -2041,7 +2047,7 @@ public class IamConditionContextResolver {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         requested.forEach((key, value) -> conditions.put(REQUEST_TAG_PREFIX + key, List.of(value)));
         if (!requested.isEmpty()) {
-            conditions.put("aws:TagKeys", List.copyOf(requested.keySet()));
+            IamGlobalConditionKeys.put(conditions, ValueSource.REQUEST_TAG_KEYS, List.copyOf(requested.keySet()));
         }
         return conditions.isEmpty() ? null : conditions;
     }

@@ -151,9 +151,10 @@ example gives it.
 Calling a deployed API Gateway API is no operation of botocore's either. The API Gateway developer guide says a caller
 of a REST API method under user authentication needs IAM policies permitting it to invoke the method, names the
 actions those policies hold and what each is used for, and says an HTTP API route under IAM authorization is invoked
-only for a client with the namespace's permission, copied into tools/aws/sources/apigateway-invoke-permissions.json by
+only for a client with the namespace's permission, and says a WebSocket API's IAM authorization is a REST API's with
+exceptions, among them the ARN format of a route, copied into tools/aws/sources/apigateway-invoke-permissions.json by
 tools/aws/fetch_apigateway_invoke_permissions.py (`executeApiInvocation`): the action used for that call, which the
-reference must list.
+reference must list, and the ARN of the WebSocket route it is checked on.
 
 An ElastiCache, MemoryDB, RDS or Aurora DSQL user whose authentication mode is IAM signs in with an IAM authentication
 token, a presigned request its client hands over as the password, and the connection is no operation of botocore's
@@ -282,7 +283,7 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   an operation authorized by method is one a route of its scope serves, named nowhere else here;
   every name `scopeNamespaces` moves is a usable name moved to another namespace; and
   `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and
-  `executeApiInvocation` gives one action; and `authTokens` gives
+  `executeApiInvocation` gives one action and a WebSocket route's ARN format in its namespace; and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
   own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
@@ -394,8 +395,9 @@ ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissi
 # The AWS Lambda developer guide's actions a function URL invocation needs under each auth type, with its example
 # policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
 FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-permissions.json"
-# The Amazon API Gateway developer guide's permissions model for invoking an API, its actions' format and its sentence
-# on an HTTP API route under IAM authorization, as tools/aws/fetch_apigateway_invoke_permissions.py copies them.
+# The Amazon API Gateway developer guide's permissions model for invoking an API, its actions' format, its sentence on
+# an HTTP API route under IAM authorization and its exceptions for a WebSocket API's, as
+# tools/aws/fetch_apigateway_invoke_permissions.py copies them.
 EXECUTE_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/apigateway-invoke-permissions.json"
 # The ElastiCache, MemoryDB, RDS and Aurora DSQL guides' actions an IAM authentication token needs to connect, with their
 # example policies' statements, as tools/aws/fetch_iam_auth_token_permissions.py copies them.
@@ -1384,8 +1386,11 @@ def execute_api_invocation(documents: list[dict], source: dict | None) -> dict:
     for the call that model says the policies permit ("permit a specified API caller to invoke the API method for which
     user authentication is enabled"; "Invoke, used to invoke an API upon a client request"), in the namespace whose
     permission the HTTP page says a route under IAM authorization needs ("API Gateway invokes your API route only if
-    the client has execute-api permission for the route"), and listed by the reference. None where the source or the
-    namespace's reference is missing; anything else fails the generation: the pages no longer say one thing."""
+    the client has execute-api permission for the route"), and listed by the reference; and the ARN of a WebSocket API's
+    route it is checked on, which the WebSocket page says is like a REST API's but for its exceptions, among them its
+    existing actions, which must hold the one used, and its route's ARN format (`web_socket_route`). None where the
+    source or the namespace's reference is missing; anything else fails the generation: the pages no longer say one
+    thing."""
     if not source:
         return {}
     rest, http = source["rest"], source["http"]
@@ -1403,7 +1408,43 @@ def execute_api_invocation(documents: list[dict], source: dict | None) -> dict:
         return {}
     if used[0] not in {listed.get("Name") for listed in document.get("Actions") or []}:
         raise ValueError(f"the API Gateway pages name {action}, which the reference does not list")
-    return {"action": action}
+    websocket = source["webSocket"]
+    if websocket["like"] != "REST APIs" or websocket["actions"]["namespace"] != http["namespace"] \
+            or used[0] not in websocket["actions"]["existing"]:
+        raise ValueError(f"the WebSocket page says its IAM authorization is like that of {websocket['like']}, with the "
+                         f"existing actions {websocket['actions']['existing']} of "
+                         f"{websocket['actions']['namespace']}, not {action}'s")
+    return {"action": action, "webSocketRoute": web_socket_route(document, used[0],
+                                                                 websocket["routeFormat"]["format"])}
+
+
+def web_socket_route(document: dict, action: str, written: str) -> str:
+    """The WebSocket page's route ARN format (`arn:aws:execute-api:{region}:{account-id}:{api-id}/...`) as an ARN format
+    of the reference's (`arn:${Partition}:execute-api:${Region}:${Account}:...`): the partition, Region and account as
+    the reference's formats of the resources `action` is on place them, the page's own in the same places, and its
+    resource placeholders alone, each once, joined by `/` (`{api-id}/{stage-name}/{route-key}`), each named from its
+    words (`{api-id}` as `${ApiId}`). Anything else fails the generation: a resource of fixed words would name no
+    route."""
+    types = {resource.get("Name") for listed in document.get("Actions") or [] if listed.get("Name") == action
+             for resource in listed.get("Resources") or []}
+    prefixes = {":".join(arn_format.split(":", 5)[:5]) for resource in document.get("Resources") or []
+                if resource.get("Name") in types for arn_format in resource.get("ARNFormats") or []}
+    namespace = document["Name"]
+    if prefixes != {f"arn:${{Partition}}:{namespace}:${{Region}}:${{Account}}"}:
+        raise ValueError(f"the reference places {namespace}:{action}'s resources under {sorted(prefixes)}, not one "
+                         f"partition, Region and account")
+    parts = written.split(":", 5)
+    placeholder = re.compile(r"\{[a-z]+(?:-[a-z]+)*}")
+    if len(parts) != 6 or parts[0] != "arn" or parts[2] != namespace or not placeholder.fullmatch(parts[3]) \
+            or not placeholder.fullmatch(parts[4]):
+        raise ValueError(f"the WebSocket page gives a route the ARN format {written}, not one of {namespace} with a "
+                         f"Region and an account in their places")
+    segments = parts[5].split("/")
+    if not all(placeholder.fullmatch(segment) for segment in segments) or len(set(segments)) != len(segments):
+        raise ValueError(f"the WebSocket page gives a route the ARN format {written}, whose resource is not its "
+                         f"placeholders alone, each once")
+    return f"arn:${{Partition}}:{namespace}:${{Region}}:${{Account}}:" + "/".join(
+        "${" + "".join(word.capitalize() for word in segment[1:-1].split("-")) + "}" for segment in segments)
 
 
 def load_auth_token_permissions(source: Path = AUTH_TOKEN_PERMISSIONS) -> dict | None:
@@ -4281,7 +4322,7 @@ def _section_problems(document: dict) -> list[str]:
                         "once with its keys, each read from a member of the stored URL or given one value")
     if not _execute_api_invocation_holds(document.get("executeApiInvocation")):
         problems.append("executeApiInvocation is not the one action calling an API Gateway API under IAM "
-                        "authorization is checked for")
+                        "authorization is checked for and the ARN format of a WebSocket route it is checked on")
     if not _auth_tokens_hold(document.get("authTokens")):
         problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
                         "authentication token needs to connect, the action of its own for each database role named "
@@ -4385,10 +4426,15 @@ def _function_url_invocation_holds(invocation: object) -> bool:
 
 
 def _execute_api_invocation_holds(invocation: object) -> bool:
-    """Whether the API invocation section is one action: Floci refuses a table without it, so the one generated where
-    the guide or the reference is missing is refused here too."""
-    return isinstance(invocation, dict) and set(invocation) == {"action"} \
-        and bool(re.match(r"^[a-z0-9-]+:[A-Za-z]+$", str(invocation["action"])))
+    """Whether the API invocation section is one action and the ARN format of a WebSocket route in its namespace:
+    Floci refuses a table without them, so the one generated where the guide or the reference is missing is refused
+    here too."""
+    if not isinstance(invocation, dict) or set(invocation) != {"action", "webSocketRoute"}:
+        return False
+    action = re.match(r"^([a-z0-9-]+):[A-Za-z]+$", str(invocation["action"]))
+    return action is not None and re.match(
+        r"^arn:\$\{Partition}:" + re.escape(action.group(1)) + r":\$\{Region}:\$\{Account}:(?:[^${}\s]|\$\{[A-Za-z]+})+$",
+        str(invocation["webSocketRoute"])) is not None
 
 
 def _web_identity_session_holds(session: object) -> bool:

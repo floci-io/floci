@@ -18,10 +18,13 @@ pages say they serve a resource only in the Region it is in. This file takes, fo
 - `header`, the HTTP header the caller provides it in, when its entry says it is provided in one and names it, or the
   release notes name the header it is matched against. A key the notes name a header for that its entry does not say
   the caller provides in one, or names another header for, is refused;
-- `valueFrom`, what the request, or the VPC endpoint it was made through, gives its value, one of the value sources
-  the vendored source lists (`valueSources`): of the request, `requesterAddress`, the requester's IP address,
-  `sentOverTls`, whether the request was sent using TLS, or `regionCalled`, the Region called in the request; of the
-  endpoint, such as `endpointId` or `endpointVpcArn`. An entry giving two is refused;
+- `valueFrom`, what gives its value, one of the value sources the vendored source lists (`valueSources`): of the
+  request, such as `requesterAddress`, the requester's IP address, `regionCalled`, the Region called in the request,
+  or `requestTime`, its date and time; of the VPC endpoint it was made through, such as `endpointId` or
+  `endpointVpcArn`; of the principal that made it, such as `principalArn`; of the service principal calling on a
+  resource's behalf, such as `sourceArn`; of its temporary credentials, such as `tokenIssueTime`; and of the resource
+  it acts on, such as `resourceAccount`. An entry giving two is refused;
+- `tagKeyPrefix`, for the key of one tag (`aws:RequestTag/tag-key`), the key's name before the tag's key;
 - `forwardedCallValue` and `directCallValue`, its value on a call a service makes with forward access sessions, and on
   one the principal makes directly;
 - `throughEndpoint`, `only` for a key in the context of a request made through a VPC endpoint only, `never` for one
@@ -73,6 +76,9 @@ NOT_PRESENT = "(not present)"
 REGION_LABEL = "region"
 REGION_PLACEHOLDER = "{region}"
 CALL_VALUES = ("forwardedCallValue", "directCallValue")
+# A key of one tag, as the guide writes it: the key of each tag is its name with `tag-key` the tag's key ("There is one
+# context key for each tag key-value pair"), the same reading regen_iam_request_resources.py gives `tag-key`.
+TAG_KEY_RE = re.compile(r"^(aws:\w+/)tag-key$")
 
 
 def anonymous_values(source: dict) -> dict[str, str]:
@@ -124,7 +130,7 @@ def global_keys(source: dict) -> dict[str, dict]:
     if unknown:
         raise ValueError(f"the principal key values table gives {unknown} values, which the page has no entry for")
     matched = matched_headers(source)
-    value_sources = [*source["valueSources"]["request"], *source["valueSources"]["endpoint"]]
+    value_sources = [name for group in source["valueSources"].values() for name in group]
     found = {}
     for key, entry in sorted(source["keys"].items()):
         out: dict = {"section": entry["section"]}
@@ -155,6 +161,9 @@ def global_keys(source: dict) -> dict[str, dict]:
             raise ValueError(f"{key}'s entry says it takes its value from each of {sources}")
         if sources:
             out["valueFrom"] = sources[0]
+        tagged = TAG_KEY_RE.match(key)
+        if tagged:
+            out["tagKeyPrefix"] = tagged.group(1)
         for name in CALL_VALUES:
             if name in entry:
                 out[name] = entry[name]["value"]
@@ -258,8 +267,10 @@ def build(source: dict, generator: str, namespaces: set[str] | None = None,
                     "in the request context; `anonymous` says whether anonymous requests include it, where the guide "
                     "says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service "
                     "makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; "
-                    "`valueFrom` is what the request gives its value, the requester's IP address, whether it was "
-                    "sent using TLS or the Region called; `forwardedCallValue` and `directCallValue` are its value on "
+                    "`valueFrom` is what gives its value: the request, the VPC endpoint it was made through, the "
+                    "principal that made it, the service principal calling on a resource's behalf, its temporary "
+                    "credentials or the resource it acts on; `tagKeyPrefix` is the name of the key of one tag before "
+                    "the tag's key; `forwardedCallValue` and `directCallValue` are its value on "
                     "a call a service makes with forward access sessions and on one the principal makes directly. "
                     "`principalTypes` is the aws:PrincipalType the principal key values table gives each principal, "
                     "named as its row names it. `calledInResourceRegion` names the services that serve a resource "

@@ -22,6 +22,20 @@ def source() -> dict:
                                      "valueType": "Single-valued", "anonymous": {"included": True},
                                      "anonymousValue": {"value": "anonymous"}},
             "aws:PrincipalType": {"section": "Properties of the principal", "anonymous": {"included": True}},
+            "aws:PrincipalArn": {"section": "Properties of the principal",
+                                 "principalArn": "Use this key to compare the Amazon Resource Name (ARN) of the "
+                                                 "principal that made the request with ..."},
+            "aws:PrincipalTag/tag-key": {"section": "Properties of the principal",
+                                         "principalTag": "Use this key to compare the tag attached to the principal "
+                                                         "making the request with ..."},
+            "aws:SourceArn": {"section": "Properties of the role session",
+                              "sourceArn": "Use this key to compare the Amazon Resource Name (ARN) of the resource "
+                                           "making a service-to-service request with ..."},
+            "aws:CurrentTime": {"section": "Properties of the request", "always": "This key is always included ...",
+                                "requestTime": "Use this key to compare the date and time of the request with ..."},
+            "aws:ResourceAccount": {"section": "Properties of the resource",
+                                    "resourceAccount": "Use this key to compare the requested resource owner's AWS "
+                                                       "account ID with ..."},
             "aws:userid": {"section": "Properties of the principal", "anonymous": {"included": True}},
             "aws:username": {"section": "Properties of the principal", "anonymous": {"included": False}},
             "aws:SourceIp": {"section": "Properties of the network", "redactedOnServiceCalls": "... is redacted.",
@@ -72,8 +86,11 @@ def source() -> dict:
             "region": [{"page": "s3.html", "sentence": "A gateway endpoint is available only in the Region ..."}],
             "routeTables": {"page": "gateway.html", "sentence": "All instances in the subnets ..."},
             "addressesInVpc": {"page": "s3.html", "sentence": "... the private addresses in your VPC."}},
-        "valueSources": {"request": {"requesterAddress": "...", "sentOverTls": "...", "regionCalled": "..."},
-                         "endpoint": {"endpointId": "...", "endpointVpc": "...", "endpointVpcArn": "..."}},
+        "valueSources": {"request": {"requesterAddress": "...", "sentOverTls": "...", "regionCalled": "...",
+                                     "requestTime": "..."},
+                         "endpoint": {"endpointId": "...", "endpointVpc": "...", "endpointVpcArn": "..."},
+                         "principal": {"principalArn": "...", "principalTag": "..."},
+                         "serviceCall": {"sourceArn": "..."}, "session": {}, "resource": {"resourceAccount": "..."}},
         "endpointPolicy": {"page": "access.html", "beside": "An endpoint policy does not override ...",
                            "defaultSentence": "The default endpoint policy grants full access to the endpoint.",
                            "defaultPolicy": {"Statement": [{"Effect": "Allow", "Principal": "*", "Action": "*",
@@ -103,6 +120,22 @@ def test_each_key_takes_what_its_entry_says_gives_its_value():
     assert keys["aws:ViaAWSService"] == {"section": "Properties of the principal", "forwardedCallValue": "true",
                                          "directCallValue": "false"}
     assert built["calledInResourceRegion"] == ["s3"]
+
+
+def test_a_key_takes_its_value_from_the_principal_the_service_call_the_request_or_the_resource():
+    keys = r.build(source(), "generator")["keys"]
+    assert keys["aws:PrincipalArn"] == {"section": "Properties of the principal", "valueFrom": "principalArn"}
+    assert keys["aws:SourceArn"]["valueFrom"] == "sourceArn"
+    assert keys["aws:CurrentTime"] == {"section": "Properties of the request", "always": True,
+                                       "valueFrom": "requestTime"}
+    assert keys["aws:ResourceAccount"]["valueFrom"] == "resourceAccount"
+
+
+def test_the_key_of_one_tag_gives_its_name_before_the_tags_key():
+    keys = r.build(source(), "generator")["keys"]
+    assert keys["aws:PrincipalTag/tag-key"] == {"section": "Properties of the principal", "valueFrom": "principalTag",
+                                                "tagKeyPrefix": "aws:PrincipalTag/"}
+    assert not any("tagKeyPrefix" in entry for key, entry in keys.items() if key != "aws:PrincipalTag/tag-key")
 
 
 def test_each_key_says_whether_a_request_made_through_a_vpc_endpoint_carries_it_and_what_the_endpoint_gives():
@@ -164,6 +197,7 @@ def test_an_endpoint_arn_whose_type_the_examples_do_not_give_is_refused(change, 
     (lambda s: s["gatewayEndpoints"]["services"].append({"page": "x.html",
                                                           "serviceName": "cn.com.amazonaws.region.s3"}), "name both"),
     (lambda s: s["keys"]["aws:UserAgent"].pop("fromHeader"), "does not say the caller provides it in"),
+    (lambda s: s["keys"]["aws:PrincipalArn"].update(sourceArn="..."), "takes its value from each of"),
     (lambda s: s["keys"]["aws:UserAgent"]["fromHeader"].update(header="X-Agent"), "does not say the caller"),
     (lambda s: s["headerKeys"].append({"key": "aws:UserAgent", "header": "X-Agent"}), "against both"),
     (lambda s: s["headerKeys"].append({"key": "aws:ClientApp", "header": "User-Agent"}), "has no entry for it"),

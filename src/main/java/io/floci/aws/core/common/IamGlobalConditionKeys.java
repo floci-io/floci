@@ -5,6 +5,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -16,9 +17,10 @@ import java.util.Set;
  * Region by {@code tools/aws/regen_iam_global_condition_keys.py}: the keys always included in the request context, the
  * value each has for an anonymous request, the keys a call a service makes on a caller's behalf has redacted, the HTTP
  * header the caller provides each in that AWS names one for, the keys that take the requester's IP address, whether
- * the request was sent using TLS or the Region called, and each key's value on a call a service makes with forward
- * access sessions and on one the principal makes directly, whether a request made through a VPC endpoint carries each
- * and what each such key takes from the endpoint, and the services the guide says support each; the
+ * the request was sent using TLS or the Region called, what each other key takes its value from ({@link ValueSource})
+ * and the name of each key of one tag before the tag's key, and each key's value on a call a service makes with
+ * forward access sessions and on one the principal makes directly, whether a request made through a VPC endpoint
+ * carries each and what each such key takes from the endpoint, and the services the guide says support each; the
  * {@code aws:PrincipalType} the principal key values table gives each principal; and, from the AWS PrivateLink guide,
  * the endpoint services its gateway endpoint pages name and the policy of an endpoint given none; and the resource type
  * of each ARN an endpoint gives, the one whose ARN format its keys' example value matches.
@@ -32,7 +34,7 @@ public final class IamGlobalConditionKeys {
                          Set<String> onlyThroughEndpoint, Set<String> neverThroughEndpoint,
                          Map<String, Set<String>> supportedNamespaces, Map<String, Set<String>> exceptActions,
                          Map<String, String> gatewayEndpointServiceNames, String defaultEndpointPolicy,
-                         Map<String, ArnType> endpointArnTypes) {}
+                         Map<String, ArnType> endpointArnTypes, Map<String, String> tagKeyPrefixes) {}
 
     /**
      * A resource type, by the IAM service namespace whose resource it is and its name there, as the request resources
@@ -75,6 +77,66 @@ public final class IamGlobalConditionKeys {
         }
     }
 
+    /**
+     * What a key takes its value from, as the sentence of its entry in the guide says, by the name the generator gives
+     * it: the principal that made the request, the service principal calling on a resource's behalf, the temporary
+     * credentials the request was made with, the request itself, and the resource it acts on.
+     */
+    public enum ValueSource {
+        /** The ARN of the principal that made the request. */
+        PRINCIPAL_ARN("principalArn"),
+        /** The account the principal that made the request belongs to. */
+        PRINCIPAL_ACCOUNT("principalAccount"),
+        /** The organization in AWS Organizations the principal that made the request belongs to. */
+        PRINCIPAL_ORG_ID("principalOrgId"),
+        /** The AWS Organizations path of the principal that made the request. */
+        PRINCIPAL_ORG_PATHS("principalOrgPaths"),
+        /** A tag attached to the principal that made the request, one key per tag ({@link #tagKeyPrefix}). */
+        PRINCIPAL_TAG("principalTag"),
+        /** The type of the principal that made the request. */
+        PRINCIPAL_TYPE("principalType"),
+        /** The identifier of the principal that made the request. */
+        PRINCIPAL_ID("principalId"),
+        /** The user name of the principal that made the request. */
+        USER_NAME("userName"),
+        /** Whether an AWS service principal makes the call directly. */
+        SERVICE_PRINCIPAL("servicePrincipal"),
+        /** The service principal making the call. */
+        SERVICE_PRINCIPAL_NAME("servicePrincipalName"),
+        /** Every service principal name of the service making the call. */
+        SERVICE_PRINCIPAL_NAMES("servicePrincipalNames"),
+        /** The account of the resource a service principal calls on behalf of. */
+        SOURCE_ACCOUNT("sourceAccount"),
+        /** The ARN of the resource a service principal calls on behalf of. */
+        SOURCE_ARN("sourceArn"),
+        /** When the temporary credentials the request was made with were issued. */
+        TOKEN_ISSUE_TIME("tokenIssueTime"),
+        /** The seconds since the principal was authorized using MFA. */
+        MFA_AGE("mfaAge"),
+        /** Whether MFA validated the temporary credentials the request was made with. */
+        MFA_PRESENT("mfaPresent"),
+        /** The source identity set by the principal. */
+        SOURCE_IDENTITY("sourceIdentity"),
+        /** The date and time of the request. */
+        REQUEST_TIME("requestTime"),
+        /** The date and time of the request in epoch or Unix time. */
+        REQUEST_EPOCH_TIME("requestEpochTime"),
+        /** A tag passed in the request, one key per tag ({@link #tagKeyPrefix}). */
+        REQUEST_TAG("requestTag"),
+        /** The keys of the tags passed in the request. */
+        REQUEST_TAG_KEYS("requestTagKeys"),
+        /** The account that owns the resource the request is for. */
+        RESOURCE_ACCOUNT("resourceAccount"),
+        /** A tag attached to the resource the request is for, one key per tag ({@link #tagKeyPrefix}). */
+        RESOURCE_TAG("resourceTag");
+
+        private final String source;
+
+        ValueSource(String source) {
+            this.source = source;
+        }
+    }
+
     private static final Table TABLE = VendoredResources.read(
             "aws/iam-global-condition-keys.json", "IAM global condition keys", input -> {
                 JsonNode root = JacksonConfig.jsonMapper().readTree(input);
@@ -99,6 +161,8 @@ public final class IamGlobalConditionKeys {
                 Map<String, Set<String>> exceptActions = new LinkedHashMap<>();
                 Set<String> knownSources = new LinkedHashSet<>(Set.of(REQUESTER_ADDRESS, SENT_OVER_TLS, REGION_CALLED));
                 Arrays.stream(EndpointValue.values()).forEach(value -> knownSources.add(value.source));
+                Arrays.stream(ValueSource.values()).forEach(value -> knownSources.add(value.source));
+                Map<String, String> tagKeyPrefixes = new LinkedHashMap<>();
                 for (Map.Entry<String, JsonNode> key : keys.properties()) {
                     JsonNode entry = key.getValue();
                     if (entry.path("always").asBoolean(false)) {
@@ -120,6 +184,9 @@ public final class IamGlobalConditionKeys {
                                     + " takes its value from " + source);
                         }
                         valueSources.computeIfAbsent(source, ignored -> new LinkedHashSet<>()).add(key.getKey());
+                    }
+                    if (entry.hasNonNull("tagKeyPrefix")) {
+                        tagKeyPrefixes.put(key.getKey(), entry.get("tagKeyPrefix").asString());
                     }
                     if (entry.hasNonNull("forwardedCallValue")) {
                         forwardedCallValues.put(key.getKey(), entry.get("forwardedCallValue").asString());
@@ -178,7 +245,7 @@ public final class IamGlobalConditionKeys {
                         Map.copyOf(supportedNamespaces), Map.copyOf(exceptActions),
                         Map.copyOf(gatewayEndpointServiceNames),
                         JacksonConfig.jsonMapper().writeValueAsString(root.get("defaultEndpointPolicy")),
-                        Map.copyOf(endpointArnTypes));
+                        Map.copyOf(endpointArnTypes), Map.copyOf(tagKeyPrefixes));
             });
 
     private static Set<String> strings(JsonNode array) {
@@ -247,6 +314,44 @@ public final class IamGlobalConditionKeys {
             throw new IllegalStateException("The principal key values table has no row of " + principal);
         }
         return type;
+    }
+
+    /** The keys the guide says take {@code source}. */
+    public static Set<String> keys(ValueSource source) {
+        return TABLE.valueSources().getOrDefault(source.source, Set.of());
+    }
+
+    /**
+     * The one key the guide says takes {@code source}, the name a policy or a request context gives it.
+     *
+     * @throws IllegalStateException when the guide gives no such key, or more than one
+     */
+    public static String key(ValueSource source) {
+        Set<String> keys = keys(source);
+        if (keys.size() != 1) {
+            throw new IllegalStateException("The IAM global condition key table gives " + source + " the keys " + keys);
+        }
+        return keys.iterator().next();
+    }
+
+    /** Writes {@code values} on {@code context} under each key the guide says takes {@code source}. */
+    public static void put(Map<String, List<String>> context, ValueSource source, List<String> values) {
+        keys(source).forEach(key -> context.put(key, values));
+    }
+
+    /**
+     * The name of the key of one tag the guide says takes {@code source}, before the tag's key: the key of each tag is
+     * this followed by the tag's key ({@code aws:RequestTag/} for {@code aws:RequestTag/tag-key}).
+     *
+     * @throws IllegalStateException when the guide gives no such key, more than one, or one that is not of one tag
+     */
+    public static String tagKeyPrefix(ValueSource source) {
+        String key = key(source);
+        String prefix = TABLE.tagKeyPrefixes().get(key);
+        if (prefix == null) {
+            throw new IllegalStateException("The IAM global condition key table gives " + key + " no tag key prefix");
+        }
+        return prefix;
     }
 
     /**

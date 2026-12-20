@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -106,7 +108,7 @@ public class ServiceRoleAuthorizer {
         String region = resource != null ? resource.region() : null;
         String resourceAccount = resource != null ? resource.accountId() : accountId;
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
-                Map.of("aws:PrincipalArn", List.of(roleArn)),
+                Map.of(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ARN), List.of(roleArn)),
                 permission.resourceArn(), region, accountId, resourceAccount, permission.action());
         return evaluator.evaluate(caller, List.of(), permission.action(), permission.resourceArn(), context);
     }
