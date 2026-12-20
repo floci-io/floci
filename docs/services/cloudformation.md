@@ -241,7 +241,7 @@ cross-resource references.
 | SNS | `Topic`, `Subscription`, `TopicPolicy` |
 | SES | `ConfigurationSet` (Ref returns the set name; `Tags` and every option property are applied on create and updated in place, a dropped option goes back to its default and only the tag keys the stack declared are removed; `SuppressionOptions.ValidationOptions` is accepted and not stored), `ConfigurationSetEventDestination`, `EmailIdentity` (BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS's region- and identity-specific zone assignment), `ReceiptRule` (stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery) |
 | DynamoDB | `Table` (`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one. `TimeToLiveSpecification` applied on create and update; to rename an enabled TTL attribute, disable TTL in one update and enable the new attribute in a later one. `KinesisStreamSpecification` applied on create and update; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded. `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting), `GlobalTable` (`SSESpecification` applied on create, not on update, with the AWS managed key; a replica's own `SSESpecification` is not read) |
-| Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
+| Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `ResourcePolicy` (full function, version and alias ARNs only, as Lambda takes them; overwrites the target's existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))), `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
 | Signer | `SigningProfile` (identifiers only; Floci has no Signer API) |
 | IAM | `Role`, `User` (template `LoginProfile` and `PermissionsBoundary` are ignored; an API-created login profile is removed on delete), `AccessKey`, `Policy`, `ManagedPolicy`, `InstanceProfile` |
 | Organizations | `Organization`, `OrganizationalUnit`, `Account`, `Policy`, `ResourcePolicy` |
@@ -880,6 +880,65 @@ its items are the same, in the schema validator's words:
 intrinsic functions are resolved. Several violations are counted where their paths meet, a list's
 own ahead of its items'. `AWS::ECS::TaskDefinition` checks no list constraint, as described
 [above](#ecs-task-definitions).
+
+## Pre-deployment validation
+
+Floci runs none of the pre-deployment validation AWS CloudFormation runs before it provisions
+anything, such as the resource existence check (`AWS::EarlyValidation::ResourceExistenceCheck`,
+reported as `NAME_CONFLICT_VALIDATION`). Floci behaves as AWS does with `DisableValidation` set:
+each resource handler meets the conflict itself. Most handlers then refuse, as an
+`AWS::SSM::Parameter` whose name exists does, but after the resources before it were created. An
+`AWS::Lambda::ResourcePolicy` that an operation adds over a target that already has a policy
+overwrites it. AWS's default validation refuses that operation, and fails a change set at creation,
+when it can resolve `ResourceArn` before provisioning: a literal, a parameter or `Fn::Sub`. With
+`Fn::GetAtt`, an update of a policy already in the stack, or a replacement, AWS overwrites too.
+
+## Lambda resource policies
+
+`AWS::Lambda::ResourcePolicy` writes the whole resource-based policy of a function, version or alias
+with Lambda's `PutResourcePolicy`, which Floci serves to CloudFormation only (see
+[Lambda](lambda.md)). It overwrites the target's existing policy, `AWS::Lambda::Permission` grants
+included, and a rollback puts that policy back. The document is checked as Lambda checks it, with
+Lambda's error codes and messages.
+
+Deviations from AWS:
+
+- Floci runs no [pre-deployment validation](#pre-deployment-validation), so a create or update over
+  an existing policy overwrites it, as AWS does with `DisableValidation`. For the same reason an
+  unsupported property such as `Tags` is ignored, and a `ResourceArn` outside the registry schema's
+  pattern, such as an S3 ARN or a dotted name, fails when the resource is provisioned. AWS refuses
+  it in property validation, even with `DisableValidation`.
+- `DisableRollback` and `OnFailure` are ignored: a failed create rolls back and puts back the policy
+  it overwrote. AWS keeps the new policy, and a later `DeleteStack` deletes it.
+- A short function name as `ResourceArn` fails the create, as on AWS, but the stack ends
+  `ROLLBACK_COMPLETE`. AWS ends `ROLLBACK_FAILED`, since its rollback fails the same way.
+- An alias ARN longer than 140 characters is refused with `ValidationException`, as Floci's other
+  Lambda APIs refuse it. AWS accepts longer ones.
+- A function policy with `Resource` set to `<function>:*` is refused. AWS accepts it. Floci keeps a
+  function's statements in one list told apart by `Resource`, where the wildcard would also grant
+  every alias and version.
+- A document Lambda refuses leaves the target's existing policy in place. After a
+  `Policy has syntax errors.` refusal, AWS leaves the target with no policy.
+- Every `NotPrincipal` is refused with `Policy has syntax errors.`. AWS answers a number under
+  `NotPrincipal` with `Syntax error at position (-1,-1)`.
+- A function in another account or partition answers `ResourceNotFoundException`, as Floci's other
+  Lambda APIs do. AWS answers `AccessDeniedException`, and `InvalidParameterValueException` for
+  another partition.
+- A missing alias or version answers AWS's error code with Floci's message.
+- A principal that names an account that does not exist is accepted. AWS refuses it.
+- The rollback of an in-place update puts back the policy as it was, a grant added outside the stack
+  since included. AWS writes back the previous template's document, which drops that grant.
+- In a nested stack, the child's policy is committed when the child completes. When a parent
+  create, or a parent update that adds the child, fails later, the child is deleted with its policy,
+  and the grant the policy overwrote is gone. AWS's validation refuses a child that takes over a
+  grant through a literal ARN even when the parent sets `DisableValidation`, so the grant stays. A
+  failure later in a parent update that changes an existing child's template ends
+  `UPDATE_ROLLBACK_FAILED` with the child's new policy in place, as for any nested stack whose
+  template changed (see [nested stack tags](#nested-stack-tags)). AWS updates the child back and
+  restores the grant.
+- `GetPolicy` reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says.
+  AWS returns the document's own `Version` and `Id`, and no `Id` when the document has none (see
+  [Lambda](lambda.md)).
 
 ## Account-Aware Provisioning
 
