@@ -222,6 +222,8 @@ public class SnsService implements Resettable, ResourceProvider {
     // Bumped by reset: a delivery started before it is dropped instead of posted, retried or dead-lettered.
     private final AtomicLong deliveryEpoch = new AtomicLong();
     private static final HexFormat HEX = HexFormat.of();
+    private static final String SQS_SEND = "sqs:SendMessage";
+    private static final String LAMBDA_INVOKE = "lambda:InvokeFunction";
     
     @Inject
     public SnsService(StorageFactory storageFactory, EmulatorConfig config,
@@ -3073,6 +3075,12 @@ public class SnsService implements Resettable, ResourceProvider {
                 }
                 case "lambda" -> {
                     String region = extractRegionFromArn(sub.getEndpoint());
+                    if (!endpointAdmitsTopic(LAMBDA_INVOKE, sub.getEndpoint(), topicArn)) {
+                        deadLetterRefusal(sub, LAMBDA_INVOKE, buildSnsEnvelope(protocolMessage, subject,
+                                messageAttributes, topicArn, notification, sub.getSubscriptionArn()), messageId,
+                                messageGroupId, messageDeduplicationId, Collections.emptyMap(), region);
+                        break;
+                    }
                     String eventJson = buildSnsLambdaEvent(topicArn, notification, protocolMessage,
                             subject, messageAttributes, sub.getSubscriptionArn());
                     lambdaService.invoke(region, sub.getEndpoint(), eventJson.getBytes(), InvocationType.Event);
@@ -3198,14 +3206,9 @@ public class SnsService implements Resettable, ResourceProvider {
                                           String messageGroupId, String messageDeduplicationId,
                                           Map<String, MessageAttributeValue> sqsAttributes,
                                           String region, boolean rawDelivery) {
-        if (!queueAdmitsTopic(sub.getEndpoint(), sub.getTopicArn())) {
-            // A refusal is not retried: the delivery is refused for as long as the policy stands.
-            String what = "a refusal by the queue policy";
-            if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId, messageDeduplicationId,
-                    sqsAttributes, region, what)) {
-                LOG.warnv("SNS did not deliver to {0}: its queue policy does not allow sns:SendMessage from {1}",
-                        sub.getEndpoint(), sub.getTopicArn());
-            }
+        if (!endpointAdmitsTopic(SQS_SEND, sub.getEndpoint(), sub.getTopicArn())) {
+            deadLetterRefusal(sub, SQS_SEND, body, messageId, messageGroupId, messageDeduplicationId, sqsAttributes,
+                    region);
             return;
         }
         RuntimeException deliveryFailure = null;
@@ -3241,7 +3244,7 @@ public class SnsService implements Resettable, ResourceProvider {
         if (deadLetterTargetArn == null || sqsService == null) {
             return false;
         }
-        if (!queueAdmitsTopic(deadLetterTargetArn, sub.getTopicArn())) {
+        if (!endpointAdmitsTopic(SQS_SEND, deadLetterTargetArn, sub.getTopicArn())) {
             LOG.warnv("SNS delivery to {0} failed after {1}; subscription DLQ {2} does not allow sns:SendMessage from {3}",
                     sub.getEndpoint(), what, deadLetterTargetArn, sub.getTopicArn());
             return false;
@@ -3277,14 +3280,29 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * Whether the queue's policy lets SNS send the topic's notifications, which AWS requires of every queue a
-     * topic delivers to, one in the topic's own account included: a queue with no policy, or one whose
-     * statements name another topic as {@code aws:SourceArn} or grant only an account, receives nothing
-     * (measured, us-east-1, 2026-12-20). Decided only under IAM enforcement.
+     * Whether the endpoint's resource policy lets SNS deliver the topic's notifications, as {@code action}, which
+     * AWS requires of every queue and function a topic delivers to, one in the topic's own account included: a
+     * queue with no policy, a function with no permission, or one whose statements name another topic as
+     * {@code aws:SourceArn} or grant only an account, receives nothing (measured, us-east-1, 2026-12-20). Decided
+     * only under IAM enforcement.
      */
-    private boolean queueAdmitsTopic(String queueArn, String topicArn) {
-        return serviceCallAuthorizer == null || serviceCallAuthorizer.authorize("sns", "sqs:SendMessage", queueArn,
+    private boolean endpointAdmitsTopic(String action, String endpointArn, String topicArn) {
+        return serviceCallAuthorizer == null || serviceCallAuthorizer.authorize("sns", action, endpointArn,
                 topicArn, AwsArnUtils.parse(topicArn).accountId()) == Decision.ALLOW;
+    }
+
+    /**
+     * Sends a notification the endpoint's resource policy refused to the subscription's dead-letter queue, as AWS
+     * does, or drops it. A refusal is not retried: the delivery is refused for as long as the policy stands.
+     */
+    private void deadLetterRefusal(Subscription sub, String action, String body, String messageId,
+                                   String messageGroupId, String messageDeduplicationId,
+                                   Map<String, MessageAttributeValue> sqsAttributes, String region) {
+        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId, messageDeduplicationId,
+                sqsAttributes, region, "a refusal by its resource policy")) {
+            LOG.warnv("SNS did not deliver to {0}: its resource policy does not allow {1} from {2}",
+                    sub.getEndpoint(), action, sub.getTopicArn());
+        }
     }
 
     private String subscriptionDeadLetterTargetArn(Subscription sub) {
