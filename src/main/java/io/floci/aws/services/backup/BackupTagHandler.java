@@ -40,15 +40,13 @@ public class BackupTagHandler implements TagHandler {
         BackupRequestShapes.check("TagResource", request);
         JsonNode tags = request.path("Tags");
         if (tags.isMissingNode() || tags.isNull()) {
-            throw BackupAuditException.tagging("MissingParameterValueException", "Tags is null", "ERROR_4903");
+            throw BackupTagRefusals.missing(BackupTagRefusals.TAG_MISSING);
         }
         if (tags.properties().stream().anyMatch(entry -> entry.getValue().isNull())) {
-            throw BackupAuditException.tagging("InvalidParameterValueException",
-                    "Invalid tag value, tag values must be non-null", "ERROR_3028");
+            throw BackupTagRefusals.nullValue();
         }
         if (tags.isEmpty()) {
-            throw BackupAuditException.tagging("InvalidParameterValueException",
-                    "At least one tag must be specified", "ERROR_3903");
+            throw BackupTagRefusals.empty(BackupTagRefusals.TAG_EMPTY);
         }
     }
 

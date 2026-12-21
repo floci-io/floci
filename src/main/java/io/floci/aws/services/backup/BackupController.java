@@ -823,17 +823,15 @@ public class BackupController {
         BackupRequestShapes.check("UntagResource", req);
         JsonNode keys = req.path("TagKeyList");
         if (keys.isMissingNode() || keys.isNull()) {
-            throw BackupAuditException.tagging("MissingParameterValueException", "Tags is null", "ERROR_4905");
+            throw BackupTagRefusals.missing(BackupTagRefusals.UNTAG_MISSING);
         }
         for (JsonNode key : keys) {
             if (key.isNull()) {
-                throw BackupAuditException.tagging("InvalidParameterValueException",
-                        "Invalid tag key, tag keys must be non-null", "ERROR_3027");
+                throw BackupTagRefusals.nullKey();
             }
         }
         if (keys.isEmpty()) {
-            throw BackupAuditException.tagging("InvalidParameterValueException",
-                    "At least one tag must be specified", "ERROR_3908");
+            throw BackupTagRefusals.empty(BackupTagRefusals.UNTAG_EMPTY);
         }
     }
 

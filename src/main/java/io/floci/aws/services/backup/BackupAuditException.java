@@ -6,7 +6,8 @@ import io.floci.aws.core.common.AwsException;
  * An error of the Backup Audit Manager operations (frameworks and report plans). AWS answers these with
  * {@code {"Code":null,"Context":null,"Message":...,"Type":null}}, and an {@code AlreadyExistsException} adds
  * {@code Arn} and {@code CreatorRequestId}, both null: every member null but {@code Message}. The tagging
- * operations' refusals use the same body, with a {@code Code}, on every Backup resource.
+ * operations' refusals of a malformed request use the same body, with a {@code Code}, on every Backup resource;
+ * {@link BackupTagRefusals} builds them.
  */
 public class BackupAuditException extends AwsException {
 
@@ -42,8 +43,8 @@ public class BackupAuditException extends AwsException {
         return new BackupAuditException("ResourceNotFoundException", "Cannot find resource", "ERROR_2902");
     }
 
-    /** A tagging operation's refusal of a request on any Backup resource, which AWS gives a {@code Code}. */
-    static BackupAuditException tagging(String errorCode, String message, String code) {
+    /** An error that AWS gives a {@code Code}: the tagging refusals {@link BackupTagRefusals} builds. */
+    static BackupAuditException withCode(String errorCode, String message, String code) {
         return new BackupAuditException(errorCode, message, code);
     }
 
