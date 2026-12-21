@@ -3586,6 +3586,62 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * {@code sso:ApplicationAccount} holds the account of the application a request names, as IAM Identity Center
+     * holds it: an allow on the caller's account lets it describe the application, and one on another account does
+     * not.
+     */
+    @Test
+    void anApplicationsAccountIsReadFromTheApplicationIdentityCenterHolds() {
+        String instance = ssoInstance();
+        String application = adminJson("sso", "SWBExternalService.CreateApplication").body("{\"InstanceArn\":\""
+                + instance + "\",\"ApplicationProviderArn\":\"arn:aws:sso::aws:applicationProvider/custom\","
+                + "\"Name\":\"res-" + suffix() + "\"}").post("/").then().statusCode(200)
+                .extract().path("ApplicationArn");
+        cleanup.register(() -> adminJson("sso", "SWBExternalService.DeleteApplication")
+                .body("{\"ApplicationArn\":\"" + application + "\"}").post("/"));
+
+        User user = user("res-sso-application");
+        String describe = "{\"ApplicationArn\":\"" + application + "\"}";
+        user.policy(applicationAccountAllow("111111111111"));
+        refusedJson(ssoAdmin(user, "DescribeApplication", describe), "sso:DescribeApplication");
+        user.policy(applicationAccountAllow(ACCOUNT));
+        ssoAdmin(user, "DescribeApplication", describe).statusCode(200).body("ApplicationAccount", equalTo(ACCOUNT));
+    }
+
+    private static String applicationAccountAllow(String account) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"sso:DescribeApplication\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"sso:ApplicationAccount\":\"" + account + "\"}}}";
+    }
+
+    /**
+     * {@code ram:ResourceShareName} holds the name of the resource share a request names, as RAM holds it: an allow on
+     * one share's name lets the caller update that share and not another.
+     */
+    @Test
+    void aResourceSharesNameIsReadFromTheShareRamHolds() {
+        String name = "res-named-" + suffix();
+        String named = resourceShare(name);
+        String other = resourceShare("res-other-" + suffix());
+
+        User user = user("res-ram-name");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ram:UpdateResourceShare\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"ram:ResourceShareName\":\"" + name + "\"}}}");
+        user.rest("ram").contentType("application/json").body("{\"resourceShareArn\":\"" + named
+                + "\",\"allowExternalPrincipals\":false}").post("/updateresourceshare").then().statusCode(200);
+        refused(user.rest("ram").contentType("application/json").body("{\"resourceShareArn\":\"" + other
+                + "\",\"allowExternalPrincipals\":false}").post("/updateresourceshare").then(),
+                "ram:UpdateResourceShare");
+    }
+
+    /** A resource share of the name an administrator creates, deleted after the test. */
+    private String resourceShare(String name) {
+        String arn = admin("ram").contentType("application/json").body("{\"name\":\"" + name + "\"}")
+                .post("/createresourceshare").then().statusCode(200).extract().path("resourceShare.resourceShareArn");
+        cleanup.register(() -> admin("ram").queryParam("resourceShareArn", arn).delete("/deleteresourceshare"));
+        return arn;
+    }
+
+    /**
      * An IAM Identity Center account assignment is checked on the account its {@code TargetId} names beside the
      * instance and the permission set, so a grant scoped to one account does not reach another, and a deny on an
      * account holds.

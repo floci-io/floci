@@ -2963,6 +2963,28 @@ def test_resource_tag_prefixes_cover_every_type_with_a_format_of_the_namespaces_
     assert r.resource_tag_keys([], formats) == {}
 
 
+def test_every_namespace_read_gives_the_keys_a_member_of_its_types_shape_names(monkeypatch):
+    model = {"shapes": {
+        "ResourceShare": {"type": "structure", "members": {
+            "name": {"shape": "String"}, "resourceShareConfiguration": {"shape": "Configuration"}}},
+        "Configuration": {"type": "structure", "members": {"retainSharingOnAccountLeaveOrganization": {
+            "shape": "Boolean"}}},
+        "String": {"type": "string"}, "Boolean": {"type": "boolean"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ram": model})
+    monkeypatch.setattr(r, "ID_TARGETS", {"ec2": ()})
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    document = {"Name": "ram", "ConditionKeys": [], "Resources": [
+        {"Name": "resource-share", "ARNFormats": ["arn:${Partition}:ram:${Region}:${Account}:resource-share/${Id}"],
+         "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ram:ResourceShareName",
+                           "ram:RetainSharingOnAccountLeaveOrganization", "ram:Principal"]}]}
+    # A namespace with no ids read and no vendored key source still gives the keys its type's shape names: one named
+    # as a member after the shape's own name, and one a structure the shape holds names a field of.
+    assert r.resource_keys([document], Path("."), {"ram": ["ram"]}) == {"ram": {"resource-share": {
+        "ram:ResourceShareName": {"member": "name"},
+        "ram:RetainSharingOnAccountLeaveOrganization": {
+            "member": "resourceShareConfiguration.retainSharingOnAccountLeaveOrganization"}}}}
+
+
 def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(monkeypatch):
     model = {"shapes": {
         "NetworkInterface": {"type": "structure", "members": {

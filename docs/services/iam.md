@@ -4958,6 +4958,14 @@ floci populates:
   which `tools/aws/fetch_ec2_conditions.py` vendors, and the member botocore documents as holding those aliases), so the
   EC2 User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's Amazon images through
   and refuses one of an image the account registers.
+- The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
+  a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
+  an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. Each is read from the record
+  the service answers the caller with (`StoredResourceArns.heldRecord`), without changing it: a share the caller may
+  see, an invitation sent to it, an application of its account. A key whose member the record does not hold stays
+  absent: Floci's resource shares hold no `resourceShareConfiguration`, so their
+  `ram:RetainSharingOnAccountLeaveOrganization` is absent, and its ElastiCache snapshots no `KmsKeyId`, so their
+  `elasticache:KmsKeyId` is absent.
 - A VPC peering connection's `ec2:AccepterVpc` and `ec2:RequesterVpc`: the ARN of each VPC it joins, in
   that VPC's own Region and account, from the `AccepterVpcInfo` and `RequesterVpcInfo` it holds, for
   `AcceptVpcPeeringConnection`, `RejectVpcPeeringConnection`, `DeleteVpcPeeringConnection` and

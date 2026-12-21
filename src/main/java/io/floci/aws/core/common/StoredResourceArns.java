@@ -151,12 +151,27 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The record the service holds for the resource {@code arn} names, in the account and Region the ARN names, as the
+     * handler acting on it for the request's caller finds it, read without changing what the service holds: its
+     * fields named as botocore names the members of the resource's shape, letter case aside (a resource share's
+     * {@code name}). Empty when the service holds no such resource, or keeps no record whose members a table reads.
+     */
+    default Optional<Object> heldRecord(String arn) {
+        return Optional.empty();
+    }
+
+    /**
      * As {@link #recorded}, for several members of one resource, each of which may hold a list of values (an EKS
      * access entry's {@code kubernetesGroups}): each value the resource records in each member, in its order, by
      * member, a member it records nothing in left out. A service reads the resource once for all of them, so the
-     * values are of one version of it; by default what {@link #recorded} gives each member.
+     * values are of one version of it; by default each value {@link #heldRecord} holds in each member, as botocore
+     * names it ({@link RecordMembers#values}), else what {@link #recorded} gives each member.
      */
     default Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+        Optional<Object> held = heldRecord(arn);
+        if (held.isPresent()) {
+            return RecordMembers.values(held.get(), members);
+        }
         Map<String, List<String>> found = new LinkedHashMap<>();
         for (String member : members) {
             recorded(arn, member).ifPresent(value -> found.put(member, List.of(value)));
