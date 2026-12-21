@@ -2908,8 +2908,9 @@ public class IamConditionContextResolver {
         return each;
     }
 
+    /** Whether a DynamoDB request names its tables by its entries' keys, each entry a table's request. */
     private static boolean isDynamoDbBatch(String action) {
-        return "dynamodb:BatchGetItem".equals(action) || "dynamodb:BatchWriteItem".equals(action);
+        return RequestResources.namedByMapKeys(action);
     }
 
     private static boolean matchesTableResource(String reference, String resourceArn) {

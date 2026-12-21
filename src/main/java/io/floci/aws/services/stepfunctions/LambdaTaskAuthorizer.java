@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
@@ -53,7 +54,7 @@ public class LambdaTaskAuthorizer {
     // The actions the IAM table authorizes the calls a Lambda task makes as: Lambda's Invoke, which it makes as its
     // role, and STS's AssumeRole, which takes the execution role to the role its Credentials name.
     private static final String INVOKE = IamAuthorizedActions.actionFor("lambda", "Invoke");
-    private static final String ASSUME_ROLE = IamAuthorizedActions.actionFor("sts", "AssumeRole");
+    private static final String ASSUME_ROLE = IamAuthorizedActions.stepFunctionsAssumeRoleAction();
     private static final String ANY_RESOURCE = "*";
 
     private final IamService iamService;
@@ -202,9 +203,10 @@ public class LambdaTaskAuthorizer {
      * role a task's {@code Credentials} name, as STS's access denied message words it, or nothing
      * when it may. The role's trust policy has to allow the execution role, and the execution
      * role's own policies have to allow {@code sts:AssumeRole} on it when the role is in another
-     * account or the trust policy names only the execution role's account. Step Functions passes
-     * the state machine's ARN as {@code sts:ExternalId}, which the Developer Guide's cross-account
-     * tutorial has the trust policy check.
+     * account or the trust policy names only the execution role's account. Step Functions gives the
+     * request each key the Developer Guide's trust policies condition, with the ARN of the resource
+     * it names ({@link IamAuthorizedActions#stepFunctionsAssumeRoleKeys}): "The sts:ExternalId field
+     * further controls who can assume the role", the state machine's.
      */
     public Optional<String> assumeRefusal(String executionRoleArn, String roleArn, String stateMachineArn) {
         Optional<IamRole> executionRole = access.role(executionRoleArn);
@@ -226,9 +228,14 @@ public class LambdaTaskAuthorizer {
         AwsArnUtils.Arn callerId = AwsArnUtils.parse(callerRoleArn);
         String roleAccount = AwsArnUtils.parse(targetRoleArn).accountId();
         List<List<String>> scpLevels = access.scpLevels(callerId.accountId());
+        Map<String, List<String>> given = new LinkedHashMap<>();
+        IamAuthorizedActions.stepFunctionsAssumeRoleKeys().forEach((key, arn) -> {
+            if (RequestResources.isOfType(arn.namespace(), arn.type(), stateMachineArn)) {
+                given.put(key, List.of(stateMachineArn));
+            }
+        });
         Map<String, List<String>> context = new LinkedHashMap<>(IamConditionContextResolver.withResourceTags(
-                IamConditionContextResolver.withGlobalContext(
-                        Map.of("aws:PrincipalArn", List.of(callerRoleArn), "sts:ExternalId", List.of(stateMachineArn)),
+                IamConditionContextResolver.withGlobalContext(given,
                         targetRoleArn, AwsArnUtils.parse(stateMachineArn).region(), callerId.accountId(), roleAccount),
                 IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.get().getTags())));
 

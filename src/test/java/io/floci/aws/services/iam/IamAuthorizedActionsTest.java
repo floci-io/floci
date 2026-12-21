@@ -244,7 +244,16 @@ class IamAuthorizedActionsTest {
                 + "\"bedrock:RenderPrompt\", \"member\": \"/modelId\", \"on\": [\"/modelId\"], "
                 + "\"types\": [\"prompt\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
         assertEquals(List.of("/modelId"), labelled.on());
+        // Another namespace's action, on what the request names of that namespace's types.
+        IamAuthorizedActions.Companion elsewhere = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"secretsmanager:GetSecretValue\", \"member\": \"secretArn\", \"on\": [\"secretArn\"], "
+                + "\"types\": [\"Secret\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
+        assertEquals("secretsmanager:GetSecretValue", elsewhere.action());
         for (String companion : List.of(
+                // Another namespace's action of a type it does not give, or on no member's value.
+                "{\"action\": \"secretsmanager:GetSecretValue\", \"member\": \"a\", \"on\": [\"a\"], "
+                        + "\"types\": [\"foundation-model\"]}",
+                "{\"action\": \"secretsmanager:GetSecretValue\", \"member\": \"a\", \"types\": [\"Secret\"]}",
                 // No types, a slash that is no label of the URI, a header, or no member.
                 "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"a.b\"]}",
                 "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"/a.b\"], "
@@ -1147,12 +1156,25 @@ class IamAuthorizedActionsTest {
     private static final String PACKAGE_ENDPOINTS = "\"packageEndpoints\": {\"codeartifact\": {" + PACKAGE_READ + ", "
             + PACKAGE_PUBLISH + ", " + PACKAGE_FORMAT_PUBLISH + ", " + PACKAGE_TAG_CHANGE + "}}";
 
+    /** What a Step Functions task needs as the file gives it, for a fixture that has to carry it. */
+    private static final String STEP_FUNCTIONS_TASKS = """
+            "stepFunctionsTasks": {
+              "calls": {"elasticmapreduce:modifyInstanceFleetByName": ["elasticmapreduce:ListInstanceFleets",
+                                                                       "elasticmapreduce:ModifyInstanceFleet"]},
+              "http": {"resource": "http:invoke", "checks": [
+                {"action": "states:InvokeHTTPEndpoint", "type": "statemachine",
+                 "keys": {"states:HTTPEndpoint": "ApiEndpoint"}},
+                {"action": "events:RetrieveConnectionCredentials", "type": "connection"}]},
+              "assumedRole": {"action": "sts:AssumeRole",
+                              "keys": {"sts:ExternalId": {"namespace": "states", "type": "statemachine"}}}}""";
+
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + API_INVOCATION
-                + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS
+                + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -1166,7 +1188,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS
-                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -1184,7 +1206,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + MAPPING_ROLE + ","
-                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
@@ -1266,7 +1288,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"eventSourceMappingRoleActions\": {}}")));
@@ -1304,7 +1326,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
@@ -1319,7 +1341,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
@@ -1334,7 +1356,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS;
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
@@ -1350,12 +1372,76 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void theVendoredFileMustGiveWhatAStepFunctionsTaskNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        for (String malformed : List.of("{}", STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"elasticmapreduce:ListInstanceFleets\"", "\"emr-serverless:ListJobRuns\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"type\": \"connection\"", "\"type\": \"\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"namespace\": \"states\", ", ""))) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                    json(actions + ", \"stepFunctionsTasks\": " + malformed + "}")), malformed);
+        }
+        assertEquals(new IamAuthorizedActions.StepFunctionsTasks(
+                        Map.of("elasticmapreduce:modifyInstanceFleetByName",
+                                List.of("elasticmapreduce:ListInstanceFleets", "elasticmapreduce:ModifyInstanceFleet")),
+                        List.of(new IamAuthorizedActions.TaskCheck("states:InvokeHTTPEndpoint", "statemachine",
+                                        Map.of("states:HTTPEndpoint", "ApiEndpoint")),
+                                new IamAuthorizedActions.TaskCheck("events:RetrieveConnectionCredentials", "connection",
+                                        Map.of())),
+                        "sts:AssumeRole",
+                        Map.of("sts:ExternalId", new IamAuthorizedActions.ArnOfType("states", "statemachine"))),
+                IamAuthorizedActions.vendored(json(actions + "," + STEP_FUNCTIONS_TASKS + "}")).stepFunctionsTasks());
+    }
+
+    /**
+     * The calls of an optimized integration's API, the checks of an HTTP Task and the keys of a task's assumed role
+     * are the Step Functions guide's, as the file gives them.
+     */
+    @Test
+    void aStepFunctionsTaskNeedsWhatTheGuideSays() {
+        assertEquals(List.of("elasticmapreduce:ListInstanceFleets", "elasticmapreduce:ModifyInstanceFleet"),
+                IamAuthorizedActions.stepFunctionsCalls("elasticmapreduce", "modifyInstanceFleetByName"));
+        assertEquals(List.of("emr-serverless:StartJobRun"),
+                IamAuthorizedActions.stepFunctionsCalls("emr-serverless", "startJobRun"));
+        assertEquals(List.of(), IamAuthorizedActions.stepFunctionsCalls("elasticmapreduce", "describeCluster"));
+        assertEquals(List.of("states:InvokeHTTPEndpoint", "events:RetrieveConnectionCredentials",
+                        "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"),
+                IamAuthorizedActions.stepFunctionsHttpChecks().stream().map(IamAuthorizedActions.TaskCheck::action)
+                        .toList());
+        assertEquals(Map.of("states:HTTPEndpoint", "ApiEndpoint", "states:HTTPMethod", "Method"),
+                IamAuthorizedActions.stepFunctionsHttpChecks().getFirst().keys());
+        assertEquals("sts:AssumeRole", IamAuthorizedActions.stepFunctionsAssumeRoleAction());
+        assertEquals(Map.of("sts:ExternalId", new IamAuthorizedActions.ArnOfType("states", "statemachine")),
+                IamAuthorizedActions.stepFunctionsAssumeRoleKeys());
+    }
+
+    /** A Data API request reads the secret it names as its caller, as the Aurora user guide says. */
+    @Test
+    void aDataApiRequestNeedsReadingTheSecretItNames() {
+        for (String operation : List.of("BatchExecuteStatement", "BeginTransaction", "CommitTransaction",
+                "ExecuteStatement", "RollbackTransaction")) {
+            List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("rds-data:" + operation);
+            assertEquals(1, companions.size(), operation);
+            assertEquals("secretsmanager:GetSecretValue", companions.getFirst().action());
+            assertEquals(List.of("secretArn"), companions.getFirst().on());
+            assertEquals(List.of("Secret"), companions.getFirst().types());
+        }
+    }
+
+    @Test
     void aPackageManagersRequestNeedsActionsOfItsOwnNamespaceOnAResourceType() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS
                 + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
         assertEquals(1, IamAuthorizedActions.vendored(json(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH,
                 PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE))).packageEndpoints().size());

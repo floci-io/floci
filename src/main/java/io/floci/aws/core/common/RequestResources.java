@@ -10,6 +10,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -1032,6 +1033,33 @@ public final class RequestResources {
             }
         }
         return List.copyOf(requests);
+    }
+
+    /**
+     * Whether {@code operation}'s request names its resources by the keys of a map member, each key's entry the request
+     * for what the key names, as the request-resources table reads it: a DynamoDB {@code BatchGetItem}'s
+     * {@code RequestItems}, keyed by table.
+     */
+    public static boolean namedByMapKeys(String operation) {
+        List<RequestResourceMembers.Resource> resources = RequestResourceMembers.table().operations().get(operation);
+        return resources != null && resources.stream().anyMatch(resource -> resource.fill().values().stream()
+                .anyMatch(member -> member.map() && member.field() == null));
+    }
+
+    /**
+     * Whether {@code arn} is the ARN of a resource of {@code type} of {@code namespace}, by its ARN format, as the
+     * Service Reference names both.
+     */
+    public static boolean isOfType(String namespace, String type, String arn) {
+        RequestResourceMembers.ArnFormat format = RequestResourceMembers.table().formats()
+                .getOrDefault(namespace, Map.of()).get(type);
+        return format != null && arn != null && format.pattern().matcher(arn).matches();
+    }
+
+    /** Whether the Service Reference gives {@code namespace} each of {@code types}, by its ARN format. */
+    public static boolean hasTypes(String namespace, Collection<String> types) {
+        Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats().get(namespace);
+        return formats != null && formats.keySet().containsAll(types);
     }
 
     /** Whether the table holds the operation as one with no resource of its own, which is checked on {@code *}. */

@@ -3370,6 +3370,73 @@
         }
       ]
     },
+    "rds-data": {
+      "BatchExecuteStatement": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "secretArn",
+          "on": [
+            "secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "BeginTransaction": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "secretArn",
+          "on": [
+            "secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CommitTransaction": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "secretArn",
+          "on": [
+            "secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ExecuteStatement": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "secretArn",
+          "on": [
+            "secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RollbackTransaction": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "secretArn",
+          "on": [
+            "secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "s3": {
       "CopyObject": [
         {
@@ -4470,6 +4537,85 @@
           }
         }
       ]
+    }
+  },
+  "stepFunctionsTasks": {
+    "calls": {
+      "elasticmapreduce:addStep": [
+        "elasticmapreduce:AddJobFlowSteps"
+      ],
+      "elasticmapreduce:cancelStep": [
+        "elasticmapreduce:CancelSteps"
+      ],
+      "elasticmapreduce:createCluster": [
+        "elasticmapreduce:RunJobFlow"
+      ],
+      "elasticmapreduce:modifyInstanceFleetByName": [
+        "elasticmapreduce:ListInstanceFleets",
+        "elasticmapreduce:ModifyInstanceFleet"
+      ],
+      "elasticmapreduce:modifyInstanceGroupByName": [
+        "elasticmapreduce:ListInstanceGroups",
+        "elasticmapreduce:ModifyInstanceGroups"
+      ],
+      "elasticmapreduce:setClusterTerminationProtection": [
+        "elasticmapreduce:SetTerminationProtection"
+      ],
+      "elasticmapreduce:terminateCluster": [
+        "elasticmapreduce:TerminateJobFlows"
+      ],
+      "emr-serverless:cancelJobRun": [
+        "emr-serverless:CancelJobRun"
+      ],
+      "emr-serverless:createApplication": [
+        "emr-serverless:CreateApplication"
+      ],
+      "emr-serverless:deleteApplication": [
+        "emr-serverless:DeleteApplication"
+      ],
+      "emr-serverless:startApplication": [
+        "emr-serverless:StartApplication"
+      ],
+      "emr-serverless:startJobRun": [
+        "emr-serverless:StartJobRun"
+      ],
+      "emr-serverless:stopApplication": [
+        "emr-serverless:StopApplication"
+      ]
+    },
+    "http": {
+      "resource": "http:invoke",
+      "checks": [
+        {
+          "action": "states:InvokeHTTPEndpoint",
+          "type": "statemachine",
+          "keys": {
+            "states:HTTPEndpoint": "ApiEndpoint",
+            "states:HTTPMethod": "Method"
+          }
+        },
+        {
+          "action": "events:RetrieveConnectionCredentials",
+          "type": "connection"
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "type": "Secret"
+        },
+        {
+          "action": "secretsmanager:DescribeSecret",
+          "type": "Secret"
+        }
+      ]
+    },
+    "assumedRole": {
+      "action": "sts:AssumeRole",
+      "keys": {
+        "sts:ExternalId": {
+          "namespace": "states",
+          "type": "statemachine"
+        }
+      }
     }
   },
   "webIdentityClaims": {

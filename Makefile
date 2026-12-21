@@ -936,6 +936,10 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_s3_conditional_requests.py \
 	tools/aws/sources/stepfunctions-kms-permissions.json tools/aws/fetch_stepfunctions_kms_permissions.py \
 	tools/aws/test_fetch_stepfunctions_kms_permissions.py \
+	tools/aws/sources/stepfunctions-task-permissions.json tools/aws/fetch_stepfunctions_task_permissions.py \
+	tools/aws/test_fetch_stepfunctions_task_permissions.py \
+	tools/aws/sources/rds-data-secret-permissions.json tools/aws/fetch_rds_data_secret_permissions.py \
+	tools/aws/test_fetch_rds_data_secret_permissions.py \
 	tools/aws/sources/ssm-kms-permissions.json tools/aws/fetch_ssm_kms_permissions.py \
 	tools/aws/test_fetch_ssm_kms_permissions.py \
 	tools/aws/sources/ssm-secret-references.json tools/aws/fetch_ssm_secret_references.py \

@@ -1,0 +1,266 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr.html",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-serverless.html",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/call-https-apis.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-access-cross-acct-resources.md",
+      "https://docs.aws.amazon.com/step-functions/latest/dg/tutorial-access-cross-acct-resources.md"
+    ],
+    "fetcher": "tools/aws/fetch_stepfunctions_task_permissions.py",
+    "retrieved": "2026-12-21",
+    "note": "Each optimized integration's table of service integration APIs and the operations each calls, the permissions an HTTP Task needs with the policy and field examples the guide gives, and the trust policy of a role a task assumes, from the Step Functions developer guide."
+  },
+  "integrations": [
+    {
+      "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr.html",
+      "service": "elasticmapreduce",
+      "apis": [
+        {
+          "api": "createCluster",
+          "operations": [
+            "RunJobFlow"
+          ]
+        },
+        {
+          "api": "createCluster.sync",
+          "operations": [
+            "RunJobFlow"
+          ]
+        },
+        {
+          "api": "setClusterTerminationProtection",
+          "operations": [
+            "SetTerminationProtection"
+          ]
+        },
+        {
+          "api": "terminateCluster",
+          "operations": [
+            "TerminateJobFlows"
+          ]
+        },
+        {
+          "api": "terminateCluster.sync",
+          "operations": [
+            "TerminateJobFlows"
+          ]
+        },
+        {
+          "api": "addStep",
+          "operations": [
+            "AddJobFlowSteps"
+          ]
+        },
+        {
+          "api": "addStep.sync",
+          "operations": [
+            "AddJobFlowSteps"
+          ]
+        },
+        {
+          "api": "cancelStep",
+          "operations": [
+            "CancelSteps"
+          ]
+        },
+        {
+          "api": "modifyInstanceFleetByName",
+          "operations": [
+            "ModifyInstanceFleet"
+          ],
+          "calledFirst": {
+            "operation": "ListInstanceFleets",
+            "member": "InstanceFleetId",
+            "sentence": "At runtime the InstanceFleetId is determined automatically by the service integration by calling ListInstanceFleets and parsing the result."
+          }
+        },
+        {
+          "api": "modifyInstanceGroupByName",
+          "operations": [
+            "ModifyInstanceGroups"
+          ],
+          "calledFirst": {
+            "operation": "ListInstanceGroups",
+            "member": "InstanceGroupId",
+            "sentence": "At runtime the InstanceGroupId is determined automatically by the service integration by calling ListInstanceGroups and parsing the result."
+          }
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/step-functions/latest/dg/connect-emr-serverless.html",
+      "service": "emr-serverless",
+      "apis": [
+        {
+          "api": "createApplication",
+          "operations": [
+            "CreateApplication"
+          ]
+        },
+        {
+          "api": "createApplication.sync",
+          "operations": [
+            "CreateApplication"
+          ]
+        },
+        {
+          "api": "startApplication",
+          "operations": [
+            "StartApplication"
+          ]
+        },
+        {
+          "api": "startApplication.sync",
+          "operations": [
+            "StartApplication"
+          ]
+        },
+        {
+          "api": "stopApplication",
+          "operations": [
+            "StopApplication"
+          ]
+        },
+        {
+          "api": "stopApplication.sync",
+          "operations": [
+            "StopApplication"
+          ]
+        },
+        {
+          "api": "deleteApplication",
+          "operations": [
+            "DeleteApplication"
+          ]
+        },
+        {
+          "api": "deleteApplication.sync",
+          "operations": [
+            "DeleteApplication"
+          ]
+        },
+        {
+          "api": "startJobRun",
+          "operations": [
+            "StartJobRun"
+          ]
+        },
+        {
+          "api": "startJobRun.sync",
+          "operations": [
+            "StartJobRun"
+          ]
+        },
+        {
+          "api": "cancelJobRun",
+          "operations": [
+            "CancelJobRun"
+          ]
+        },
+        {
+          "api": "cancelJobRun.sync",
+          "operations": [
+            "CancelJobRun"
+          ]
+        }
+      ]
+    }
+  ],
+  "httpTask": {
+    "resource": "http:invoke",
+    "sentence": "Your state machine execution role must have the following permissions for an HTTP Task to call an HTTPS API:",
+    "permissions": [
+      "states:InvokeHTTPEndpoint",
+      "events:RetrieveConnectionCredentials",
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:DescribeSecret"
+    ],
+    "policy": [
+      {
+        "actions": [
+          "states:InvokeHTTPEndpoint"
+        ],
+        "resources": [
+          "arn:aws:states:us-east-2:123456789012:stateMachine:myStateMachine"
+        ],
+        "conditions": {
+          "StringEquals": {
+            "states:HTTPMethod": "GET"
+          },
+          "StringLike": {
+            "states:HTTPEndpoint": "https://api.stripe.com/*"
+          }
+        }
+      },
+      {
+        "actions": [
+          "events:RetrieveConnectionCredentials"
+        ],
+        "resources": [
+          "arn:aws:events:us-east-2:123456789012:connection/oauth_connection/aeabd89e-d39c-4181-9486-9fe03e6f286a"
+        ]
+      },
+      {
+        "actions": [
+          "secretsmanager:GetSecretValue",
+          "secretsmanager:DescribeSecret"
+        ],
+        "resources": [
+          "arn:aws:secretsmanager:*:*:secret:events!connection/*"
+        ]
+      }
+    ],
+    "scopes": [
+      {
+        "action": "states:InvokeHTTPEndpoint",
+        "resource": "state machine",
+        "sentence": "You can scope `states:InvokeHTTPEndpoint` permissions to a specific state machine by specifying a state machine ARN in the policy statement's `Resource` field, but further scoping the permissions using an `aws:ResourceTag/${TagKey}` condition key is not supported at this time."
+      }
+    ],
+    "fields": {
+      "ApiEndpoint": [
+        "https://api.stripe.com/v1/customers"
+      ],
+      "Method": [
+        "GET"
+      ]
+    }
+  },
+  "assumedRoles": [
+    {
+      "page": "https://docs.aws.amazon.com/step-functions/latest/dg/concepts-access-cross-acct-resources.md",
+      "sentence": "The `sts:ExternalId` field further controls who can assume the role.",
+      "statement": {
+        "actions": [
+          "sts:AssumeRole"
+        ],
+        "principal": {
+          "AWS": "arn:aws:iam::sourceAccountID:role/InvokeRole"
+        },
+        "conditions": {
+          "StringEquals": {
+            "sts:ExternalId": "arn:aws:states:us-east-2:sourceAccountID:stateMachine:stateMachineName"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/step-functions/latest/dg/tutorial-access-cross-acct-resources.md",
+      "sentence": "The `sts:ExternalId` field further controls who can assume the role.",
+      "statement": {
+        "actions": [
+          "sts:AssumeRole"
+        ],
+        "principal": {
+          "AWS": "arn:aws:iam::account-id:role/ExecutionRole"
+        },
+        "conditions": {
+          "StringEquals": {
+            "sts:ExternalId": "arn:aws:states:region:account-id:stateMachine:testCrossAccount"
+          }
+        }
+      }
+    }
+  ]
+}
