@@ -6118,6 +6118,16 @@ class RdsServiceTest {
     }
 
     @Test
+    void theBuiltInDefaultSubnetGroupStillTakesTagsThroughItsArn() {
+        RdsService service = legacySubnetGroupService(new InMemoryStorage<>(), null);
+        String arn = regionResolver.buildArn("rds", "us-east-1", "subgrp:default");
+
+        service.addTagsToResource(arn, Map.of("k", "v"));
+
+        assertEquals(Map.of("k", "v"), service.listTagsForResource(arn));
+    }
+
+    @Test
     void aLegacySubnetGroupKeepsTheTagsAppliedUnderItsOldArnWhenItIsRenamed() {
         ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
         String oldArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup");
