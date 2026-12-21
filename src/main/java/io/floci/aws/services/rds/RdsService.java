@@ -3982,7 +3982,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             case "subgrp" -> {
                 DbSubnetGroup group = readTagResource(subnetGroups, targetArn, resourceId, DbSubnetGroup::getDbSubnetGroupArn)
-                        .orElseGet(() -> storedOnly ? null : getDbSubnetGroup(resourceId, effectiveRegion));
+                        .orElseGet(() -> storedOnly ? null : subnetGroupNamedByArn(resourceId, effectiveRegion));
                 if (group == null) {
                     yield null;
                 }
@@ -9578,6 +9578,17 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             throw e;
         }
+    }
+
+    /**
+     * A tag call reaches only the group stored under the exact ARN it was given, as on main, so an ARN
+     * spelled in another case is not found. Only the built-in default group has no stored record.
+     */
+    private DbSubnetGroup subnetGroupNamedByArn(String name, String region) {
+        if ("default".equalsIgnoreCase(name)) {
+            return getDbSubnetGroup(name, region);
+        }
+        throw new AwsException("DBSubnetGroupNotFoundFault", "DB subnet group '" + name + "' does not exist.", 404);
     }
 
     public DbSubnetGroup getDbSubnetGroup(String name, String region) {

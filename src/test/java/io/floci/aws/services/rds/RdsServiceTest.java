@@ -6106,17 +6106,15 @@ class RdsServiceTest {
     }
 
     @Test
-    void taggingALegacySubnetGroupThroughItsMixedCaseArnLeavesNoRecordAfterDelete() {
+    void aMigratedSubnetGroupIsNotReachedThroughItsOldMixedCaseArn() {
         InMemoryStorage<String, DbSubnetGroup> storedGroups = new InMemoryStorage<>();
         RdsService service = legacySubnetGroupService(storedGroups, null);
-        service.getDbSubnetGroup("casegroup"); // renames the group; a client may still hold the old ARN
+        service.getDbSubnetGroup("casegroup"); // renames the group; only its new ARN names it now
 
-        service.addTagsToResource(regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup"),
-                Map.of("k", "v"));
-        assertEquals(Map.of("k", "v"), service.getDbSubnetGroup("casegroup").getTags());
-
-        service.deleteDbSubnetGroup("casegroup");
-        assertEquals(List.of(), storedGroups.scan(k -> true));
+        AwsException e = assertThrows(AwsException.class, () -> service.addTagsToResource(
+                regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup"), Map.of("k", "v")));
+        assertEquals("DBSubnetGroupNotFoundFault", e.getErrorCode());
+        assertEquals(Map.of(), service.getDbSubnetGroup("casegroup").getTags());
     }
 
     @Test
