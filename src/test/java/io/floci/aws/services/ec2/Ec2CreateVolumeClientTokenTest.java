@@ -73,6 +73,20 @@ class Ec2CreateVolumeClientTokenTest {
         assertEquals(Stream.of(first, second).sorted().toList(), describedVolumeIds());
     }
 
+    /** A retry gets the first call's volume even once that volume's snapshot is deleted. */
+    @Test
+    void aRetryFromADeletedSnapshotReturnsTheFirstVolume() {
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId",
+                volumeId(createVolume(null, "us-east-1a", "3", "source"))), "snapshotId", null);
+        String[] fromSnapshot = {"AvailabilityZone", "us-east-1a", "SnapshotId", snapshot, "ClientToken", TOKEN};
+        String first = volumeId(send(handler, "CreateVolume", fromSnapshot));
+        ok(handler, "DeleteSnapshot", "SnapshotId", snapshot);
+
+        assertEquals(first, volumeId(send(handler, "CreateVolume", fromSnapshot)));
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot),
+                "InvalidSnapshot.NotFound", "Snapshot does not exist");
+    }
+
     /** The guide exempts the Availability Zone from the mismatch check: the token is zonal. */
     @Test
     void theSameTokenInAnotherZoneCreatesThatZonesVolume() {

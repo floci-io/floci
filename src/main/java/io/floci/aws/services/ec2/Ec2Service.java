@@ -19669,8 +19669,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Held from the replay scan to the save, so two creates with one token see each other.
         return withClientTokenLock(volumeClientTokenLocks, region, token, () -> {
             ensureDefaultResources(region);
-            Volume vol = withGp3Baseline(newVolume(region, availabilityZone, volumeType, size, encrypted, kmsKeyId,
-                    iops, throughput, snapshotId));
+            String zone = availabilityZone != null ? availabilityZone : AvailabilityZones.first(region);
             List<String> parameters = Arrays.asList(volumeType, String.valueOf(size), String.valueOf(encrypted),
                     kmsKeyId, String.valueOf(iops), String.valueOf(throughput), snapshotId);
             Map<String, String> requestTags = tagMap(volumeTags);
@@ -19678,7 +19677,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // the same whether or not something read the volume since its instance terminated.
             Optional<Volume> replay = Ec2ClientTokens.replay(token,
                     () -> volumes.scan(k -> k.startsWith(region + "::")).stream()
-                            .filter(existing -> vol.getAvailabilityZone().equals(existing.getAvailabilityZone())
+                            .filter(existing -> zone.equals(existing.getAvailabilityZone())
                                     && token.equals(existing.getClientToken()))
                             .flatMap(existing -> settleEndedHolders(region, existing).stream()),
                     Volume::getClientToken, parameters, requestTags,
@@ -19686,6 +19685,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (replay.isPresent()) {
                 return replay.get();
             }
+            // A volume from a snapshot is at least the snapshot's size: a smaller Size, or none, is raised to it
+            // rather than refused (measured). It is encrypted when the snapshot is. Looked up only once the request
+            // makes a volume, so a retry still gets the first one after the snapshot is deleted.
+            Snapshot source = isSet(snapshotId) ? requireVolumeSnapshot(region, snapshotId) : null;
+            int volumeSize = source == null || source.getVolumeSize() == null ? size
+                    : Math.max(size, source.getVolumeSize());
+            Volume vol = withGp3Baseline(newVolume(region, zone, volumeType, volumeSize,
+                    encrypted || source != null && source.isEncrypted(), kmsKeyId, iops, throughput, snapshotId));
             // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
             withKeyArn(vol, region);
             vol.setClientToken(token);
@@ -19703,6 +19710,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             return vol;
         });
+    }
+
+    /**
+     * The snapshot {@code snapshotId} names in the caller's Region, for a volume made from it. CreateVolume refuses one
+     * it cannot find before anything else, a dry run included, and with its own message, not DescribeSnapshots' (both
+     * measured).
+     */
+    public Snapshot requireVolumeSnapshot(String region, String snapshotId) {
+        return snapshots.get(key(region, snapshotId))
+                .orElseThrow(() -> new AwsException("InvalidSnapshot.NotFound", "Snapshot does not exist", 400));
     }
 
     /**

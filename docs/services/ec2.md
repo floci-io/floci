@@ -1760,7 +1760,7 @@ missing. `DescribeNetworkInterfaces` and `DescribeNetworkInterfacePermissions` r
 
 | Action | Description |
 |--------|-------------|
-| CreateVolume | Creates an EBS volume record. |
+| CreateVolume | Creates an EBS volume record. With `SnapshotId`, the volume takes the snapshot's size unless `Size` names a larger one (a smaller `Size` is raised to the snapshot's, as AWS does, rather than refused), and is encrypted when the snapshot is. A snapshot the Region does not hold fails with `InvalidSnapshot.NotFound` ("Snapshot does not exist"), a dry run included. |
 | DescribeVolumes | Lists or returns stored EBS volume records. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteVolume | Deletes an EBS volume record. |
 | ModifyVolume | Modifies size, type, IOPS, throughput, or multi-attach settings of an EBS volume record. |

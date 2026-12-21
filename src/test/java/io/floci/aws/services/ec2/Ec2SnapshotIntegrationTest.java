@@ -7,9 +7,12 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.CreateSnapshotResponse;
+import software.amazon.awssdk.services.ec2.model.CreateVolumeResponse;
 import software.amazon.awssdk.services.ec2.model.ResourceType;
 import software.amazon.awssdk.services.ec2.model.Snapshot;
 import software.amazon.awssdk.services.ec2.model.SnapshotState;
@@ -188,6 +191,50 @@ class Ec2SnapshotIntegrationTest {
 
             assertTrue(created.encrypted());
             assertTrue(describe(ec2, created.snapshotId()).encrypted());
+        }
+    }
+
+    /** A volume from a snapshot without a size of its own gets the snapshot's, and its encryption. */
+    @Test
+    void aVolumeFromASnapshotTakesItsSizeAndEncryption() {
+        try (Ec2Client ec2 = client(REGION)) {
+            String snapshotId = ec2.createSnapshot(request -> request.volumeId(createVolume(ec2, 3, true))).snapshotId();
+
+            CreateVolumeResponse volume = ec2.createVolume(request -> request.availabilityZone(REGION + "a").snapshotId(snapshotId));
+
+            assertEquals(3, volume.size());
+            assertTrue(volume.encrypted());
+            assertEquals(snapshotId, volume.snapshotId());
+        }
+    }
+
+    /** A volume may be larger than its snapshot; a smaller size is raised to the snapshot's, not refused (measured). */
+    @Test
+    void aVolumeFromASnapshotIsAtLeastItsSize() {
+        try (Ec2Client ec2 = client(REGION)) {
+            String snapshotId = ec2.createSnapshot(request -> request.volumeId(createVolume(ec2, 3, false))).snapshotId();
+
+            CreateVolumeResponse larger = ec2.createVolume(request -> request.availabilityZone(REGION + "a")
+                    .snapshotId(snapshotId).size(5));
+            CreateVolumeResponse smaller = ec2.createVolume(request -> request.availabilityZone(REGION + "a")
+                    .snapshotId(snapshotId).size(2));
+
+            assertEquals(5, larger.size());
+            assertFalse(larger.encrypted());
+            assertEquals(3, smaller.size());
+        }
+    }
+
+    /** A snapshot the Region does not hold is refused, a dry run included, with CreateVolume's message (measured). */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aVolumeFromAnUnknownSnapshotIsRefused(boolean dryRun) {
+        try (Ec2Client ec2 = client(REGION); Ec2Client other = client(COPY_REGION)) {
+            String snapshotId = createSnapshot(ec2);
+
+            AwsServiceException error = assertAwsError("InvalidSnapshot.NotFound", 400, () -> other.createVolume(
+                    request -> request.availabilityZone(COPY_REGION + "a").snapshotId(snapshotId).dryRun(dryRun)));
+            assertEquals("Snapshot does not exist", error.awsErrorDetails().errorMessage());
         }
     }
 
