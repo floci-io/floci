@@ -41,7 +41,12 @@ public class BackupAuditException extends AwsException {
         return new BackupAuditException("ResourceNotFoundException", "Cannot find resource", "ERROR_2902");
     }
 
-    /** The body's {@code Code} member: null but for the tagging operations' not-found answer. */
+    /** A tagging operation's refusal of a framework or report plan request, which AWS gives a {@code Code}. */
+    static BackupAuditException tagging(String errorCode, String message, String code) {
+        return new BackupAuditException(errorCode, message, code);
+    }
+
+    /** The body's {@code Code} member: null but for the tagging operations' refusals. */
     String code() {
         return code;
     }

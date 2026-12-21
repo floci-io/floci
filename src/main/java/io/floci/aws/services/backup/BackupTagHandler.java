@@ -3,6 +3,7 @@ package io.floci.aws.services.backup;
 import io.floci.aws.core.common.TagHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -27,6 +28,27 @@ public class BackupTagHandler implements TagHandler {
     @Override
     public String tagsBodyKey() {
         return "Tags";
+    }
+
+    /**
+     * A framework or report plan's tags are checked as AWS checked them (probed): a member of the wrong JSON type
+     * first, as its deserializer refuses it, then a missing {@code Tags} or a null value. Vault and plan tags are
+     * not checked here.
+     */
+    @Override
+    public void checkTagRequest(String arn, JsonNode request) {
+        if (!BackupAuditService.isAuditArn(arn)) {
+            return;
+        }
+        BackupRequestShapes.check("TagResource", request);
+        JsonNode tags = request.path("Tags");
+        if (tags.isMissingNode() || tags.isNull()) {
+            throw BackupAuditException.tagging("MissingParameterValueException", "Tags is null", "ERROR_4903");
+        }
+        if (tags.properties().stream().anyMatch(entry -> entry.getValue().isNull())) {
+            throw BackupAuditException.tagging("InvalidParameterValueException",
+                    "Invalid tag value, tag values must be non-null", "ERROR_3028");
+        }
     }
 
     @Override

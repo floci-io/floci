@@ -5,6 +5,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -596,6 +597,67 @@ class BackupAuditIntegrationTest {
 
         request().get("/audit/report-plans/" + name).then().statusCode(200)
                 .body("ReportPlan.ReportSetting.Regions", equalTo(List.of("*")));
+    }
+
+    /**
+     * TagResource and UntagResource on a framework or report plan refuse a malformed body as AWS refused each of
+     * these, and store nothing: the tag set read afterwards is the one the resource had.
+     */
+    @ParameterizedTest
+    @MethodSource("malformedTagging")
+    void taggingAFrameworkOrReportPlanRefusesWhatAwsRefuses(boolean reportPlan, String operation, String body,
+                                                           String type, String code, String message) {
+        String arn;
+        if (reportPlan) {
+            String name = reportPlan("bad_tags");
+            arn = request().body("{\"ReportPlanName\":\"" + name + "\"," + CHANNEL + "," + JOB + ",\"ReportPlanTags\":{\"team\":\"a\"}}")
+                    .post("/audit/report-plans").then().statusCode(200).extract().path("ReportPlanArn");
+        } else {
+            String name = framework("bad_tags");
+            arn = request().body("{\"FrameworkName\":\"" + name + "\",\"FrameworkControls\":[{\"ControlName\":"
+                            + "\"BACKUP_RECOVERY_POINT_ENCRYPTED\",\"ControlScope\":{\"Tags\":{\"test\":\"" + name + "\"}}}],"
+                            + "\"FrameworkTags\":{\"team\":\"a\"}}")
+                    .post("/audit/frameworks").then().statusCode(200).extract().path("FrameworkArn");
+        }
+
+        ValidatableResponse refused = request().body(body).post("/" + operation + "/" + arn)
+                .then().statusCode(400)
+                .header("X-Amzn-Errortype", type);
+        if ("SerializationException".equals(type)) {
+            refused.body("message", equalTo(message));
+        } else {
+            refused.body("Message", equalTo(message)).body("Code", equalTo(code));
+        }
+        request().get("/tags/" + arn + "/").then().statusCode(200)
+                .body("Tags", equalTo(Map.of("team", "a")));
+    }
+
+    static Stream<Arguments> malformedTagging() {
+        String ser = "SerializationException";
+        List<Arguments> rows = List.of(
+                Arguments.of("tags", "{\"Tags\":{\"team\":123}}", ser, null, "NUMBER_VALUE can not be converted to a String"),
+                Arguments.of("tags", "{\"Tags\":{\"team\":true}}", ser, null, "TRUE_VALUE can not be converted to a String"),
+                Arguments.of("tags", "{\"Tags\":{\"team\":{\"a\":\"b\"}}}", ser, null, "Start of structure or map found where not expected."),
+                Arguments.of("tags", "{\"Tags\":{\"team\":[\"b\"]}}", ser, null, "Start of list found where not expected"),
+                Arguments.of("tags", "{\"Tags\":\"x\"}", ser, null, "Expected map or null"),
+                Arguments.of("tags", "{\"Tags\":[\"x\"]}", ser, null, "Start of list found where not expected"),
+                Arguments.of("tags", "{\"Tags\":{\"team\":null}}", "InvalidParameterValueException", "ERROR_3028",
+                        "Invalid tag value, tag values must be non-null"),
+                Arguments.of("tags", "{\"Tags\":{\"other\":\"b\",\"team\":null}}", "InvalidParameterValueException", "ERROR_3028",
+                        "Invalid tag value, tag values must be non-null"),
+                Arguments.of("tags", "{}", "MissingParameterValueException", "ERROR_4903", "Tags is null"),
+                Arguments.of("untag", "{\"TagKeyList\":[5]}", ser, null, "NUMBER_VALUE can not be converted to a String"),
+                Arguments.of("untag", "{\"TagKeyList\":\"team\"}", ser, null, "Expected list or null"),
+                Arguments.of("untag", "{\"TagKeyList\":{\"a\":\"b\"}}", ser, null, "Start of structure or map found where not expected."),
+                Arguments.of("untag", "{\"TagKeyList\":[null]}", "InvalidParameterValueException", "ERROR_3027",
+                        "Invalid tag key, tag keys must be non-null"),
+                Arguments.of("untag", "{\"TagKeyList\":[\"team\",null]}", "InvalidParameterValueException", "ERROR_3027",
+                        "Invalid tag key, tag keys must be non-null"),
+                Arguments.of("untag", "{}", "MissingParameterValueException", "ERROR_4905", "Tags is null"));
+        return Stream.of(true, false).flatMap(reportPlan -> rows.stream().map(row -> {
+            Object[] values = row.get();
+            return Arguments.of(reportPlan, values[0], values[1], values[2], values[3], values[4]);
+        }));
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────

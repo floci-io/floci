@@ -807,6 +807,9 @@ public class BackupController {
     public Response untagResource(@PathParam("resourceArn") String resourceArn,
                                    String body) throws IOException {
         JsonNode req = objectMapper.readTree(body);
+        if (BackupAuditService.isAuditArn(resourceArn)) {
+            checkAuditUntag(req);
+        }
         List<String> tagKeys = readStringList(req.path("TagKeyList"));
         if (BackupAuditService.isAuditArn(resourceArn)) {
             // AWS answers 200 with an empty body here, where the vault and plan untag answers 204.
@@ -815,6 +818,21 @@ public class BackupController {
         }
         service.untagResource(resourceArn, tagKeys);
         return Response.noContent().build();
+    }
+
+    /** A framework or report plan untag, checked as AWS checked it (probed). Vault and plan untags are not. */
+    private static void checkAuditUntag(JsonNode req) {
+        BackupRequestShapes.check("UntagResource", req);
+        JsonNode keys = req.path("TagKeyList");
+        if (keys.isMissingNode() || keys.isNull()) {
+            throw BackupAuditException.tagging("MissingParameterValueException", "Tags is null", "ERROR_4905");
+        }
+        for (JsonNode key : keys) {
+            if (key.isNull()) {
+                throw BackupAuditException.tagging("InvalidParameterValueException",
+                        "Invalid tag key, tag keys must be non-null", "ERROR_3027");
+            }
+        }
     }
 
     // ── Supported resource types ───────────────────────────────────────────────
