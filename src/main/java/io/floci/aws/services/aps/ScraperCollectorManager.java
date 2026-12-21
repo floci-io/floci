@@ -19,6 +19,7 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.Cluster;
@@ -49,12 +50,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * Runs each scraper's collector as a Prometheus agent container ({@code floci.services.aps.scraper-image}) inside its
@@ -70,7 +73,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@link EcsTaskRoleCredentials} rotates it. The sessions are minted as a CodeBuild build's are, and revoked with the
  * collector.
  *
- * <p>A collector is up once the agent loaded its configuration; one Prometheus refuses gives its error as the reason.
+ * <p>A scraper writing to a CloudWatch dataset runs a {@link CloudWatchCollector} instead, an OpenTelemetry collector
+ * that discovers and scrapes the same way and exports OTLP to Floci's CloudWatch metrics endpoint. Its image has no
+ * shell for a {@code credential_process}, so it reads the writer's session from the container credentials endpoint,
+ * as a CodeBuild build does; on Docker's default bridge, where no container can reach that endpoint, the session is
+ * handed as keys, and the collector restarts with the next one once {@link EcsTaskRoleCredentials} rotates it.
+ *
+ * <p>A collector is up once it loaded its configuration; one it refuses gives its error as the reason.
  */
 @ApplicationScoped
 public class ScraperCollectorManager implements ScraperCollectors, ContainerTeardown, VpcDependencyProvider {
@@ -99,6 +108,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     private final Ec2Service ec2;
     private final ApsService aps;
     private final EcsTaskRoleCredentials sessions;
+    private final ContainerCredentialsEndpoint endpoint;
     private final ContainerReachableEndpoint floci;
     private final ScraperLogShipper logShipper;
     private final VpcContainerLeases vpcLeases;
@@ -127,7 +137,17 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     public ScraperCollectorManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                    EmulatorConfig config, RegionResolver regionResolver, EksService eks,
                                    Ec2Service ec2, ApsService aps, EcsTaskRoleCredentials sessions,
-                                   ContainerReachableEndpoint floci, ScraperLogShipper logShipper) {
+                                   ContainerCredentialsEndpoint endpoint, ContainerReachableEndpoint floci,
+                                   ScraperLogShipper logShipper) {
+        this(containerBuilder, lifecycleManager, config, regionResolver, eks, ec2, aps, sessions, endpoint, floci,
+                logShipper, Clock.systemUTC());
+    }
+
+    /** {@link #ScraperCollectorManager} on {@code clock}, for tests that renew a collector's session. */
+    ScraperCollectorManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                            EmulatorConfig config, RegionResolver regionResolver, EksService eks, Ec2Service ec2,
+                            ApsService aps, EcsTaskRoleCredentials sessions, ContainerCredentialsEndpoint endpoint,
+                            ContainerReachableEndpoint floci, ScraperLogShipper logShipper, Clock clock) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
@@ -136,11 +156,12 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         this.ec2 = ec2;
         this.aps = aps;
         this.sessions = sessions;
+        this.endpoint = endpoint;
         this.floci = floci;
         this.logShipper = logShipper;
         this.vpcLeases = new VpcContainerLeases(ec2, "AMP scraper", lifecycleManager::getDockerClient);
         this.leftovers = new ContainerReconciler(lifecycleManager, LOG);
-        this.clock = Clock.systemUTC();
+        this.clock = clock;
     }
 
     @Override
@@ -168,17 +189,26 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         if (missing.isPresent()) {
             return missing;
         }
-        String workspaceArn = JSON.readTree(scraper.getDestination()).path("ampConfiguration").path("workspaceArn")
-                .asString();
+        JsonNode destination = JSON.readTree(scraper.getDestination());
+        String datasetArn = destination.path("cloudWatchConfiguration").path("datasetArn").asString(null);
+        boolean cloudWatch = datasetArn != null;
+        String workspaceArn = destination.path("ampConfiguration").path("workspaceArn").asString();
         JsonNode roles = scraper.getRoleConfiguration() == null
                 ? JSON.createObjectNode() : JSON.readTree(scraper.getRoleConfiguration());
         String targetRoleArn = roles.path("targetRoleArn").asString(null);
         String sourceRoleArn = roles.path("sourceRoleArn").asString(null);
-        Optional<String> foreign = otherAccount(accountId, workspaceArn, targetRoleArn, sourceRoleArn);
+        Optional<String> foreign = cloudWatch
+                ? otherAccount(accountId, "dataset", datasetArn, targetRoleArn, sourceRoleArn)
+                : otherAccount(accountId, "workspace", workspaceArn, targetRoleArn, sourceRoleArn);
         if (foreign.isPresent()) {
             return foreign;
         }
-        if (!aps.workspaceExists(workspaceArn)) {
+        if (cloudWatch) {
+            Optional<String> missingDataset = CloudWatchCollector.missingDataset(datasetArn);
+            if (missingDataset.isPresent()) {
+                return missingDataset;
+            }
+        } else if (!aps.workspaceExists(workspaceArn)) {
             return Optional.of("The workspace " + workspaceArn + " does not exist.");
         }
         if (cluster.getContainerId() == null) {
@@ -192,7 +222,9 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             return Optional.of("The Amazon EKS cluster " + cluster.getName() + " has no address in its VPC for the"
                     + " collector to reach it at.");
         }
-        Optional<String> configuration = configuration(scraper, workspaceArn);
+        Optional<String> configuration = cloudWatch
+                ? CloudWatchCollector.configuration(scraper, datasetArn, accountId, region, floci.baseUrl())
+                : configuration(scraper, workspaceArn);
         if (configuration.isEmpty()) {
             return Optional.of("The scrape configuration is not a YAML mapping.");
         }
@@ -211,7 +243,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         }
 
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
-                writer, source);
+                writer, source, cloudWatch);
         try {
             return launch(collector, scraper, cluster, subnetIds, configuration.get(), writerSession.get(),
                     sourceSession.get(), now, admitted);
@@ -231,36 +263,46 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         String token = token(cluster, collector.region, sourceSession, now);
         byte[] caCertificate = Base64.getDecoder().decode(cluster.getCertificateAuthority().getData());
         String containerName = containerName(scraper.getScraperId());
-        lifecycleManager.removeIfExistsStrict(containerName);
-        ContainerSpec spec = containerBuilder.newContainer(config.services().aps().scraperImage())
+        removeEarlier(scraper.getArn(), containerName);
+        ContainerBuilder.Builder spec = containerBuilder.newContainer(collector.cloudWatch
+                        ? config.services().aps().cloudwatchCollectorImage() : config.services().aps().scraperImage())
                 .withName(containerName)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("aps", scraper.getScraperId(),
                         collector.accountId, collector.region))
                 .withLabels(Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT,
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                // At debug level the agent logs each failed scrape, which AMP's vended logs carry.
-                .withCmd(List.of("--agent", "--config.file=/" + CONFIG_FILE, "--log.format=json", "--log.level=debug"))
                 .withEnv("KUBERNETES_SERVICE_HOST", API_SERVER_HOST)
                 .withEnv("KUBERNETES_SERVICE_PORT", "443")
                 // Go reads every folder SSL_CERT_DIR names, so the cluster's CA is trusted beside the system's: the
                 // configuration's https jobs name no CA of their own.
                 .withEnv("SSL_CERT_DIR", "/etc/ssl/certs:/" + SERVICE_ACCOUNT)
-                .withEnv("AWS_CONFIG_FILE", "/" + AWS_CONFIG_FILE)
                 .withExtraHost(API_SERVER_HOST, cluster.getNodePrivateIp())
                 .withDockerNetwork(config.docker().network())
-                // Its remote_write names Floci by the Docker host when Floci serves no embedded DNS.
+                // It names Floci by the Docker host when Floci serves no embedded DNS.
                 .withHostDockerInternalOnLinux()
                 .withEmbeddedDns()
-                .withLogRotation()
-                .build();
+                .withLogRotation();
+        if (collector.cloudWatch) {
+            // At debug level, which its configuration sets, it logs each failed scrape, which AMP's vended logs carry.
+            spec.withCmd(List.of("--config=/" + CloudWatchCollector.CONFIG_FILE));
+            handWriterSession(collector, spec, writerSession, now);
+        } else {
+            // At debug level the agent logs each failed scrape, which AMP's vended logs carry.
+            spec.withCmd(List.of("--agent", "--config.file=/" + CONFIG_FILE, "--log.format=json",
+                            "--log.level=debug"))
+                    .withEnv("AWS_CONFIG_FILE", "/" + AWS_CONFIG_FILE);
+        }
+        String configFile = collector.cloudWatch ? CloudWatchCollector.CONFIG_FILE : CONFIG_FILE;
         AtomicReference<String> joinedSubnet = new AtomicReference<>();
-        lifecycleManager.createAndStart(spec, id -> {
-            copy(id, CONFIG_FILE, configuration.getBytes(StandardCharsets.UTF_8));
+        lifecycleManager.createAndStart(spec.build(), id -> {
+            copy(id, configFile, configuration.getBytes(StandardCharsets.UTF_8));
             copy(id, SERVICE_ACCOUNT + "/ca.crt", caCertificate);
             copy(id, SERVICE_ACCOUNT + "/token", token.getBytes(StandardCharsets.UTF_8));
-            copy(id, CREDENTIALS_FILE, credentialsFile(writerSession));
-            copy(id, AWS_CONFIG_FILE, ("[default]\ncredential_process = cat /" + CREDENTIALS_FILE + "\n")
-                    .getBytes(StandardCharsets.UTF_8));
+            if (!collector.cloudWatch) {
+                copy(id, CREDENTIALS_FILE, credentialsFile(writerSession));
+                copy(id, AWS_CONFIG_FILE, ("[default]\ncredential_process = cat /" + CREDENTIALS_FILE + "\n")
+                        .getBytes(StandardCharsets.UTF_8));
+            }
             joinedSubnet.set(join(collector, cluster, subnetIds, id, scraper));
             if (joinedSubnet.get() == null) {
                 throw new NoAddress(subnetIds);
@@ -296,6 +338,30 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     }
 
     /**
+     * Hands a CloudWatch collector the writer's session: the container credentials endpoint's path, with the address
+     * on the collector's network that reaches it, or, where the endpoint cannot be served, the session as keys.
+     */
+    private void handWriterSession(Collector collector, ContainerBuilder.Builder spec, SessionCredential writerSession,
+                                   Instant now) {
+        Optional<String> path = collector.writer.issue(sessions, collector.accountId, now);
+        if (path.isPresent()) {
+            try {
+                Optional<String> address = endpoint.serve(
+                        containerBuilder.resolveDockerNetwork(config.docker().network()), collector.endpointOwner);
+                if (address.isPresent()) {
+                    spec.withEnv(ContainerCredentialsEndpoint.RELATIVE_URI, path.get()).withLinkLocalIp(address.get());
+                    return;
+                }
+            } catch (IllegalStateException e) {
+                LOG.warnv("AMP scraper {0}: the container credentials endpoint cannot be served ({1}), so its "
+                        + "collector is handed its session as keys", collector.scraperId, e.getMessage());
+            }
+        }
+        ContainerCredentialsEndpoint.asKeys(writerSession).forEach(spec::withEnv);
+        collector.keysHanded = true;
+    }
+
+    /**
      * Joins the VPC network at an address of the first of {@code subnetIds} that has one, as AWS needs "at least one
      * IP address available in each subnet", taking back the address the scraper's collector had when its subnet still
      * holds it, as a restarted collector keeps its network interface; the subnet joined, or null when none has an
@@ -319,9 +385,11 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     }
 
     private Closeable followLog(Collector collector, CompletableFuture<Optional<String>> loaded) {
+        Consumer<String> watch = collector.cloudWatch
+                ? CloudWatchCollector.loadWatch(loaded) : line -> watchLoad(line, loaded);
         try {
             return logShipper.follow(collector.accountId, collector.region, collector.scraperId,
-                    collector.containerId, line -> watchLoad(line, loaded));
+                    collector.containerId, watch);
         } catch (RuntimeException e) {
             loaded.complete(Optional.of("The collector's log could not be read: " + e.getMessage()));
             return null;
@@ -389,14 +457,48 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         lifecycleManager.stopAndRemoveStrict(left.containerId(), left.logFollow());
         unremoved.remove(scraperArn, left);
         vpcLeases.releaseIfGone(left.containerId());
+        endpoint.release(left.endpointOwner());
+    }
+
+    /**
+     * Removes the scraper's earlier collector by its name, throwing while Docker cannot confirm it gone; one Docker did
+     * not confirm removed before went with it, so what it still held is given back here, before this scraper's next
+     * collector can be kept in its place. Package-private for tests.
+     */
+    void removeEarlier(String scraperArn, String containerName) {
+        lifecycleManager.removeIfExistsStrict(containerName);
+        Unremoved left = unremoved.get(scraperArn);
+        if (left != null) {
+            remove(scraperArn, left);
+        }
+    }
+
+    /**
+     * Registers a collector of {@code scraper} running in {@code containerId}, acting as the scraper's own role with a
+     * session issued now; package-private for tests that renew one.
+     *
+     * @param keysHanded whether a CloudWatch collector was handed its session as keys
+     */
+    void keepRunning(String accountId, String region, Scraper scraper, Cluster cluster, String containerId,
+                     boolean cloudWatch, boolean keysHanded) {
+        Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
+                role(scraper, null, "writer"), role(scraper, null, "source"), cloudWatch);
+        Instant now = clock.instant();
+        collector.containerId = containerId;
+        collector.keysHanded = keysHanded;
+        collector.tokenMintedAt = now;
+        collector.writerKeyId = collector.writer.current(sessions, accountId, now)
+                .map(SessionCredential::getAccessKeyId).orElse(null);
+        running.put(scraper.getArn(), collector);
     }
 
     /**
      * Keeps a collector Docker did not confirm removed for a later pass to remove; package-private for tests that seed
      * one.
      */
-    void keepUnremoved(String scraperArn, String scraperId, String containerId, Closeable logFollow) {
-        unremoved.put(scraperArn, new Unremoved(scraperId, containerId, logFollow));
+    void keepUnremoved(String scraperArn, String scraperId, String containerId, Closeable logFollow,
+                       String endpointOwner) {
+        unremoved.put(scraperArn, new Unremoved(scraperId, containerId, logFollow, endpointOwner));
     }
 
     /**
@@ -445,18 +547,25 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     }
 
     /**
-     * Removes the collector's container, gives its address back and revokes its sessions. A container Docker did not
+     * Removes the collector's container, gives its addresses back and revokes its sessions. A container Docker did not
      * confirm removed is kept in {@link #unremoved}, for {@link #stop} to remove before the scraper is deleted, and for
-     * {@link #removeLeftovers} to remove on a later pass in any case.
+     * {@link #removeLeftovers} to remove on a later pass in any case; it keeps its link-local address until then, so no
+     * other container takes one it may still answer at.
      */
     private void discard(Collector collector) {
+        boolean gone = true;
         if (collector.containerId != null) {
-            if (!lifecycleManager.stopAndConfirmRemoved(collector.containerId, collector.logFollow, 5, false)) {
-                keepUnremoved(collector.scraperArn, collector.scraperId, collector.containerId, collector.logFollow);
+            gone = lifecycleManager.stopAndConfirmRemoved(collector.containerId, collector.logFollow, 5, false);
+            if (!gone) {
+                keepUnremoved(collector.scraperArn, collector.scraperId, collector.containerId, collector.logFollow,
+                        collector.endpointOwner);
             }
             vpcLeases.releaseIfGone(collector.containerId);
         } else if (collector.logFollow != null) {
             close(collector.logFollow);
+        }
+        if (gone) {
+            endpoint.release(collector.endpointOwner);
         }
         collector.writer.revoke(sessions);
         collector.source.revoke(sessions);
@@ -486,13 +595,25 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     /**
      * Copies in the writer's session once {@link EcsTaskRoleCredentials} rotated it, and a new cluster token once the
      * one the collector has is {@link #TOKEN_RENEWAL} old. A session of a role deleted since is not renewed, so the
-     * collector's requests fail as AWS's would.
+     * collector's requests fail as AWS's would. A CloudWatch collector reads its session from the container
+     * credentials endpoint, which rotates it; one handed keys is stopped once they rotate, which keys carry no expiry
+     * its SDK could renew on, and the reconcile that called this starts it again with the new session.
      */
     private void renew(Collector collector, Instant now) {
-        Optional<SessionCredential> writerSession = collector.writer.current(sessions, collector.accountId, now);
-        if (writerSession.isPresent() && !writerSession.get().getAccessKeyId().equals(collector.writerKeyId)) {
-            copy(collector.containerId, CREDENTIALS_FILE, credentialsFile(writerSession.get()));
-            collector.writerKeyId = writerSession.get().getAccessKeyId();
+        if (!collector.cloudWatch || collector.keysHanded) {
+            Optional<SessionCredential> writerSession = collector.writer.current(sessions, collector.accountId, now);
+            if (writerSession.isPresent() && !writerSession.get().getAccessKeyId().equals(collector.writerKeyId)) {
+                if (collector.cloudWatch) {
+                    if (running.remove(collector.scraperArn, collector)) {
+                        LOG.infov("Restarting the collector of AMP scraper {0} with its role's next session",
+                                collector.scraperId);
+                        discard(collector);
+                    }
+                    return;
+                }
+                copy(collector.containerId, CREDENTIALS_FILE, credentialsFile(writerSession.get()));
+                collector.writerKeyId = writerSession.get().getAccessKeyId();
+            }
         }
         if (Duration.between(collector.tokenMintedAt, now).compareTo(TOKEN_RENEWAL) < 0) {
             return;
@@ -625,13 +746,14 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     }
 
     /**
-     * Why a collector of {@code accountId} cannot act on {@code workspaceArn} or the roles: one of them is another
-     * account's. AWS runs such a scraper when the other account's role trusts it; Floci does not read trust policies
-     * for it yet, so it runs no collector across accounts. Empty when all of them are the account's.
+     * Why a collector of {@code accountId} cannot act on its destination, the {@code kind} named
+     * {@code destinationArn}, or the roles: one of them is another account's. AWS runs such a scraper when the other
+     * account's role trusts it; Floci does not read trust policies for it yet, so it runs no collector across
+     * accounts. Empty when all of them are the account's.
      */
-    static Optional<String> otherAccount(String accountId, String workspaceArn, String... roleArns) {
-        if (!accountId.equals(accountOf(workspaceArn))) {
-            return Optional.of("The workspace " + workspaceArn + " is not in account " + accountId
+    static Optional<String> otherAccount(String accountId, String kind, String destinationArn, String... roleArns) {
+        if (!accountId.equals(accountOf(destinationArn))) {
+            return Optional.of("The " + kind + " " + destinationArn + " is not in account " + accountId
                     + ": Floci does not run cross-account scrapers yet.");
         }
         for (String roleArn : roleArns) {
@@ -714,8 +836,12 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
          * {@code accountId}, the scraper's account, as an ECS task's role is one of the task's account.
          */
         Optional<SessionCredential> current(EcsTaskRoleCredentials sessions, String accountId, Instant now) {
-            return sessions.issue(workload, roleArn, accountId, sessionName, now)
-                    .flatMap(path -> sessions.resolveByPath(path, now));
+            return issue(sessions, accountId, now).flatMap(path -> sessions.resolveByPath(path, now));
+        }
+
+        /** The container credentials endpoint's path to the role's session, the same across its rotations. */
+        Optional<String> issue(EcsTaskRoleCredentials sessions, String accountId, Instant now) {
+            return sessions.issue(workload, roleArn, accountId, sessionName, now);
         }
 
         void revoke(EcsTaskRoleCredentials sessions) {
@@ -732,13 +858,19 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         final Cluster cluster;
         final Role writer;
         final Role source;
+        /** Whether it writes to a CloudWatch dataset, as a {@link CloudWatchCollector}. */
+        final boolean cloudWatch;
+        /** What its link-local address on the container credentials endpoint's network is held under. */
+        final String endpointOwner;
         volatile String containerId;
         volatile Closeable logFollow;
         volatile Instant tokenMintedAt;
         volatile String writerKeyId;
+        /** Whether a CloudWatch collector was handed its session as keys, the endpoint being out of its reach. */
+        volatile boolean keysHanded;
 
         Collector(String accountId, String region, String scraperId, String scraperArn, Cluster cluster, Role writer,
-                  Role source) {
+                  Role source, boolean cloudWatch) {
             this.accountId = accountId;
             this.region = region;
             this.scraperId = scraperId;
@@ -746,11 +878,13 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             this.cluster = cluster;
             this.writer = writer;
             this.source = source;
+            this.cloudWatch = cloudWatch;
+            this.endpointOwner = scraperArn + "#collector#" + UUID.randomUUID();
         }
     }
 
-    /** A collector's container Docker did not confirm removed, and what to close once it is. */
-    private record Unremoved(String scraperId, String containerId, Closeable logFollow) {
+    /** A collector's container Docker did not confirm removed, what to close once it is, and its address's holder. */
+    private record Unremoved(String scraperId, String containerId, Closeable logFollow, String endpointOwner) {
     }
 
     /** No subnet of the scraper had an address to give the collector. */

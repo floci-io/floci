@@ -32,7 +32,10 @@ interface ScraperCollectors {
     /** Whether a collector of the scraper whose ARN is {@code scraperArn} runs. */
     boolean runs(String scraperArn);
 
-    /** Gives every running collector a new session file and cluster token when the ones it has near their end. */
+    /**
+     * Gives every running collector a new session and cluster token when the ones it has near their end, and stops a
+     * collector that can take a new session only by a restart, which then runs none until it is started again.
+     */
     void refresh();
 
     /**

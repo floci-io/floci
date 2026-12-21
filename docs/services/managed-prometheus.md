@@ -23,7 +23,8 @@ published to Floci's SNS, and its configuration and AMP's quotas are its limits.
 
 A **scraper** runs a real collector: a Prometheus agent container inside its EKS cluster's VPC
 that discovers and scrapes the cluster and writes what it collects to the workspace through the
-same remote write endpoint a client uses. See [Scrapers](#scrapers).
+same remote write endpoint a client uses, or an OpenTelemetry collector that writes it to a
+CloudWatch dataset. See [Scrapers](#scrapers).
 
 An **anomaly detector** scores a query with the Random Cut Forest algorithm, run by a sidecar
 container on AWS's open-source library, and writes its scores and bands back to the workspace. See
@@ -352,18 +353,22 @@ it then.
 ## Scrapers
 
 A scraper is AWS's managed collector: it scrapes an Amazon EKS cluster from inside the cluster's
-VPC and writes to a workspace. Floci runs each scraper's collector as a Prometheus agent container
-(`FLOCI_SERVICES_APS_SCRAPER_IMAGE`, `prom/prometheus:v3.17.0` by default), so what a scraper
-collects can be queried from the workspace like any other samples.
+VPC and writes to a workspace or to a CloudWatch dataset. Floci runs each scraper's collector as a
+Prometheus agent container (`FLOCI_SERVICES_APS_SCRAPER_IMAGE`, `prom/prometheus:v3.17.0` by
+default), so what a scraper collects can be queried from the workspace like any other samples. A
+scraper writing to CloudWatch runs an OpenTelemetry collector instead, AWS's ADOT build
+(`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
+`public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` by default); see
+[CloudWatch destination](#cloudwatch-destination).
 
 - **Statuses settle in the background.** `CreateScraper`, `UpdateScraper` and `DeleteScraper`
   answer `202` with `CREATING`, `UPDATING` or `DELETING`, as AWS does. A scraper is `ACTIVE` once
   its collector has loaded its configuration, `CREATION_FAILED` or `UPDATE_FAILED` with a
   `statusReason` when it cannot run, and gone once its collector is, so the provider's
   `ScraperActive` and `ScraperDeleted` waiters behave as on AWS. The reasons follow the user
-  guide's common errors: the cluster, a subnet, a security group or the workspace does not exist,
-  or no subnet has a free address. A configuration Prometheus refuses fails with Prometheus's own
-  error. A scraper that has not settled yet takes no update: `ConflictException` (409).
+  guide's common errors: the cluster, a subnet, a security group, the workspace or the dataset
+  does not exist, or no subnet has a free address. A configuration Prometheus refuses fails with
+  Prometheus's own error. A scraper that has not settled yet takes no update: `ConflictException` (409).
 - **The collector runs inside the cluster's VPC.** It joins the VPC's Docker network at an address
   leased from the first of the scraper's subnets that has one, as AWS places the collector's
   network interfaces in them, and EC2 refuses to delete that subnet while it runs. It reaches the
@@ -385,10 +390,10 @@ collects can be queried from the workspace like any other samples.
   `roleConfiguration.sourceRoleArn` when the scraper has them; otherwise both are its own
   service-linked role, `AWSServiceRoleForAmazonPrometheusScraper_<first 15 characters of its ID>`,
   which `CreateScraper` creates and the user guide's examples show. The sessions are renewed before
-  they end and revoked when the collector stops. The roles and the workspace must be the scraper's
-  account's: AWS writes across accounts when the other account's role trusts the scraper, and Floci
-  does not read that trust policy yet, so a role or workspace of another account fails the scraper
-  with a reason saying so. An update of the destination without a
+  they end and revoked when the collector stops. The roles and the workspace or dataset must be the
+  scraper's account's: AWS writes across accounts when the other account's role trusts the scraper,
+  and Floci does not read that trust policy yet, so a role, workspace or dataset of another account
+  fails the scraper with a reason saying so. An update of the destination without a
   `roleConfiguration` removes the one the scraper has, returning it to its service-linked role, as
   the user guide describes.
 - **Collectors come back.** Every minute, Floci starts the collector of each `ACTIVE` scraper that
@@ -407,7 +412,8 @@ collects can be queried from the workspace like any other samples.
   guide's vended logs page gives (`component`, `timestamp`, `message` and `scrapeConfigId`), the
   message keeping the fields Prometheus logged, its `msg` as `message` and its `err` as `error`.
   Kubernetes discovery lines are `SERVICE_DISCOVERY`, remote write lines `EXPORTER` and scrape
-  lines `COLLECTOR`. AWS does not document the log stream, so it is Floci's own: the scraper ID.
+  lines `COLLECTOR`; a CloudWatch collector's exporter lines are `EXPORTER`. AWS does not document
+  the log stream, so it is Floci's own: the scraper ID.
 - **Requests.** Every request is checked against the API model, as above. A union (`source`,
   `destination`, `scrapeConfiguration`, an exporter) must set exactly one member, and the
   configuration blob must be base64. `ListScrapers` takes its filters as query parameters, values
@@ -422,12 +428,43 @@ collects can be queried from the workspace like any other samples.
   included. `tools/aws/regen_aps_default_scraper_configuration.py` fetches it into
   `src/main/resources/aws/aps-default-scraper-configuration.json`
   (`make aps-default-scraper-configuration-sync`).
-- **Not yet.** A `vpcConfiguration` source (Amazon MSK), a CloudWatch dataset destination and
-  exporters fail the scraper with a reason saying so. Security groups must exist but do not filter
+- **Not yet.** A `vpcConfiguration` source (Amazon MSK) and exporters fail the scraper with a
+  reason saying so. Security groups must exist but do not filter
   the collector's traffic, EC2 does not show the network interfaces AWS creates, the scraper's EKS
   access entry is not created (a session of the cluster's account has `system:masters`), and the
   user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
   IP targets, Bearer authorization) are not enforced.
+
+### CloudWatch destination
+
+A `cloudWatchConfiguration` destination names a CloudWatch dataset, and CloudWatch has one per
+account and Region, `dataset/default` ("Only the default dataset is supported", CloudWatch's
+`GetDataset`); another name fails the scraper with "does not exist". The collector scrapes as the
+Prometheus agent does, with the same in-cluster discovery, and exports OTLP to Floci's CloudWatch
+metrics endpoint (`/v1/metrics`), signed SigV4 for `monitoring` in the dataset's Region, so the
+metrics are queried with CloudWatch's PromQL as the CloudWatch user guide's managed collector pages
+show. Each request stays inside the endpoint's limits the guide's collector example names, "1 MB
+uncompressed and 1,000 datapoints": batches of 200 data points, split further when they carry more
+than 1 MB.
+
+- **Names stay as scraped.** A counter keeps its `_total` (`node_cpu_seconds_total`), and a scraped
+  label is a data point attribute. A job's `job` and `instance` become the `service.name` and
+  `service.instance.id` resource attributes, queried as `@resource.service.name` and
+  `@resource.service.instance.id`. Each metric carries `cloud.provider`, `cloud.account.id` and
+  `cloud.region` resource attributes with the scraper's account and Region.
+- **The configuration** is the scrape configuration as given, without the `remote_write` and
+  `remote_read` that "do not apply" (CloudWatch user guide, Scraper configuration). A
+  configuration Prometheus refuses fails the scraper with Prometheus's own error, and one the
+  collector refuses otherwise (such as `rule_files` or `alerting`, which its Prometheus receiver
+  does not support) with the collector's error, as does any other reason it cannot start.
+- **Credentials.** The collector's image has no shell for a `credential_process`, so it reads the
+  writer's session from the container credentials endpoint, as a CodeBuild build does
+  (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), on a user-defined Docker network. On Docker's
+  default bridge no container can reach that endpoint, so the session is handed as keys, and the
+  collector restarts with the next session once the current one is rotated.
+- **Not yet.** AWS documents that the collector also adds the EKS cluster's name and ARN, its
+  instrumentation scope and a unit it infers from each metric's name, but not under which keys or
+  by which rules, so Floci adds none of them. CloudWatch's `GetDataset` is not implemented.
 
 ### IAM
 

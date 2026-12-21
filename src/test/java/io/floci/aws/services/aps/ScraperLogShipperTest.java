@@ -55,6 +55,27 @@ class ScraperLogShipperTest {
     private static final String STARTED = "{\"time\":\"2026-12-20T02:02:12Z\",\"level\":\"INFO\","
             + "\"msg\":\"Starting Prometheus Agent\"}";
 
+    // Lines as public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0 logs them at debug level in JSON.
+    private static final String OTEL_RESOURCE = "\"resource\":{\"service.instance.id\":\"a443a505\","
+            + "\"service.name\":\"aws-otel-collector\",\"service.version\":\"v0.51.0\"}";
+    private static final String OTEL_SCRAPE_FAILED = "{\"level\":\"debug\",\"ts\":\"2026-12-21T17:50:37.510Z\","
+            + "\"msg\":\"Scrape failed\"," + OTEL_RESOURCE + ",\"otelcol.component.id\":\"prometheus\","
+            + "\"otelcol.component.kind\":\"receiver\",\"otelcol.signal\":\"metrics\",\"scrape_pool\":\"unreachable\","
+            + "\"target\":\"http://127.0.0.1:1/metrics\",\"err\":\"connect: connection refused\"}";
+    private static final String OTEL_SCRAPE_WARNED = "{\"level\":\"warn\",\"ts\":\"2026-12-21T17:50:37.510Z\","
+            + "\"caller\":\"internal/transaction.go:132\",\"msg\":\"Failed to scrape Prometheus endpoint\","
+            + OTEL_RESOURCE + ",\"otelcol.component.id\":\"prometheus\",\"otelcol.component.kind\":\"receiver\","
+            + "\"otelcol.signal\":\"metrics\",\"error\":\"connect: connection refused\","
+            + "\"target_labels\":\"{instance=\\\"127.0.0.1:1\\\", job=\\\"unreachable\\\"}\"}";
+    private static final String OTEL_DNS_FAILED = "{\"level\":\"error\",\"ts\":\"2026-12-21T17:50:29.678Z\","
+            + "\"msg\":\"Error refreshing DNS targets\"," + OTEL_RESOURCE + ",\"otelcol.component.id\":\"prometheus\","
+            + "\"otelcol.component.kind\":\"receiver\",\"otelcol.signal\":\"metrics\",\"discovery\":\"dns\","
+            + "\"config\":\"dns\",\"err\":\"could not resolve\",\"stacktrace\":\"github.com/prometheus\"}";
+    private static final String OTEL_EXPORT_FAILED = "{\"level\":\"error\",\"ts\":\"2026-12-21T17:50:54.351Z\","
+            + "\"caller\":\"internal/queue_sender.go:50\",\"msg\":\"Exporting failed. Dropping data.\","
+            + OTEL_RESOURCE + ",\"otelcol.component.id\":\"otlp_http\",\"otelcol.component.kind\":\"exporter\","
+            + "\"otelcol.signal\":\"metrics\",\"error\":\"connection refused\",\"dropped_items\":5}";
+
     private final ContainerLogStreamer streamer = mock(ContainerLogStreamer.class);
     private final ContainerLogSink sink = mock(ContainerLogSink.class);
     private ApsScraperStore store;
@@ -100,6 +121,32 @@ class ScraperLogShipperTest {
         List<String> components = new ArrayList<>();
         sentEvents(2).forEach(event -> components.add(JSON.readTree(event.message()).path("component").asString()));
         assertEquals(List.of("SERVICE_DISCOVERY", "EXPORTER"), components);
+    }
+
+    @Test
+    void theCloudWatchCollectorsLinesAreTheSameEventsWithoutItsOwnFields() {
+        configure("ACTIVE", "[{\"type\":\"SERVICE_DISCOVERY\"},{\"type\":\"COLLECTOR\"},{\"type\":\"EXPORTER\"}]");
+
+        shipper.ship(ACCOUNT, REGION, SCRAPER, OTEL_SCRAPE_FAILED);
+        // The same failed scrape again, as a warning without its scrape pool: one event per failure, as the agent's.
+        shipper.ship(ACCOUNT, REGION, SCRAPER, OTEL_SCRAPE_WARNED);
+        shipper.ship(ACCOUNT, REGION, SCRAPER, OTEL_DNS_FAILED);
+        shipper.ship(ACCOUNT, REGION, SCRAPER, OTEL_EXPORT_FAILED);
+
+        List<JsonNode> events = new ArrayList<>();
+        sentEvents(3).forEach(event -> events.add(JSON.readTree(event.message())));
+        assertEquals(List.of("COLLECTOR", "SERVICE_DISCOVERY", "EXPORTER"),
+                events.stream().map(event -> event.path("component").asString()).toList());
+        JsonNode scrape = events.getFirst();
+        assertEquals("2026-12-21T17:50:37.510Z", scrape.path("timestamp").asString());
+        assertEquals("Scrape failed", scrape.path("message").path("message").asString());
+        assertEquals("unreachable", scrape.path("message").path("scrape_pool").asString());
+        assertEquals("connect: connection refused", scrape.path("message").path("error").asString());
+        assertEquals(List.of("message", "scrape_pool", "target", "error"),
+                List.copyOf(scrape.path("message").propertyNames()));
+        assertEquals(List.of("message", "discovery", "config", "error"),
+                List.copyOf(events.get(1).path("message").propertyNames()));
+        assertEquals(5, events.get(2).path("message").path("dropped_items").asInt());
     }
 
     @Test

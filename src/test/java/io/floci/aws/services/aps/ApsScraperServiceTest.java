@@ -151,6 +151,19 @@ class ApsScraperServiceTest {
     }
 
     @Test
+    void aScraperWritingToACloudWatchDatasetRunsItsCollector() {
+        ObjectNode request = request(CLUSTER, WORKSPACE, null);
+        request.putObject("destination").putObject("cloudWatchConfiguration")
+                .put("datasetArn", "arn:aws:cloudwatch:" + REGION + ":000000000000:dataset/default");
+
+        Scraper created = service.createScraper(REGION, request);
+        runPending();
+
+        assertEquals("ACTIVE", service.describeScraper(REGION, created.getScraperId()).getStatus());
+        assertEquals(List.of(created.getScraperId()), collectors.started);
+    }
+
+    @Test
     void aConfigurationThatIsNotBase64IsRefused() {
         ObjectNode request = request(CLUSTER, WORKSPACE, null);
         ((ObjectNode) request.path("scrapeConfiguration")).put("configurationBlob", "not base64!");
@@ -372,10 +385,11 @@ class ApsScraperServiceTest {
     @Test
     void anUpdateFlociCannotRunStopsTheCollectorItReplaces() {
         String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
-        ObjectNode cloudWatch = JSON.createObjectNode();
-        cloudWatch.putObject("cloudWatchConfiguration");
+        ObjectNode update = JSON.createObjectNode();
+        update.putArray("exporters").addObject().putObject("openSearchConfiguration")
+                .put("domainArn", "arn:aws:es:" + REGION + ":000000000000:domain/metrics");
 
-        service.updateScraper(REGION, scraperId, JSON.createObjectNode().set("destination", cloudWatch));
+        service.updateScraper(REGION, scraperId, update);
 
         assertEquals("UPDATE_FAILED", service.describeScraper(REGION, scraperId).getStatus());
         assertEquals(List.of(scraperId), collectors.stopped);

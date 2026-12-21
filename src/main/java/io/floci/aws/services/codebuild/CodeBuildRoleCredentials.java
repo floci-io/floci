@@ -1,22 +1,15 @@
 package io.floci.aws.services.codebuild;
 
-import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.services.ecs.container.EcsCredentialsProxy;
-import io.floci.aws.services.ecs.container.EcsTaskLinkLocalAddresses;
+import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
-import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
 import io.floci.aws.services.iam.model.SessionCredential;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /**
  * Hands a build a session of its project's service role, as CodeBuild does: "CodeBuild uses the
@@ -41,23 +34,16 @@ import java.util.concurrent.TimeoutException;
 @ApplicationScoped
 public class CodeBuildRoleCredentials {
 
-    static final String RELATIVE_URI = "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI";
     private static final Logger LOG = Logger.getLogger(CodeBuildRoleCredentials.class);
     private static final String SESSION_PREFIX = "AWSCodeBuild-";
-    private static final long SERVER_START_SECONDS = 30;
 
     private final EcsTaskRoleCredentials sessions;
-    private final EcsTaskRoleCredentialsServer server;
-    private final EcsCredentialsProxy proxy;
-    private final EcsTaskLinkLocalAddresses addresses;
+    private final ContainerCredentialsEndpoint endpoint;
 
     @Inject
-    public CodeBuildRoleCredentials(EcsTaskRoleCredentials sessions, EcsTaskRoleCredentialsServer server,
-                                    EcsCredentialsProxy proxy, EcsTaskLinkLocalAddresses addresses) {
+    public CodeBuildRoleCredentials(EcsTaskRoleCredentials sessions, ContainerCredentialsEndpoint endpoint) {
         this.sessions = sessions;
-        this.server = server;
-        this.proxy = proxy;
-        this.addresses = addresses;
+        this.endpoint = endpoint;
     }
 
     /**
@@ -75,26 +61,20 @@ public class CodeBuildRoleCredentials {
         if (path.isEmpty()) {
             throw new RoleNotFoundException("CodeBuild is not authorized to perform: sts:AssumeRole on " + roleArn);
         }
-        Optional<String> endpointNetwork = network.filter(ContainerSpec::acceptsLinkLocalIps);
-        if (endpointNetwork.isPresent()) {
-            try {
-                startServer();
-                proxy.ensureProxyOn(endpointNetwork.get());
-                String address = addresses.allocate(endpointNetwork.get(), buildArn);
-                return new BuildCredentials(Map.of(RELATIVE_URI, path.get()), address);
-            } catch (IllegalStateException e) {
-                LOG.warnv("Build {0}: the container credentials endpoint cannot be served on network {1} ({2}), "
-                        + "so the build's session is handed as keys instead", buildId, endpointNetwork.get(),
-                        e.getMessage());
+        try {
+            Optional<String> address = endpoint.serve(network, buildArn);
+            if (address.isPresent()) {
+                return new BuildCredentials(Map.of(ContainerCredentialsEndpoint.RELATIVE_URI, path.get()),
+                        address.get());
             }
+        } catch (IllegalStateException e) {
+            LOG.warnv("Build {0}: the container credentials endpoint cannot be served on network {1} ({2}), "
+                    + "so the build's session is handed as keys instead", buildId, network.orElse(null),
+                    e.getMessage());
         }
         SessionCredential session = sessions.resolveByPath(path.get(), Instant.now()).orElseThrow(() ->
                 new IllegalStateException("The session of " + roleArn + " was revoked as it was minted"));
-        Map<String, String> env = new LinkedHashMap<>();
-        env.put("AWS_ACCESS_KEY_ID", session.getAccessKeyId());
-        env.put("AWS_SECRET_ACCESS_KEY", session.getSecretAccessKey());
-        env.put("AWS_SESSION_TOKEN", session.getSessionToken());
-        return new BuildCredentials(env, null);
+        return new BuildCredentials(ContainerCredentialsEndpoint.asKeys(session), null);
     }
 
     /** Revokes every generation of the build's session, however the build ended. */
@@ -104,19 +84,7 @@ public class CodeBuildRoleCredentials {
 
     /** Returns the build's address to its network's pool, once its container is gone. */
     public void releaseAddress(String buildArn) {
-        addresses.releaseAll(buildArn);
-    }
-
-    private void startServer() {
-        try {
-            server.start().get(SERVER_START_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while starting the container credentials server", e);
-        } catch (ExecutionException | TimeoutException e) {
-            Throwable cause = e instanceof ExecutionException && e.getCause() != null ? e.getCause() : e;
-            throw new IllegalStateException("The container credentials server did not start: " + cause.getMessage(), e);
-        }
+        endpoint.release(buildArn);
     }
 
     /**

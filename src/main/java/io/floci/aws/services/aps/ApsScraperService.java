@@ -51,7 +51,7 @@ import java.util.stream.Collectors;
  * once, as AMP answers 202, and settles in the background: ACTIVE once its collector runs, CREATION_FAILED or
  * UPDATE_FAILED with the reason it cannot, and gone once its collector is. A scraper whose source cluster runs no API
  * server, as in EKS's metadata-only mode, is ACTIVE with nothing to scrape. Floci runs a scraper of an EKS cluster
- * writing to a workspace; one of a VPC source, writing to a CloudWatch dataset or with exporters, fails with a reason.
+ * writing to a workspace or a CloudWatch dataset; one of a VPC source or with exporters fails with a reason.
  *
  * <p>Every change of a collector runs on one thread, in the order asked, so a delete always follows the start it
  * overtakes. Every write of a scraper holds {@link ApsScraperStore}'s lock. A tick every minute renews the running
@@ -575,20 +575,12 @@ public class ApsScraperService {
 
     // ── Helpers ──
 
-    /**
-     * Why Floci cannot run the scraper: only a scraper of an EKS cluster writing to an AMP workspace, without
-     * exporters, runs.
-     */
+    /** Why Floci cannot run the scraper: only a scraper of an EKS cluster, without exporters, runs. */
     private static Optional<String> unsupported(Scraper scraper) {
         JsonNode source = JSON.readTree(scraper.getSource());
-        JsonNode destination = JSON.readTree(scraper.getDestination());
         if (!source.has("eksConfiguration")) {
             return Optional.of("Floci runs scrapers of an Amazon EKS cluster only; a vpcConfiguration source is not "
                     + "supported.");
-        }
-        if (!destination.has("ampConfiguration")) {
-            return Optional.of("Floci runs scrapers writing to an Amazon Managed Service for Prometheus workspace only; "
-                    + "a cloudWatchConfiguration destination is not supported.");
         }
         if (scraper.getExporters() != null && !JSON.readTree(scraper.getExporters()).isEmpty()) {
             return Optional.of("Floci runs scrapers without exporters only.");
