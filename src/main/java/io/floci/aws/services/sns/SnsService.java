@@ -3207,7 +3207,7 @@ public class SnsService implements Resettable, ResourceProvider {
                                           String region, boolean rawDelivery) {
         // The queue delivery reaches, whether the endpoint names it by ARN, URL or bare name: a policy's
         // statements and its lookup both go by the ARN.
-        String queueArn = SqsService.queueArn(queueUrl, AwsRegions.partitionFor(region), region,
+        String queueArn = SqsService.queueArn(queueUrl, regionResolver.partitionForRegion(region), region,
                 AwsArnUtils.parse(sub.getTopicArn()).accountId());
         if (!endpointAdmitsTopic("sqs", queueArn, sub.getTopicArn())) {
             deadLetterRefusal(sub, "sqs", body, messageId, messageGroupId, messageDeduplicationId, sqsAttributes,
