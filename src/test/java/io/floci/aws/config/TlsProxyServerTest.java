@@ -14,6 +14,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -377,9 +382,7 @@ class TlsProxyServerTest {
                 deadline.awaitArmed();
                 sock.getOutputStream().write(hello, 3, hello.length - 3);
                 sock.getOutputStream().flush();
-                byte[] buf = new byte[64];
-                int n = sock.getInputStream().read(buf);
-                assertEquals("ALB", new String(buf, 0, n, StandardCharsets.UTF_8));
+                assertEquals("ALB", readMarker(sock.getInputStream()));
             }
         } finally {
             closeBackend(albBackend);
@@ -418,9 +421,7 @@ class TlsProxyServerTest {
             sock.getOutputStream().write(hello, 0, 3);
             sock.getOutputStream().flush();
             deadline.awaitArmed().run();
-            byte[] buf = new byte[64];
-            int n = sock.getInputStream().read(buf);
-            assertEquals("TLS", new String(buf, 0, n, StandardCharsets.UTF_8));
+            assertEquals("TLS", readMarker(sock.getInputStream()));
         }
     }
 
@@ -449,9 +450,7 @@ class TlsProxyServerTest {
             }
             // The deadline armed by the first byte still fires: the later ones neither cancel nor re-arm it.
             expire.run();
-            byte[] buf = new byte[64];
-            int n = sock.getInputStream().read(buf);
-            assertEquals("TLS", new String(buf, 0, n, StandardCharsets.UTF_8));
+            assertEquals("TLS", readMarker(sock.getInputStream()));
         }
         assertEquals(1, deadline.armCount());
     }
@@ -473,9 +472,7 @@ class TlsProxyServerTest {
             sock.setSoTimeout(5000);
             sock.getOutputStream().write(hello, 0, 3);
             sock.getOutputStream().flush();
-            byte[] buf = new byte[64];
-            int n = sock.getInputStream().read(buf);
-            assertEquals("TLS", new String(buf, 0, n, StandardCharsets.UTF_8));
+            assertEquals("TLS", readMarker(sock.getInputStream()));
         }
         assertEquals(0, deadline.armCount(), "a port no listener claims names on never waits for a whole ClientHello");
     }
@@ -554,7 +551,10 @@ class TlsProxyServerTest {
 
             Set<String> served = new HashSet<>();
             for (String name : List.of("docker.override.test", "lambda.override.test")) {
-                if ("TLS".equals(roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello(name).getBytes()))) {
+                String marker = roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello(name).getBytes());
+                String ownedName = dockerHostOverride != null ? dockerHostOverride : lambdaDockerHostOverride;
+                assertEquals(name.equals(ownedName) ? "TLS" : "ALB", marker, "marker for " + name);
+                if ("TLS".equals(marker)) {
                     served.add(name);
                 }
             }
@@ -576,7 +576,7 @@ class TlsProxyServerTest {
 
     private NetServer startMarkerBackend(String marker, String host) throws Exception {
         NetServer server = vertx.createNetServer();
-        server.connectHandler(sock -> sock.write(marker));
+        server.connectHandler(sock -> sock.write(marker + "\n"));
         CompletableFuture<Void> started = new CompletableFuture<>();
         server.listen(0, host).onComplete(ar -> {
             if (ar.succeeded()) {
@@ -596,13 +596,30 @@ class TlsProxyServerTest {
     private String roundTrip(int proxyPort, byte[] firstBytes) throws Exception {
         awaitListening(proxyPort);
         try (Socket sock = new Socket("127.0.0.1", proxyPort)) {
+            sock.setSoTimeout(5000);
             sock.getOutputStream().write(firstBytes);
             sock.getOutputStream().flush();
-            byte[] buf = new byte[64];
-            int n = sock.getInputStream().read(buf);
-            assertTrue(n > 0, "expected a marker response from the backend");
-            return new String(buf, 0, n, StandardCharsets.UTF_8);
+            return readMarker(sock.getInputStream());
         }
+    }
+
+    @Test
+    void markerRepliesCanArriveInFragments() throws Exception {
+        try (InputStream fragments = new ByteArrayInputStream("TLS\n".getBytes(StandardCharsets.UTF_8)) {
+            @Override
+            public synchronized int read(byte[] buffer, int offset, int length) {
+                return super.read(buffer, offset, Math.min(length, 1));
+            }
+        }) {
+            assertEquals("TLS", readMarker(fragments));
+        }
+    }
+
+    /** Reads one complete fixture marker; the caller owns the stream. */
+    private static String readMarker(InputStream input) throws IOException {
+        String marker = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8)).readLine();
+        assertTrue(marker != null && !marker.isEmpty(), "expected a framed marker response from the backend");
+        return marker;
     }
 
     private void awaitListening(int port) {
