@@ -5191,6 +5191,14 @@ floci populates:
   condition on one matches nothing. The path ends at the organizational unit holding the account,
   `o-.../r-.../ou-.../`, which is the value the key's own published condition compares with
   `StringEquals`, and is `o-.../r-.../` for an account the organization holds at its root.
+  `aws:PrincipalOrgMasterAccountId`, which the global condition keys page has no entry for, is the
+  organization's `MasterAccountId`, as `DescribeOrganization` gives it. `contextMembers` in
+  `iam-global-condition-keys.json` gives it, generated from the
+  [policy simulator page](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html)'s
+  list of the organization context ("Organization context: aws:PrincipalOrgID,
+  aws:PrincipalOrgMasterAccountId, aws:PrincipalOrgPaths"): the context's described keys name AWS
+  Organizations ("the organization in AWS Organizations"), botocore's `organizations`, and the key is
+  the member of its `Organization` structure named as the key is after `aws:PrincipalOrg`.
 - `aws:PrincipalTag/<key>`: the stored tags of the IAM user making the request, including a
   `GetSessionToken` session, or of the role an assumed-role session represents, with the session
   tags the credentials were minted with over them. Tags are read

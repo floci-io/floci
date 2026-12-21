@@ -23,7 +23,10 @@ import java.util.Set;
  * carries each and what each such key takes from the endpoint, and the services the guide says support each; the
  * {@code aws:PrincipalType} the principal key values table gives each principal; and, from the AWS PrivateLink guide,
  * the endpoint services its gateway endpoint pages name and the policy of an endpoint given none; and the resource type
- * of each ARN an endpoint gives, the one whose ARN format its keys' example value matches.
+ * of each ARN an endpoint gives, the one whose ARN format its keys' example value matches; and, for each context of
+ * keys the policy simulator page says it fills in whose described keys name one AWS service, the keys of it the global
+ * condition keys page does not describe, each with the member of that service's structure named as the context is
+ * that is named as the key is.
  */
 public final class IamGlobalConditionKeys {
 
@@ -34,7 +37,8 @@ public final class IamGlobalConditionKeys {
                          Set<String> onlyThroughEndpoint, Set<String> neverThroughEndpoint,
                          Map<String, Set<String>> supportedNamespaces, Map<String, Set<String>> exceptActions,
                          Map<String, String> gatewayEndpointServiceNames, String defaultEndpointPolicy,
-                         Map<String, ArnType> endpointArnTypes, Map<String, String> tagKeyPrefixes) {}
+                         Map<String, ArnType> endpointArnTypes, Map<String, String> tagKeyPrefixes,
+                         Map<String, Map<String, String>> contextMembers) {}
 
     /**
      * A resource type, by the IAM service namespace whose resource it is and its name there, as the request resources
@@ -145,7 +149,8 @@ public final class IamGlobalConditionKeys {
                         || !root.path("calledInResourceRegion").isArray()
                         || !root.path("gatewayEndpointServiceNames").isObject()
                         || !root.path("defaultEndpointPolicy").isObject()
-                        || !root.path("endpointArnTypes").isObject()) {
+                        || !root.path("endpointArnTypes").isObject()
+                        || !root.path("contextMembers").isObject()) {
                     throw new IllegalStateException("Malformed IAM global condition key table");
                 }
                 Set<String> always = new LinkedHashSet<>();
@@ -236,6 +241,18 @@ public final class IamGlobalConditionKeys {
                     }
                     endpointArnTypes.put(typed.getKey(), new ArnType(namespace, type));
                 }
+                Map<String, Map<String, String>> contextMembers = new LinkedHashMap<>();
+                for (Map.Entry<String, JsonNode> context : root.get("contextMembers").properties()) {
+                    Map<String, String> members = new LinkedHashMap<>();
+                    for (Map.Entry<String, JsonNode> member : context.getValue().path("members").properties()) {
+                        members.put(member.getKey(), member.getValue().asString());
+                    }
+                    if (members.isEmpty()) {
+                        throw new IllegalStateException("Malformed IAM global condition key table: the "
+                                + context.getKey() + " context gives no member");
+                    }
+                    contextMembers.put(context.getKey(), Map.copyOf(members));
+                }
                 Map<String, Set<String>> sources = new LinkedHashMap<>();
                 valueSources.forEach((source, sourced) -> sources.put(source, Set.copyOf(sourced)));
                 return new Table(Set.copyOf(always), Map.copyOf(anonymousValues), Set.copyOf(redacted),
@@ -245,7 +262,7 @@ public final class IamGlobalConditionKeys {
                         Map.copyOf(supportedNamespaces), Map.copyOf(exceptActions),
                         Map.copyOf(gatewayEndpointServiceNames),
                         JacksonConfig.jsonMapper().writeValueAsString(root.get("defaultEndpointPolicy")),
-                        Map.copyOf(endpointArnTypes), Map.copyOf(tagKeyPrefixes));
+                        Map.copyOf(endpointArnTypes), Map.copyOf(tagKeyPrefixes), Map.copyOf(contextMembers));
             });
 
     private static Set<String> strings(JsonNode array) {
@@ -403,6 +420,16 @@ public final class IamGlobalConditionKeys {
      */
     public static Optional<ArnType> endpointArnType(EndpointValue value) {
         return Optional.ofNullable(TABLE.endpointArnTypes().get(value.source));
+    }
+
+    /**
+     * For each context of keys the policy simulator page says it fills in whose described keys name one AWS service,
+     * by the name it gives the context, which is the name that service gives the structure describing it
+     * ({@code Organization}), the keys of it the global condition keys page does not describe, each with the member of
+     * that structure named as it is ({@code aws:PrincipalOrgMasterAccountId}, {@code MasterAccountId}).
+     */
+    public static Map<String, Map<String, String>> contextMembers() {
+        return TABLE.contextMembers();
     }
 
     /** The policy, as a JSON document, the AWS PrivateLink guide says an endpoint created with none is given. */

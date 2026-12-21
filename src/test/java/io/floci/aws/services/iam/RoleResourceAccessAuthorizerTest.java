@@ -346,7 +346,8 @@ class RoleResourceAccessAuthorizerTest {
 
         assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()).isPresent(), equalTo(true));
         when(iamService.organizationContextOf(ACCOUNT)).thenReturn(Optional.of(
-                new PrincipalOrganization.OrganizationContext("o-exampleorg", ACCOUNT, "o-exampleorg/r-ab12/")));
+                new PrincipalOrganization.OrganizationContext("o-exampleorg",
+                        Map.of("Organization", Map.of("MasterAccountId", ACCOUNT)), "o-exampleorg/r-ab12/")));
         assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
     }
 

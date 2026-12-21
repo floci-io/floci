@@ -115,4 +115,15 @@ class IamGlobalConditionKeysTest {
                 IamGlobalConditionKeys.endpointArnType(EndpointValue.VPC_ARN));
         assertEquals(Optional.empty(), IamGlobalConditionKeys.endpointArnType(EndpointValue.ID));
     }
+
+    /**
+     * The policy simulator page lists {@code aws:PrincipalOrgMasterAccountId} in the organization context it fills in,
+     * and the global condition keys page has no entry for it: it is the member of AWS Organizations'
+     * {@code Organization} named as it is after {@code aws:PrincipalOrg}, its {@code MasterAccountId}.
+     */
+    @Test
+    void aKeyOfAContextThePageHasNoEntryForIsTheMemberOfItsStructureNamedAsItIs() {
+        assertEquals(Map.of("Organization", Map.of("aws:PrincipalOrgMasterAccountId", "MasterAccountId")),
+                IamGlobalConditionKeys.contextMembers());
+    }
 }

@@ -187,12 +187,41 @@ ENDPOINT_ACCESS = ('<html><body><p>An endpoint policy does not override or repla
                    '"Resource": "*"\n    }\n  ]\n}</code></pre></body></html>')
 
 
+SIMULATOR = ('<html><body><h6>Context that the simulator populates automatically</h6><p>The simulator populates the '
+             'following principal and organization context keys for the\n        evaluation:</p><div><ul '
+             'class="itemizedlist"><li class="listitem"><p>Principal context: <code class="code">aws:PrincipalAccount'
+             '</code>, <code class="code">aws:PrincipalArn</code></p></li><li class="listitem"><p>Organization '
+             'context: <code class="code">aws:PrincipalOrgID</code>,\n <code class="code">'
+             'aws:PrincipalOrgMasterAccountId</code>, <code class="code">aws:PrincipalOrgPaths</code></p></li></ul>'
+             '</div><p>Because these keys are populated for you, SCPs are evaluated correctly.</p></body></html>')
+
+
 def fetcher(keys: str = KEYS, variables: str = VARIABLES, notes: str = NOTES, s3: str = S3_ENDPOINTS,
-            s3_gateway: str = S3_GATEWAY, access: str = ENDPOINT_ACCESS):
+            s3_gateway: str = S3_GATEWAY, access: str = ENDPOINT_ACCESS, simulator: str = SIMULATOR):
     pages = {f.GLOBAL_KEYS_PAGE: keys, f.VARIABLES_PAGE: variables, f.HEADER_KEYS_PAGE: notes, S3_PAGE: s3,
+             f.SIMULATOR_PAGE: simulator,
              f.GATEWAY_ENDPOINT_PAGES[0]: s3_gateway, f.GATEWAY_ENDPOINT_PAGES[1]: DYNAMODB_GATEWAY,
              f.GATEWAY_ROUTING_PAGE: GATEWAY_ROUTING, f.ENDPOINT_POLICY_PAGE: access}
     return lambda url: pages[url]
+
+
+def test_every_context_the_simulator_fills_in_is_copied_with_its_keys():
+    context = f.build(fetcher())["simulatorContext"]
+    assert context["page"] == f.SIMULATOR_PAGE
+    assert context["sentence"] == f.SIMULATOR_POPULATES
+    assert context["contexts"] == {"Principal": ["aws:PrincipalAccount", "aws:PrincipalArn"],
+                                   "Organization": ["aws:PrincipalOrgID", "aws:PrincipalOrgMasterAccountId",
+                                                    "aws:PrincipalOrgPaths"]}
+
+
+def test_a_reworded_simulator_page_is_refused():
+    with pytest.raises(ValueError, match="no longer says 'The simulator populates"):
+        f.build(fetcher(simulator=SIMULATOR.replace("populates", "fills in")))
+    with pytest.raises(ValueError, match="as no context of keys"):
+        f.build(fetcher(simulator=SIMULATOR.replace("Organization context:", "Organization:")))
+    # A context listed twice would leave the first list's keys out.
+    with pytest.raises(ValueError, match="lists the Organization context twice"):
+        f.build(fetcher(simulator=SIMULATOR.replace("Principal context:", "Organization context:")))
 
 
 def test_every_entry_is_copied_with_the_sentence_stating_each_fact():

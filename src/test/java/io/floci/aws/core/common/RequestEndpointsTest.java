@@ -48,7 +48,8 @@ class RequestEndpointsTest {
     @Test
     void theEndpointsOwnerIsGivenItsOrganization() {
         RequestEndpoints endpoints = endpoints(VPC, source(List.of(ENDPOINT)),
-                new OrganizationContext("o-a1b2c3d4e5", "222222222222", "o-a1b2c3d4e5/r-ab12/"));
+                new OrganizationContext("o-a1b2c3d4e5",
+                        Map.of("Organization", Map.of("MasterAccountId", "222222222222")), "o-a1b2c3d4e5/r-ab12/"));
 
         RequestEndpoint routed = endpoints.route(CONNECTION, "s3:GetObject", "us-east-1").endpoint();
         assertEquals("o-a1b2c3d4e5", routed.ownerOrganizationId());
