@@ -277,6 +277,9 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static List<String> resolveList(JsonNode node, ProvisionContext ctx) {
+        if (node != null && node.isArray()) {
+            return ctx.engine().resolveLiteralList(node);
+        }
         JsonNode resolved = ctx.engine().resolveNode(node);
         return resolved != null && resolved.isArray() ? textList(resolved) : null;
     }

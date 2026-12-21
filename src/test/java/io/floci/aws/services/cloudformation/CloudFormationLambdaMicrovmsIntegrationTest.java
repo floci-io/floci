@@ -6,6 +6,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -35,12 +36,14 @@ class CloudFormationLambdaMicrovmsIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void connectorResolvesVpcListsOnCreateAndUpdate(boolean literalCreate) {
+    @CsvSource(delimiter = ';', textBlock = """
+            [subnet-a, subnet-b]             ; [sg-a, sg-b]
+            !Split [',', 'subnet-a,subnet-b'] ; !Ref Groups
+            [!Split ['|', 'subnet-a|subnet-b']] ; [!Split ['|', 'sg-a|sg-b']]
+            """)
+    void connectorResolvesVpcListsOnCreateAndUpdate(String subnets, String groups) {
         String stackName = "connector-lists-" + Long.toString(System.nanoTime(), 36);
-        String create = connectorTemplate(stackName,
-                literalCreate ? "[subnet-a, subnet-b]" : "!Split [',', 'subnet-a,subnet-b']",
-                literalCreate ? "[sg-a, sg-b]" : "!Ref Groups");
+        String create = connectorTemplate(stackName, subnets, groups);
         try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             client.createStack(request -> request.stackName(stackName).templateBody(create));
             try {

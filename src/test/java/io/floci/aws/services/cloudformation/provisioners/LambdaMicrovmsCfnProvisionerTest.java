@@ -46,8 +46,7 @@ class LambdaMicrovmsCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId) {
-        return new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000", "my-stack",
-                priorPhysicalId);
+        return ProvisionContexts.standalone(priorPhysicalId, null);
     }
 
     private static StackResource resource(String type) {
