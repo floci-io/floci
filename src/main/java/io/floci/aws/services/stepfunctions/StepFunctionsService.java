@@ -940,7 +940,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Executions ────────────────────────────
 
     public Execution startExecution(String stateMachineArn, String name, String input, String region) {
-        validateExecutionNameLength(name);
+        validateStartRequest(stateMachineArn, name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         if (hasInvalidExecutionNameCharacter(name) || hasNonXmlCharacter(name)) {
             describeStateMachine(unqualifiedStateMachineArn(selection.stateMachineArn()));
@@ -1061,7 +1061,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      */
     Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
                                  Consumer<EncryptionKey> keyCheck) {
-        validateExecutionNameLength(name);
+        validateStartRequest(stateMachineArn, name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         if (selection.testCaseName() != null) {
             // Matches Step Functions Local, which rejects a test case suffix here.
@@ -2754,13 +2754,26 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
     }
 
-    private static void validateExecutionNameLength(String name) {
-        if (name == null) {
-            return;
+    private static void validateStartRequest(String stateMachineArn, String name) {
+        List<String> violations = new ArrayList<>();
+        if (name != null) {
+            addIfPresent(violations,
+                    SmithyValidationErrors.lengthOutOfRange("name", name, 1, MAX_EXECUTION_NAME_LENGTH));
         }
-        String violation = SmithyValidationErrors.lengthOutOfRange("name", name, 1, MAX_EXECUTION_NAME_LENGTH);
+        if (stateMachineArn == null) {
+            violations.add(SmithyValidationErrors.notNull("stateMachineArn"));
+        } else {
+            addIfPresent(violations,
+                    SmithyValidationErrors.lengthOutOfRange("stateMachineArn", stateMachineArn, 1, MAX_ARN_LENGTH));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    private static void addIfPresent(List<String> violations, String violation) {
         if (violation != null) {
-            throw SmithyValidationErrors.validationException(violation);
+            violations.add(violation);
         }
     }
 

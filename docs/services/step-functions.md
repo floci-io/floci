@@ -537,7 +537,8 @@ input's size.
 ## Execution names
 
 A name has 1 to 80 characters. `StartExecution` and `StartSyncExecution` answer any other length with
-`ValidationException`. They answer `InvalidName` for a name with a space, a control character or one of
+`ValidationException`, in the same message as a missing `stateMachineArn` or one outside 1 to 256 characters.
+They answer `InvalidName` for a name with a space, a control character or one of
 ``< > { } [ ] ? * " # % \ ^ | ~ ` $ & , ; : /``. `StartExecution` also refuses U+FFFE, U+FFFF and unpaired
 surrogates, which `StartSyncExecution` accepts. `StartExecution` looks up the state machine before it checks
 the characters and `StartSyncExecution` after it, as on AWS.

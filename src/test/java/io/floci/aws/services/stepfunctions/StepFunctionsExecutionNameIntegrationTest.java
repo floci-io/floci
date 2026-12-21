@@ -130,13 +130,48 @@ class StepFunctionsExecutionNameIntegrationTest {
     }
 
     @Test
+    void aStateMachineArnOutsideItsLengthIsRefusedWithTheName() {
+        String tooLong = qualified(createMachine(StateMachineType.STANDARD, PASS), 257);
+        String arnViolation = "Value '" + tooLong + "' at 'stateMachineArn' failed to satisfy constraint:"
+                + " Member must have length less than or equal to 256";
+        String emptyName = "Value '' at 'name' failed to satisfy constraint: Member must have length greater than or"
+                + " equal to 1";
+        String emptyArn = "Value '' at 'stateMachineArn' failed to satisfy constraint: Member must have length"
+                + " greater than or equal to 1";
+
+        for (String arn : List.of(tooLong, "")) {
+            String violation = arn.isEmpty() ? emptyArn : arnViolation;
+            for (Executable badName : List.<Executable>of(
+                    () -> start(arn, "bad name", "{}"), () -> startSync(arn, "bad name", "{}"))) {
+                assertRefused("ValidationException", "1 validation error detected: " + violation, badName);
+            }
+            for (Executable empty : List.<Executable>of(() -> start(arn, "", "{}"), () -> startSync(arn, "", "{}"))) {
+                assertRefused("ValidationException",
+                        "2 validation errors detected: " + emptyName + "; " + violation, empty);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"StartExecution", "StartSyncExecution"})
+    void aMissingStateMachineArnIsRefusedWithTheName(String action) {
+        String missing = "Value null at 'stateMachineArn' failed to satisfy constraint: Member must not be null";
+        for (String body : List.of("{\"name\":\"bad name\"}", "{\"stateMachineArn\":null,\"name\":\"bad name\"}")) {
+            refuse(action, body, "1 validation error detected: " + missing);
+        }
+        refuse(action, "{\"name\":\"\"}", "2 validation errors detected: Value '' at 'name' failed to satisfy"
+                + " constraint: Member must have length greater than or equal to 1; " + missing);
+    }
+
+    @Test
     void startExecutionReadsTheStateMachineBeforeTheCharacters() {
         String machine = createMachine(StateMachineType.STANDARD, PASS);
 
         assertRefused("InvalidArn", null, () -> start("not-an-arn", "bad name", "{}"));
         assertRefused("StateMachineDoesNotExist", null, () -> start(MISSING, "bad name", "{}"));
         assertRefused("StateMachineDoesNotExist", null, () -> start(MISSING + ":1", "bad name", "{}"));
-        for (String arn : List.of(machine, machine + ":7", machine + ":LIVE")) {
+        assertRefused("StateMachineDoesNotExist", null, () -> start(qualified(MISSING, 256), "bad name", "{}"));
+        for (String arn : List.of(machine, machine + ":7", machine + ":LIVE", machine + ":a b")) {
             assertRefused("InvalidName", "Invalid Name: 'bad name'", () -> start(arn, "bad name", "x"));
         }
     }
@@ -144,7 +179,7 @@ class StepFunctionsExecutionNameIntegrationTest {
     @Test
     void startSyncExecutionReadsTheCharactersBeforeTheStateMachine() {
         assertRefused("InvalidArn", null, () -> startSync("not-an-arn", "bad name", "{}"));
-        for (String arn : List.of(MISSING, MISSING + ":LIVE")) {
+        for (String arn : List.of(MISSING, MISSING + ":LIVE", qualified(MISSING, 256))) {
             assertRefused("InvalidName", "Invalid Name: 'bad name'", () -> startSync(arn, "bad name", "x"));
         }
     }
@@ -174,6 +209,17 @@ class StepFunctionsExecutionNameIntegrationTest {
         if (message != null) {
             assertEquals(message, refused.awsErrorDetails().errorMessage());
         }
+    }
+
+    private static void refuse(String action, String body, String message) {
+        RestAssuredJsonUtils.awsAction("AWSStepFunctions", action, body, "application/x-amz-json-1.0")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(message));
+    }
+
+    private static String qualified(String arn, int length) {
+        return arn + ":" + "a".repeat(length - arn.length() - 1);
     }
 
     private String start(String machine, String name, String input) {
