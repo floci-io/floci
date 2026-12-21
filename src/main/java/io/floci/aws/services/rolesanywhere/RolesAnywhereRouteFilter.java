@@ -12,8 +12,8 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * Đưa request của IAM Roles Anywhere sang tiền tố nội bộ trước khi JAX-RS khớp route,
- * tránh xung đột với các route path-style của S3 và các path tag dùng chung với X-Ray.
+ * Routes IAM Roles Anywhere requests to an internal prefix before JAX-RS matching,
+ * avoiding collisions with S3 path-style routes and tag paths shared with X-Ray.
  */
 @Provider
 @PreMatching

@@ -37,6 +37,25 @@ class RolesAnywhereServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String TEST_CERTIFICATE_PEM = String.join("\n",
+            "-----BEGIN CERTIFICATE-----",
+            "MIIC9DCCAdygAwIBAgIUfzabzD8tJ09yniczWJ44kUZYWkAwDQYJKoZIhvcNAQEL",
+            "BQAwGTEXMBUGA1UEAwwOZmxvY2ktZG1zLXRlc3QwIBcNMjYxMjA0MDk1MjQ4WhgP",
+            "MjEyNjExMTAwOTUyNDhaMBkxFzAVBgNVBAMMDmZsb2NpLWRtcy10ZXN0MIIBIjAN",
+            "BgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwEHVZstYNZkxX7NTJlTVtN2nW+zH",
+            "JVBBatmvj1zTABrltJze1Ue1qSkWQt1Tr2+YAxM74cGj4x+f8DVjCjv1apWylaZw",
+            "rVrTSly7SNC0LUXcj1GBmyblNHlQADrgMN8gG0hvjcr3cTlBgofNVAcMjWozCr0B",
+            "DCH5mS0lYK+Ue8F96xgkhuIIMD23G/eK9iFi6Iglq9y7kmLx/51Qq8dX0v7KmSWe",
+            "fUjfvZYUfTe+1wheE0w7DqxOx7NxmtwbpdMV8MauHD8mJpOBTIb/Se684POwm2n+",
+            "bKUe0fFtolePb84p5E5ygFokpavBJvFYZkNGwST9GQjBmTHuhh1jXG2pUQIDAQAB",
+            "ozIwMDAdBgNVHQ4EFgQUxsp1n5i+NT4QZYrTjvM/i97p+qswDwYDVR0TAQH/BAUw",
+            "AwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAG9zQOyfzKTQe8JhySyrVleUdtiIcwwfL",
+            "92DVu0HPciz5stlULtPuc40Y2kpIwWjCkFA+gP26W/h9tEYL0nMoKEYoD8Rnxuw+",
+            "8GXZrMI2cGYTXuberP5vTnRmcUUuyjVx4Ewd0FhZKFl9tlkdDUWAfyG0nN1b8yGC",
+            "TDohLdOgEQBkpvwwhi/liTJZgGd2IDums1E2wkgvOnYWxAZwVzECFbLJPrRvhCfu",
+            "eJEDR/wl9qt+TI8+F3R+6WOqdlG1gy8gEtxH/q2Gpii/6oM1sig8Q/XUlKIdEQ9T",
+            "WjMC6tpZFTPj5/7onCJQx/lu6aM5rGd8w+5yDDXlRJok3kXIHzBLMw==",
+            "-----END CERTIFICATE-----") + "\n";
 
     private RolesAnywhereService service;
 
@@ -252,7 +271,7 @@ class RolesAnywhereServiceTest {
         assertEquals(2, page1.items().size());
         assertNotNull(page1.nextToken());
 
-        // Xóa phần tử cuối trang 1 trước khi gọi trang 2.
+        // Delete the last element of page 1 before requesting page 2.
         service.deleteTrustAnchor(page1.items().get(1).getTrustAnchorId(), REGION);
 
         RolesAnywhereService.Page<TrustAnchor> page2 =
@@ -329,12 +348,109 @@ class RolesAnywhereServiceTest {
         }
     }
 
+    @Test
+    void tagLimitIsFiftyUserTagsWithValidationException() {
+        ObjectNode req = trustAnchorRequest("tag-limit-anchor");
+        ArrayNode fiftyTags = req.putArray("tags");
+        for (int i = 0; i < 50; i++) {
+            fiftyTags.addObject().put("key", "k" + i).put("value", "v" + i);
+        }
+        TrustAnchor created = service.createTrustAnchor(req, REGION);
+        assertEquals(50, service.listTagsForResource(created.getTrustAnchorArn()).size());
+
+        ArrayNode extraTag = MAPPER.createArrayNode();
+        extraTag.addObject().put("key", "k50").put("value", "v50");
+        AwsException tagEx = assertThrows(AwsException.class,
+                () -> service.tagResource(created.getTrustAnchorArn(), extraTag));
+        assertEquals("ValidationException", tagEx.getErrorCode());
+        assertEquals(400, tagEx.getHttpStatus());
+        assertEquals("The resultant tag set must not have more than 50 user tags.", tagEx.getMessage());
+
+        ObjectNode tooManyOnCreate = trustAnchorRequest("too-many-tags-anchor");
+        ArrayNode fiftyOneTags = tooManyOnCreate.putArray("tags");
+        for (int i = 0; i < 51; i++) {
+            fiftyOneTags.addObject().put("key", "k" + i).put("value", "v" + i);
+        }
+        AwsException createEx = assertThrows(AwsException.class,
+                () -> service.createTrustAnchor(tooManyOnCreate, REGION));
+        assertEquals("ValidationException", createEx.getErrorCode());
+        assertEquals(400, createEx.getHttpStatus());
+        assertEquals("The resultant tag set must not have more than 50 user tags.", createEx.getMessage());
+    }
+
+    @Test
+    void badCertificateDataIsRejectedWithAwsMessage() {
+        for (String badCert : List.of("not-a-cert", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----")) {
+            ObjectNode req = MAPPER.createObjectNode().put("name", "bad-cert-anchor");
+            ObjectNode source = req.putObject("source");
+            source.put("sourceType", "CERTIFICATE_BUNDLE");
+            source.putObject("sourceData").put("x509CertificateData", badCert);
+            AwsException ex = assertThrows(AwsException.class, () -> service.createTrustAnchor(req, REGION));
+            assertEquals("ValidationException", ex.getErrorCode());
+            assertEquals(400, ex.getHttpStatus());
+            assertEquals("Error creating TrustAnchor. Bad certificate data", ex.getMessage());
+        }
+    }
+
+    @Test
+    void malformedAndMissingTrustAnchorIdReturnExpectedErrors() {
+        AwsException malformedEx = assertThrows(AwsException.class,
+                () -> service.getTrustAnchor("not-a-uuid", REGION));
+        assertEquals("ValidationException", malformedEx.getErrorCode());
+        assertEquals(400, malformedEx.getHttpStatus());
+        assertTrue(malformedEx.getMessage().contains("[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}"));
+
+        AwsException missingEx = assertThrows(AwsException.class,
+                () -> service.getTrustAnchor("00000000-0000-0000-0000-000000000000", REGION));
+        assertEquals("ResourceNotFoundException", missingEx.getErrorCode());
+        assertEquals(404, missingEx.getHttpStatus());
+        assertEquals("TrustAnchor not found", missingEx.getMessage());
+    }
+
+    @Test
+    void x509SanMappingRejectsCnAndAcceptsDnsUriAndNameWildcard() {
+        ObjectNode profileReq = MAPPER.createObjectNode().put("name", "san-profile");
+        profileReq.putArray("roleArns").add("arn:aws:iam::000000000000:role/Demo");
+        Profile profile = service.createProfile(profileReq, REGION);
+
+        ObjectNode badMapping = MAPPER.createObjectNode().put("certificateField", "x509SAN");
+        badMapping.putArray("mappingRules").addObject().put("specifier", "CN");
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.putAttributeMapping(profile.getProfileId(), badMapping, REGION));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+
+        ObjectNode validMapping = MAPPER.createObjectNode().put("certificateField", "x509SAN");
+        ArrayNode rules = validMapping.putArray("mappingRules");
+        rules.addObject().put("specifier", "DNS");
+        rules.addObject().put("specifier", "URI");
+        rules.addObject().put("specifier", "Name/*");
+        Profile mapped = service.putAttributeMapping(profile.getProfileId(), validMapping, REGION);
+        assertEquals(3, mapped.getAttributeMappings().getFirst().getMappingRules().size());
+    }
+
+    @Test
+    void tooManyRoleArnsReturnsStandardLengthMessage() {
+        ObjectNode req = MAPPER.createObjectNode().put("name", "too-many-roles");
+        ArrayNode roleArns = req.putArray("roleArns");
+        for (int i = 0; i < 251; i++) {
+            roleArns.add("arn:aws:iam::000000000000:role/Role" + i);
+        }
+        AwsException ex = assertThrows(AwsException.class, () -> service.createProfile(req, REGION));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals(
+                "1 validation error detected: Value at 'roleArns' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 250",
+                ex.getMessage());
+    }
+
     private ObjectNode trustAnchorRequest(String name) {
         ObjectNode req = MAPPER.createObjectNode().put("name", name);
         ObjectNode source = req.putObject("source");
         source.put("sourceType", "CERTIFICATE_BUNDLE");
         source.putObject("sourceData")
-                .put("x509CertificateData", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----");
+                .put("x509CertificateData", TEST_CERTIFICATE_PEM);
         return req;
     }
 }

@@ -41,7 +41,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Các REST JSON route control plane của IAM Roles Anywhere, gắn dưới {@link RolesAnywhereRouteFilter#INTERNAL_PREFIX}.
+ * IAM Roles Anywhere control plane REST JSON routes, mounted under {@link RolesAnywhereRouteFilter#INTERNAL_PREFIX}.
  */
 @Path(RolesAnywhereRouteFilter.INTERNAL_PREFIX)
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)

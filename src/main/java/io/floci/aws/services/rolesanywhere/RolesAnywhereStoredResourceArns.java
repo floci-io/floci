@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Cung cấp tra cứu tags của resource Roles Anywhere cho IAM condition {@code aws:ResourceTag}.
+ * Resolves stored tags for Roles Anywhere resources for IAM {@code aws:ResourceTag} conditions.
  */
 @ApplicationScoped
 public class RolesAnywhereStoredResourceArns implements StoredResourceArns {

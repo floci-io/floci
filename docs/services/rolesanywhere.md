@@ -49,8 +49,9 @@ settings, and tagging. Resources are persisted and isolated by account and regio
 - `CreateSession` (the data plane call signed with an X.509 certificate by the credential helper)
   is not modeled by botocore and is out of scope here. Because `CreateSession` creates subjects
   in AWS, `ListSubjects` returns an empty list until the data plane is implemented.
-- Certificate and CRL payloads are validated for required fields and base64 encoding (for CRLs),
-  not cryptographically parsed or verified.
+- X.509 certificate bundles are parsed for valid PEM certificate syntax and CRL payloads are
+  validated for base64 encoding; certificate chains and revocation signatures are not verified
+  against a CA.
 - Default notification settings (`CA_CERTIFICATE_EXPIRY` and `END_ENTITY_CERTIFICATE_EXPIRY`,
   threshold `45`, channel `ALL`) are initialized on each trust anchor with `configuredBy` set to
   the `rolesanywhere` service principal. Custom settings record the caller's account ID.

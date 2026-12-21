@@ -23,9 +23,15 @@ import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -38,15 +44,15 @@ import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
- * Control plane cho IAM Roles Anywhere: trust anchors, profiles, attribute mappings,
- * CRLs, subjects, notification settings và tags.
+ * IAM Roles Anywhere control plane: trust anchors, profiles, attribute mappings,
+ * CRLs, subjects, notification settings, and tags.
  */
 @ApplicationScoped
 public class RolesAnywhereService implements Resettable {
 
     static final String SERVICE = "rolesanywhere";
 
-    private static final int MAX_TAGS = 200;
+    private static final int MAX_TAGS = 50;
     private static final int MAX_ROLE_ARNS = 250;
     private static final int MAX_MANAGED_POLICIES = 50;
     private static final int DEFAULT_DURATION_SECONDS = 3600;
@@ -63,6 +69,8 @@ public class RolesAnywhereService implements Resettable {
     private static final String EVENT_CA_EXPIRY = "CA_CERTIFICATE_EXPIRY";
     private static final String EVENT_EE_EXPIRY = "END_ENTITY_CERTIFICATE_EXPIRY";
 
+    private static final String UUID_REGEX = "[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}";
+    private static final Pattern UUID_PATTERN = Pattern.compile(UUID_REGEX);
     private static final Pattern RESOURCE_NAME_PATTERN = Pattern.compile("[ a-zA-Z0-9-_]*");
     private static final Pattern ALIAS_NAME_PATTERN =
             Pattern.compile("(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?");
@@ -292,7 +300,7 @@ public class RolesAnywhereService implements Resettable {
     public Profile updateProfile(String profileId, JsonNode request, String region) {
         Profile profile = requireProfile(profileId, region);
         requireObject(request, "Request body");
-        // Kiểm tra toàn bộ field trước khi gán lên object trong storage để tránh ghi dở khi validation lỗi.
+        // Validate all fields before mutating the stored profile so a failed update leaves state unchanged.
         String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
         boolean hasSessionPolicy = request.has("sessionPolicy");
         String newSessionPolicy = hasSessionPolicy && !request.get("sessionPolicy").isNull()
@@ -390,6 +398,7 @@ public class RolesAnywhereService implements Resettable {
         List<MappingRule> rules = new ArrayList<>();
         for (JsonNode ruleNode : request.get("mappingRules")) {
             String specifier = requiredText(ruleNode, "specifier");
+            validateMappingSpecifier(certificateField, specifier);
             rules.add(new MappingRule(specifier));
         }
 
@@ -692,23 +701,28 @@ public class RolesAnywhereService implements Resettable {
     }
 
     private TrustAnchor requireTrustAnchor(String trustAnchorId, String region) {
+        if (trustAnchorId == null || !UUID_PATTERN.matcher(trustAnchorId).matches()) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.pattern("trustAnchorId", trustAnchorId, UUID_REGEX));
+        }
         return trustAnchors.get(key(region, trustAnchorId))
-                .orElseThrow(() -> notFound("TrustAnchor " + trustAnchorId + " not found."));
+                .orElseThrow(() -> notFound("TrustAnchor not found"));
     }
 
     private void requireTrustAnchorByArn(String trustAnchorArn, String region) {
         if (!AwsArnUtils.isArnFor(trustAnchorArn, SERVICE, "trust-anchor")) {
-            throw notFound("TrustAnchor " + trustAnchorArn + " not found.");
+            throw notFound("TrustAnchor not found");
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(trustAnchorArn);
         if (!parsed.accountId().equals(regionResolver.getAccountId())
                 || !parsed.region().equals(region)
                 || !matchesRegionPartition(parsed)) {
-            throw notFound("TrustAnchor " + trustAnchorArn + " not found.");
+            throw notFound("TrustAnchor not found");
         }
-        TrustAnchor anchor = requireTrustAnchor(parsed.resourceId(), region);
+        TrustAnchor anchor = trustAnchors.get(key(region, parsed.resourceId()))
+                .orElseThrow(() -> notFound("TrustAnchor not found"));
         if (!trustAnchorArn.equals(anchor.getTrustAnchorArn())) {
-            throw notFound("TrustAnchor " + trustAnchorArn + " not found.");
+            throw notFound("TrustAnchor not found");
         }
     }
 
@@ -795,10 +809,16 @@ public class RolesAnywhereService implements Resettable {
         if ("AWS_ACM_PCA".equals(sourceType)) {
             data.setAcmPcaArn(requiredText(dataNode, "acmPcaArn"));
         } else if ("CERTIFICATE_BUNDLE".equals(sourceType)) {
-            data.setX509CertificateData(requiredText(dataNode, "x509CertificateData"));
+            String certData = requiredText(dataNode, "x509CertificateData");
+            validateX509CertificateBundle(certData);
+            data.setX509CertificateData(certData);
         } else {
             if (hasNonNull(dataNode, "x509CertificateData")) {
-                data.setX509CertificateData(dataNode.get("x509CertificateData").asString());
+                String certData = dataNode.get("x509CertificateData").asString();
+                if (!certData.isBlank()) {
+                    validateX509CertificateBundle(certData);
+                }
+                data.setX509CertificateData(certData);
             }
             if (hasNonNull(dataNode, "acmPcaArn")) {
                 data.setAcmPcaArn(dataNode.get("acmPcaArn").asString());
@@ -843,15 +863,15 @@ public class RolesAnywhereService implements Resettable {
         if (!tagsNode.isArray()) {
             throw validation("tags must be an array");
         }
-        if (tagsNode.size() > MAX_TAGS) {
-            throw tooManyTags();
-        }
         for (JsonNode tag : tagsNode) {
             String tagKey = requiredText(tag, "key");
             String tagValue = tag.has("value") && !tag.get("value").isNull()
                     ? tag.get("value").asString()
                     : "";
             result.put(tagKey, tagValue);
+        }
+        if (result.size() > MAX_TAGS) {
+            throw tooManyTags();
         }
         return result;
     }
@@ -868,8 +888,9 @@ public class RolesAnywhereService implements Resettable {
         if (!node.isArray()) {
             throw validation(field + " must be an array");
         }
-        if (node.size() > maxSize) {
-            throw validation(field + " cannot contain more than " + maxSize + " entries");
+        String sizeViolation = SmithyValidationErrors.sizeOutOfRange(field, node.size(), 0, maxSize);
+        if (sizeViolation != null) {
+            throw SmithyValidationErrors.validationException(sizeViolation);
         }
         List<String> list = new ArrayList<>();
         for (JsonNode item : node) {
@@ -927,6 +948,35 @@ public class RolesAnywhereService implements Resettable {
             throw validation("Invalid certificateField: " + certificateField);
         }
         return certificateField;
+    }
+
+    private void validateMappingSpecifier(String certificateField, String specifier) {
+        if ("x509SAN".equals(certificateField) && !isValidSanSpecifier(specifier)) {
+            throw validation("Invalid mapping rule specifier '" + specifier + "' for certificateField x509SAN");
+        }
+    }
+
+    private static boolean isValidSanSpecifier(String specifier) {
+        if ("DNS".equals(specifier) || "URI".equals(specifier) || "Name".equals(specifier)) {
+            return true;
+        }
+        return specifier.startsWith("Name/") && specifier.length() > "Name/".length()
+                && !specifier.substring("Name/".length()).isBlank();
+    }
+
+    private void validateX509CertificateBundle(String certData) {
+        if (certData == null || !certData.contains("-----BEGIN CERTIFICATE-----")) {
+            throw validation("Error creating TrustAnchor. Bad certificate data");
+        }
+        try {
+            Collection<? extends Certificate> certs = CertificateFactory.getInstance("X.509")
+                    .generateCertificates(new ByteArrayInputStream(certData.getBytes(StandardCharsets.UTF_8)));
+            if (certs == null || certs.isEmpty()) {
+                throw validation("Error creating TrustAnchor. Bad certificate data");
+            }
+        } catch (CertificateException e) {
+            throw validation("Error creating TrustAnchor. Bad certificate data");
+        }
     }
 
     private String validateBase64(String value, String field) {
@@ -1011,7 +1061,6 @@ public class RolesAnywhereService implements Resettable {
     }
 
     private static AwsException tooManyTags() {
-        return new AwsException("TooManyTagsException",
-                "Resource cannot have more than " + MAX_TAGS + " tags.", 400);
+        return validation("The resultant tag set must not have more than 50 user tags.");
     }
 }
