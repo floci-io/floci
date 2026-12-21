@@ -19,6 +19,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CreateTaskSetRequest;
+import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.TaskSet;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetGroup;
@@ -1578,6 +1579,7 @@ public class CodeDeployService {
         String deploymentId = deployment.getDeploymentId();
         TaskSet greenTaskSet = null;
         TaskSet blueTaskSet = null;
+        boolean promoted = false;
         try {
             deployment.setStatus("InProgress");
             deployment.setStartTime(EpochSeconds.fromInstant(clock.instant()));
@@ -1617,7 +1619,15 @@ public class CodeDeployService {
                 // its startedBy, which is how a client tells a CodeDeploy set from an external one.
                 createTaskSet.setExternalId(deploymentId);
                 createTaskSet.setStartedBy("CODE_DEPLOY");
+                if (greenTgArn != null && appSpec.containerName != null) {
+                    EcsLoadBalancer greenTarget = new EcsLoadBalancer();
+                    greenTarget.setTargetGroupArn(greenTgArn);
+                    greenTarget.setContainerName(appSpec.containerName);
+                    greenTarget.setContainerPort(appSpec.containerPort);
+                    createTaskSet.setLoadBalancers(List.of(greenTarget));
+                }
                 greenTaskSet = ecsService.createTaskSet(createTaskSet, region);
+                ecsService.startTaskSetTasks(clusterName, serviceName, greenTaskSet.getTaskSetArn(), region);
                 appendTaskSetInfo(ecsTargetMap, greenTaskSet, greenTgArn, 0.0);
                 finishLifecycleEvent(installEvent, "Succeeded");
             } catch (Exception e) {
@@ -1680,6 +1690,7 @@ public class CodeDeployService {
             if (greenTaskSet != null) {
                 ecsService.updateServicePrimaryTaskSet(clusterName, serviceName,
                         greenTaskSet.getTaskSetArn(), region);
+                promoted = true;
             }
 
             // Terminate blue task set
@@ -1706,7 +1717,18 @@ public class CodeDeployService {
             LOG.warnv("ECS deployment {0} failed: {1}", deploymentId, e.getMessage());
             finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed", e.getMessage());
         } finally {
+            if (greenTaskSet != null && !promoted) {
+                discardTaskSet(clusterName, serviceName, greenTaskSet, region);
+            }
             stopFlags.remove(deploymentId);
+        }
+    }
+
+    private void discardTaskSet(String clusterName, String serviceName, TaskSet taskSet, String region) {
+        try {
+            ecsService.deleteTaskSet(clusterName, serviceName, taskSet.getTaskSetArn(), true, region);
+        } catch (Exception e) {
+            LOG.debugv("Could not delete the replacement task set {0}: {1}", taskSet.getId(), e.getMessage());
         }
     }
 
