@@ -476,7 +476,10 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   subnet. A `SetSubnets` that leaves a subnet removes its node, and a node in a subnet the load
   balancer keeps stays at its address.
 - A relay container at each address listens on every listener port of the load balancer and
-  forwards each connection to a socket of that listener's own on Floci. The socket serves the
+  forwards each connection to a socket of that listener's own on Floci, at Floci's address on the
+  Docker network the relay shares with it. The socket listens on a port Docker doesn't publish, so
+  a `FLOCI_DOCKER_HOST_OVERRIDE` host doesn't lead to it; the override, or the host alias, is used
+  only when Floci isn't on that network. The socket serves the
   listener alone, so two load balancers can both listen on 443, or any other port, a TCP listener
   needs no port of its own, and a listener on a port Floci holds itself (its own port, or 443 with
   TLS on) is served too. An HTTPS listener terminates TLS there with its own certificates, and a
