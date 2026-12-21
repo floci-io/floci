@@ -891,6 +891,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return method;
     }
 
+    /** Restores the complete method held before an internal CloudFormation update. */
+    public synchronized void restoreMethod(String region, String apiId, String resourceId, String httpMethod,
+                                           MethodConfig method) {
+        ApiGatewayResource resource = getResource(region, apiId, resourceId);
+        resource.getResourceMethods().put(httpMethod.toUpperCase(), method);
+        resourceStore.put(resourceKey(region, apiId, resourceId), resource);
+    }
+
     public synchronized void deleteMethod(String region, String apiId, String resourceId, String httpMethod) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         resource.getResourceMethods().remove(httpMethod.toUpperCase());
