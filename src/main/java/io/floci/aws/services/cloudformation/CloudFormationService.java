@@ -3596,8 +3596,10 @@ public class CloudFormationService implements ResourceProvider {
                     stack.setStackPolicyBody(stackPolicy);
                 }
                 stack.replaceTags(operationTags);
-                stack.getResources().values().forEach(resource -> resource.getAttributes()
-                        .remove(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR));
+                stack.getResources().values().forEach(resource -> {
+                    resource.getAttributes().remove(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR);
+                    CfnRollback.commitCreate(resource);
+                });
                 refreshTemplateUses(stack, resources, conditions, physicalIds);
                 if (hasReplacementUpdates(stack) || hasRemovedOrConditionFalseResources(stack, resources, conditions)) {
                     stack.setStatus("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS");
@@ -3633,6 +3635,7 @@ public class CloudFormationService implements ResourceProvider {
                 return;
             }
 
+            stack.getResources().values().forEach(CfnRollback::commitCreate);
             // Recorded before the status, as the failed paths do: once the status is terminal another
             // operation may take the stack and its token, and this event carries this operation's.
             addEvent(stack, stack.getStackName(), stack.getStackId(),

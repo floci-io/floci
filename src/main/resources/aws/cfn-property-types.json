@@ -28,6 +28,7 @@
     "AWS::EventsV2::ResourcePolicy": "AWS::EventsV2::ResourcePolicy",
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
+    "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination"
   },
@@ -4724,6 +4725,22 @@
         "S3Bucket",
         "S3Key"
       ]
+    },
+    "AWS::Lambda::ResourcePolicy": {
+      "type": "structure",
+      "members": {
+        "PolicyDocument": "Json",
+        "ResourceArn": "AWS::Lambda::ResourcePolicy.ResourceArn"
+      },
+      "required": [
+        "ResourceArn",
+        "PolicyDocument"
+      ]
+    },
+    "AWS::Lambda::ResourcePolicy.ResourceArn": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 1024
     },
     "AWS::ObservabilityAdmin::TelemetryEnrichment": {
       "type": "structure",
