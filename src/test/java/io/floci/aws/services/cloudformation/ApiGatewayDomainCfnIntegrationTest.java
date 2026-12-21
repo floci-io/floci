@@ -11,6 +11,8 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -307,15 +309,40 @@ class ApiGatewayDomainCfnIntegrationTest {
     void basePathMappingWaitsForTheGeneratedSamStage() throws Exception {
         String stack = "sam-stage-create-" + UUID.randomUUID();
         String domain = stack + ".example.com";
+        assertSamStageMapping(stack, domain, SAM_API_TEMPLATE.formatted(domain));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"BasePathMapping", "Mapping"})
+    void basePathMappingReferencesTheGeneratedSamStage(String mappingId) throws Exception {
+        String stack = "sam-stage-ref-" + UUID.randomUUID();
+        String domain = stack + ".example.com";
+        ObjectNode template = samApiWithStageParameter(SAM_API_TEMPLATE.formatted(domain));
+        ObjectNode resources = template.withObject("/Resources");
+        ObjectNode mapping = (ObjectNode) resources.remove("Mapping");
+        mapping.remove("DependsOn");
+        mapping.withObject("/Properties").putObject("Stage").put("Ref", "SamApi.Stage");
+        resources.set(mappingId, mapping);
+
+        assertSamStageMapping(stack, domain, template.toString());
+    }
+
+    @Test
+    void basePathMappingToAMissingStageRollsBack() throws Exception {
+        String stack = "sam-stage-missing-" + UUID.randomUUID();
+        String domain = stack + ".example.com";
+        ObjectNode template = (ObjectNode) JacksonConfig.jsonMapper().readTree(SAM_API_TEMPLATE.formatted(domain));
+        ObjectNode mapping = template.withObject("/Resources/Mapping");
+        mapping.remove("DependsOn");
+        mapping.withObject("/Properties").put("Stage", "absent");
+
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1);
-             AutoCloseable cleanup = createSamStack(cfn, stack, SAM_API_TEMPLATE.formatted(domain))) {
-            String stacks = describeStacks(stack, "CREATE_COMPLETE");
-            String apiId = outputValue(stacks, "ApiId");
-            getMapping(domain, "v1").statusCode(200)
-                    .body("restApiId", equalTo(apiId))
-                    .body("stage", equalTo("staging"));
+             AutoCloseable cleanup = createSamStack(cfn, stack, template.toString())) {
+            CfnStackWaits.awaitStatus(cfn, stack, "ROLLBACK_COMPLETE");
+            assertTrue(cfn.describeStackEvents(r -> r.stackName(stack)).stackEvents().stream()
+                    .anyMatch(event -> "Mapping".equals(event.logicalResourceId())
+                            && "Invalid stage identifier specified".equals(event.resourceStatusReason())));
         }
-        getDomain(domain).statusCode(404);
     }
 
     @Test
@@ -323,11 +350,8 @@ class ApiGatewayDomainCfnIntegrationTest {
         String stack = "sam-stage-update-" + UUID.randomUUID();
         String domain = stack + ".example.com";
         String update = SAM_API_TEMPLATE.formatted(domain);
-        ObjectNode original = (ObjectNode) JacksonConfig.jsonMapper().readTree(update);
-        ObjectNode resources = (ObjectNode) original.path("Resources");
-        resources.remove("Mapping");
-        original.putObject("Parameters").putObject("StageParam").put("Type", "String").put("Default", "staging");
-        ((ObjectNode) resources.path("SamApi").path("Properties")).putObject("StageName").put("Ref", "StageParam");
+        ObjectNode original = samApiWithStageParameter(update);
+        original.withObject("/Resources").remove("Mapping");
 
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1);
              ApiGatewayClient gateway = AwsTestClients.create(ApiGatewayClient.builder(), "000000000000", Region.US_EAST_1);
@@ -343,6 +367,25 @@ class ApiGatewayDomainCfnIntegrationTest {
             assertEquals("staging", gateway.getStage(r -> r.restApiId(apiId).stageName("staging")).stageName());
             assertEquals(apiId, gateway.getBasePathMapping(r -> r.domainName(domain).basePath("v1")).restApiId());
         }
+    }
+
+    private static ObjectNode samApiWithStageParameter(String templateBody) {
+        ObjectNode template = (ObjectNode) JacksonConfig.jsonMapper().readTree(templateBody);
+        template.putObject("Parameters").putObject("StageParam").put("Type", "String").put("Default", "staging");
+        template.withObject("/Resources/SamApi/Properties").putObject("StageName").put("Ref", "StageParam");
+        return template;
+    }
+
+    private static void assertSamStageMapping(String stack, String domain, String template) throws Exception {
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1);
+             AutoCloseable cleanup = createSamStack(cfn, stack, template)) {
+            String stacks = describeStacks(stack, "CREATE_COMPLETE");
+            String apiId = outputValue(stacks, "ApiId");
+            getMapping(domain, "v1").statusCode(200)
+                    .body("restApiId", equalTo(apiId))
+                    .body("stage", equalTo("staging"));
+        }
+        getDomain(domain).statusCode(404);
     }
 
     private static AutoCloseable createSamStack(CloudFormationClient cfn, String name, String template) {
