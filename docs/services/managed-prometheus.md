@@ -352,14 +352,15 @@ it then.
 
 ## Scrapers
 
-A scraper is AWS's managed collector: it scrapes an Amazon EKS cluster from inside the cluster's
-VPC and writes to a workspace or to a CloudWatch dataset. Floci runs each scraper's collector as a
-Prometheus agent container (`FLOCI_SERVICES_APS_SCRAPER_IMAGE`, `prom/prometheus:v3.17.0` by
-default), so what a scraper collects can be queried from the workspace like any other samples. A
-scraper writing to CloudWatch runs an OpenTelemetry collector instead, AWS's ADOT build
-(`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
+A scraper is AWS's managed collector: it scrapes an Amazon EKS cluster, or a VPC such as an Amazon
+MSK cluster's, from inside the VPC and writes to a workspace or to a CloudWatch dataset. Floci runs
+each scraper's collector as a Prometheus agent container (`FLOCI_SERVICES_APS_SCRAPER_IMAGE`,
+`prom/prometheus:v3.17.0` by default), so what a scraper collects can be queried from the workspace
+like any other samples. A scraper writing to CloudWatch runs an OpenTelemetry collector instead,
+AWS's ADOT build (`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
 `public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` by default); see
-[CloudWatch destination](#cloudwatch-destination).
+[CloudWatch destination](#cloudwatch-destination). A managed Kafka exporter runs beside the
+collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter).
 
 - **Statuses settle in the background.** `CreateScraper`, `UpdateScraper` and `DeleteScraper`
   answer `202` with `CREATING`, `UPDATING` or `DELETING`, as AWS does. A scraper is `ACTIVE` once
@@ -404,7 +405,7 @@ scraper writing to CloudWatch runs an OpenTelemetry collector instead, AWS's ADO
   collector Docker could not remove, even one whose scraper a reset wiped, is removed by a later
   pass. Collectors
   stop when Floci does, and the ones a Floci that crashed left running are removed when it starts
-  again; until they are, a deleted scraper whose cluster runs an API server waits for its own. An update Floci cannot run stops the collector the scraper had.
+  again; until they are, a deleted scraper whose cluster runs an API server, or of a VPC source while Docker answers, waits for its own. An update Floci cannot run stops the collector the scraper had.
 - **Logging.** `UpdateScraperLoggingConfiguration` works like the workspace's logging
   configuration: `ACTIVE` when the account has the log group, else `CREATION_FAILED` or
   `UPDATE_FAILED` with the same reason. Without `scraperComponents`, every component is logged.
@@ -428,12 +429,54 @@ scraper writing to CloudWatch runs an OpenTelemetry collector instead, AWS's ADO
   included. `tools/aws/regen_aps_default_scraper_configuration.py` fetches it into
   `src/main/resources/aws/aps-default-scraper-configuration.json`
   (`make aps-default-scraper-configuration-sync`).
-- **Not yet.** A `vpcConfiguration` source (Amazon MSK) and exporters fail the scraper with a
-  reason saying so. Security groups must exist but do not filter
+- **Not yet.** A managed OpenSearch exporter fails the scraper with a reason saying so. Security
+  groups must exist but do not filter
   the collector's traffic, EC2 does not show the network interfaces AWS creates, the scraper's EKS
   access entry is not created (a session of the cluster's account has `system:masters`), and the
   user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
   IP targets, Bearer authorization) are not enforced.
+
+### VPC source and the managed Kafka exporter
+
+A `vpcConfiguration` source places the collector in the VPC of its subnets, as AWS does for "VPC-based
+sources that support DNS-based service discovery", at an address leased from the first subnet that
+has one. There is no in-cluster discovery: the collector scrapes the targets its configuration names.
+
+A `kafkaConfiguration` exporter is the user guide's managed Kafka exporter. Floci runs it as
+kafka_exporter (`FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE`, `danielqsj/kafka-exporter:v1.12.0` by
+default) in the collector's network namespace, reading the MSK cluster's Redpanda broker, so the
+guide's consumer group metrics (`kafka_consumergroup_lag`, `kafka_consumergroup_current_offset`,
+`kafka_consumergroup_members`) and the exporter's topic metrics (`kafka_topic_partitions` and the
+rest) reach the destination under the same names and labels.
+
+- **The `kafka-exporter` job.** The configuration must have a job named exactly `kafka-exporter`,
+  and Floci points it at the exporter: its targets, discovery, scheme and path are replaced, and
+  rules that reset where it scrapes go after its own relabel rules, as "you cannot use relabel rules
+  to change how the collector connects to the exporter". Its other relabel rules and its
+  `metric_relabel_configs` apply as written.
+- **Filters.** `topicFilter` selects the topics the exporter reads topic metrics for, and
+  `consumerGroupFilter` the groups; an omitted filter selects all of them. A selected group's
+  metrics include the other topics its members consume, as the guide says they can.
+- **Checked on create and update.** As AWS validates the cluster when a scraper is created or
+  updated, `CreateScraper` and `UpdateScraper` answer `ValidationException` when a filter does not
+  start with `^` and end with `$`, has a control character or is no RE2 regular expression, and
+  when the cluster misses a prerequisite in the guide: it does not exist in the scraper's account
+  and Region, is MSK Serverless, is not `ACTIVE`, has IAM authentication off, has Express brokers or
+  runs Kafka older than 3.6.0. A configuration without the `kafka-exporter` job "is rejected" the
+  same way. Every update is checked against what the scraper has once it applies: one without
+  `exporters` keeps the scraper's exporter, so its cluster must still meet them and its
+  configuration keep the job, and `exporters` `[]` removes it.
+- **Restarts.** A cluster created while no Docker daemon was reachable has no broker: its scraper
+  runs the collector alone, and the next minute's pass restarts it with the exporter once the
+  broker runs. A collector whose exporter stopped, or whose cluster's broker stopped or came back at
+  another address, is restarted the same way.
+- **Not yet.** The exporter reads the broker over its plaintext listener, not the IAM listener on
+  9098, whatever the scraper's subnets and security groups, and with no MSK cluster policy to
+  check; the brokers are not placed in their VPC, so Open Monitoring's JMX and node exporter
+  targets on ports 11001 and 11002 do not answer. The guide says the collector sets the job's scrape
+  interval but not to what, so the configured one applies. A group without members reports only
+  `kafka_consumergroup_members`, not its committed offsets. The exporter's own log lines are not
+  sent to the scraper's log group.
 
 ### CloudWatch destination
 
