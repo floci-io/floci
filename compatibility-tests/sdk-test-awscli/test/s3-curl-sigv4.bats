@@ -85,9 +85,9 @@ body() { cat "$BATS_TEST_TMPDIR/body"; }
     s3curl -X PUT --data-binary 'b' "$URL/runs%2Fa%20b" >/dev/null
 
     # Floci currently percent-encodes these Key values RFC-3986-style (%2F, %20); real AWS
-    # form-encodes them instead ('/' left literal, space -> '+'), a known, separately
-    # tracked gap. Each key is accepted in either encoding, so this stays correct when that
-    # gap closes, while a missing, unencoded or wrong key still fails.
+    # form-encodes them instead ('/' left literal, space -> '+'), a known gap tracked in
+    # floci-io/floci#11738. Each key is accepted in either encoding, so this stays correct
+    # when that gap closes, while a missing, unencoded or wrong key still fails.
     run s3curl "$URL?list-type=2&encoding-type=url&max-keys=128&prefix=runs%2F"
     assert_output "200"
     [[ "$(body)" == *"<KeyCount>2</KeyCount>"* ]]
