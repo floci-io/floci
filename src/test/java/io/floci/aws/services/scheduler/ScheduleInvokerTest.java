@@ -663,6 +663,17 @@ class ScheduleInvokerTest {
     }
 
     @Test
+    void universalLambdaInvokeRefusesAPayloadThatIsNotJsonBeforeCallingLambda() {
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> invoke(universalTarget("lambda:invoke", "{\"FunctionName\":\"fn\",\"Payload\":\"x\"}"),
+                        "us-east-1"));
+
+        assertEquals("InvalidRequestContentException", thrown.getErrorCode());
+        assertEquals(400, thrown.getHttpStatus());
+        verifyNoInteractions(lambdaService);
+    }
+
+    @Test
     void universalSfnStartExecutionPassesArnNameAndInput() {
         String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:m";
         invoke(universalTarget("sfn:startExecution",

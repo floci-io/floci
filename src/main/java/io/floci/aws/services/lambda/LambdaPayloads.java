@@ -12,7 +12,7 @@ import java.io.IOException;
  * Refuses an Invoke payload that is not JSON. AWS reads it with Jackson 2 and returns that parser's message, so this
  * reads it with Jackson 2 too, under the name length AWS allows.
  */
-final class LambdaPayloads {
+public final class LambdaPayloads {
 
     private static final JsonFactory JACKSON2 = JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxNameLength(131_072).build())
@@ -21,7 +21,7 @@ final class LambdaPayloads {
     private LambdaPayloads() {
     }
 
-    static void requireJson(byte[] payload) {
+    public static void requireJson(byte[] payload) {
         if (payload == null || payload.length == 0) {
             return;
         }
