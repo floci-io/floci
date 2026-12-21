@@ -87,16 +87,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case CLUSTER -> provisionCluster(r, props, ctx);
             case TASK_DEFINITION -> provisionTaskDefinition(r, props, ctx);
             case SERVICE -> provisionService(r, props, ctx);
             default -> throw new IllegalStateException("EcsCfnProvisioner cannot handle " + r.getResourceType());
         }
-        // A provision that left the resource with a new physical id replaced the entity: the
-        // displaced one is deleted once the update commits, or restored if the update rolls back.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     @Override

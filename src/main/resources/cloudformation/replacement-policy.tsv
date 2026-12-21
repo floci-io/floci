@@ -52,16 +52,16 @@ AWS::CloudFormation::CustomResource	own:The provider receives a Delete request w
 AWS::CloudFormation::StackSet	own:The replacement is recorded before stack instances are created, which can still fail.
 AWS::CloudFormation::WaitCondition	unchecked:not read yet
 AWS::CloudFormation::WaitConditionHandle	unchecked:not read yet
-AWS::CloudFront::CachePolicy	provisioner
-AWS::CloudFront::ConnectionGroup	provisioner
-AWS::CloudFront::Distribution	provisioner
-AWS::CloudFront::DistributionTenant	provisioner
-AWS::CloudFront::Function	provisioner
-AWS::CloudFront::KeyGroup	provisioner
-AWS::CloudFront::OriginAccessControl	provisioner
-AWS::CloudFront::OriginRequestPolicy	provisioner
-AWS::CloudFront::PublicKey	provisioner
-AWS::CloudFront::ResponseHeadersPolicy	provisioner
+AWS::CloudFront::CachePolicy	engine
+AWS::CloudFront::ConnectionGroup	engine
+AWS::CloudFront::Distribution	engine
+AWS::CloudFront::DistributionTenant	engine
+AWS::CloudFront::Function	engine
+AWS::CloudFront::KeyGroup	engine
+AWS::CloudFront::OriginAccessControl	engine
+AWS::CloudFront::OriginRequestPolicy	engine
+AWS::CloudFront::PublicKey	engine
+AWS::CloudFront::ResponseHeadersPolicy	engine
 AWS::CloudTrail::Trail	unchecked:not read yet
 AWS::CloudWatch::Alarm	unchecked:not read yet
 AWS::CloudWatch::CompositeAlarm	provisioner
@@ -111,10 +111,10 @@ AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creat
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
 AWS::ECR::Repository	provisioner
 AWS::ECS::CapacityProvider	unchecked:not read yet
-AWS::ECS::Cluster	provisioner
+AWS::ECS::Cluster	engine
 AWS::ECS::ClusterCapacityProviderAssociations	unchecked:not read yet
-AWS::ECS::Service	provisioner
-AWS::ECS::TaskDefinition	provisioner
+AWS::ECS::Service	engine
+AWS::ECS::TaskDefinition	engine
 AWS::EFS::AccessPoint	engine
 AWS::EFS::FileSystem	engine
 AWS::EFS::MountTarget	engine
