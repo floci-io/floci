@@ -171,17 +171,13 @@ class OrganizationsPostClosureIntegrationTest {
         }
         assertEquals(open, callerAccount(
                 AwsBasicCredentials.create(openUser.accessKeyId(), openUser.secretAccessKey())));
-        AwsCredentials key = AwsBasicCredentials.create(open, SECRET);
-        try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), key, Region.US_EAST_1,
-                     endpoint);
-             SqsClient sqs = AwsTestClients.create(SqsClient.builder(), key, Region.US_EAST_1, endpoint);
-             SsmClient ssm = AwsTestClients.create(SsmClient.builder(), key, Region.US_EAST_1, endpoint);
-             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), key, Region.US_EAST_1, endpoint)) {
-            assertEquals(List.of("post-closure-" + open), s3.listBuckets().buckets().stream()
+        try (AccountClients clients = clientsOf(open)) {
+            assertEquals(List.of("post-closure-" + open), clients.s3().listBuckets().buckets().stream()
                     .map(bucket -> bucket.name()).toList());
-            assertEquals(1, sqs.listQueues().queueUrls().size());
-            assertEquals("kept", ssm.getParameter(request -> request.name("/post-closure/value")).parameter().value());
-            assertEquals(1, ec2.describeVpcs(request -> request.filters(
+            assertEquals(1, clients.sqs().listQueues().queueUrls().size());
+            assertEquals("kept", clients.ssm().getParameter(request -> request.name("/post-closure/value"))
+                    .parameter().value());
+            assertEquals(1, clients.ec2().describeVpcs(request -> request.filters(
                     Filter.builder().name("is-default").values("true").build())).vpcs().size());
         }
     }
@@ -248,19 +244,25 @@ class OrganizationsPostClosureIntegrationTest {
 
     /** A bucket, a queue, a parameter, a default VPC and an IAM user in the account; the user's access key. */
     private UserCredentials createResources(String account) {
-        AwsCredentials key = AwsBasicCredentials.create(account, SECRET);
-        try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), key, Region.US_EAST_1,
-                     endpoint);
-             SqsClient sqs = AwsTestClients.create(SqsClient.builder(), key, Region.US_EAST_1, endpoint);
-             SsmClient ssm = AwsTestClients.create(SsmClient.builder(), key, Region.US_EAST_1, endpoint);
-             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), key, Region.US_EAST_1, endpoint)) {
-            s3.createBucket(request -> request.bucket("post-closure-" + account));
-            sqs.createQueue(request -> request.queueName("post-closure"));
-            ssm.putParameter(request -> request.name("/post-closure/value").value("kept").type(ParameterType.STRING));
+        try (AccountClients clients = clientsOf(account)) {
+            clients.s3().createBucket(request -> request.bucket("post-closure-" + account));
+            clients.sqs().createQueue(request -> request.queueName("post-closure"));
+            clients.ssm().putParameter(request -> request.name("/post-closure/value").value("kept")
+                    .type(ParameterType.STRING));
             // The first EC2 call of an account in a Region gives it its default VPC.
-            ec2.describeVpcs();
+            clients.ec2().describeVpcs();
         }
         return EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth(account, "iam"), "post-closure");
+    }
+
+    /** Signed with the account's 12-digit key. */
+    private AccountClients clientsOf(String account) {
+        AwsCredentials key = AwsBasicCredentials.create(account, SECRET);
+        return new AccountClients(
+                AwsTestClients.create(S3Client.builder().forcePathStyle(true), key, Region.US_EAST_1, endpoint),
+                AwsTestClients.create(SqsClient.builder(), key, Region.US_EAST_1, endpoint),
+                AwsTestClients.create(SsmClient.builder(), key, Region.US_EAST_1, endpoint),
+                AwsTestClients.create(Ec2Client.builder(), key, Region.US_EAST_1, endpoint));
     }
 
     /** The accounts that hold a record in the store, whatever the record is. */
@@ -289,6 +291,16 @@ class OrganizationsPostClosureIntegrationTest {
     private String callerAccount(AwsCredentials credentials) {
         try (StsClient sts = AwsTestClients.create(StsClient.builder(), credentials, Region.US_EAST_1, endpoint)) {
             return sts.getCallerIdentity().account();
+        }
+    }
+
+    private record AccountClients(S3Client s3, SqsClient sqs, SsmClient ssm, Ec2Client ec2) implements AutoCloseable {
+        @Override
+        public void close() {
+            s3.close();
+            sqs.close();
+            ssm.close();
+            ec2.close();
         }
     }
 }
