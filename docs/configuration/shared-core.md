@@ -25,6 +25,10 @@ Use these names for new configuration. Defaults below include bundled `applicati
 
 With `storage.mode=memory`, enable `storage.memory.load-on-start` to read an existing `<name>.json` file once when a store opens. Missing files start empty; unreadable or invalid seeds fail store initialization. Memory changes are not written back, and reset preserves the seed for a fresh process or factory to load again. WAL snapshots and journals are not seed inputs.
 
+## WAL recovery archives
+
+Core 0.4.0 can retain `<name>.wal.recovery-<id>` diagnostic archives while recovering pending removals after a failed WAL append. These files can contain old or deleted data and are not replay inputs. See [WAL recovery archives](storage.md#wal-recovery-archives) for retention and cleanup guidance.
+
 ## Jackson string length
 
 Set `FLOCI_JACKSON_MAX_STRING_LENGTH` before startup to change the JSON string-length limit for the Quarkus-managed request mapper and large-payload mappers that read this setting. Its effective default is `100000000`. The shared core default is `100000000`; Azure's bundled configuration retains `536870912`.
