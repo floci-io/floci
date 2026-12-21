@@ -25,6 +25,9 @@ public class ApplyGuardrailService {
     private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
     private static final String VALIDATION = "ValidationException";
     private static final String MISSING = "The guardrail identifier or version provided in the request does not exist.";
+    private static final String NO_GROUNDING_SOURCE = "The provided request does not contain the grounding source. "
+            + "Grounding source, query and content to guard are required for Guardrails contextual grounding policy "
+            + "evaluation.";
     private static final Set<String> NOT_GUARDED = Set.of("grounding_source", "query");
     private static final int CHARACTERS_PER_UNIT = 1000;
     private static final long REGEX_BUDGET_NANOS = 1_000_000_000L;
@@ -42,6 +45,10 @@ public class ApplyGuardrailService {
         ApplyGuardrailRequestShapes.check(region, identifier, version, request);
         Guardrail guardrail = guardrail(region, identifier, version);
         String source = request.path("source").stringValue();
+        if ("OUTPUT".equals(source) && configured(guardrail.getContextualGroundingPolicy(), "filters")
+                && !hasGroundingSource(request.path("content"))) {
+            throw new AwsException(VALIDATION, NO_GROUNDING_SOURCE, 400);
+        }
         boolean full = "FULL".equals(request.path("outputScope").stringValue(null));
 
         ObjectNode assessment = JSON.objectNode();
@@ -135,6 +142,18 @@ public class ApplyGuardrailService {
         for (JsonNode qualifier : qualifiers) {
             if (!NOT_GUARDED.contains(qualifier.stringValue(""))) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a text block is qualified {@code grounding_source}, the text a grounding check scores against. */
+    private static boolean hasGroundingSource(JsonNode content) {
+        for (JsonNode block : content) {
+            for (JsonNode qualifier : block.path("text").path("qualifiers")) {
+                if ("grounding_source".equals(qualifier.stringValue(""))) {
+                    return true;
+                }
             }
         }
         return false;
