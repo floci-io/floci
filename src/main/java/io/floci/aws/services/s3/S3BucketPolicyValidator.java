@@ -200,7 +200,7 @@ final class S3BucketPolicyValidator {
         }
         for (Member entry : types.members()) {
             String type = entry.name();
-            if (!StoredPolicyForm.PRINCIPAL_TYPES.contains(type)) {
+            if (!StoredPolicyForm.principalTypes().contains(type)) {
                 throw malformed(INVALID_SYNTAX);
             }
             checkStrings(name, entry.value(), "Invalid principal in policy",

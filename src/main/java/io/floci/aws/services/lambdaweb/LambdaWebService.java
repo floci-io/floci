@@ -1566,7 +1566,7 @@ public class LambdaWebService implements Resettable {
         }
         Iterator<String> principalKeys = principal.propertyNames().iterator();
         while (principalKeys.hasNext()) {
-            if (!StoredPolicyForm.PRINCIPAL_TYPES.contains(principalKeys.next())) {
+            if (!StoredPolicyForm.principalTypes().contains(principalKeys.next())) {
                 throw syntaxPosition();
             }
         }
