@@ -544,7 +544,10 @@ public class DynamoDbStreamService {
         });
     }
 
-    /** An iterator at the first record written at or after {@code timestamp}, compared to the millisecond. */
+    /**
+     * An iterator at the first record written at or after {@code timestamp}, compared to the millisecond. With none
+     * yet, AWS starts at the shard's tip, so a record written later but before {@code timestamp} is read too.
+     */
     String getShardIteratorAt(String streamArn, String shardId, Instant timestamp) {
         long millis = timestamp.toEpochMilli();
         return issueIterator(streamArn, shardId, (state, shard) -> {

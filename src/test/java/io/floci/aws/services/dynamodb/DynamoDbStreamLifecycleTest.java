@@ -554,7 +554,8 @@ class DynamoDbStreamLifecycleTest {
         String streamArn = enable(streams);
         put(streams, "first");
         clock.advance(Duration.ofSeconds(10));
-        String iterator = streams.getShardIteratorAt(streamArn, DynamoDbStreamService.SHARD_ID, clock.instant());
+        String iterator = streams.getShardIteratorAt(streamArn, DynamoDbStreamService.SHARD_ID,
+                clock.instant().plusMillis(500));
 
         DynamoDbStreamService.GetRecordsResult empty = streams.getRecords(iterator, 10);
         assertEquals(List.of(), keys(empty.records()));
