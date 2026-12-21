@@ -31,23 +31,22 @@ public class BackupTagHandler implements TagHandler {
     }
 
     /**
-     * A framework or report plan's tags are checked as AWS checked them (probed): a member of the wrong JSON type
-     * first, as its deserializer refuses it, then a missing {@code Tags} or a null value. Vault and plan tags are
-     * not checked here.
+     * A Backup resource's tags are checked as AWS checked them on a vault, a backup plan, a framework and a report
+     * plan alike (probed): a member of the wrong JSON type first, as its deserializer refuses it, then a missing or
+     * null {@code Tags}, a null value, or no tag at all.
      */
     @Override
     public void checkTagRequest(String arn, JsonNode request) {
-        if (!BackupAuditService.isAuditArn(arn)) {
-            return;
-        }
         BackupRequestShapes.check("TagResource", request);
         JsonNode tags = request.path("Tags");
         if (tags.isMissingNode() || tags.isNull()) {
-            throw BackupAuditException.tagging("MissingParameterValueException", "Tags is null", "ERROR_4903");
+            throw BackupTagRefusals.missing(BackupTagRefusals.TAG_MISSING);
         }
         if (tags.properties().stream().anyMatch(entry -> entry.getValue().isNull())) {
-            throw BackupAuditException.tagging("InvalidParameterValueException",
-                    "Invalid tag value, tag values must be non-null", "ERROR_3028");
+            throw BackupTagRefusals.nullValue();
+        }
+        if (tags.isEmpty()) {
+            throw BackupTagRefusals.empty(BackupTagRefusals.TAG_EMPTY);
         }
     }
 
