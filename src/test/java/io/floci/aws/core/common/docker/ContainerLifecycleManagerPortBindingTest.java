@@ -8,14 +8,21 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Ports;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 
 import java.util.Optional;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -28,6 +35,7 @@ import static org.mockito.Mockito.when;
  * reachable by anyone who can reach the host, so the difference between a null host IP and an
  * explicit one is a security boundary rather than a formatting detail.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ContainerLifecycleManagerPortBindingTest {
 
     @Test
@@ -181,6 +189,25 @@ class ContainerLifecycleManagerPortBindingTest {
         assertEquals("192.168.1.20", manager.nativeDialHost("192.168.1.20"));
         assertEquals("[fd00::20]", manager.nativeDialHost("fd00::20"));
         assertEquals("[::1]", manager.nativeDialHost("::1"));
+    }
+
+    // Catches: a loopback-only port reported reachable where a native Floci dials the remote host of an SSH daemon,
+    // whose loopback no connection from Floci's host arrives on.
+    @Test
+    void aLoopbackOnlyPortIsOutOfReachOnlyForANativeFlociWithItsDaemonReachedOverSsh() {
+        assertTrue(lifecycleFor(false, "ssh://builder@docker-host").loopbackPortsOutOfReach());
+        assertFalse(lifecycleFor(true, "ssh://builder@docker-host").loopbackPortsOutOfReach());
+        assertFalse(lifecycleFor(false, "unix:///var/run/docker.sock").loopbackPortsOutOfReach());
+        assertFalse(lifecycleFor(false, null).loopbackPortsOutOfReach());
+    }
+
+    private static ContainerLifecycleManager lifecycleFor(boolean inContainer, String dockerHost) {
+        ContainerDetector detector = mock(ContainerDetector.class);
+        when(detector.isRunningInContainer()).thenReturn(inContainer);
+        DockerClient dockerClient = mock(DockerClient.class);
+        return new ContainerLifecycleManager(dockerClient, dockerClient, mock(ImageProvider.class), detector,
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), GelfLogListener.disabled(),
+                new SshDockerEndpoint(() -> dockerHost, command -> null), PublishedPortAddress.everyInterface());
     }
 
     private static Ports portsOf(ContainerSpec spec) {

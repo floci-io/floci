@@ -8,7 +8,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -24,6 +23,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -63,6 +63,8 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -108,6 +110,8 @@ public class CloudWatchMetricsService implements Resettable {
     private final StorageBackend<String, AlarmHistoryItem> historyStore;
     private final RegionResolver regionResolver;
     private final AlarmSnsNotifier alarmSnsNotifier;
+    /** Told when SetAlarmState changes an alarm's state; {@link AlarmEvaluator} registers itself to dispatch actions. */
+    private final List<Consumer<ForcedState>> forcedStateListeners = new CopyOnWriteArrayList<>();
     /** Republishes vended datapoints while OTel enrichment runs; null where nothing republishes them. */
     private final VendedMetricsEnrichment vendedEnrichment;
     private long lastHistorySequence;
@@ -754,6 +758,7 @@ public class CloudWatchMetricsService implements Resettable {
         }
         if (promQl == null) {
             rejectEvaluationInterval(interval);
+            rejectSingleMetricMembers(evaluation.members());
         } else {
             asPromQlAlarm(alarm, promQl, interval, evaluation.members());
         }
@@ -789,6 +794,23 @@ public class CloudWatchMetricsService implements Resettable {
             throw new AwsException("ValidationError", "EvaluationCriteria is required when EvaluationInterval is specified",
                     400);
         }
+    }
+
+    /**
+     * The members of a single-metric alarm, in the order the API lists them, that a metric math alarm's
+     * {@code Metrics} replaces: the PutMetricAlarm reference says a request with {@code Metrics} cannot include them.
+     */
+    private static final List<String> SINGLE_METRIC_MEMBERS = List.of("MetricName", "Namespace", "Statistic",
+            "ExtendedStatistic", "Dimensions", "Period", "Unit");
+
+    /** Refuses the first single-metric member a request sets beside {@code Metrics}, as AWS words it. */
+    private static void rejectSingleMetricMembers(Set<String> members) {
+        if (!members.contains("Metrics")) {
+            return;
+        }
+        SINGLE_METRIC_MEMBERS.stream().filter(members::contains).findFirst().ifPresent(member -> {
+            throw new AwsException("ValidationError", member + " should not be set if list of Metrics is set.", 400);
+        });
     }
 
     /**
@@ -937,7 +959,7 @@ public class CloudWatchMetricsService implements Resettable {
     private static ObjectNode snapshot(Alarm alarm) {
         ObjectNode node = MAPPER.valueToTree(alarm);
         node.remove(List.of("region", "tags", "stateReason", "stateReasonData", "alarmType",
-                "stateTransitionedTimestamp", "evaluationState", "contributors", "lastEvaluatedAt", "revision"));
+                "stateTransitionedTimestamp", "stateForcedTimestamp", "evaluationState", "contributors", "lastEvaluatedAt", "revision"));
         node.put("alarmConfigurationUpdatedTimestamp", AlarmSnsNotifier.TIMESTAMP_FORMAT.format(
                 Instant.ofEpochSecond(alarm.getAlarmConfigurationUpdatedTimestamp())));
         node.put("stateUpdatedTimestamp", AlarmSnsNotifier.TIMESTAMP_FORMAT.format(
@@ -1412,7 +1434,20 @@ public class CloudWatchMetricsService implements Resettable {
         return false;
     }
 
+    /**
+     * SetAlarmState as a client calls it: the state holds until the evaluator's next evaluation period
+     * ({@link AlarmEvaluator} skips the alarm for its period after this), as on AWS
+     * (the hold is capped, see {@link MetricAlarm#stateHeld}).
+     */
+    public void forceAlarmState(String alarmName, String stateValue, String stateReason, String stateReasonData, String region) {
+        setAlarmState(alarmName, stateValue, stateReason, stateReasonData, region, true);
+    }
+
     public void setAlarmState(String alarmName, String stateValue, String stateReason, String stateReasonData, String region) {
+        setAlarmState(alarmName, stateValue, stateReason, stateReasonData, region, false);
+    }
+
+    private void setAlarmState(String alarmName, String stateValue, String stateReason, String stateReasonData, String region, boolean forced) {
         List<String> states = List.of("INSUFFICIENT_DATA", "ALARM", "OK");
         if (stateValue == null || !states.contains(stateValue)) {
             throw SmithyValidationErrors.validationError(stateValue == null ? SmithyValidationErrors.notNull("stateValue")
@@ -1432,14 +1467,23 @@ public class CloudWatchMetricsService implements Resettable {
             throw SmithyValidationErrors.validationError(dataViolation);
         }
         List<AlarmSnsNotifier.Notification> notifications = List.of();
+        boolean forcedChange = false;
         synchronized (this) {
             String key = region + "::" + alarmName;
             Alarm alarm = alarmStore.get(key)
                     .orElseThrow(() -> new AwsException("ResourceNotFound", null, 404));
 
+            long nowSeconds = Instant.now().getEpochSecond();
+            if (!forced && alarm instanceof MetricAlarm held && held.stateHeld(nowSeconds)) {
+                return; // a SetAlarmState landed after the evaluator read this alarm
+            }
             String oldState = alarm.getStateValue();
+            if (forced) {
+                alarm.setStateForcedTimestamp(nowSeconds);
+            }
             changeState(alarm, region, stateValue, stateReason, stateReasonData);
             if (!stateValue.equals(oldState)) {
+                forcedChange = forced;
                 evaluateComposites(region, Set.of(alarmName));
             }
             LOG.infov("SetAlarmState: {0} -> {1}", alarmName, stateValue);
@@ -1450,6 +1494,20 @@ public class CloudWatchMetricsService implements Resettable {
         if (alarmSnsNotifier != null) {
             alarmSnsNotifier.publish(notifications);
         }
+        if (forcedChange) {
+            ForcedState change = new ForcedState(alarmName, region, stateValue);
+            for (Consumer<ForcedState> listener : forcedStateListeners) {
+                listener.accept(change);
+            }
+        }
+    }
+
+    void onForcedState(Consumer<ForcedState> listener) {
+        forcedStateListeners.add(listener);
+    }
+
+    /** A client's SetAlarmState that changed an alarm's state, with the state it changed it to. */
+    record ForcedState(String alarmName, String region, String stateValue) {
     }
 
     /**
@@ -1484,7 +1542,8 @@ public class CloudWatchMetricsService implements Resettable {
             String key = region + "::" + alarmName;
             if (!(alarmStore.get(key).orElse(null) instanceof MetricAlarm alarm) || alarm.promQlCriteria() == null
                     || !Objects.equals(revision, alarm.getRevision())
-                    || alarm.getLastEvaluatedAt() != previousEvaluatedAt) {
+                    || alarm.getLastEvaluatedAt() != previousEvaluatedAt
+                    || alarm.stateHeld(now / 1000)) {
                 return null;
             }
             AlarmPromQlCriteria criteria = alarm.promQlCriteria();

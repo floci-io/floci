@@ -68,6 +68,8 @@ class GlueRegionScopingIntegrationTest {
                     "GetTrigger", "{\"Name\":\"start\"}", "DeleteTrigger", "{\"Name\":\"start\"}",
                     "ListTriggers", "{}", "TriggerNames"));
 
+    private static final Kind TABLES = KINDS.get(1);
+
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
@@ -88,7 +90,12 @@ class GlueRegionScopingIntegrationTest {
         createAll("us-east-1");
 
         for (Kind kind : KINDS) {
-            assertEquals(List.of(), names("eu-west-1", kind), kind.listAction());
+            if (kind == TABLES) {
+                glue("eu-west-1", kind.listAction(), kind.listBody())
+                        .statusCode(400).body("__type", equalTo("EntityNotFoundException"));
+            } else {
+                assertEquals(List.of(), names("eu-west-1", kind), kind.listAction());
+            }
             glue("eu-west-1", kind.getAction(), kind.getBody())
                     .statusCode(400).body("__type", equalTo("EntityNotFoundException"));
         }

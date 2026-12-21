@@ -12,8 +12,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -56,8 +54,6 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
     }
 
     private void provisionTarget(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = r.getAttributes() == null
-                ? new HashMap<>() : new HashMap<>(r.getAttributes());
         Triple triple = Triple.fromProperties(props, ctx);
         // Required by the resource schema, so a template missing either is refused here rather
         // than registering a target with no bounds that silently never scales.
@@ -74,14 +70,9 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
                 min, max, roleArn, suspendedState(props, ctx), ctx.resolveTags(props, "Tags"), ctx.region());
         r.setPhysicalId(triple.composite());
         r.getAttributes().put("Id", triple.composite());
-        // The id is the triple, so changing any part of it replaces the target rather than
-        // updating it, and the one it displaced has to be deregistered once the update commits.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private void provisionPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = r.getAttributes() == null
-                ? new HashMap<>() : new HashMap<>(r.getAttributes());
         // PolicyName and PolicyType are both required by the resource schema: a generated name
         // or a defaulted type would accept a template that CloudFormation itself rejects.
         String policyName = Triple.required(ctx.resolveOptional(props, "PolicyName"), "PolicyName");
@@ -99,7 +90,6 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
         // Ref on a scaling policy is its ARN, so the ARN is the physical id rather than the name.
         r.setPhysicalId(policy.getPolicyArn());
         r.getAttributes().put("Arn", policy.getPolicyArn());
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private SuspendedState suspendedState(JsonNode props, ProvisionContext ctx) {

@@ -97,13 +97,15 @@ the bus.
 ## Subscribers and filters
 
 A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue**, an
-**Amazon SNS topic** or an **AWS Lambda function** in your account and Region, or to another **EventBridge V2
-event bus** of your account in any Region. The `TargetArn` of a function may carry a qualifier. Any other target
+**Amazon SNS topic** or an **AWS Lambda function** in your account and Region, to an **EventBridge event bus**
+(`event-bus/<name>`) in your account and Region, or to another **EventBridge V2 event bus** of your account in any
+Region. The `TargetArn` of a function may carry a qualifier. Any other target
 type is refused with `InvalidInputException`, as is a parameter block that does not belong to the target:
 `SqsParameters` for a queue, `SnsParameters` for a topic, `LambdaParameters` for a function and
-`EventBusV2Parameters` for a bus. AWS also accepts an EventBridge bus (`event-bus/<name>`), which Floci refuses.
+`EventBusV2Parameters` for a bus. An EventBridge bus takes no parameter block.
 Floci also accepts the universal target `aws-sdk:sqs:sendMessage`, described below.
-`BatchConfiguration.MaxBatchSize` is at most 10 for a queue or a topic and 100 for a function or a bus.
+`BatchConfiguration.MaxBatchSize` is at most 10 for a queue, a topic or an EventBridge bus (`event-bus/<name>`),
+and 100 for a function or an EventBridge V2 bus.
 
 A subscriber name is unique on its bus. Creating one that exists fails with
 `ResourceAlreadyExistsException` and `Resource already exists`.
@@ -377,6 +379,24 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
 - An event that already passed through the target bus, or whose original did, is dropped without a dead-letter
   record. This stops loops such as a bus forwarding back to the bus it got the event from.
 
+### Classic event bus targets
+
+- The `TargetArn` is `arn:aws:events:<region>:<account>:event-bus/<name>`. It must be in the subscriber's account
+  and Region. A bus that does not exist is accepted when the subscriber is created.
+- A parameter block is refused. Only the `RAW` transformer is accepted. `MaxBatchSize` is at most 10 and is 10
+  when not set.
+- A `PutEvents` event arrives as a classic event with its source, detail-type, detail and resources. It gets a new
+  id and the delivery time as its time. The time of the original entry is not kept.
+- A `PutRawEvents` event fails with `PARTIAL_BATCH_FAILURE` and the target error code `InvalidArgument`. The
+  other events of the batch are delivered.
+- A classic bus that does not exist drops the events. There is no failure and no dead-letter record.
+- With IAM enforcement on, the role needs `events:PutEvents` on the classic bus for every event. Each event is
+  checked with its own `events:source` and `events:detail-type`, and a raw event with neither. One refused event
+  fails the whole batch with `ACCESS_DENIED`. The
+  [AWS documentation](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html)
+  says that another Region works and that `PutRawEvents` events need `events:PutRawEvents`. AWS refused another
+  Region and checked `events:PutEvents` for every event.
+
 ### Universal targets
 
 - The `TargetArn` is `arn:aws:events:::aws-sdk:<service>:<apiAction>`, with `UniversalTargetParameters.Input`
@@ -613,12 +633,13 @@ checked, not the members the request gives. An EventBridge request that adds a V
 
 ## CloudFormation
 
-`AWS::EventsV2::EventBus` and `AWS::EventsV2::Subscriber` are provisioned from their properties.
-`Ref` returns the ARN of each.
+`AWS::EventsV2::EventBus`, `AWS::EventsV2::ResourcePolicy` and `AWS::EventsV2::Subscriber` are provisioned
+from their properties. `Ref` returns the ARN of each. For a resource policy it is the ARN of its bus.
 
 | Type | `Fn::GetAtt` |
 | --- | --- |
 | `AWS::EventsV2::EventBus` | `EventBusArn`, `State`, `CreationTime`, `LastModifiedTime` |
+| `AWS::EventsV2::ResourcePolicy` | `RevisionId` |
 | `AWS::EventsV2::Subscriber` | `SubscriberArn`, `BusName`, `CreationTime`, `LastModifiedTime` |
 
 An update that keeps a bus's `Name` changes it in place. An update that keeps a subscriber's `Name`,
@@ -630,6 +651,10 @@ then created again, the `delete_then_create` replacement its schema declares. If
 or the new subscriber cannot be created, the old subscriber is recreated with its original ARN and
 settings; a rollback that cannot recreate it fails rather than reporting success. An update rolled back after
 changing a bus or subscriber in place puts back the settings it had.
+
+A resource policy is the default policy of a bus. A create fails when the bus already has a default policy.
+An update replaces the whole policy, including a change made outside CloudFormation. Changing `EventBusArn`
+replaces the resource, and the old bus's policy is deleted once the update completes.
 
 A subscriber's [`ResumePosition`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-eventsv2-subscriber.html#cfn-eventsv2-subscriber-resumeposition)
 applies to an in-place update that moves `State` from `STOPPED` to `RUNNING`, as it does on `UpdateSubscriber`. It

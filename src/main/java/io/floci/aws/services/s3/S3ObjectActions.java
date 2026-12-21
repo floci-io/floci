@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -25,52 +24,17 @@ import java.util.function.Function;
  */
 public final class S3ObjectActions {
 
-    /**
-     * GetObjectAttributes' own action, which the Service Reference leaves out of the operation's actions, and its
-     * version counterpart. Its API reference: "If you pass a version ID in your request, you need both the
-     * s3:GetObjectVersion and s3:GetObjectVersionAttributes permissions. If you do not pass a version ID in your
-     * request, you need the s3:GetObject and s3:GetObjectAttributes permissions."
-     */
-    public static final String GET_OBJECT_ATTRIBUTES = "s3:GetObjectAttributes";
-    private static final String GET_OBJECT_VERSION_ATTRIBUTES = "s3:GetObjectVersionAttributes";
-
-    /**
-     * The grant headers, which set an ACL as the canned ACL's {@code x-amz-acl} does. The table's companion of an ACL
-     * reads only the canned ACL's member, {@code ACL}, while each grant is a member of its own.
-     */
-    /** botocore's member of an S3 request's canned ACL. */
-    private static final String ACL_MEMBER = "ACL";
-
-    private static final List<String> GRANT_HEADERS = List.of(
-            "x-amz-grant-read", "x-amz-grant-write", "x-amz-grant-read-acp", "x-amz-grant-write-acp",
-            "x-amz-grant-full-control");
-
-    /**
-     * The headers an object creation sets an Object Lock retention period or a legal hold in, each with the action
-     * the user guide's table marks conditionally required for setting it ("Required if you want to set an Object
-     * Lock retention configuration on an object", "Required if you want to apply an Object Lock legal hold
-     * configuration"), which names no member of the request.
-     */
-    private static final Map<String, String> OBJECT_LOCK_HEADERS = Map.of(
-            "x-amz-object-lock-mode", "s3:PutObjectRetention",
-            "x-amz-object-lock-retain-until-date", "s3:PutObjectRetention",
-            "x-amz-object-lock-legal-hold", "s3:PutObjectLegalHold");
-
     private S3ObjectActions() {
     }
 
     /** What a request naming {@code versionId} is checked as: {@code action}'s version counterpart, if it has one. */
     public static String forVersion(String action, String versionId) {
-        if (versionId == null) {
-            return action;
-        }
-        return GET_OBJECT_ATTRIBUTES.equals(action) ? GET_OBJECT_VERSION_ATTRIBUTES
-                : IamAuthorizedActions.versionedAction(action);
+        return versionId == null ? action : IamAuthorizedActions.versionedAction(action);
     }
 
     /** True for an action AWS checks only for a request naming a version, which carries {@code s3:versionid}. */
     public static boolean isVersionAction(String action) {
-        return GET_OBJECT_VERSION_ATTRIBUTES.equals(action) || IamAuthorizedActions.isVersionedAction(action);
+        return IamAuthorizedActions.isVersionedAction(action);
     }
 
     /**
@@ -100,26 +64,22 @@ public final class S3ObjectActions {
     }
 
     /**
-     * The actions {@code operation} needs for what its headers set where the generated table names no member setting
-     * it: an ACL set by a grant header needs the action the table gives the operation's canned ACL, and an Object Lock
-     * retention period or legal hold the action the user guide's table marks conditionally required for the operation
-     * ({@link IamAuthorizedActions#conditionallyRequired}). A blank header counts as absent.
+     * The actions {@code operation} needs for what its headers set where no member a companion of the generated table
+     * names reads them: each action the user guide's table marks conditionally required for the operation, for any
+     * header the table gives it ({@link IamAuthorizedActions#settingHeaders}). An ACL set by a grant header needs
+     * s3:PutObjectAcl as one set by {@code x-amz-acl} does, and an Object Lock retention period or legal hold the
+     * action setting it on its own needs. A blank header counts as absent.
      *
      * @param header reads one request header, null when it is absent
      */
     public static List<String> settingActionsNamingNoMember(String operation, Function<String, String> header) {
         List<String> actions = new ArrayList<>();
-        if (GRANT_HEADERS.stream().anyMatch(name -> !isBlank(header.apply(name)))) {
-            IamAuthorizedActions.companions(operation).stream()
-                    .filter(companion -> ACL_MEMBER.equals(companion.member()))
-                    .map(IamAuthorizedActions.Companion::action).findFirst().ifPresent(actions::add);
-        }
-        Set<String> conditional = IamAuthorizedActions.conditionallyRequired(operation);
-        OBJECT_LOCK_HEADERS.forEach((name, action) -> {
-            if (!isBlank(header.apply(name)) && conditional.contains(action) && !actions.contains(action)) {
-                actions.add(action);
+        for (IamAuthorizedActions.SettingHeaders setting : IamAuthorizedActions.settingHeaders(operation)) {
+            if (setting.headers().stream().anyMatch(name -> !isBlank(header.apply(name)))
+                    && !actions.contains(setting.action())) {
+                actions.add(setting.action());
             }
-        });
+        }
         actions.sort(null);
         return actions;
     }

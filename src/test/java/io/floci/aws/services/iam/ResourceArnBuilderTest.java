@@ -20,6 +20,7 @@ import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.configservice.ConfigFixtures;
 import io.floci.aws.services.configservice.ConfigStoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbStoredResourceArns;
+import io.floci.aws.services.dynamodb.DynamoDbStreamService;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.EksStoredResourceArns;
@@ -183,6 +184,27 @@ class ResourceArnBuilderTest {
                 + "&DBSubnetGroupName=subnets");
         assertEquals(List.of(prefix + "cluster:db", prefix + "db:instance", prefix + "pg:parameters", prefix + "subgrp:subnets"),
                 builder.buildResources("rds", "rds:CreateDBInstance", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    /**
+     * A name the service stores in lower case is authorized as that name, so a Deny on {@code subgrp:prod} binds
+     * {@code PROD}. An ARN a request gives keeps its spelling, which is how a group an older build stored as
+     * {@code PROD} is still reached.
+     */
+    @Test
+    void rdsNamesStoredInLowerCaseAreAuthorizedInLowerCaseAndAnArnKeepsItsSpelling() {
+        String prefix = "arn:aws:rds:us-east-1:" + ACCOUNT + ":";
+        setFormBody("DBSubnetGroupName=PROD");
+        assertEquals(List.of(prefix + "subgrp:prod"),
+                builder.buildResources("rds", "rds:DeleteDBSubnetGroup", ctx, "us-east-1", ACCOUNT, "aws"));
+        setFormBody("DBInstanceIdentifier=MyDb&DBSubnetGroupName=Subnets");
+        assertEquals(List.of(prefix + "db:mydb", prefix + "subgrp:subnets"),
+                builder.buildResources("rds", "rds:CreateDBInstance", ctx, "us-east-1", ACCOUNT, "aws"));
+        for (String action : List.of("AddTagsToResource", "ListTagsForResource")) {
+            setFormBody("ResourceName=" + prefix + "subgrp:PROD");
+            assertEquals(List.of(prefix + "subgrp:PROD"),
+                    builder.buildResources("rds", "rds:" + action, ctx, "us-east-1", ACCOUNT, "aws"));
+        }
     }
 
     // ── IAM ──────────────────────────────────────────────────────────────────────
@@ -1214,7 +1236,7 @@ class ResourceArnBuilderTest {
 
     /** The checks of a DynamoDB request checked by its parts, each statement parsed as DynamoDB parses it. */
     private List<RequestResources.Target> dynamoDbTargets(String operation) {
-        return reading(new DynamoDbStoredResourceArns(mock(DynamoDbTableAccess.class)))
+        return reading(new DynamoDbStoredResourceArns(mock(DynamoDbTableAccess.class), mock(DynamoDbStreamService.class)))
                 .targets("dynamodb", "dynamodb:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 

@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -54,15 +55,35 @@ final class TagOnCreateMembers {
      * holding a tag set as a query string names that {@code header}, and has no steps, key nor value
      * ({@code x-amz-tagging}, S3's PutObject {@code Tagging}); {@code when}, where the service applies it only when
      * another header has a value, as a CopyObject applies its {@code x-amz-tagging} under
-     * {@code x-amz-tagging-directive: REPLACE}, else null.
+     * {@code x-amz-tagging-directive: REPLACE}, else null. {@code queryNumbering} is how the Query serializer numbers
+     * the member where the file gives it ({@link QueryNumbering}), else null. {@code modelSteps} lead to it under the
+     * model's own member names, which a handler may read in place of the ones the request sends (EC2's
+     * {@code TagSpecifications} for {@code TagSpecification}); the {@code steps} where the file gives no other.
      */
     record Member(String path, List<PassedRoleMembers.Step> steps, List<PassedRoleMembers.Step> querySteps,
                   String key, String value, String resourceType, List<String> tagging, String header,
-                  AppliedWhen when) {
+                  AppliedWhen when, QueryNumbering queryNumbering, List<PassedRoleMembers.Step> modelSteps) {
 
         Member(String path, List<PassedRoleMembers.Step> steps, List<PassedRoleMembers.Step> querySteps,
                String key, String value, String resourceType, List<String> tagging) {
-            this(path, steps, querySteps, key, value, resourceType, tagging, null, null);
+            this(path, steps, querySteps, key, value, resourceType, tagging, null, null, null, steps);
+        }
+
+        /** Whether the Query serializer numbers the member's elements right under its name. */
+        boolean flattened() {
+            return queryNumbering != null && queryNumbering.flattened();
+        }
+
+        /** The name a Query request gives a tag's key: the list's, or a map's entries', by default {@code key}. */
+        String queryKey() {
+            return key != null ? key : queryNumbering != null && queryNumbering.key() != null ? queryNumbering.key()
+                    : "key";
+        }
+
+        /** As {@link #queryKey}, for a tag's value. */
+        String queryValue() {
+            return value != null ? value : queryNumbering != null && queryNumbering.value() != null
+                    ? queryNumbering.value() : "value";
         }
 
         /** Whether a form can carry the member: a top-level tag list or map, or a list of tag specifications. */
@@ -77,12 +98,23 @@ final class TagOnCreateMembers {
     }
 
     /**
+     * How botocore's Query serializer numbers a member, where the file gives it: {@code flattened} where its elements
+     * are numbered right under its name rather than under {@code member} or {@code entry}, as SQS's
+     * {@code Tag.1.Key} for {@code CreateQueue}'s {@code tags}, and for a map the names its entries' {@code key} and
+     * {@code value} go by, null for a list.
+     */
+    record QueryNumbering(boolean flattened, String key, String value) {
+    }
+
+    /**
      * The condition keys a request's tags are checked under: each tag as {@code tag} and its key, and their keys as
      * {@code keys}. {@link #AWS} for every operation but one whose actions take them under keys of its namespace,
      * as S3's s3:PutObject takes {@code s3:RequestObjectTag/<key>} and {@code s3:RequestObjectTagKeys}.
      */
     record RequestTagNames(String tag, String keys) {
-        static final RequestTagNames AWS = new RequestTagNames("aws:RequestTag/", "aws:TagKeys");
+        static final RequestTagNames AWS = new RequestTagNames(
+                IamGlobalConditionKeys.tagKeyPrefix(ValueSource.REQUEST_TAG),
+                IamGlobalConditionKeys.key(ValueSource.REQUEST_TAG_KEYS));
     }
 
     /**
@@ -90,10 +122,12 @@ final class TagOnCreateMembers {
      * JSON or CBOR body, or in the query string where {@code inQueryString}, and {@code queryStep} in the Query
      * protocol's form parameters, each into the list, whose elements are named by the step's key where the shape
      * names them. Each element is a key, or, where {@code key} names one, a structure holding the key under that name
-     * alone (Elastic Load Balancing's 2012-06-01 RemoveTags sends {@code Tags.member.N.Key}).
+     * alone (Elastic Load Balancing's 2012-06-01 RemoveTags sends {@code Tags.member.N.Key}). {@code flattened} where
+     * the Query serializer numbers the keys right under the list's name, and {@code modelStep} names the list as the
+     * model does, which a handler may read in place of the name the request sends.
      */
     record KeyList(String path, PassedRoleMembers.Step step, PassedRoleMembers.Step queryStep, boolean inQueryString,
-                   String key) {
+                   String key, boolean flattened, PassedRoleMembers.Step modelStep) {
     }
 
     /**
@@ -105,8 +139,18 @@ final class TagOnCreateMembers {
      * tags it removes, for one whose request carries no tags.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
-                 RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, List<Member> members,
-                 List<KeyList> tagKeys) {
+                 RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, boolean onOperation,
+                 List<Member> members,
+                 List<KeyList> tagKeys, List<Through> through) {
+    }
+
+    /**
+     * An action a request's tags need as its namespace's tagging operation ({@code operation}) needs it, for a
+     * request of one of {@code apis}, each a protocol and its API version, or, where its wire protocol gives none,
+     * one a client of {@code endpoints} serves: API Gateway v1's creates need {@code apigateway:PUT}, the method of
+     * v1's {@code TagResource} route, which the Service Reference lists for them beside their own.
+     */
+    record Through(String action, String operation, List<String> apis, List<String> endpoints) {
     }
 
     /**
@@ -134,6 +178,41 @@ final class TagOnCreateMembers {
 
     static Table table() {
         return Holder.TABLE;
+    }
+
+    /**
+     * The actions an entry's tags need as its namespace's tagging operation does ({@code taggedThrough}): each an
+     * action and a tagging operation of the entry's namespace, with the APIs and the clients it is needed in.
+     * Rejected beside
+     * {@code anyTagging}, whose actions any one of will do, as these are needed whatever else is.
+     */
+    private static List<Through> through(String operation, JsonNode through, boolean anyTagging) {
+        if (through.isMissingNode()) {
+            return List.of();
+        }
+        String namespace = operation.substring(0, operation.indexOf(':') + 1);
+        List<Through> found = new ArrayList<>();
+        for (JsonNode item : through) {
+            JsonNode apis = item.path("apis");
+            JsonNode endpoints = item.path("endpoints");
+            String action = JsonNodes.asText(item.path("action"), "");
+            String tagging = JsonNodes.asText(item.path("operation"), "");
+            if (item.size() == 4 && action.startsWith(namespace) && tagging.startsWith(namespace) && apis.isArray()
+                    && !apis.isEmpty() && apis.valueStream().allMatch(api -> api.isString()
+                    && RequestResourceMembers.API.matcher(JsonNodes.asText(api)).matches())
+                    && endpoints.isArray() && !endpoints.isEmpty()
+                    && endpoints.valueStream().allMatch(endpoint -> endpoint.isString()
+                    && !JsonNodes.asText(endpoint).isBlank())) {
+                found.add(new Through(action, tagging, apis.valueStream().map(JsonNodes::asText).toList(),
+                        endpoints.valueStream().map(JsonNodes::asText).toList()));
+            }
+        }
+        if (!through.isArray() || through.isEmpty() || anyTagging || found.size() != through.size()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + operation + " need " + through
+                    + ", not actions of its namespace's tagging operation with the APIs and clients they are needed"
+                    + " in");
+        }
+        return List.copyOf(found);
     }
 
     static Table parse(InputStream in) throws IOException {
@@ -165,14 +244,17 @@ final class TagOnCreateMembers {
                         requestTagKeys(operation.getKey(), entry.path("requestTagKeys"), requestTags),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), requestTags),
                         JsonNodes.asBoolean(entry.path("anyResource"), false),
-                        JsonNodes.asBoolean(entry.path("anyTagging"), false), List.copyOf(members),
-                        keyLists(operation.getKey(), entry, requestTags)));
+                        JsonNodes.asBoolean(entry.path("anyTagging"), false),
+                        JsonNodes.asBoolean(entry.path("onOperation"), false), List.copyOf(members),
+                        keyLists(operation.getKey(), entry, requestTags),
+                        through(operation.getKey(), entry.path("taggedThrough"),
+                                JsonNodes.asBoolean(entry.path("anyTagging"), false))));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
                         .toList(), false, true, List.of(),
-                        requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false,
-                        List.of(), keyLists(operation.getKey(), entry, true)));
+                        requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
+                        List.of(), keyLists(operation.getKey(), entry, true), List.of()));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
@@ -254,7 +336,7 @@ final class TagOnCreateMembers {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tags at " + path
                     + ", which is no header holding them as a query string");
         }
-        return new Member(path, List.of(), List.of(), null, null, null, List.of(), header, applied);
+        return new Member(path, List.of(), List.of(), null, null, null, List.of(), header, applied, null, List.of());
     }
 
     private static Member member(String operation, JsonNode member) {
@@ -287,7 +369,44 @@ final class TagOnCreateMembers {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + "'s tags at " + path
                     + " a tagging action of their own that is none, or by resource type");
         }
-        return new Member(path, steps, querySteps, key, value, resourceType, tagging);
+        List<PassedRoleMembers.Step> modelSteps = member.hasNonNull("modelPath")
+                ? named(PassedRoleMembers.steps(JsonNodes.asText(member.get("modelPath")))) : steps;
+        if (modelSteps == null || !sameSteps(modelSteps, steps)) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tags at " + path
+                    + " under the model's names by no path of the same steps");
+        }
+        return new Member(path, steps, querySteps, key, value, resourceType, tagging, null, null,
+                queryNumbering(operation, member.path("queryNumbering"), last == PassedRoleMembers.Into.MAP),
+                modelSteps);
+    }
+
+    /** Whether two paths take the same steps, each into the same kind of value, by whatever names. */
+    private static boolean sameSteps(List<PassedRoleMembers.Step> one, List<PassedRoleMembers.Step> other) {
+        if (one.size() != other.size()) {
+            return false;
+        }
+        for (int i = 0; i < one.size(); i++) {
+            if (one.get(i).into() != other.get(i).into()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** How the Query serializer numbers a member, null where the file gives nothing. */
+    private static QueryNumbering queryNumbering(String operation, JsonNode numbering, boolean map) {
+        if (numbering.isMissingNode()) {
+            return null;
+        }
+        String key = numbering.hasNonNull("key") ? JsonNodes.asText(numbering.get("key")) : null;
+        String value = numbering.hasNonNull("value") ? JsonNodes.asText(numbering.get("value")) : null;
+        if (!numbering.path("flattened").isBoolean() || map != (key != null && value != null)
+                || !map && (numbering.has("key") || numbering.has("value"))) {
+            throw new IllegalStateException(RESOURCE_NAME + " numbers " + operation + "'s tags in the Query protocol"
+                    + " as " + numbering + ", which is not whether they are flattened and, for a map, its entries' key"
+                    + " and value");
+        }
+        return new QueryNumbering(numbering.path("flattened").booleanValue(), key, value);
     }
 
     /**
@@ -324,7 +443,15 @@ final class TagOnCreateMembers {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tag keys at " + path
                     + " as each element's " + key + ", which is no member name or is in the query string");
         }
-        return new KeyList(path, step, queryStep, location != null, key);
+        QueryNumbering numbering = queryNumbering(operation, list.path("queryNumbering"), false);
+        PassedRoleMembers.Step modelStep = list.hasNonNull("modelPath")
+                ? listStep(PassedRoleMembers.steps(JsonNodes.asText(list.get("modelPath")))) : step;
+        if (modelStep == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tag keys at " + path
+                    + " under the model's name by no path to a top-level list");
+        }
+        return new KeyList(path, step, queryStep, location != null, key, numbering != null && numbering.flattened(),
+                modelStep);
     }
 
     /** The one step of a path into a top-level list, or null for any other path. */

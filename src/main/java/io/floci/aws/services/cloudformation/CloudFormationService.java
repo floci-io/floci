@@ -55,12 +55,28 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.*;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -934,27 +950,22 @@ public class CloudFormationService implements ResourceProvider {
         if (stack.getTemplateBody() == null || templateBody == null) {
             return false;
         }
-        // Tags are compared as a set. An update that sends none keeps the stack's, and so has
-        // nothing to change; an empty set removes them, which is a change only for a tagged stack.
+        Map<String, String> given = parameters == null ? Map.of() : parameters;
+        JsonNode template = expandedUpdateTemplate(stack, templateBody, given, region);
+        if (template == null) {
+            return false;
+        }
+        requireDefinedDependencies(template.path("Resources"));
+
+        // An update that omits tags keeps the deployed tags. An empty set removes them.
         if (tags != null && !tags.equals(stack.tagsSnapshot())) {
             return false;
         }
-        JsonNode submittedTemplate = parsedOrNull(templateBody);
         JsonNode deployedTemplate = parsedOrNull(stack.getTemplateBody());
-        if (submittedTemplate == null || deployedTemplate == null) {
+        if (deployedTemplate == null) {
             return false;
         }
-        Map<String, String> given = parameters == null ? Map.of() : parameters;
         try {
-            // Compared as execution stores it: AWS::Include fragments read again and merged, then
-            // the SAM transform applied with the stack's parameter values, which it can resolve
-            // into the expansion. A fragment that changed in S3 is a change.
-            JsonNode template = mergeAwsIncludes(submittedTemplate, given, region, ownerAccount(stack),
-                    stack.getStackName(), stack.getStackId());
-            if (samTransformProcessor.hasSamTransform(template)) {
-                template = samTransformProcessor.expandSamTemplate(template,
-                        samTransformParameters(template, given, region));
-            }
             // A nested stack is always updated, whether or not its template changed: AWS reads the
             // child template again and reports the nested stack as a change on every update.
             for (JsonNode resource : template.path("Resources")) {
@@ -967,11 +978,30 @@ public class CloudFormationService implements ResourceProvider {
             return comparedDeployedTemplate(stack, deployedTemplate, region)
                     .equals(comparedTemplate(template, submitted, stack, region, currentDynamicReferences(stack, region)));
         } catch (AwsException e) {
-            // An AWS::Include fragment, the SAM transform or an SSM parameter the update cannot
-            // process fails the update itself, which reports it as AWS does: it goes ahead rather
-            // than being refused as having nothing to change.
+            // Execution reports an SSM parameter or dynamic reference it cannot resolve.
             LOG.debugv("Treating an update as a change; its template did not process: {0}", e.getMessage());
             return false;
+        }
+    }
+
+    private JsonNode expandedUpdateTemplate(Stack stack, String templateBody, Map<String, String> parameters,
+                                            String region) {
+        JsonNode submitted = parsedOrNull(templateBody);
+        if (submitted == null) {
+            return null;
+        }
+        try {
+            JsonNode template = mergeAwsIncludes(submitted, parameters, region, ownerAccount(stack),
+                    stack.getStackName(), stack.getStackId());
+            if (samTransformProcessor.hasSamTransform(template)) {
+                return samTransformProcessor.expandSamTemplate(template,
+                        samTransformParameters(template, parameters, region));
+            }
+            return template;
+        } catch (AwsException e) {
+            // Execution owns transform failures and records them on the stack.
+            LOG.debugv("Could not expand the template for update comparison: {0}", e.getMessage());
+            return null;
         }
     }
 
@@ -1232,13 +1262,14 @@ public class CloudFormationService implements ResourceProvider {
             // it will under-report changes to resources that depend on that fallback value.
             Map<String, String> newParams = resolveDefaultParameters(newTemplate,
                     cs.getParameters() != null ? cs.getParameters() : Map.of());
-            // ExecuteChangeSet also resolves AWS::SSM::Parameter::Value<String> parameters against
-            // the live Parameter Store before applying resource changes, and the stored SSM value
-            // can drift between deploys even when the referencing parameter name is unchanged. Diff
-            // on the resolved values, like execution does, so the preview agrees with what actually
-            // gets applied. A preview must not fail harder than the operation it previews though: if
-            // the referenced SSM parameter is missing, fall back to the unresolved values here and
-            // let ExecuteChangeSet raise that ValidationError when it actually resolves them.
+            // ExecuteChangeSet also resolves AWS::SSM::Parameter::Value<String> parameters, and
+            // their list forms, against the live Parameter Store before applying resource changes,
+            // and the stored SSM value can drift between deploys even when the referencing
+            // parameter name is unchanged. Diff on the resolved values, like execution does, so the
+            // preview agrees with what actually gets applied. A preview must not fail harder than
+            // the operation it previews though: if the referenced SSM parameter is missing, fall
+            // back to the unresolved values here and let ExecuteChangeSet raise that
+            // ValidationError when it actually resolves them.
             Map<String, String> ssmResolvedNewParams;
             try {
                 ssmResolvedNewParams = resolveSsmParameters(newTemplate, newParams, region);
@@ -3111,9 +3142,10 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * The parameter values the SAM transform sees: the given ones over each {@code Default}, with
-     * {@code AWS::SSM::Parameter::Value<String>} parameters already read from Parameter Store, as
-     * CloudFormation resolves them before it runs the transform. A parameter that cannot be fetched
-     * leaves the values unresolved here; the execution path reports that failure with its own error.
+     * {@code AWS::SSM::Parameter::Value<String>} parameters and their list forms already read from
+     * Parameter Store, as CloudFormation resolves them before it runs the transform. A parameter
+     * that cannot be fetched leaves the values unresolved here; the execution path reports that
+     * failure with its own error.
      */
     private Map<String, String> samTransformParameters(JsonNode template, Map<String, String> params, String region) {
         Map<String, String> given = resolveDefaultParameters(template, params);
@@ -3126,12 +3158,13 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * Substitutes {@code AWS::SSM::Parameter::Value<String>}-typed parameter values — which carry
-     * an SSM parameter <em>name</em> — with the value stored in Parameter Store for the stack's
-     * account and region, as real CloudFormation does before template processing. Missing
-     * parameters fail the stack operation with the real AWS ValidationError. The related types
-     * {@code AWS::SSM::Parameter::Value<List<String>>} and {@code AWS::SSM::Parameter::Name} are
-     * not resolved and pass through verbatim.
+     * Substitutes the values of {@code AWS::SSM::Parameter::Value<String>} parameters and of its
+     * list forms, which carry an SSM parameter <em>name</em>, with the value stored in Parameter
+     * Store for the stack's account and region, as real CloudFormation does before template
+     * processing. A list form's stored value is a comma-separated string, which the template
+     * engine splits like a {@code CommaDelimitedList}. Missing parameters fail the stack operation
+     * with the real AWS ValidationError. {@code AWS::SSM::Parameter::Name} and the other
+     * {@code AWS::SSM::Parameter::Value<...>} types are not resolved and pass through verbatim.
      */
     private Map<String, String> resolveSsmParameters(JsonNode template, Map<String, String> params, String region) {
         JsonNode paramDefs = template.path("Parameters");
@@ -3141,7 +3174,7 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, String> resolved = new HashMap<>(params);
         List<String> missing = new ArrayList<>();
         paramDefs.properties().iterator().forEachRemaining(e -> {
-            if (!"AWS::SSM::Parameter::Value<String>".equals(JsonNodes.asText(e.getValue().path("Type")))) {
+            if (!readsParameterStore(JsonNodes.asText(e.getValue().path("Type")))) {
                 return;
             }
             String parameterName = resolved.get(e.getKey());
@@ -3161,6 +3194,16 @@ public class CloudFormationService implements ResourceProvider {
                             + "] from parameter store for this account", 400);
         }
         return resolved;
+    }
+
+    /**
+     * The SSM parameter types resolveSsmParameters reads: the String form and the list forms the
+     * template engine splits.
+     */
+    private static boolean readsParameterStore(String type) {
+        return "AWS::SSM::Parameter::Value<String>".equals(type)
+                || type.startsWith("AWS::SSM::Parameter::Value<")
+                        && CloudFormationTemplateEngine.isListParameterType(type);
     }
 
     private void executeTemplate(Stack stack, String submittedBody, String templateBody,
@@ -5549,7 +5592,7 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * Fails a create/update before any stack state is mutated when a resource that will be created
-     * depends on a resource excluded by a false condition, or when resources depend on each other
+     * depends on an undefined or condition-disabled resource, or when resources depend on each other
      * in a cycle. Real CloudFormation rejects such a template synchronously ("Template format
      * error: Unresolved resource dependencies [...]" or "Circular dependency between resources:
      * [...]") rather than skipping the dependent or picking an arbitrary order, so mirror that.
@@ -5697,7 +5740,26 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private String fetchTemplateFromS3(String url) {
-        S3TemplateRef ref = parseTemplateUrl(url, config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX));
+        // Measured (us-east-1, 2026-12-17), alike for CreateStack and ValidateTemplate; no message echoes the URL, whose
+        // query may hold a presigned URL's token and signature.
+        if (!url.contains("://")) {
+            throw new AwsException("ValidationError", "The location for an Amazon S3 bucket must start with https://",
+                    400);
+        }
+        S3TemplateRef ref;
+        try {
+            // The raw authority, not the host: Java reads no host from a name with an underscore, such as a
+            // docker-compose service, and such a URL is read path-style.
+            if (URI.create(url).getRawAuthority() == null) {
+                throw new IllegalArgumentException("no host");
+            }
+            ref = parseTemplateUrl(url, config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX));
+        } catch (IllegalArgumentException malformed) {
+            throw new AwsException("ValidationError", "TemplateURL must be a supported URL.", 400);
+        }
+        // Only the bucket and key are reported: a TemplateURL is often presigned, and its query carries the signature,
+        // the security token and the credential.
+        String source = ref.bucket() + "/" + ref.key();
         try {
             S3Object obj = s3Service.getObject(ref.bucket(), ref.key());
             return new String(obj.getData());
@@ -5711,11 +5773,18 @@ public class CloudFormationService implements ResourceProvider {
                 throw new AwsException("ValidationError", "S3 object does not exist. Bucket: " + ref.bucket()
                         + ", Key: " + ref.key() + ". Error: NoSuchKey", 400);
             }
-            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", url, e.getMessage());
-            throw new RuntimeException("Failed to fetch CloudFormation template from " + url + ": " + e.getMessage(), e);
+            if ("AccessDenied".equals(e.getErrorCode())) {
+                // Measured (us-east-1, 2026-12-17): an object the caller may not read.
+                throw new AwsException("ValidationError", "S3 error: Access Denied\nFor more information check"
+                        + " http://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html", 400);
+            }
+            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", source, e.getMessage());
+            throw new RuntimeException("Failed to fetch CloudFormation template from " + source + ": "
+                    + e.getMessage(), e);
         } catch (Exception e) {
-            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", url, e.getMessage());
-            throw new RuntimeException("Failed to fetch CloudFormation template from " + url + ": " + e.getMessage(), e);
+            LOG.errorv("Failed to fetch CloudFormation template from {0}: {1}", source, e.getMessage());
+            throw new RuntimeException("Failed to fetch CloudFormation template from " + source + ": "
+                    + e.getMessage(), e);
         }
     }
 
@@ -6536,6 +6605,8 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private List<String> topologicalSort(JsonNode resources, Map<String, Boolean> conditions) {
+        requireDefinedDependencies(resources);
+
         // A resource left unsorted is in a dependency cycle or depends on one, so no creation
         // order exists; AWS rejects such a template instead of creating it in an arbitrary order.
         CreationOrder order = creationOrder(resources, conditions);
@@ -6544,6 +6615,17 @@ public class CloudFormationService implements ResourceProvider {
                     "Circular dependency between resources: [" + String.join(", ", order.circular()) + "]", 400);
         }
         return order.sorted();
+    }
+
+    private void requireDefinedDependencies(JsonNode resources) {
+        Set<String> undefined = new LinkedHashSet<>();
+        for (JsonNode resource : resources) {
+            collectExplicitDependencies(resource, undefined);
+        }
+        undefined.removeAll(resources.propertyNames());
+        if (!undefined.isEmpty()) {
+            throw unresolvedDependenciesError(undefined);
+        }
     }
 
     /**
@@ -6779,7 +6861,11 @@ public class CloudFormationService implements ResourceProvider {
                                                     Map<String, Boolean> conditions) {
         Set<String> deps = new LinkedHashSet<>();
         collectDependencies(resDef.path("Properties"), allIds, deps, conditions);
+        collectExplicitDependencies(resDef, deps);
+        return deps;
+    }
 
+    private static void collectExplicitDependencies(JsonNode resDef, Set<String> deps) {
         JsonNode dependsOn = resDef.path("DependsOn");
         if (dependsOn.isString()) {
             deps.add(JsonNodes.asText(dependsOn));
@@ -6788,7 +6874,6 @@ public class CloudFormationService implements ResourceProvider {
                 deps.add(JsonNodes.asText(d));
             }
         }
-        return deps;
     }
 
     /**

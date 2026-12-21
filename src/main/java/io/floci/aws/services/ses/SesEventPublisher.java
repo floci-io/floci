@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.ses.model.CloudWatchDestination;
 import io.floci.aws.services.ses.model.CloudWatchDimensionConfiguration;
@@ -232,10 +233,14 @@ public class SesEventPublisher {
         return AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + configurationSetName).toString();
     }
 
-    /** Whether the topic's policy lets SES publish to it for {@code sourceArn}, owned by {@code sourceAccount}. */
+    /**
+     * Whether the topic's policy lets SES publish to it for {@code sourceArn}, owned by {@code sourceAccount}: allows
+     * SES every action the SES developer guide's topic policy does ({@link IamAuthorizedActions#grantedTo}).
+     */
     private boolean sesMayPublish(String topicArn, String sourceArn, String sourceAccount) {
-        return serviceCallAuthorizer.authorize("ses", "sns:Publish", topicArn, sourceArn, sourceAccount)
-                == Decision.ALLOW;
+        List<String> actions = IamAuthorizedActions.grantedTo("ses", "sns");
+        return !actions.isEmpty() && actions.stream().allMatch(action ->
+                serviceCallAuthorizer.authorize("ses", action, topicArn, sourceArn, sourceAccount) == Decision.ALLOW);
     }
 
     private void publishSns(String topicArn, String payload, String defaultRegion) {

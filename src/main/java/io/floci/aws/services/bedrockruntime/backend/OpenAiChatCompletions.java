@@ -10,7 +10,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 
-import static io.floci.aws.services.bedrockruntime.backend.InvokeModelBodies.invalid;
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
 import static io.floci.aws.services.bedrockruntime.backend.InvokeModelBodies.present;
 
 /**

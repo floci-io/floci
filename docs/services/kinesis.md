@@ -66,6 +66,14 @@ still return at most 100 shards. When `HasMoreShards` is true, pass the last ret
 follows it. Shard IDs are ordered, so the resume point is a shard ID comparison and `DescribeStream`
 itself returns no token. Use `ListShards` when a token based walk of the shard list is needed.
 
+## ListShards Start and Filters
+
+`ListShards` starts with the shard whose ID immediately follows `ExclusiveStartShardId`, or the
+`ShardId` of a `ShardFilter` of type `AFTER_SHARD_ID`, and with the first shard of the stream when
+neither is given. A `ShardFilter` of type `AT_LATEST` lists only the open shards. The trim horizon and
+timestamp filter types (`AT_TRIM_HORIZON`, `FROM_TRIM_HORIZON`, `AT_TIMESTAMP`, `FROM_TIMESTAMP`) are
+not applied yet and list every shard.
+
 ## Local Inspection Endpoints
 
 These endpoints are Floci-local read-only helpers for the UI and tests. AWS SDK

@@ -26,6 +26,7 @@ import software.amazon.awssdk.services.sns.model.ListSubscriptionsByTopicRequest
 import software.amazon.awssdk.services.sns.model.ListSubscriptionsByTopicResponse;
 import software.amazon.awssdk.services.sns.model.ListTopicsResponse;
 import software.amazon.awssdk.services.sns.model.MessageAttributeValue;
+import software.amazon.awssdk.services.sns.model.NotFoundException;
 import software.amazon.awssdk.services.sns.model.OptInPhoneNumberRequest;
 import software.amazon.awssdk.services.sns.model.PublishBatchRequest;
 import software.amazon.awssdk.services.sns.model.PublishBatchRequestEntry;
@@ -155,6 +156,18 @@ class SnsTest {
 
         assertThat(response.subscriptions())
                 .anyMatch(s -> s.subscriptionArn().equals(subscriptionArn));
+    }
+
+    @Test
+    @Order(22)
+    void listSubscriptionsByTopicRejectsUnknownTopic() {
+        String missing = "arn:aws:sns:us-east-1:000000000000:"
+                + TestFixtures.uniqueName("sdk-test-missing-topic");
+
+        assertThatThrownBy(() -> sns.listSubscriptionsByTopic(
+                ListSubscriptionsByTopicRequest.builder().topicArn(missing).build()))
+                .isInstanceOfSatisfying(NotFoundException.class,
+                        e -> assertThat(e.statusCode()).isEqualTo(404));
     }
 
     @Test

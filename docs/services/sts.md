@@ -316,18 +316,27 @@ are evaluated as the identity whose long-term key signed the call, as on AWS:
 
 - `GetSessionToken` credentials have the permissions of that IAM user, or of the account root when its key minted them,
   still bounded by the account's service control policies. Whatever those allow, they reach no IAM operation unless an
-  MFA device minted the session, and no STS operation but `AssumeRole` and `GetCallerIdentity`; see [MFA](#mfa).
+  MFA device minted the session, and no STS operation but `AssumeRole`, `GetCallerIdentity`, `GetScopedCredentials`,
+  `GetWebIdentityToken` and `GetDelegatedAccessToken`; see [MFA](#mfa).
 - `GetFederationToken` credentials have no permissions without a session policy (`Policy`). With one, they have the
   intersection of that policy and the permissions of the IAM user that minted them, never those of a role that shares
   the federated user's name. A resource policy naming the federated user's ARN can grant access on its own, but not
   past an explicit `Deny` in the user's policies or permissions boundary. Whatever their policies allow, they cannot
-  call any IAM operation, nor any STS operation except `GetCallerIdentity`.
+  call any IAM operation, nor any STS operation except `GetCallerIdentity`, `GetScopedCredentials` and
+  `GetDelegatedAccessToken`. These limit API operations alone, the ones botocore's IAM and STS models define, so an
+  action that is no operation, as `iam:PassRole` or the `sts:GetServiceBearerToken` a CodeArtifact token needs, is
+  decided by the session's policies.
   Managed session policies (`PolicyArns`) are not supported yet.
+
+Both lists of STS operations come from the API reference pages of `GetSessionToken` and `GetFederationToken`, through
+`tools/aws/fetch_sts_session_limits.py` and `tools/aws/regen_sts_shapes.py` into `sts-request-shapes.json`.
 
 A session minted with another session's temporary credentials, which AWS does not accept here, with an inactive access
 key or one that belongs to another account, or by an IAM user since deleted and recreated under the same name, is not
-a valid credential: it is refused like an unknown access key. A key IAM does not know anywhere mints sessions that act
-as the account root, as the key itself does.
+a valid credential: it is refused like an unknown access key. A session of an IAM user renamed since goes on acting as
+that user under its new name, as the user's access keys do: IAM finds the user by the unique ID a rename keeps, even
+once another user takes the old name. A key IAM does not know anywhere mints sessions that act as the account root, as
+the key itself does.
 
 ## MFA
 
@@ -381,9 +390,10 @@ What a session token then reaches is narrower than its policies, and under
 [enforcement](iam.md#iam-enforcement-mode) Floci holds it to that. The reference limits these
 credentials twice over (`GetSessionToken`, "Permissions"): "You cannot call any IAM API operations
 unless MFA authentication information is included in the request", and "You cannot call any AWS STS
-API except AssumeRole or GetCallerIdentity". So a session minted behind a device calls IAM as its
-own user may, one minted without a device is refused every IAM operation whatever its policies
-allow, and neither reaches an STS operation other than `AssumeRole` and `GetCallerIdentity`. The
+API except AssumeRole, GetCallerIdentity, GetScopedCredentials, GetWebIdentityToken, or
+GetDelegatedAccessToken." So a session minted behind a device calls IAM as its own user may, one
+minted without a device is refused every IAM operation whatever its policies allow, and neither
+reaches an STS operation other than those five. The
 refusal is `AccessDenied` with `Cannot call <Operation> with session credentials`, the sentence
 `GetSessionToken` and `GetFederationToken` already answer a session caller with, and the IAM half
 adds `that include no MFA information` to name what the credentials do not carry. AWS publishes no

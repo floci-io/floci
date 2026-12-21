@@ -30,6 +30,8 @@ import software.amazon.awssdk.services.kinesis.model.PutRecordsRequest;
 import software.amazon.awssdk.services.kinesis.model.PutRecordsRequestEntry;
 import software.amazon.awssdk.services.kinesis.model.PutRecordsResponse;
 import software.amazon.awssdk.services.kinesis.model.Shard;
+import software.amazon.awssdk.services.kinesis.model.ShardFilter;
+import software.amazon.awssdk.services.kinesis.model.ShardFilterType;
 import software.amazon.awssdk.services.kinesis.model.ShardIteratorType;
 import software.amazon.awssdk.services.kinesis.model.SplitShardRequest;
 
@@ -252,6 +254,45 @@ class KinesisTest {
                     .streamName(streamName)
                     .build()));
             client.close();
+        }
+    }
+
+    @Test
+    @DisplayName("ListShards starts after ExclusiveStartShardId and the AFTER_SHARD_ID filter")
+    void listShardsStartsAfterTheNamedShard() {
+        KinesisClient client = TestFixtures.kinesisClient();
+        String streamName = TestFixtures.uniqueName("sdk-v2-kinesis-start");
+
+        try {
+            assertDoesNotThrow(() -> client.createStream(CreateStreamRequest.builder()
+                    .streamName(streamName)
+                    .shardCount(3)
+                    .build()));
+
+            ListShardsResponse byStart = client.listShards(ListShardsRequest.builder()
+                    .streamName(streamName)
+                    .exclusiveStartShardId("shardId-000000000000")
+                    .build());
+            ListShardsResponse byFilter = client.listShards(ListShardsRequest.builder()
+                    .streamName(streamName)
+                    .shardFilter(ShardFilter.builder()
+                            .type(ShardFilterType.AFTER_SHARD_ID)
+                            .shardId("shardId-000000000000")
+                            .build())
+                    .build());
+
+            assertThat(byStart.shards()).extracting(Shard::shardId)
+                    .containsExactly("shardId-000000000001", "shardId-000000000002");
+            assertThat(byFilter.shards()).extracting(Shard::shardId)
+                    .containsExactly("shardId-000000000001", "shardId-000000000002");
+        } finally {
+            try {
+                assertDoesNotThrow(() -> client.deleteStream(DeleteStreamRequest.builder()
+                        .streamName(streamName)
+                        .build()));
+            } finally {
+                client.close();
+            }
         }
     }
 }

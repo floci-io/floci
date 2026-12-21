@@ -1,6 +1,6 @@
 package io.floci.aws.config;
 
-import io.floci.aws.core.common.docker.ContainerDetector;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.ImageMode;
 
 import java.nio.file.Path;

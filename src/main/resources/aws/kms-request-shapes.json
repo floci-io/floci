@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_kms_shapes.py",
-    "botocore": "botocore 1.44.22 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
     "CancelKeyDeletion": "CancelKeyDeletionRequest",
@@ -1233,6 +1233,14 @@
         "min": 1,
         "max": 5000
       },
+      "XksProxyAuthenticationCredential.AccessKeyId": {
+        "min": 20,
+        "max": 30
+      },
+      "XksProxyAuthenticationCredential.RawSecretAccessKey": {
+        "min": 43,
+        "max": 64
+      },
       "XksProxyUriEndpoint": {
         "min": 10,
         "max": 128
@@ -1251,6 +1259,10 @@
       }
     },
     "CreateGrant": {
+      "Constraints.SourceArn": {
+        "min": 20,
+        "max": 512
+      },
       "GranteePrincipal": {
         "min": 1,
         "max": 256
@@ -1685,6 +1697,14 @@
         "min": 1,
         "max": 256
       },
+      "XksProxyAuthenticationCredential.AccessKeyId": {
+        "min": 20,
+        "max": 30
+      },
+      "XksProxyAuthenticationCredential.RawSecretAccessKey": {
+        "min": 43,
+        "max": 64
+      },
       "XksProxyUriEndpoint": {
         "min": 10,
         "max": 128
@@ -1741,12 +1761,15 @@
     },
     "CreateCustomKeyStore": {
       "CloudHsmClusterId": "cluster-[2-7a-zA-Z]{11,16}",
+      "XksProxyAuthenticationCredential.AccessKeyId": "^[A-Z2-7]+$",
+      "XksProxyAuthenticationCredential.RawSecretAccessKey": "^[a-zA-Z0-9\\/+=]+$",
       "XksProxyUriEndpoint": "^https://[a-zA-Z0-9.-]+$",
       "XksProxyUriPath": "^(/[a-zA-Z0-9\\/_-]+/kms/xks/v\\d{1,2})$|^(/kms/xks/v\\d{1,2})$",
       "XksProxyVpcEndpointServiceName": "^(com|eu)\\.amazonaws\\.vpce\\.([a-z]+-){2,3}\\d+\\.vpce-svc-[0-9a-z]+$",
       "XksProxyVpcEndpointServiceOwner": "[0-9]{12}"
     },
     "CreateGrant": {
+      "Constraints.SourceArn": "^arn:aws[a-z0-9-]*:[a-z0-9-]+:[a-z0-9-]*:[0-9]{12}:.+$",
       "GranteePrincipal": "^[\\w+=,.@:/-]+$",
       "GranteeServicePrincipal": "^([A-Za-z0-9\\-]+)\\.([A-Za-z0-9\\-]+)(\\.[A-Za-z0-9\\-]+)+$",
       "Name": "^[a-zA-Z0-9:/_-]+$",
@@ -1811,6 +1834,8 @@
     },
     "UpdateCustomKeyStore": {
       "CloudHsmClusterId": "cluster-[2-7a-zA-Z]{11,16}",
+      "XksProxyAuthenticationCredential.AccessKeyId": "^[A-Z2-7]+$",
+      "XksProxyAuthenticationCredential.RawSecretAccessKey": "^[a-zA-Z0-9\\/+=]+$",
       "XksProxyUriEndpoint": "^https://[a-zA-Z0-9.-]+$",
       "XksProxyUriPath": "^(/[a-zA-Z0-9\\/_-]+/kms/xks/v\\d{1,2})$|^(/kms/xks/v\\d{1,2})$",
       "XksProxyVpcEndpointServiceName": "^(com|eu)\\.amazonaws\\.vpce\\.([a-z]+-){2,3}\\d+\\.vpce-svc-[0-9a-z]+$",
@@ -1820,6 +1845,286 @@
       "PrimaryRegion": "^([a-z]+-){2,3}\\d+$"
     }
   },
+  "enums": {
+    "CreateCustomKeyStore": {
+      "CustomKeyStoreType": [
+        "AWS_CLOUDHSM",
+        "EXTERNAL_KEY_STORE"
+      ],
+      "XksProxyConnectivity": [
+        "PUBLIC_ENDPOINT",
+        "VPC_ENDPOINT_SERVICE"
+      ]
+    },
+    "CreateKey": {
+      "CustomerMasterKeySpec": [
+        "RSA_2048",
+        "RSA_3072",
+        "RSA_4096",
+        "ECC_NIST_P256",
+        "ECC_NIST_P384",
+        "ECC_NIST_P521",
+        "ECC_SECG_P256K1",
+        "SYMMETRIC_DEFAULT",
+        "HMAC_224",
+        "HMAC_256",
+        "HMAC_384",
+        "HMAC_512",
+        "SM2"
+      ],
+      "KeySpec": [
+        "RSA_2048",
+        "RSA_3072",
+        "RSA_4096",
+        "ECC_NIST_P256",
+        "ECC_NIST_P384",
+        "ECC_NIST_P521",
+        "ECC_SECG_P256K1",
+        "SYMMETRIC_DEFAULT",
+        "HMAC_224",
+        "HMAC_256",
+        "HMAC_384",
+        "HMAC_512",
+        "SM2",
+        "ML_DSA_44",
+        "ML_DSA_65",
+        "ML_DSA_87",
+        "ECC_NIST_EDWARDS25519",
+        "ML_KEM_512",
+        "ML_KEM_768",
+        "ML_KEM_1024"
+      ],
+      "KeyUsage": [
+        "SIGN_VERIFY",
+        "ENCRYPT_DECRYPT",
+        "GENERATE_VERIFY_MAC",
+        "KEY_AGREEMENT",
+        "ENCAPSULATE_DECAPSULATE"
+      ],
+      "Origin": [
+        "AWS_KMS",
+        "EXTERNAL",
+        "AWS_CLOUDHSM",
+        "EXTERNAL_KEY_STORE"
+      ]
+    },
+    "Decapsulate": {
+      "EncapsulationAlgorithm": [
+        "ML_KEM"
+      ]
+    },
+    "Decrypt": {
+      "EncryptionAlgorithm": [
+        "SYMMETRIC_DEFAULT",
+        "RSAES_OAEP_SHA_1",
+        "RSAES_OAEP_SHA_256",
+        "SM2PKE"
+      ],
+      "Recipient.KeyEncryptionAlgorithm": [
+        "RSAES_OAEP_SHA_256"
+      ]
+    },
+    "DeriveSharedSecret": {
+      "KeyAgreementAlgorithm": [
+        "ECDH"
+      ],
+      "Recipient.KeyEncryptionAlgorithm": [
+        "RSAES_OAEP_SHA_256"
+      ]
+    },
+    "Encapsulate": {
+      "EncapsulationAlgorithm": [
+        "ML_KEM"
+      ]
+    },
+    "Encrypt": {
+      "EncryptionAlgorithm": [
+        "SYMMETRIC_DEFAULT",
+        "RSAES_OAEP_SHA_1",
+        "RSAES_OAEP_SHA_256",
+        "SM2PKE"
+      ]
+    },
+    "GenerateDataKey": {
+      "KeySpec": [
+        "AES_256",
+        "AES_128"
+      ],
+      "Recipient.KeyEncryptionAlgorithm": [
+        "RSAES_OAEP_SHA_256"
+      ]
+    },
+    "GenerateDataKeyPair": {
+      "KeyPairSpec": [
+        "RSA_2048",
+        "RSA_3072",
+        "RSA_4096",
+        "ECC_NIST_P256",
+        "ECC_NIST_P384",
+        "ECC_NIST_P521",
+        "ECC_SECG_P256K1",
+        "SM2",
+        "ECC_NIST_EDWARDS25519",
+        "ML_KEM_512",
+        "ML_KEM_768",
+        "ML_KEM_1024"
+      ],
+      "Recipient.KeyEncryptionAlgorithm": [
+        "RSAES_OAEP_SHA_256"
+      ]
+    },
+    "GenerateDataKeyPairWithoutPlaintext": {
+      "KeyPairSpec": [
+        "RSA_2048",
+        "RSA_3072",
+        "RSA_4096",
+        "ECC_NIST_P256",
+        "ECC_NIST_P384",
+        "ECC_NIST_P521",
+        "ECC_SECG_P256K1",
+        "SM2",
+        "ECC_NIST_EDWARDS25519",
+        "ML_KEM_512",
+        "ML_KEM_768",
+        "ML_KEM_1024"
+      ]
+    },
+    "GenerateDataKeyWithoutPlaintext": {
+      "KeySpec": [
+        "AES_256",
+        "AES_128"
+      ]
+    },
+    "GenerateMac": {
+      "MacAlgorithm": [
+        "HMAC_SHA_224",
+        "HMAC_SHA_256",
+        "HMAC_SHA_384",
+        "HMAC_SHA_512"
+      ]
+    },
+    "GenerateRandom": {
+      "Recipient.KeyEncryptionAlgorithm": [
+        "RSAES_OAEP_SHA_256"
+      ]
+    },
+    "GetParametersForImport": {
+      "WrappingAlgorithm": [
+        "RSAES_PKCS1_V1_5",
+        "RSAES_OAEP_SHA_1",
+        "RSAES_OAEP_SHA_256",
+        "RSA_AES_KEY_WRAP_SHA_1",
+        "RSA_AES_KEY_WRAP_SHA_256",
+        "SM2PKE"
+      ],
+      "WrappingKeySpec": [
+        "RSA_2048",
+        "RSA_3072",
+        "RSA_4096",
+        "SM2"
+      ]
+    },
+    "ImportKeyMaterial": {
+      "ExpirationModel": [
+        "KEY_MATERIAL_EXPIRES",
+        "KEY_MATERIAL_DOES_NOT_EXPIRE"
+      ],
+      "ImportType": [
+        "NEW_KEY_MATERIAL",
+        "EXISTING_KEY_MATERIAL"
+      ]
+    },
+    "ListKeyRotations": {
+      "IncludeKeyMaterial": [
+        "ALL_KEY_MATERIAL",
+        "ROTATIONS_ONLY"
+      ]
+    },
+    "ReEncrypt": {
+      "DestinationEncryptionAlgorithm": [
+        "SYMMETRIC_DEFAULT",
+        "RSAES_OAEP_SHA_1",
+        "RSAES_OAEP_SHA_256",
+        "SM2PKE"
+      ],
+      "SourceEncryptionAlgorithm": [
+        "SYMMETRIC_DEFAULT",
+        "RSAES_OAEP_SHA_1",
+        "RSAES_OAEP_SHA_256",
+        "SM2PKE"
+      ]
+    },
+    "Sign": {
+      "MessageType": [
+        "RAW",
+        "DIGEST",
+        "EXTERNAL_MU"
+      ],
+      "SigningAlgorithm": [
+        "RSASSA_PSS_SHA_256",
+        "RSASSA_PSS_SHA_384",
+        "RSASSA_PSS_SHA_512",
+        "RSASSA_PKCS1_V1_5_SHA_256",
+        "RSASSA_PKCS1_V1_5_SHA_384",
+        "RSASSA_PKCS1_V1_5_SHA_512",
+        "ECDSA_SHA_256",
+        "ECDSA_SHA_384",
+        "ECDSA_SHA_512",
+        "SM2DSA",
+        "ML_DSA_SHAKE_256",
+        "ED25519_SHA_512",
+        "ED25519_PH_SHA_512"
+      ]
+    },
+    "UpdateCustomKeyStore": {
+      "XksProxyConnectivity": [
+        "PUBLIC_ENDPOINT",
+        "VPC_ENDPOINT_SERVICE"
+      ]
+    },
+    "Verify": {
+      "MessageType": [
+        "RAW",
+        "DIGEST",
+        "EXTERNAL_MU"
+      ],
+      "SigningAlgorithm": [
+        "RSASSA_PSS_SHA_256",
+        "RSASSA_PSS_SHA_384",
+        "RSASSA_PSS_SHA_512",
+        "RSASSA_PKCS1_V1_5_SHA_256",
+        "RSASSA_PKCS1_V1_5_SHA_384",
+        "RSASSA_PKCS1_V1_5_SHA_512",
+        "ECDSA_SHA_256",
+        "ECDSA_SHA_384",
+        "ECDSA_SHA_512",
+        "SM2DSA",
+        "ML_DSA_SHAKE_256",
+        "ED25519_SHA_512",
+        "ED25519_PH_SHA_512"
+      ]
+    },
+    "VerifyMac": {
+      "MacAlgorithm": [
+        "HMAC_SHA_224",
+        "HMAC_SHA_256",
+        "HMAC_SHA_384",
+        "HMAC_SHA_512"
+      ]
+    }
+  },
+  "sensitive": {
+    "CreateCustomKeyStore": [
+      "KeyStorePassword",
+      "XksProxyAuthenticationCredential.AccessKeyId",
+      "XksProxyAuthenticationCredential.RawSecretAccessKey"
+    ],
+    "UpdateCustomKeyStore": [
+      "KeyStorePassword",
+      "XksProxyAuthenticationCredential.AccessKeyId",
+      "XksProxyAuthenticationCredential.RawSecretAccessKey"
+    ]
+  },
   "parameterWindows": {
     "ScheduleKeyDeletion": {
       "PendingWindowInDays": {
@@ -1827,6 +2132,149 @@
         "max": 30,
         "default": 30
       }
+    }
+  },
+  "resourceQuotas": {
+    "CreateAlias": {
+      "name": "Aliases per KMS key",
+      "value": 50,
+      "appliesTo": "Customer created aliases"
+    },
+    "CreateCustomKeyStore": {
+      "name": "Custom key store resource quota",
+      "value": 10,
+      "appliesTo": "AWS account and Region"
+    },
+    "RotateKeyOnDemand": {
+      "name": "On-demand rotation",
+      "value": 25,
+      "appliesTo": "Customer managed keys"
+    },
+    "UpdateAlias": {
+      "name": "Aliases per KMS key",
+      "value": 50,
+      "appliesTo": "Customer created aliases"
+    }
+  },
+  "managedKeyPolicy": {
+    "statement": {
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "*"
+      },
+      "Condition": {
+        "StringEquals": {
+          "kms:CallerAccount": "${Account}",
+          "kms:ViaService": "${ViaService}"
+        }
+      },
+      "Action": [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:CreateGrant",
+        "kms:DescribeKey"
+      ],
+      "Resource": "*"
+    },
+    "aliasPrefix": "aws/",
+    "viaServices": {
+      "aiops": "aiops",
+      "airflow": "airflow",
+      "aoss": "aoss",
+      "appfabric": "appfabric",
+      "appflow": "appflow",
+      "apprunner": "apprunner",
+      "apptest": "apptest",
+      "ards": "ards",
+      "athena": "athena",
+      "auditmanager": "auditmanager",
+      "backup": "backup",
+      "backup-gateway": "backup-gateway",
+      "bedrock": "bedrock",
+      "cassandra": "cassandra",
+      "chimevoiceconnector": "chimevoiceconnector",
+      "cleanrooms-ml": "cleanrooms-ml",
+      "codeartifact": "codeartifact",
+      "codeguru-reviewer": "codeguru-reviewer",
+      "comprehend": "comprehend",
+      "connect": "connect",
+      "custom-packages": "custom-packages",
+      "dax": "dax",
+      "deepracer": "deepracer",
+      "directoryservice": "directoryservice",
+      "dms": "dms",
+      "docdb-elastic": "docdb-elastic",
+      "dynamodb": "dynamodb",
+      "ebs": "ec2",
+      "ecr": "ecr",
+      "elasticache": "elasticache",
+      "elasticfilesystem": "elasticfilesystem",
+      "entityresolution": "entityresolution",
+      "es": "es",
+      "events": "events",
+      "finspace": "finspace",
+      "firehose": "firehose",
+      "forecast": "forecast",
+      "fsx": "fsx",
+      "geo": "geo",
+      "glue": "glue",
+      "groundstation": "groundstation",
+      "healthlake": "healthlake",
+      "importexport": "importexport",
+      "iotsitewise": "iotsitewise",
+      "kafka": "kafka",
+      "kendra": "kendra",
+      "kinesis": "kinesis",
+      "kinesisvideo": "kinesisvideo",
+      "lambda": "lambda",
+      "lex": "lex",
+      "license-manager": "license-manager",
+      "lookoutequipment": "lookoutequipment",
+      "lookoutmetrics": "lookoutmetrics",
+      "lookoutvision": "lookoutvision",
+      "m2": "m2",
+      "macie": "macie",
+      "malware-protection": "malware-protection",
+      "managedblockchain": "managedblockchain",
+      "mediatailor": "mediatailor",
+      "memorydb": "memorydb",
+      "mgn": "mgn",
+      "monitron": "monitron",
+      "mq": "mq",
+      "nimble": "nimble",
+      "omics": "omics",
+      "profile": "profile",
+      "proton": "proton",
+      "qldb": "qldb",
+      "rds": "rds",
+      "redshift": "redshift",
+      "redshift-serverless": "redshift-serverless",
+      "rekognition": "rekognition",
+      "s3": "s3",
+      "s3tables": "s3tables",
+      "sagemaker": "sagemaker",
+      "secretsmanager": "secretsmanager",
+      "securitylake": "securitylake",
+      "ses": "ses",
+      "sns": "sns",
+      "sqlworkbench": "sqlworkbench",
+      "sqs": "sqs",
+      "ssm": "ssm",
+      "ssm-contacts": "ssm-contacts",
+      "ssm-incidents": "ssm-incidents",
+      "states": "states",
+      "storagegateway": "storagegateway",
+      "thinclient": "thinclient",
+      "timestream": "timestream",
+      "translate": "translate",
+      "verified-access": "verified-access",
+      "wisdom": "wisdom",
+      "workmail": "workmail",
+      "workspaces": "workspaces",
+      "workspaces-web": "workspaces-web",
+      "xray": "xray"
     }
   }
 }

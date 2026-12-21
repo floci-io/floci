@@ -1,0 +1,131 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.md"
+    ],
+    "fetcher": "tools/aws/fetch_scheduler_templated_targets.py",
+    "retrieved": "2026-12-19",
+    "note": "Each templated target of EventBridge Scheduler, its operations and their links, as the page writes them."
+  },
+  "targets": [
+    {
+      "service": "CodeBuild",
+      "operations": [
+        "StartBuild"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/codebuild/latest/APIReference/API_StartBuild.html"
+      ]
+    },
+    {
+      "service": "CodePipeline",
+      "operations": [
+        "StartPipelineExecution"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_StartPipelineExecution.html"
+      ]
+    },
+    {
+      "service": "Amazon ECS",
+      "operations": [
+        "RunTask"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_RunTask.html"
+      ]
+    },
+    {
+      "service": "EventBridge",
+      "operations": [
+        "PutEvents"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html"
+      ]
+    },
+    {
+      "service": "EventBridge Custom event bus (eventsv2)",
+      "operations": [
+        "PutEvents",
+        "PutRawEvents"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/eventbridgev2/latest/APIReference/API_PutEvents.html",
+        "https://docs.aws.amazon.com/eventbridgev2/latest/APIReference/API_PutRawEvents.html"
+      ]
+    },
+    {
+      "service": "Amazon Inspector",
+      "operations": [
+        "StartAssessmentRun"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/inspector/v1/APIReference/API_StartAssessmentRun.html"
+      ]
+    },
+    {
+      "service": "Kinesis",
+      "operations": [
+        "PutRecord"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecord.html"
+      ]
+    },
+    {
+      "service": "Firehose",
+      "operations": [
+        "PutRecord"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/firehose/latest/APIReference/API_PutRecord.html"
+      ]
+    },
+    {
+      "service": "Lambda",
+      "operations": [
+        "Invoke"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/lambda/latest/dg/API_Invoke.html"
+      ]
+    },
+    {
+      "service": "SageMaker AI",
+      "operations": [
+        "StartPipelineExecution"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_StartPipelineExecution.html"
+      ]
+    },
+    {
+      "service": "Amazon SNS",
+      "operations": [
+        "Publish"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/sns/latest/api/API_Publish.html"
+      ]
+    },
+    {
+      "service": "Amazon SQS",
+      "operations": [
+        "SendMessage"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html"
+      ]
+    },
+    {
+      "service": "Step Functions",
+      "operations": [
+        "StartExecution"
+      ],
+      "references": [
+        "https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html"
+      ]
+    }
+  ]
+}

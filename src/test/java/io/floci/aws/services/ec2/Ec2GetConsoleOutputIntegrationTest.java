@@ -5,14 +5,16 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.ContainerBackedEc2Profile;
 import io.floci.aws.testing.Ec2Requests;
-import io.quarkus.test.InjectMock;
+import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.xml.XmlPath;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.stubbing.Answer;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
@@ -21,7 +23,9 @@ import software.amazon.awssdk.services.ec2.model.GetConsoleOutputResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.REGION;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.ec2;
@@ -31,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -54,14 +59,32 @@ class Ec2GetConsoleOutputIntegrationTest {
     @Inject
     Ec2Service service;
 
-    @InjectMock
+    /**
+     * Stubbed in full before it is installed, never after: it shares its application with classes whose restores and
+     * terminations queue route programs, which call the container manager on the instance routes' own thread, and
+     * Mockito keeps a stub being made on the mock until the next call on it from any thread. Tests set what
+     * {@code readSshHostKeys} answers for a container through {@link #hostKeys} instead.
+     */
     Ec2ContainerManager containerManager;
+
+    /** What {@code readSshHostKeys} answers for each container; null, as an unstubbed mock does, for any other. */
+    private final Map<String, Answer<String>> hostKeys = new ConcurrentHashMap<>();
+
+    @BeforeEach
+    void installContainerManager() {
+        containerManager = mock(Ec2ContainerManager.class);
+        when(containerManager.readSshHostKeys(anyString())).thenAnswer(invocation -> {
+            Answer<String> answer = hostKeys.get(invocation.<String>getArgument(0));
+            return answer == null ? null : answer.answer(invocation);
+        });
+        QuarkusMock.installMockForType(containerManager, Ec2ContainerManager.class);
+    }
 
     @Test
     void consoleOutputCarriesTheGuestsSshHostKeys() {
         String containerId = "console-" + UUID.randomUUID();
         Instance instance = storedInstance(containerId, InstanceState.running());
-        when(containerManager.readSshHostKeys(containerId)).thenReturn(HOST_KEY + "\n");
+        hostKeys.put(containerId, invocation -> HOST_KEY + "\n");
         try {
             XmlPath response = ec2("GetConsoleOutput").formParam("InstanceId", instance.getInstanceId())
                     .when().post("/")
@@ -80,7 +103,7 @@ class Ec2GetConsoleOutputIntegrationTest {
     void theSdkReadsTheInstanceIdTimestampAndOutput() {
         String containerId = "console-" + UUID.randomUUID();
         Instance instance = storedInstance(containerId, InstanceState.running());
-        when(containerManager.readSshHostKeys(containerId)).thenReturn(HOST_KEY + "\n");
+        hostKeys.put(containerId, invocation -> HOST_KEY + "\n");
         try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
             GetConsoleOutputResponse response = client.getConsoleOutput(r -> r.instanceId(instance.getInstanceId()));
 
@@ -117,7 +140,9 @@ class Ec2GetConsoleOutputIntegrationTest {
     void aContainerThatCannotBeReadGivesAnEmptyConsoleOutput() {
         String containerId = "console-" + UUID.randomUUID();
         Instance instance = storedInstance(containerId, InstanceState.running());
-        when(containerManager.readSshHostKeys(containerId)).thenThrow(new IllegalStateException("container is not running"));
+        hostKeys.put(containerId, invocation -> {
+            throw new IllegalStateException("container is not running");
+        });
         try {
             assertEquals("", consoleOutput(instance));
         } finally {

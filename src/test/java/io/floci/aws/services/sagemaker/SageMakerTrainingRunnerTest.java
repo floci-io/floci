@@ -3,11 +3,11 @@ package io.floci.aws.services.sagemaker;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;

@@ -7,12 +7,14 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.testing.ContainerBackedEc2Profile;
 import io.quarkus.test.InjectMock;
+import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.stubbing.Answer;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +25,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -31,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -60,7 +65,12 @@ class Ec2CapturedImageReclaimIntegrationTest {
     @Inject
     Ec2Service service;
 
-    @InjectMock
+    /**
+     * Stubbed in full before it is installed, never after. Once installed, the update thread of EC2's instance routes
+     * can call it: a termination queues a route program for each other running instance of its VPC. Mockito keeps a
+     * stub being made on the mock itself until the next call on it from any thread, so a call from that thread in
+     * between takes the stub. Tests set what the stubs answer through the fields below instead.
+     */
     Ec2ContainerManager containerManager;
 
     /**
@@ -76,10 +86,31 @@ class Ec2CapturedImageReclaimIntegrationTest {
     private static final String BASE_AMI = "ami-amazonlinux2023";
     private static final ResolvedAmiImage BASE_IMAGE = ResolvedAmiImage.minimal("floci/base:latest");
 
+    /** What {@code commitInstance} answers: null, as an unstubbed mock does, unless a test sets it. */
+    private final AtomicReference<Answer<String>> commit = new AtomicReference<>(invocation -> null);
+    /** What {@code removeCommittedImage} answers: true for every tag unless a test sets it. */
+    private final AtomicReference<Answer<Boolean>> removal = new AtomicReference<>(invocation -> true);
+    /** What {@code terminate} does; {@link #terminationMarksInstancesTerminated} sets it for each test. */
+    private final AtomicReference<Answer<Void>> termination = new AtomicReference<>();
+
     @BeforeEach
     void resolveEveryAmiToABaseImage() {
         when(amiImageResolver.resolveImage(anyString())).thenReturn(BASE_IMAGE);
-        when(containerManager.removeCommittedImage(anyString())).thenReturn(true);
+        containerManager = mock(Ec2ContainerManager.class);
+        when(containerManager.commitInstance(any(Instance.class), anyString()))
+                .thenAnswer(invocation -> commit.get().answer(invocation));
+        when(containerManager.removeCommittedImage(anyString()))
+                .thenAnswer(invocation -> removal.get().answer(invocation));
+        doAnswer(invocation -> termination.get().answer(invocation))
+                .when(containerManager).terminate(any(Instance.class), any());
+        QuarkusMock.installMockForType(containerManager, Ec2ContainerManager.class);
+    }
+
+    /** Answers {@code removeCommittedImage(tag)} with each of {@code answers} in turn, then the last again. */
+    private void removalOf(String tag, boolean... answers) {
+        AtomicInteger calls = new AtomicInteger();
+        removal.set(invocation -> !tag.equals(invocation.getArgument(0))
+                || answers[Math.min(calls.getAndIncrement(), answers.length - 1)]);
     }
 
     /**
@@ -95,11 +126,11 @@ class Ec2CapturedImageReclaimIntegrationTest {
         // mocked here, so without this an instance stays "running" in the store forever and any
         // assertion about terminated instances would be vacuous.
         pendingTeardowns.clear();
-        doAnswer(invocation -> {
+        termination.set(invocation -> {
             invocation.<Instance>getArgument(0).setState(InstanceState.terminated());
             runTeardownCallback(invocation.getArgument(1));
             return null;
-        }).when(containerManager).terminate(any(Instance.class), any());
+        });
     }
 
     /** Runs a post-teardown callback if one was supplied, mirroring the production finally block. */
@@ -128,7 +159,7 @@ class Ec2CapturedImageReclaimIntegrationTest {
 
     /** Runs an instance and captures it, with the commit stubbed to the given reference. */
     private Image captureAmi(String name, String tag) {
-        when(containerManager.commitInstance(any(Instance.class), anyString())).thenReturn(tag);
+        commit.set(invocation -> tag);
         Instance source = launch(BASE_AMI);
         Image image = service.createImage(REGION, source.getInstanceId(), name, "captured", true);
         service.terminateInstances(REGION, List.of(source.getInstanceId()));
@@ -218,8 +249,9 @@ class Ec2CapturedImageReclaimIntegrationTest {
     void aCaptureThatFailsFailsCreateImageRatherThanProducingAnEmptyAmi() {
         // An AMI with no captured file system launches its ancestor. Returning one here would
         // report success and hand back an image that does not contain what was asked for.
-        when(containerManager.commitInstance(any(Instance.class), anyString()))
-                .thenThrow(new Ec2ContainerManager.CaptureFailedException("daemon is unavailable", null));
+        commit.set(invocation -> {
+            throw new Ec2ContainerManager.CaptureFailedException("daemon is unavailable", null);
+        });
         Instance source = launch(BASE_AMI);
 
         AwsException failure = assertThrows(AwsException.class, () ->
@@ -234,7 +266,7 @@ class Ec2CapturedImageReclaimIntegrationTest {
         // Nothing to commit means nothing to capture, and an AMI recorded anyway would boot the
         // ancestor. AWS reports CreateImage against an instance that is not running or stopped as
         // IncorrectInstanceState, which is the same condition seen from here.
-        when(containerManager.commitInstance(any(Instance.class), anyString())).thenReturn(null);
+        commit.set(invocation -> null);
         Instance source = launch(BASE_AMI);
 
         AwsException failure = assertThrows(AwsException.class, () ->
@@ -249,14 +281,14 @@ class Ec2CapturedImageReclaimIntegrationTest {
         // The AMI record is created before the capture is attempted. Left behind, it would meet
         // the retry with InvalidAMIName.Duplicate against an image nothing can describe.
         String name = uniqueName("failed-capture-name");
-        when(containerManager.commitInstance(any(Instance.class), anyString()))
-                .thenThrow(new Ec2ContainerManager.CaptureFailedException("daemon is unavailable", null));
+        commit.set(invocation -> {
+            throw new Ec2ContainerManager.CaptureFailedException("daemon is unavailable", null);
+        });
         Instance source = launch(BASE_AMI);
         assertThrows(AwsException.class, () ->
                 service.createImage(REGION, source.getInstanceId(), name, "captured", true));
 
-        when(containerManager.commitInstance(any(Instance.class), anyString()))
-                .thenReturn("floci-ami/ami-retry:latest");
+        commit.set(invocation -> "floci-ami/ami-retry:latest");
         Image retried = service.createImage(REGION, source.getInstanceId(), name, "captured", true);
 
         assertEquals(name, retried.getName());
@@ -281,11 +313,11 @@ class Ec2CapturedImageReclaimIntegrationTest {
         service.deregisterImage(REGION, image.getImageId(), false);
         verify(containerManager, never()).removeCommittedImage(tag);
 
-        when(containerManager.removeCommittedImage(tag)).thenReturn(false);
+        removalOf(tag, false);
         service.terminateInstances(REGION, List.of(dependent.getInstanceId()));
         verify(containerManager, times(2)).removeCommittedImage(tag);
 
-        when(containerManager.removeCommittedImage(tag)).thenReturn(true);
+        removalOf(tag, true);
         service.terminateInstances(REGION, List.of(dependent.getInstanceId()));
 
         verify(containerManager, times(3)).removeCommittedImage(tag);
@@ -329,7 +361,7 @@ class Ec2CapturedImageReclaimIntegrationTest {
      * terminates immediately, which hides every ordering question about a batch.
      */
     private void terminationLeavesInstancesShuttingDown() {
-        doAnswer(invocation -> {
+        termination.set(invocation -> {
             invocation.<Instance>getArgument(0).setState(InstanceState.shuttingDown());
             if (invocation.getArgument(1) instanceof Runnable callback) {
                 // Teardown has not finished, so the callback is held rather than run. A test that
@@ -337,7 +369,7 @@ class Ec2CapturedImageReclaimIntegrationTest {
                 pendingTeardowns.add(callback);
             }
             return null;
-        }).when(containerManager).terminate(any(Instance.class), any());
+        });
     }
 
     @Test
@@ -372,7 +404,7 @@ class Ec2CapturedImageReclaimIntegrationTest {
         Instance first = launch(image.getImageId());
         Instance second = launch(image.getImageId());
         service.deregisterImage(REGION, image.getImageId(), false);
-        when(containerManager.removeCommittedImage(tag)).thenReturn(false, true);
+        removalOf(tag, false, true);
 
         service.terminateInstances(REGION,
                 List.of(first.getInstanceId(), second.getInstanceId()));
@@ -393,7 +425,7 @@ class Ec2CapturedImageReclaimIntegrationTest {
         Instance second = launch(image.getImageId());
         service.deregisterImage(REGION, image.getImageId(), false);
         // The daemon refuses while any container of the batch still exists.
-        when(containerManager.removeCommittedImage(tag)).thenReturn(false);
+        removalOf(tag, false);
 
         service.terminateInstances(REGION,
                 List.of(first.getInstanceId(), second.getInstanceId()));
@@ -402,7 +434,7 @@ class Ec2CapturedImageReclaimIntegrationTest {
         verify(containerManager, times(2)).removeCommittedImage(tag);
 
         // Teardown completes. The containers are gone, so the daemon now accepts the removal.
-        when(containerManager.removeCommittedImage(tag)).thenReturn(true);
+        removalOf(tag, true);
         pendingTeardowns.forEach(Runnable::run);
 
         verify(containerManager, times(3)).removeCommittedImage(tag);
@@ -423,7 +455,7 @@ class Ec2CapturedImageReclaimIntegrationTest {
         String otherAccount = "210987654321";
 
         Image image = RequestScopes.callAs(otherAccount, () -> {
-            when(containerManager.commitInstance(any(Instance.class), anyString())).thenReturn(tag);
+            commit.set(invocation -> tag);
             Instance source = launch(BASE_AMI);
             Image captured = service.createImage(REGION, source.getInstanceId(),
                     "other-account", "captured", true);
@@ -436,7 +468,7 @@ class Ec2CapturedImageReclaimIntegrationTest {
             Instance first = launch(image.getImageId());
             Instance second = launch(image.getImageId());
             service.deregisterImage(REGION, image.getImageId(), false);
-            when(containerManager.removeCommittedImage(tag)).thenReturn(false);
+            removalOf(tag, false);
             service.terminateInstances(REGION,
                     List.of(first.getInstanceId(), second.getInstanceId()));
         });
@@ -447,7 +479,7 @@ class Ec2CapturedImageReclaimIntegrationTest {
         verify(containerManager, times(2)).removeCommittedImage(tag);
 
         // Teardown finishes on a thread with no request scope at all, as it does in production.
-        when(containerManager.removeCommittedImage(tag)).thenReturn(true);
+        removalOf(tag, true);
         List<Runnable> draining = List.copyOf(pendingTeardowns);
         Thread bare = new Thread(() -> draining.forEach(Runnable::run), "teardown-no-request-scope");
         bare.start();
@@ -520,7 +552,10 @@ class Ec2CapturedImageReclaimIntegrationTest {
         Image image = captureAmi("register-race", tag);
         CountDownLatch inside = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(containerManager.removeCommittedImage(tag)).thenAnswer(invocation -> {
+        removal.set(invocation -> {
+            if (!tag.equals(invocation.getArgument(0))) {
+                return true;
+            }
             inside.countDown();
             assertTrue(release.await(30, TimeUnit.SECONDS), "the deregistration was never released");
             return true;

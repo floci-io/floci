@@ -2,7 +2,8 @@ package io.floci.aws.core.common.docker;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
-import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver.OwnPortPublication;
+import io.floci.aws.core.common.docker.OwnPortPublications.OwnPortPublication;
+import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
@@ -53,15 +54,15 @@ public class PublishedPortAddress {
 
     @Inject
     public PublishedPortAddress(EmulatorConfig config, Config mpConfig, ContainerDetector containerDetector,
-                                CurrentContainerNetworkResolver networkResolver, SshDockerEndpoint sshEndpoint) {
+                                OwnPortPublications ownPorts, SshDockerEndpoint sshEndpoint) {
         this(config, () -> NetworkExposureGuard.publicHost(mpConfig), () -> apiPort(config, mpConfig),
-                containerDetector, networkResolver, sshEndpoint);
+                containerDetector, ownPorts, sshEndpoint);
     }
 
     PublishedPortAddress(EmulatorConfig config, Supplier<String> publicHost, IntSupplier apiPort,
-                         ContainerDetector containerDetector, CurrentContainerNetworkResolver networkResolver,
+                         ContainerDetector containerDetector, OwnPortPublications ownPorts,
                          SshDockerEndpoint sshEndpoint) {
-        this(() -> decide(config, publicHost, apiPort, containerDetector, networkResolver, sshEndpoint), true);
+        this(() -> decide(config, publicHost, apiPort, containerDetector, ownPorts, sshEndpoint), true);
     }
 
     private PublishedPortAddress(Supplier<Decision> resolver, boolean announce) {
@@ -174,7 +175,7 @@ public class PublishedPortAddress {
     }
 
     private static Decision decide(EmulatorConfig config, Supplier<String> publicHost, IntSupplier apiPort,
-                                   ContainerDetector containerDetector, CurrentContainerNetworkResolver networkResolver,
+                                   ContainerDetector containerDetector, OwnPortPublications ownPorts,
                                    SshDockerEndpoint sshEndpoint) {
         Optional<String> configured = config.docker().publishedPortBindAddress()
                 .map(String::strip)
@@ -184,7 +185,7 @@ public class PublishedPortAddress {
         }
         if (containerDetector.isRunningInContainer()) {
             int port = apiPort.getAsInt();
-            Optional<OwnPortPublication> own = networkResolver.resolveOwnPortPublication(port);
+            Optional<OwnPortPublication> own = ownPorts.resolve(port);
             if (own.isEmpty()) {
                 // Not kept: a later publish asks again, so a passing failure does not widen every later one.
                 LOG.warnv("Could not inspect Floci''s own container to see how its port {0} is published (the"

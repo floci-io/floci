@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.bedrock.model.ValidationException;
 
 import java.util.UUID;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.MINIMAL_WORD_POLICY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -172,7 +173,8 @@ class BedrockResourcePolicyIntegrationTest {
 
     private static CreateGuardrailResponse create(BedrockClient client, String name) {
         return client.createGuardrail(r -> r.name(name)
-                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked"));
+                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked")
+                .wordPolicyConfig(MINIMAL_WORD_POLICY));
     }
 
     private static String rootPolicy(String resourceArn, String actions) {

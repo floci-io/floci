@@ -147,6 +147,7 @@ AWS::Events::EventBus	own
 AWS::Events::EventBusPolicy	unchecked:replaying the previous properties is not checked yet
 AWS::Events::Rule	own
 AWS::EventsV2::EventBus	own
+AWS::EventsV2::ResourcePolicy	own
 AWS::EventsV2::Subscriber	own
 AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
@@ -157,9 +158,9 @@ AWS::IAM::Role	own
 AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
 AWS::IoT::Authorizer	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property
-AWS::IoT::Policy	unchecked:replaying the previous properties is not checked yet
-AWS::IoT::Thing	unchecked:replaying the previous properties is not checked yet
-AWS::IoT::TopicRule	unchecked:replaying the previous properties is not checked yet
+AWS::IoT::Policy	replay
+AWS::IoT::Thing	replay
+AWS::IoT::TopicRule	replay
 AWS::KMS::Alias	unchecked:replaying the previous properties is not checked yet
 AWS::KMS::Key	own
 AWS::Kinesis::Stream	none:the update cannot clear every property
@@ -230,14 +231,15 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	own
 AWS::ServiceDiscovery::PublicDnsNamespace	own
 AWS::ServiceDiscovery::Service	own
 AWS::Signer::SigningProfile	own
+AWS::StepFunctions::Activity	own
 AWS::StepFunctions::StateMachine	own
 AWS::Transfer::Server	own
 AWS::Transfer::User	own
 AWS::VerifiedPermissions::Policy	own
 AWS::VerifiedPermissions::PolicyStore	own
 AWS::VerifiedPermissions::PolicyTemplate	own
-AWS::WAFv2::IPSet	unchecked:replaying the previous properties is not checked yet
+AWS::WAFv2::IPSet	replay
 AWS::WAFv2::LoggingConfiguration	own
-AWS::WAFv2::WebACL	unchecked:replaying the previous properties is not checked yet
+AWS::WAFv2::WebACL	replay
 AWS::WAFv2::WebACLAssociation	own
 Custom::DynamoDBReplica	none:no property is updated in place

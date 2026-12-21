@@ -2,7 +2,7 @@ package io.floci.aws.services.textract;
 import io.floci.aws.core.common.AiMockConfigLoader;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsGeometry;
-import io.floci.aws.core.common.Resettable;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;

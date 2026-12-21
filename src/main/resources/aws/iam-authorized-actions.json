@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-16",
+    "retrieved": "2026-12-21",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -1996,6 +1996,8 @@
       "CreateConnector",
       "CreateConnectorV2",
       "CreateFindingAggregator",
+      "CreateProviderDeployment",
+      "CreateProviderTenant",
       "DescribeSecurityHubV2",
       "DisableSecurityHubV2",
       "EnableSecurityHubV2",
@@ -2011,8 +2013,11 @@
       "ListConnectorsV2",
       "ListExportJobsV2",
       "ListFindingAggregators",
+      "ListProviderDeployments",
+      "ListProviderTenants",
       "ListSecurityControlDefinitions",
       "ListStandardsControlAssociations",
+      "PutProviderParameters",
       "UpdateSecurityControl"
     ],
     "ses": [
@@ -2045,6 +2050,7 @@
       "GetDeliverabilityDashboardOptions",
       "GetDomainDeliverabilityCampaign",
       "GetEmailAddressInsights",
+      "GetHealth",
       "GetIdentityDkimAttributes",
       "GetIdentityMailFromDomainAttributes",
       "GetIdentityNotificationAttributes",
@@ -2322,7 +2328,13 @@
       "GetObjectAttributes": {
         "parameter": "versionId",
         "without": "s3:GetObject",
-        "with": "s3:GetObjectVersion"
+        "with": "s3:GetObjectVersion",
+        "alsoWith": [
+          "s3:GetObjectVersionAttributes"
+        ],
+        "alsoWithout": [
+          "s3:GetObjectAttributes"
+        ]
       },
       "GetObjectTagging": {
         "parameter": "versionId",
@@ -2387,6 +2399,687 @@
     }
   },
   "companions": {
+    "apigateway": {
+      "CreateDomainName": [
+        {
+          "action": "apigateway:AddCertificateToDomain",
+          "member": "mutualTlsAuthentication",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNamePolicy",
+          "member": "policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateDomainNameAccessAssociation": [
+        {
+          "action": "apigateway:CreateAccessAssociation",
+          "member": "domainNameArn",
+          "on": [
+            "domainNameArn"
+          ],
+          "types": [
+            "PrivateDomainName"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreatePortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "member": "includedPortalProductArns.*",
+          "on": [
+            "includedPortalProductArns.*"
+          ],
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteDomainName": [
+        {
+          "action": "apigateway:RemoveCertificateFromDomain",
+          "held": "mutualTlsAuthentication",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ImportRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "x-amazon-apigateway-policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PreviewPortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "held": "includedPortalProductArns",
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PublishPortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "held": "includedPortalProductArns",
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "x-amazon-apigateway-policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "TagResource": [
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource_arn",
+          "on": [
+            "/resource_arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource-arn",
+          "on": [
+            "/resource-arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UntagResource": [
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource_arn",
+          "on": [
+            "/resource_arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource-arn",
+          "on": [
+            "/resource-arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateDomainName": [
+        {
+          "action": "apigateway:AddCertificateToDomain",
+          "member": "patchOperations[path=/mutualTlsAuthentication].op",
+          "values": [
+            "add"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:RemoveCertificateFromDomain",
+          "member": "patchOperations[path=/mutualTlsAuthentication].op",
+          "values": [
+            "remove"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNameManagementPolicy",
+          "member": "patchOperations[path=/managementPolicy].op",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNamePolicy",
+          "member": "patchOperations[path=/policy].op",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdatePortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "member": "includedPortalProductArns.*",
+          "on": [
+            "includedPortalProductArns.*"
+          ],
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "patchOperations[path=/policy].op",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "bedrock": {
+      "Converse": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ConverseStream": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteOrganizationDataRetentionStorage": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "member": "/modelProvider",
+          "values": [
+            "anthropic",
+            "openai"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteProjectDataRetentionStorage": [
+        {
+          "action": "bedrock:UpdateProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetOrganizationDataRetentionStorage": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "member": "/modelProvider",
+          "values": [
+            "anthropic",
+            "openai"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetProjectDataRetentionStorage": [
+        {
+          "action": "bedrock:UpdateProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetTrustedAccessProgramOrganizationEnrollment": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "InvokeModel": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "InvokeModelWithResponseStream": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutOrganizationDataRetentionStorage": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "member": "/modelProvider",
+          "values": [
+            "anthropic",
+            "openai"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutProjectDataRetentionStorage": [
+        {
+          "action": "bedrock:UpdateProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutTrustedAccessProgramOrganizationEnrollment": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "Rerank": [
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RetrieveAndGenerate": [
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RetrieveAndGenerateStream": [
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "StartTrustedAccessProgramOrganizationApplication": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "cloudfront": {
+      "CopyDistribution": [
+        {
+          "action": "cloudfront:CreateDistribution",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:GetDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateDistributionWithStagingConfig": [
+        {
+          "action": "cloudfront:GetDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:UpdateDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "cloudwatch": {
       "QueryMetrics": [
         {
@@ -2414,12 +3107,279 @@
         }
       ]
     },
+    "dsql": {
+      "CreateCluster": [
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "on": [
+            "multiRegionProperties.clusters.*"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutWitnessRegion",
+          "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateCluster": [
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "on": [
+            "multiRegionProperties.clusters.*"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "dynamodb": {
+      "CreateTable": [
+        {
+          "action": "dynamodb:PutResourcePolicy",
+          "member": "ResourcePolicy",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "elasticache": {
+      "DeleteReplicationGroup": [
+        {
+          "action": "elasticache:CreateSnapshot",
+          "member": "FinalSnapshotIdentifier",
+          "types": [
+            "replicationgroup",
+            "snapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteServerlessCache": [
+        {
+          "action": "elasticache:CreateServerlessCacheSnapshot",
+          "member": "FinalSnapshotName",
+          "types": [
+            "serverlesscache",
+            "serverlesscachesnapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "emr-serverless": {
+      "GetDashboardForJobRun": [
+        {
+          "action": "emr-serverless:AccessSystemProfileLogs",
+          "member": "?accessSystemProfileLogs",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "jobRun"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "logs": {
+      "FilterLogEvents": [
+        {
+          "action": "logs:Unmask",
+          "member": "unmask",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "log-group"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetLogRecord": [
+        {
+          "action": "logs:Unmask",
+          "member": "unmask",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "log-group"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "memorydb": {
+      "DeleteCluster": [
+        {
+          "action": "memorydb:CreateSnapshot",
+          "member": "FinalSnapshotName",
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "rds": {
+      "CreateDBCluster": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteDBCluster": [
+        {
+          "action": "rds:DeleteDBInstance",
+          "member": "DeleteDBInstances",
+          "values": [
+            "true"
+          ],
+          "held": "DBClusterMembers.DBInstanceIdentifier",
+          "types": [
+            "db"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ModifyDBCluster": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RestoreDBClusterFromSnapshot": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RestoreDBClusterToPointInTime": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "StopDBInstance": [
+        {
+          "action": "rds:CreateDBSnapshot",
+          "member": "DBSnapshotIdentifier",
+          "types": [
+            "db",
+            "snapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "s3": {
       "CopyObject": [
         {
           "action": "s3:GetObjectAnnotation",
           "member": "AnnotationDirective",
           "header": "x-amz-object-annotation-directive",
+          "types": [
+            "accesspointobject",
+            "object"
+          ],
           "values": [
             "COPY"
           ],
@@ -2432,6 +3392,10 @@
           "action": "s3:PutObjectAnnotation",
           "member": "AnnotationDirective",
           "header": "x-amz-object-annotation-directive",
+          "types": [
+            "accesspointobject",
+            "object"
+          ],
           "values": [
             "COPY"
           ],
@@ -2500,6 +3464,40 @@
         }
       ]
     },
+    "s3tables": {
+      "CreateTable": [
+        {
+          "action": "s3tables:PutTableData",
+          "member": "metadata",
+          "types": [
+            "Table"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableEncryption",
+          "member": "encryptionConfiguration",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableStorageClass",
+          "member": "storageClassConfiguration",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateTableBucket": [
+        {
+          "action": "s3tables:PutTableBucketEncryption",
+          "member": "encryptionConfiguration",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableBucketStorageClass",
+          "member": "storageClassConfiguration",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "secretsmanager": {
       "BatchGetSecretValue": [
         {
@@ -2512,6 +3510,35 @@
         {
           "action": "secretsmanager:ReplicateSecretToRegions",
           "member": "AddReplicaRegions",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "states": {
+      "TestState": [
+        {
+          "action": "states:RevealSecrets",
+          "member": "revealSecrets",
+          "values": [
+            "true"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "storagegateway": {
+      "AssignTapePool": [
+        {
+          "action": "storagegateway:BypassGovernanceRetention",
+          "member": "BypassGovernanceRetention",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "tapepool"
+          ],
           "callerPolicyWhenChained": false
         }
       ]
@@ -2734,6 +3761,126 @@
       ],
       "PutObjectRetention": [
         "s3:BypassGovernanceRetention"
+      ]
+    }
+  },
+  "governanceBypass": {
+    "s3": {
+      "DeleteObject": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      },
+      "DeleteObjects": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      },
+      "PutObjectRetention": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      }
+    }
+  },
+  "missingObject": {
+    "s3": {
+      "GetObject": "s3:ListBucket",
+      "GetObjectAttributes": "s3:ListBucket",
+      "HeadObject": "s3:ListBucket"
+    }
+  },
+  "settingHeaders": {
+    "s3": {
+      "CopyObject": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
+      ],
+      "CreateBucket": [
+        {
+          "action": "s3:PutBucketAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write",
+            "x-amz-grant-write-acp"
+          ]
+        }
+      ],
+      "CreateMultipartUpload": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
+      ],
+      "PutObject": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
       ]
     }
   },
@@ -3131,6 +4278,122 @@
       ]
     }
   },
+  "secretReferences": {
+    "ssm:GetParameter": {
+      "action": "secretsmanager:GetSecretValue",
+      "type": "Secret",
+      "path": "/aws/reference/secretsmanager/"
+    },
+    "ssm:GetParameters": {
+      "action": "secretsmanager:GetSecretValue",
+      "type": "Secret",
+      "path": "/aws/reference/secretsmanager/"
+    }
+  },
+  "withoutPermissions": {
+    "sts:GetCallerIdentity": "No permissions are required to perform this operation.",
+    "sts:GetSessionToken": "No permissions are required for users to perform this operation."
+  },
+  "neededOn": {
+    "secretsmanager": {
+      "RotateSecret": {
+        "RotationLambdaARN": [
+          "lambda:InvokeFunction"
+        ]
+      }
+    }
+  },
+  "postObject": [
+    "s3:PutObject"
+  ],
+  "serviceGrants": {
+    "iam": {
+      "sns": [
+        "sns:Publish"
+      ]
+    },
+    "s3": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
+      ]
+    },
+    "ses": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "s3": [
+        "s3:PutObject"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "sns": {
+      "lambda": [
+        "lambda:InvokeFunction"
+      ]
+    }
+  },
+  "loadBalancerLogDelivery": {
+    "service": "logdelivery.elasticloadbalancing.amazonaws.com",
+    "action": "s3:PutObject",
+    "legacyAccounts": {
+      "af-south-1": "098369216593",
+      "ap-east-1": "754344448648",
+      "ap-northeast-1": "582318560864",
+      "ap-northeast-2": "600734575887",
+      "ap-northeast-3": "383597477331",
+      "ap-south-1": "718504428378",
+      "ap-southeast-1": "114774131450",
+      "ap-southeast-2": "783225319266",
+      "ap-southeast-3": "589379963580",
+      "ca-central-1": "985666609251",
+      "eu-central-1": "054676820928",
+      "eu-north-1": "897822967062",
+      "eu-south-1": "635631232127",
+      "eu-west-1": "156460612806",
+      "eu-west-2": "652711504416",
+      "eu-west-3": "009996457667",
+      "me-south-1": "076674570225",
+      "sa-east-1": "507241528517",
+      "us-east-1": "127311923021",
+      "us-east-2": "033677994240",
+      "us-gov-east-1": "190560391635",
+      "us-gov-west-1": "048591011584",
+      "us-west-1": "027434742980",
+      "us-west-2": "797873946194"
+    }
+  },
+  "subscriberDelivery": {
+    "targets": {
+      "firehose": "firehose:PutRecordBatch",
+      "kinesis": "kinesis:PutRecords",
+      "lambda": "lambda:Invoke",
+      "sns": "sns:PublishBatch",
+      "sqs": "sqs:SendMessageBatch"
+    },
+    "deadLetter": "sqs:SendMessage"
+  },
   "executionRole": {
     "states": {
       "Activity Task": [
@@ -3280,6 +4543,22 @@
           }
         }
       }
+    ]
+  },
+  "executeApiInvocation": {
+    "action": "execute-api:Invoke",
+    "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}",
+    "connections": {
+      "action": "execute-api:ManageConnections",
+      "resource": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}"
+    },
+    "authorizerPolicy": "execute-api:Invoke"
+  },
+  "eventSourceMappingRoleActions": {
+    "sqs": [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes"
     ]
   },
   "authTokens": {

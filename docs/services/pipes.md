@@ -73,6 +73,11 @@ aws pipes delete-pipe \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
+## Listing Pipes
+
+`ListPipes` lists pipes in name order, one page at a time: `Limit` takes 1 to 100 (100 when omitted),
+and a `NextToken` answers only the same filters it was issued for.
+
 ## Pipe States
 
 - `STARTING` - Pipe is being started
@@ -166,10 +171,12 @@ the field on a source its parameter block does not describe, for example
 
 !!! note "Enforcement status"
     The configured `ParallelizationFactor` is persisted and returned on the wire, but the poller
-    does not yet process concurrent batches per shard. Floci opens an iterator on a single shard
-    (`shardId-000000000000`) per Kinesis pipe, and reads the shards of a DynamoDB stream one batch
-    at a time, regardless of the configured value. Multi-shard Kinesis polling and real per-shard
-    concurrency are tracked as follow-ups.
+    does not yet process concurrent batches per shard. Floci reads every shard of a Kinesis or
+    DynamoDB stream one batch at a time, regardless of the configured value. Real per-shard
+    concurrency is tracked as a follow-up.
+
+After a Kinesis shard splits or merges, a pipe reads the closed shard to its end before the shards that
+replaced it, so records with the same partition key stay in order.
 
 ## DynamoDB Streams Source
 

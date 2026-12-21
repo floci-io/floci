@@ -31,6 +31,7 @@ import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
+import io.floci.aws.services.dynamodb.model.StreamResourcePolicy;
 import io.floci.aws.services.dynamodb.model.TableBackup;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
@@ -139,11 +140,6 @@ public class DynamoDbService {
     private final DynamoDbItemLocks itemLocks = new DynamoDbItemLocks();
     // Held from an account quota check until the capacity it allowed is stored.
     private final Object capacityLock = new Object();
-    // Held from a resource policy revision check until the policy it allowed is stored.
-    private final Object resourcePolicyLock = new Object();
-    // Held while a table's tags are copied, changed and put in place of the map it held, which is never changed. The
-    // copy is put one entry at a time, as the map always was, so ListTagsOfResource keeps the order it listed.
-    private final Object tagLock = new Object();
     // ClientRequestToken idempotency for TransactWriteItems. AWS retains tokens for
     // ~10 minutes; floci uses the same window. The cache entry stores a fingerprint of
     // the transaction so a replay with the same token but different parameters can be
@@ -183,6 +179,7 @@ public class DynamoDbService {
     private KinesisStreamingForwarder kinesisForwarder;
     private S3Service s3Service;
     private DynamoDbTransactionConflicts transactionConflicts = DynamoDbTransactionConflicts.OFF;
+    private boolean unknownRegionsAllowed;
     private final int vectorIndexAllocationSeconds;
     private final int vectorIndexBackfillSeconds;
     private final Map<String, PendingWindow> pendingWindows = new ConcurrentHashMap<>();
@@ -251,11 +248,16 @@ public class DynamoDbService {
                 WindowTimer.DELAYED));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
+        this.unknownRegionsAllowed = config.partitions().allowUnknownRegions();
     }
 
     /** Package-private for tests: the transaction conflict emulation this service applies. */
     void useTransactionConflicts(DynamoDbTransactionConflicts transactionConflicts) {
         this.transactionConflicts = transactionConflicts;
+    }
+
+    void allowUnknownRegions(boolean allowed) {
+        this.unknownRegionsAllowed = allowed;
     }
 
     /** The item store the configured {@code item-layout} selects; package-private for tests. */
@@ -786,7 +788,7 @@ public class DynamoDbService {
         }
 
         TableDefinition table = new TableDefinition(tableName, keySchema, attributeDefinitions,
-                region, regionResolver.getAccountId());
+                regionResolver.buildArn("dynamodb", region, regionResolver.getAccountId(), "table/" + tableName));
         if ("PAY_PER_REQUEST".equals(billingMode)) {
             table.setBillingMode(billingMode);
             table.getProvisionedThroughput().setReadCapacityUnits(0L);
@@ -1022,11 +1024,17 @@ public class DynamoDbService {
      * from {@code Backfilling: false} to {@code Backfilling: true}, which is what AWS reports.
      */
     private void settleVectorIndexes(String storageKey, TableDefinition table) {
+        Instant now = Instant.now();
+        if (settleVectorIndexes(storageKey, table, now)) {
+            storeAgain(storageKey, table, stored -> settleVectorIndexes(storageKey, stored, now));
+        }
+    }
+
+    private boolean settleVectorIndexes(String storageKey, TableDefinition table, Instant now) {
         List<VectorIndex> indexes = table.getVectorIndexes();
         if (indexes.isEmpty()) {
-            return;
+            return false;
         }
-        Instant now = Instant.now();
         boolean changed = false;
         boolean anySettling = false;
         boolean anyAllocating = false;
@@ -1052,8 +1060,21 @@ public class DynamoDbService {
             table.setTableStatus("ACTIVE");
             changed = true;
         }
-        if (changed) {
-            tableStore.put(storageKey, table);
+        return changed;
+    }
+
+    /**
+     * Makes {@code change} to the record stored now for the same table, under the table's lock, and stores it, so a
+     * change another call stored since {@code table} was read stays.
+     */
+    private void storeAgain(String storageKey, TableDefinition table, Consumer<TableDefinition> change) {
+        synchronized (tableLock(storageKey)) {
+            tableStore.get(storageKey)
+                    .filter(stored -> Objects.equals(stored.getTableId(), table.getTableId()))
+                    .ifPresent(stored -> {
+                        change.accept(stored);
+                        tableStore.put(storageKey, stored);
+                    });
         }
     }
 
@@ -1143,6 +1164,12 @@ public class DynamoDbService {
      * @return the updated table, or the unchanged table when no stream service is wired.
      */
     public TableDefinition enableStream(String tableName, String viewType, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            return enableStreamLocked(tableName, viewType, region);
+        }
+    }
+
+    private TableDefinition enableStreamLocked(String tableName, String viewType, String region) {
         TableDefinition table = describeTable(tableName, region);
         if (streamService == null) {
             return table;
@@ -1150,8 +1177,7 @@ public class DynamoDbService {
         String effectiveViewType = (viewType == null || viewType.isBlank())
                 ? DEFAULT_STREAM_VIEW_TYPE
                 : viewType;
-        StreamDescription sd = streamService.enableStream(
-                table.getTableName(), table.getTableArn(), effectiveViewType, region);
+        StreamDescription sd = streamService.enableStream(table, effectiveViewType, region);
         table.setStreamEnabled(true);
         table.setStreamArn(sd.getStreamArn());
         table.setStreamViewType(effectiveViewType);
@@ -1169,19 +1195,28 @@ public class DynamoDbService {
      * @return the updated table, or the unchanged table when no stream service is wired.
      */
     public TableDefinition disableStream(String tableName, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            return disableStreamLocked(tableName, region);
+        }
+    }
+
+    private TableDefinition disableStreamLocked(String tableName, String region) {
         TableDefinition table = describeTable(tableName, region);
         if (streamService == null) {
             return table;
         }
-        streamService.disableStream(table.getTableArn());
+        table.setStreamDisabledAt(streamService.disableStream(table.getTableArn()));
         table.setStreamEnabled(false);
         persistTable(tableName, table, region);
         return table;
     }
 
-    /** Serializes Kinesis destination mutations with deletion for the same account, Region and table. */
+    /** Held around every change to the stored record of the same account, Region and table, and its deletion. */
     Object tableControlLock(String tableName, String region) {
-        String storageKey = regionKey(region, canonicalTableName(region, tableName));
+        return tableLock(regionKey(region, canonicalTableName(region, tableName)));
+    }
+
+    private Object tableLock(String storageKey) {
         return tableControlLocks.lockFor(scopedItemsKey(storageKey));
     }
 
@@ -1263,7 +1298,7 @@ public class DynamoDbService {
             itemStore.delete(storageKey);
         }
         if (streamService != null) {
-            streamService.deleteStream(table.getTableArn());
+            streamService.disableStream(table.getTableArn());
         }
         if (kinesisForwarder != null) {
             // Discard any buffered CDC records and stop draining: the destination stream is gone.
@@ -1275,9 +1310,9 @@ public class DynamoDbService {
         LOG.infov("Deleted table: {0}", canonicalTableName);
     }
 
-    /** Under the lock of the tag calls, which read a table and store it back. */
+    /** Under the table's lock, which every call that reads its record and stores it back takes. */
     private void deleteDefinition(String storageKey) {
-        synchronized (tagLock) {
+        synchronized (tableLock(storageKey)) {
             tableStore.delete(storageKey);
         }
     }
@@ -3616,6 +3651,14 @@ public class DynamoDbService {
 
     public TableDefinition applyReplicaUpdates(String tableName, List<String> addRegions,
                                                List<String> removeRegions, List<String> updateRegions, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            return applyReplicaUpdatesLocked(tableName, addRegions, removeRegions, updateRegions, region);
+        }
+    }
+
+    private TableDefinition applyReplicaUpdatesLocked(String tableName, List<String> addRegions,
+                                                      List<String> removeRegions, List<String> updateRegions,
+                                                      String region) {
         TableDefinition table = validateReplicaUpdatesAndGetTable(
                 tableName, addRegions, removeRegions, updateRegions, region);
         List<String> replicas = new ArrayList<>(table.getReplicaRegions());
@@ -3648,6 +3691,12 @@ public class DynamoDbService {
      * {@code AWS::DynamoDB::GlobalTable}, which AWS still reports as a global table. Idempotent.
      */
     public TableDefinition ensureGlobalTable(String tableName, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            return ensureGlobalTableLocked(tableName, region);
+        }
+    }
+
+    private TableDefinition ensureGlobalTableLocked(String tableName, String region) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
@@ -3671,6 +3720,13 @@ public class DynamoDbService {
      */
     public TableDefinition createGlobalTable(String globalTableName, List<String> replicaRegions,
                                              String region) {
+        synchronized (tableControlLock(globalTableName, region)) {
+            return createGlobalTableLocked(globalTableName, replicaRegions, region);
+        }
+    }
+
+    private TableDefinition createGlobalTableLocked(String globalTableName, List<String> replicaRegions,
+                                                    String region) {
         String canonicalTableName = canonicalTableName(region, globalTableName);
         TableDefinition table = tableStore.get(regionKey(region, canonicalTableName))
                 .orElseThrow(() -> new AwsException("TableNotFoundException",
@@ -3708,6 +3764,13 @@ public class DynamoDbService {
      */
     public TableDefinition updateGlobalTable(String globalTableName, List<String> addRegions,
                                              List<String> removeRegions, String region) {
+        synchronized (tableControlLock(globalTableName, region)) {
+            return updateGlobalTableLocked(globalTableName, addRegions, removeRegions, region);
+        }
+    }
+
+    private TableDefinition updateGlobalTableLocked(String globalTableName, List<String> addRegions,
+                                                    List<String> removeRegions, String region) {
         TableDefinition table = describeGlobalTable(globalTableName, region);
         Set<String> replicas = currentReplicaRegions(table);
         if (addRegions != null) {
@@ -3808,16 +3871,18 @@ public class DynamoDbService {
     public void updateTimeToLive(String tableName, String ttlAttributeName, boolean enabled, String region) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
-        TableDefinition table = tableStore.get(storageKey)
-                .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
-        if ("DELETING".equals(table.getTableStatus())) {
-            throw new AwsException("ResourceInUseException",
-                    RESOURCE_IN_USE + "Table " + table.getTableName()
-                    + " is being deleted", 400);
+        synchronized (tableLock(storageKey)) {
+            TableDefinition table = tableStore.get(storageKey)
+                    .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
+            if ("DELETING".equals(table.getTableStatus())) {
+                throw new AwsException("ResourceInUseException",
+                        RESOURCE_IN_USE + "Table " + table.getTableName()
+                        + " is being deleted", 400);
+            }
+            table.setTtlAttributeName(ttlAttributeName);
+            table.setTtlEnabled(enabled);
+            tableStore.put(storageKey, table);
         }
-        table.setTtlAttributeName(ttlAttributeName);
-        table.setTtlEnabled(enabled);
-        tableStore.put(storageKey, table);
         LOG.infov("Updated TTL for table {0}: enabled={1}, attr={2}", canonicalTableName, enabled, ttlAttributeName);
     }
 
@@ -3852,6 +3917,13 @@ public class DynamoDbService {
      */
     public ContributorInsightsTarget updateContributorInsights(String tableName, String indexName, boolean enable,
                                                                String mode, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            return updateContributorInsightsLocked(tableName, indexName, enable, mode, region);
+        }
+    }
+
+    private ContributorInsightsTarget updateContributorInsightsLocked(String tableName, String indexName,
+                                                                      boolean enable, String mode, String region) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
@@ -3952,6 +4024,13 @@ public class DynamoDbService {
     /** Enabling a disabled table starts the restore window over, as on AWS. */
     public ContinuousBackups updateContinuousBackups(String tableName, boolean enabled,
                                                      Integer recoveryPeriodInDays, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            return updateContinuousBackupsLocked(tableName, enabled, recoveryPeriodInDays, region);
+        }
+    }
+
+    private ContinuousBackups updateContinuousBackupsLocked(String tableName, boolean enabled,
+                                                            Integer recoveryPeriodInDays, String region) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = requireBackupSource(storageKey, canonicalTableName);
@@ -4036,7 +4115,7 @@ public class DynamoDbService {
         if (arn.partition().isEmpty()) {
             throw invalidParameter("Partition must be non-empty: " + sourceTableArn);
         }
-        if (!"dynamodb".equals(arn.service()) || !arn.partition().equals(AwsRegions.partitionFor(region))) {
+        if (!"dynamodb".equals(arn.service()) || !arn.partition().equals(regionResolver.partitionForRegion(region))) {
             throw invalidParameter("Invalid resource Arn: " + sourceTableArn);
         }
         if (!arn.resource().startsWith("table/")) {
@@ -4061,8 +4140,8 @@ public class DynamoDbService {
         }
     }
 
-    static void requireSourceInPartition(String sourceRegion, String region) {
-        if (!AwsRegions.partitionFor(sourceRegion).equals(AwsRegions.partitionFor(region))) {
+    void requireSourceInPartition(String sourceRegion, String region) {
+        if (!regionResolver.partitionForRegion(sourceRegion).equals(regionResolver.partitionForRegion(region))) {
             throw new AwsException("ValidationException", "Invalid Request: Table ARN is invalid.", 400);
         }
     }
@@ -4080,8 +4159,13 @@ public class DynamoDbService {
     /** A table that had point-in-time recovery enabled before Floci kept a history starts one now. */
     private TableDefinition withPointInTimeStart(String storageKey, TableDefinition table) {
         if (table.getPointInTimeRecoveryStartDateTime() == null) {
-            table.setPointInTimeRecoveryStartDateTime(clock.instant().truncatedTo(ChronoUnit.SECONDS));
-            tableStore.put(storageKey, table);
+            Instant start = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+            table.setPointInTimeRecoveryStartDateTime(start);
+            storeAgain(storageKey, table, stored -> {
+                if (stored.getPointInTimeRecoveryStartDateTime() == null) {
+                    stored.setPointInTimeRecoveryStartDateTime(start);
+                }
+            });
         }
         return table;
     }
@@ -4231,13 +4315,16 @@ public class DynamoDbService {
     // --- Tag Operations ---
 
     public void tagResource(String resourceArn, Map<String, String> tags, String region) {
-        synchronized (tagLock) {
+        // Readers take no lock, so the map a table holds is replaced, never changed. The copy is put one entry at a
+        // time, as the map always was, so ListTagsOfResource keeps the order it listed.
+        synchronized (tableLockOf(resourceArn, region)) {
             TableDefinition table = findTableByArn(resourceArn, region);
             Map<String, String> updated = new HashMap<>();
             if (table.getTags() != null) {
                 table.getTags().forEach(updated::put);
             }
             tags.forEach(updated::put);
+            DynamoDbTags.requireWithinLimits(updated);
             table.setTags(updated);
             String storageKey = regionKey(region, table.getTableName());
             tableStore.put(storageKey, table);
@@ -4249,8 +4336,8 @@ public class DynamoDbService {
      * Puts CreateTable's tags on the table it has just stored, under the lock TagResource takes, keeping a tag a
      * TagResource already put on it in the meantime, as that came later.
      */
-    void putCreationTags(TableDefinition table, Map<String, String> tags) {
-        synchronized (tagLock) {
+    void putCreationTags(TableDefinition table, Map<String, String> tags, String region) {
+        synchronized (tableLock(regionKey(region, table.getTableName()))) {
             Map<String, String> created = new HashMap<>();
             tags.forEach(created::put);
             if (table.getTags() != null) {
@@ -4261,7 +4348,7 @@ public class DynamoDbService {
     }
 
     public void untagResource(String resourceArn, List<String> tagKeys, String region) {
-        synchronized (tagLock) {
+        synchronized (tableLockOf(resourceArn, region)) {
             TableDefinition table = findTableByArn(resourceArn, region);
             if (table.getTags() != null) {
                 Map<String, String> updated = new HashMap<>();
@@ -4293,37 +4380,73 @@ public class DynamoDbService {
     /**
      * The resource policy of the table {@code arn} names, or of the table of the index it names, which governs the
      * table and its indexes, found as {@link #storedTags} finds it, in the account and Region the ARN names, whichever
-     * account asks; empty for another ARN, one naming nothing stored, or a table with no policy.
+     * account asks, or of the stream it names, which a table's policy does not cover; empty for another ARN, one
+     * naming nothing stored, or a table or stream with no policy.
      */
     public Optional<String> storedResourcePolicy(String arn) {
-        return storedTableOf(arn).map(TableDefinition::getResourcePolicy);
+        return storedStreamPolicy(arn).or(() -> storedTableOf(arn).map(TableDefinition::getResourcePolicy));
+    }
+
+    /** The policy of the stream {@code arn} names, a table's earlier streams and a deleted table's included. */
+    private Optional<String> storedStreamPolicy(String arn) {
+        return Optional.ofNullable(streamService == null ? null : streamService.findStream(arn))
+                .map(StreamDescription::getResourcePolicy)
+                .map(StreamResourcePolicy::getPolicy);
     }
 
     /** The table {@code arn} names, or the table of the index it names, in the account and Region it names. */
     private Optional<TableDefinition> storedTableOf(String arn) {
+        return storedTableNamedIn(arn)
+                .filter(named -> {
+                    String tableArn = named.table().getTableArn();
+                    String index = named.child("index");
+                    return tableArn != null && (arn.equals(tableArn) || index != null
+                            && arn.equals(tableArn + "/index/" + index) && named.table().holdsIndex(index));
+                })
+                .map(NamedTable::table);
+    }
+
+    /** A stored table and the resource of the ARN that named it, split on {@code /}. */
+    private record NamedTable(TableDefinition table, List<String> resource) {
+
+        /** The name after {@code table/T/<kind>/}, or null when the ARN names no such child. */
+        String child(String kind) {
+            return resource.size() == 4 && kind.equals(resource.get(2)) ? resource.get(3) : null;
+        }
+    }
+
+    /** The table whose name follows {@code table/} in {@code arn}, in the account and Region it names. */
+    private Optional<NamedTable> storedTableNamedIn(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "dynamodb")) {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String[] parts = parsed.resource().split("/", -1);
-        boolean index = parts.length == 4 && "index".equals(parts[2]);
-        if (!"table".equals(parts[0]) || parts.length != 2 && !index) {
+        List<String> resource = List.of(parsed.resource().split("/", -1));
+        if (resource.size() < 2 || !"table".equals(resource.getFirst())) {
             return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(tableStore, parsed.accountId(),
-                        regionKey(parsed.region(), parts[1]))
-                .filter(table -> table.getTableArn() != null
-                        && arn.equals(index ? table.getTableArn() + "/index/" + parts[3] : table.getTableArn())
-                        && (!index || table.holdsIndex(parts[3])));
+                        regionKey(parsed.region(), resource.get(1)))
+                .map(table -> new NamedTable(table, resource));
     }
 
-    /** Result of a successful GetResourcePolicy call: the raw policy document and its revision id. */
+    /** Result of a successful GetResourcePolicy call: the policy document as kept and its revision id. */
     public record ResourcePolicyResult(String policy, String revisionId) {}
 
     private static final String NO_POLICY_REVISION_ID = "NO_POLICY";
 
+    String partitionOf(String region) {
+        return regionResolver.partitionForRegion(region);
+    }
+
     DynamoDbResourcePolicies.Target resourcePolicyTarget(String arn, String region) {
-        return DynamoDbResourcePolicies.target(arn, region, regionResolver.getAccountId());
+        return DynamoDbResourcePolicies.target(arn, region, regionResolver.partitionForRegion(region),
+                regionResolver.getAccountId());
+    }
+
+    JsonNode resourcePolicyDocument(String policy, DynamoDbResourcePolicies.Target target, String region) {
+        return DynamoDbResourcePolicies.requirePolicyDocument(policy, target, region,
+                regionResolver.partitionForRegion(region), regionResolver.getAccountId());
     }
 
     private static AwsException policyNotFound(String detail) {
@@ -4331,40 +4454,116 @@ public class DynamoDbService {
                 "Resource-based policy not found for the provided ResourceArn: " + detail, 400);
     }
 
-    private TableDefinition tableForResourcePolicy(String tableName, String region) {
-        return tableStore.get(regionKey(region, tableName))
-                .orElseThrow(() -> resourceNotFoundException(tableName));
+    /**
+     * The policy of a table, or of a stream. A stream keeps its own after a new stream starts and after its table is
+     * deleted, and its table, while it has one, keeps a copy that brings the latest stream's back after a restart.
+     */
+    private record PolicySlot(TableDefinition table, StreamDescription stream) {
+
+        String name() {
+            return stream == null ? "table " + table.getTableName() : "stream " + stream.getStreamLabel();
+        }
+
+        String policy() {
+            if (stream == null) {
+                return table.getResourcePolicy();
+            }
+            return stream.getResourcePolicy() == null ? null : stream.getResourcePolicy().getPolicy();
+        }
+
+        String revisionId() {
+            if (stream == null) {
+                return table.getResourcePolicyRevisionId();
+            }
+            return stream.getResourcePolicy() == null ? null : stream.getResourcePolicy().getRevisionId();
+        }
+
+        void set(String policy, String revisionId) {
+            if (stream == null) {
+                table.setResourcePolicy(policy);
+                table.setResourcePolicyRevisionId(revisionId);
+                return;
+            }
+            stream.setResourcePolicy(new StreamResourcePolicy(policy, revisionId));
+            if (table != null) {
+                if (table.getStreamResourcePolicies() == null) {
+                    table.setStreamResourcePolicies(new LinkedHashMap<>());
+                }
+                table.getStreamResourcePolicies().put(stream.getStreamLabel(),
+                        new StreamResourcePolicy(policy, revisionId));
+            }
+        }
     }
 
-    private static void checkExpectedRevision(TableDefinition table, String tableName, String expected) {
+    private PolicySlot policySlot(DynamoDbResourcePolicies.Target target, String region) {
+        String tableName = target.tableName();
+        Optional<TableDefinition> found = tableStore.get(regionKey(region, tableName));
+        String label = target.streamLabel();
+        if (label == null) {
+            return new PolicySlot(found.orElseThrow(() -> resourceNotFoundException(tableName)), null);
+        }
+        String streamArn = regionResolver.buildArn("dynamodb", region, regionResolver.getAccountId(),
+                "table/" + tableName + "/stream/" + label);
+        StreamDescription stream = streamService == null ? null : streamService.findStream(streamArn);
+        if (stream == null) {
+            throw new AwsException("ResourceNotFoundException",
+                    "Requested resource not found: Stream: " + label + " not found for Table: " + tableName, 400);
+        }
+        return new PolicySlot(found.orElse(null), stream);
+    }
+
+    static boolean streamEnabling(TableDefinition table, String streamArn) {
+        return "CREATING".equals(table.getTableStatus()) && streamArn.equals(table.getStreamArn());
+    }
+
+    private static void requirePolicyChangeable(PolicySlot slot) {
+        if (slot.table() == null) {
+            return;
+        }
+        if (slot.stream() == null) {
+            requireNotCreatingOrDeleting(slot.table());
+            return;
+        }
+        if (streamEnabling(slot.table(), slot.stream().getStreamArn())) {
+            throw new AwsException("ResourceInUseException", RESOURCE_IN_USE
+                    + "Cannot update/delete policy while Stream: " + slot.stream().getStreamLabel()
+                    + " is being enabled for Table: " + slot.table().getTableName(), 400);
+        }
+    }
+
+    private static void checkExpectedRevision(PolicySlot slot, String expected) {
         if (expected == null) {
             return;
         }
-        String attached = table.getResourcePolicyRevisionId();
+        String attached = slot.revisionId();
         boolean noPolicyExpected = NO_POLICY_REVISION_ID.equals(expected);
-        if (table.getResourcePolicy() == null) {
+        if (slot.policy() == null) {
             if (!noPolicyExpected) {
-                throw policyNotFound("Requested update for policy with revision id " + expected + ", but table "
-                        + tableName + " has no associated policy.");
+                throw policyNotFound("Requested update for policy with revision id " + expected + ", but "
+                        + slot.name() + " has no associated policy.");
             }
         } else if (noPolicyExpected) {
-            throw policyNotFound("Requested policy update expecting none to be present for table " + tableName
+            throw policyNotFound("Requested policy update expecting none to be present for " + slot.name()
                     + ", but a policy exists with revision id " + attached + ".");
         } else if (!expected.equals(attached)) {
             throw policyNotFound("Requested update for policy with revision id " + expected
-                    + ", but the policy associated to target table " + tableName + " has revision id "
+                    + ", but the policy associated to target " + slot.name() + " has revision id "
                     + attached + ".");
         }
     }
 
-    public String putResourcePolicy(String tableName, String policy, JsonNode document, String expectedRevisionId,
-                                    String region) {
-        synchronized (resourcePolicyLock) {
-            TableDefinition table = tableForResourcePolicy(tableName, region);
-            checkExpectedRevision(table, tableName, expectedRevisionId);
-            String lastRevision = table.getResourcePolicyRevisionId();
-            if (table.getResourcePolicy() != null
-                    && document.equals(DynamoDbResourcePolicies.parseDocument(table.getResourcePolicy()))) {
+    String putResourcePolicy(DynamoDbResourcePolicies.Target target, JsonNode document, String expectedRevisionId,
+                             String region) {
+        ObjectNode kept = DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
+        synchronized (tableLock(regionKey(region, target.tableName()))) {
+            PolicySlot slot = policySlot(target, region);
+            if (slot.table() == null) {
+                throw resourceNotFoundException(target.tableName());
+            }
+            requirePolicyChangeable(slot);
+            checkExpectedRevision(slot, expectedRevisionId);
+            String lastRevision = slot.revisionId();
+            if (kept.equals(keptPolicy(slot.policy(), region))) {
                 return lastRevision;
             }
             long revision = clock.millis();
@@ -4376,47 +4575,82 @@ public class DynamoDbService {
                 }
             }
             String revisionId = Long.toString(revision);
-            table.setResourcePolicy(policy);
-            table.setResourcePolicyRevisionId(revisionId);
-            tableStore.put(regionKey(region, table.getTableName()), table);
-            LOG.debugv("Put resource policy: {0}", tableName);
+            slot.set(DynamoDbResourcePolicies.compact(kept), revisionId);
+            tableStore.put(regionKey(region, slot.table().getTableName()), slot.table());
+            LOG.debugv("Put resource policy: {0}", slot.name());
             return revisionId;
         }
+    }
+
+    /** The policy CreateTable was given, whose revision id is the table's creation time on AWS. */
+    void attachCreationPolicy(TableDefinition table, JsonNode document, String region) {
+        ObjectNode kept = DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
+        table.setResourcePolicy(DynamoDbResourcePolicies.compact(kept));
+        table.setResourcePolicyRevisionId(Long.toString(table.getCreationDateTime().toEpochMilli()));
     }
 
     /** Attaches a policy given as text, refusing one that is not a policy document as PutResourcePolicy does. */
     public String putResourcePolicy(String tableName, String policy, String region) {
-        return putResourcePolicy(tableName, policy, DynamoDbResourcePolicies.requirePolicyDocument(policy), null,
-                region);
+        DynamoDbResourcePolicies.Target target = new DynamoDbResourcePolicies.Target(tableName, null);
+        return putResourcePolicy(target, resourcePolicyDocument(policy, target, region), null, region);
     }
 
     /** The policy attached to the table, empty when it has none. */
     public Optional<String> resourcePolicyOf(String tableName, String region) {
-        return Optional.ofNullable(tableForResourcePolicy(tableName, region).getResourcePolicy());
+        return Optional.ofNullable(policySlot(new DynamoDbResourcePolicies.Target(tableName, null), region).policy());
     }
 
-    public ResourcePolicyResult getResourcePolicy(String tableName, String resourceArn, String region) {
-        TableDefinition table = tableForResourcePolicy(tableName, region);
-        if (table.getResourcePolicy() == null) {
+    ResourcePolicyResult getResourcePolicy(DynamoDbResourcePolicies.Target target, String resourceArn,
+                                           String region) {
+        String stored;
+        String revisionId;
+        synchronized (tableLock(regionKey(region, target.tableName()))) {
+            PolicySlot slot = policySlot(target, region);
+            stored = slot.policy();
+            revisionId = slot.revisionId();
+        }
+        if (stored == null) {
             throw policyNotFound(resourceArn);
         }
-        return new ResourcePolicyResult(table.getResourcePolicy(), table.getResourcePolicyRevisionId());
+        ObjectNode kept = keptPolicy(stored, region);
+        return new ResourcePolicyResult(kept != null ? DynamoDbResourcePolicies.compact(kept) : stored, revisionId);
+    }
+
+    /** A policy stored before Floci kept this form is read in it too. */
+    private ObjectNode keptPolicy(String stored, String region) {
+        if (stored != null && DynamoDbResourcePolicies.parseDocument(stored) instanceof ObjectNode document) {
+            return DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
+        }
+        return null;
     }
 
     /** The revision id of the policy removed, or null when none was attached. */
-    public String deleteResourcePolicy(String tableName, String expectedRevisionId, String region) {
-        synchronized (resourcePolicyLock) {
-            TableDefinition table = tableForResourcePolicy(tableName, region);
-            checkExpectedRevision(table, tableName, expectedRevisionId);
-            if (table.getResourcePolicy() == null) {
+    String deleteResourcePolicy(DynamoDbResourcePolicies.Target target, String expectedRevisionId, String region) {
+        synchronized (tableLock(regionKey(region, target.tableName()))) {
+            PolicySlot slot = policySlot(target, region);
+            requirePolicyChangeable(slot);
+            checkExpectedRevision(slot, expectedRevisionId);
+            if (slot.policy() == null) {
                 return null;
             }
-            String revisionId = table.getResourcePolicyRevisionId();
-            table.setResourcePolicy(null);
-            tableStore.put(regionKey(region, table.getTableName()), table);
-            LOG.debugv("Deleted resource policy: {0}", tableName);
+            String revisionId = slot.revisionId();
+            slot.set(null, revisionId);
+            if (slot.table() != null) {
+                tableStore.put(regionKey(region, slot.table().getTableName()), slot.table());
+            }
+            LOG.debugv("Deleted resource policy: {0}", slot.name());
             return revisionId;
         }
+    }
+
+    /** The revision id of the policy removed from a table, or null when none was attached. */
+    public String deleteResourcePolicy(String tableName, String expectedRevisionId, String region) {
+        return deleteResourcePolicy(new DynamoDbResourcePolicies.Target(tableName, null), expectedRevisionId, region);
+    }
+
+    /** The lock of the table {@code arn} names, under which the caller finds the table again. */
+    private Object tableLockOf(String arn, String region) {
+        return tableLock(regionKey(region, findTableByArn(arn, region).getTableName()));
     }
 
     private TableDefinition findTableByArn(String arn, String region) {
@@ -4425,7 +4659,7 @@ public class DynamoDbService {
                 .filter(t -> arn.equals(t.getTableArn()))
                 .findFirst()
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Requested resource not found: " + arn, 400));
+                        "Requested resource not found: ResourceArn: " + arn + " not found", 400));
     }
 
     void requireOneAccount(Collection<String> tableNames, String region) {
@@ -6351,7 +6585,7 @@ public class DynamoDbService {
         Instant time = exportTime != null ? exportTime : startTime;
 
         String exportId = DynamoDbBackupArns.timedId(startTime);
-        String exportArn = AwsArnUtils.Arn.of("dynamodb", tableRegion, regionResolver.getAccountId(), "table/" + table.getTableName() + "/export/" + exportId).toString();
+        String exportArn = regionResolver.buildArn("dynamodb", tableRegion, regionResolver.getAccountId(), "table/" + table.getTableName() + "/export/" + exportId);
 
         ExportDescription desc = new ExportDescription();
         desc.setExportArn(exportArn);
@@ -6725,7 +6959,7 @@ public class DynamoDbService {
     }
 
     public TableBackup describeBackup(String backupArn, String region) {
-        if (!requireOwnBackupArn(backupArn).isValid()) {
+        if (!isValid(requireOwnBackupArn(backupArn))) {
             throw invalidBackupArnValue();
         }
         return backupStore.get(backupArn)
@@ -6735,9 +6969,15 @@ public class DynamoDbService {
                         "Backup not found: " + backupArn, 400));
     }
 
+    private boolean isValid(DynamoDbBackupArns.BackupArn arn) {
+        String region = arn.region();
+        return (AwsRegions.isRegionId(region) || unknownRegionsAllowed && !region.isEmpty())
+                && arn.isValid(regionResolver.partitionForRegion(region));
+    }
+
     /** AWS fails with an internal error for a backup of another partition, after it checks the target. */
     public TableBackup restoreSourceBackup(DynamoDbBackupArns.BackupArn arn, String targetTableName, String region) {
-        if (arn.isValid() && !arn.partition().equals(AwsRegions.partitionFor(region))) {
+        if (isValid(arn) && !arn.partition().equals(regionResolver.partitionForRegion(region))) {
             requireRestoreTarget(targetTableName, region);
             throw new AwsException("InternalServerError", "Internal server error", 500);
         }
@@ -6829,7 +7069,7 @@ public class DynamoDbService {
     private DynamoDbBackupArns.BackupArn exclusiveStart(String exclusiveStartBackupArn, String tableName,
                                                         String region) {
         DynamoDbBackupArns.BackupArn start = DynamoDbBackupArns.parse(exclusiveStartBackupArn);
-        if (!start.isValid()) {
+        if (!isValid(start)) {
             throw invalidExclusiveStart("is not a valid backup arn");
         }
         if (!start.region().equals(region)) {
@@ -6936,8 +7176,8 @@ public class DynamoDbService {
     public ImportTableDescription startImport(JsonNode request, TableDefinition table, String region) {
         String tableName = table.getTableName();
         String accountId = regionResolver.getAccountId();
-        String importArn = AwsArnUtils.Arn.of("dynamodb", region, accountId,
-                "table/" + tableName + "/import/" + newJobId()).toString();
+        String importArn = regionResolver.buildArn("dynamodb", region, accountId,
+                "table/" + tableName + "/import/" + newJobId());
 
         ImportTableDescription desc = new ImportTableDescription();
         desc.setImportArn(importArn);
@@ -6952,8 +7192,8 @@ public class DynamoDbService {
         }
         desc.setInputCompressionType(JsonNodes.asText(request.path("InputCompressionType"), "NONE"));
         desc.setTableCreationParameters(request.get("TableCreationParameters"));
-        desc.setCloudWatchLogGroupArn(AwsArnUtils.Arn.of("logs", region, accountId,
-                "log-group:/aws-dynamodb/imports:*").toString());
+        desc.setCloudWatchLogGroupArn(regionResolver.buildArn("logs", region, accountId,
+                "log-group:/aws-dynamodb/imports:*"));
         desc.setStartTime(Instant.now().getEpochSecond());
         if (importStore != null) {
             importStore.put(importArn, desc);
@@ -7068,12 +7308,14 @@ public class DynamoDbService {
 
     private void activateTable(String tableName, String region) {
         String storageKey = regionKey(region, tableName);
-        tableStore.get(storageKey).ifPresent(table -> {
-            if ("CREATING".equals(table.getTableStatus())) {
-                table.setTableStatus("ACTIVE");
-                tableStore.put(storageKey, table);
-            }
-        });
+        synchronized (tableLock(storageKey)) {
+            tableStore.get(storageKey).ifPresent(table -> {
+                if ("CREATING".equals(table.getTableStatus())) {
+                    table.setTableStatus("ACTIVE");
+                    tableStore.put(storageKey, table);
+                }
+            });
+        }
     }
 
     /**

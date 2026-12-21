@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.reset;
@@ -49,7 +50,7 @@ class ResolverCallbackScopeIntegrationTest {
     void callbackHttpRequestUsesTheTokenBoundAccountRegionAndIdentity() {
         AtomicReference<String> lookup = new AtomicReference<>();
         AtomicReference<String> execution = new AtomicReference<>();
-        AtomicReference<Object> identity = new AtomicReference<>();
+        AtomicReference<ResolverInvocation> invocation = new AtomicReference<>();
         Resolver resolver = new Resolver();
         when(executor.findResolver(eq(API), eq("Mutation"), eq("publish"))).thenAnswer(call -> {
             lookup.set(scope());
@@ -57,18 +58,20 @@ class ResolverCallbackScopeIntegrationTest {
         });
         when(executor.execute(eq(resolver), any())).thenAnswer(call -> {
             execution.set(scope());
-            identity.set(((ResolverInvocation) call.getArgument(1)).identity());
+            invocation.set(call.getArgument(1));
             return new ResolverOutcome("delivered", null, List.of());
         });
         Map<String, Object> roleIdentity = Map.of("userArn", "role-identity");
-        try (ResolverCallbackSessions.Session session = sessions.open(API, roleIdentity, "IAM Authorization", ACCOUNT, REGION)) {
+        try (ResolverCallbackSessions.Session session = sessions.open(API, roleIdentity, "IAM Authorization",
+                ACCOUNT, REGION, Map.of())) {
             given().contentType("application/json").header("Authorization", "Bearer " + session.token())
                     .body(BODY).post("/_floci/appsync/resolve")
                     .then().statusCode(200).body("results[0].data", equalTo("delivered"));
         }
         assertEquals(ACCOUNT + "|" + REGION + "|aws-cn", lookup.get());
         assertEquals(lookup.get(), execution.get());
-        assertEquals(roleIdentity, identity.get());
+        assertEquals(roleIdentity, invocation.get().identity());
+        assertTrue(invocation.get().requestHeaders().isEmpty(), "The callback's own headers must stay out of the resolver");
     }
 
     @Test
@@ -77,7 +80,8 @@ class ResolverCallbackScopeIntegrationTest {
             assertEquals(ACCOUNT + "|" + REGION + "|aws-cn", scope());
             throw new AwsException("ConcurrentModificationException", "reloading", 409);
         });
-        try (ResolverCallbackSessions.Session session = sessions.open(API, Map.of(), "IAM Authorization", ACCOUNT, REGION)) {
+        try (ResolverCallbackSessions.Session session = sessions.open(API, Map.of(), "IAM Authorization",
+                ACCOUNT, REGION, Map.of())) {
             RequestScopes.runAs("725018800004", "eu-west-1", () -> {
                 assertEquals(200, resource.resolve("Bearer " + session.token(), BODY).getStatus());
                 assertEquals("725018800004|eu-west-1|aws", scope());

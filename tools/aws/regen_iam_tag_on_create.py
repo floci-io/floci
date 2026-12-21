@@ -44,6 +44,12 @@ string. Two things the model does not say come from vendored sources, never from
 - A client Floci serves over the Query protocol (`regen_query_services.SERVICES`) whose pinned model no longer speaks it
   gives no member its Query name, so a member's name in a Query request comes from the last botocore release whose model
   of the client speaks Query, which `fetch_query_member_names.py` copies into `QUERY_NAMES`: SQS's `tags` goes by `Tag`.
+  It copies how that release's serializer numbers the member too, which the file gives as `queryNumbering` where it is
+  not under `member` or `entry`, nor a map's entries' `key` and `value`: SQS's `tags` is a flattened map whose entries
+  go by `Key` and `Value` (`Tag.1.Key`). A model that speaks Query gives it itself, and EC2's serializer numbers every
+  list right under its name (`TagSpecification.1.Tag.1.Key`).
+- A member whose name in the model differs from the one the request sends beyond its case carries its path under the
+  model's names as `modelPath` (EC2's `TagSpecifications` for `TagSpecification`), as a handler may read either.
 
 Only the namespaces in `NAMESPACES` are read, and in them every operation the reference lists with a
 tagging action, whether Floci serves it or not, so an operation Floci adds is checked from the start.
@@ -133,6 +139,7 @@ import html
 import json
 import re
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -141,6 +148,7 @@ import fetch_rds_tag_actions
 import fetch_s3tables_tag_keys
 import fetch_tag_member_descriptions
 from regen_iam_authorized_actions import fetch_references
+from regen_iam_request_resources import API_RE, apis_of
 from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE, OPERATION_RE, _shown, load_models,
                                     namespace_of, namespace_problems, rest_operations, serialized_name,
                                     verify_vendored_sources)
@@ -149,38 +157,24 @@ from regen_query_services import SERVICES as QUERY_SERVICES
 from regen_query_services import client_of
 from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import scopes as rest_scopes
+from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 
-# The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
-# protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
-# `lex` is read ahead of its service, so a Lex V2 bot created with tags is checked for them as soon as
-# Floci serves it.
-NAMESPACES = (
-    "access-analyzer", "acm", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
-    "appsync", "aps", "athena", "autoscaling", "aws-marketplace", "backup", "batch", "bcm-data-exports",
-    "bcm-pricing-calculator", "bedrock", "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudfront",
-    "cloudhsm", "cloudtrail", "cloudwatch", "codeartifact", "codebuild", "codedeploy", "codeguru-reviewer",
-    "codepipeline", "cognito-identity", "cognito-idp", "comprehend", "config", "connect", "controltower", "cur",
-    "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache",
-    "elasticbeanstalk", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce", "emr-containers",
-    "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator", "glue", "guardduty", "iam", "inspector2",
-    "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lex", "lightsail", "logs",
-    "macie2", "memorydb", "mq", "network-firewall", "oam", "observabilityadmin", "organizations",
-    "payment-cryptography", "pipes", "quicksight", "ram", "rds", "rds-data", "redshift", "redshift-serverless",
-    "rekognition", "resource-explorer-2", "resource-groups", "route53", "route53resolver", "rum", "s3", "s3tables",
-    "s3vectors", "sagemaker", "scheduler", "secretsmanager", "securityhub", "servicecatalog", "servicediscovery",
-    "servicequotas", "ses", "signer", "sns", "sqs", "ssm", "sso", "states", "sts", "swf", "textract",
-    "timestream-influxdb", "transcribe", "transfer", "translate", "verifiedpermissions", "wafv2", "xray",
-)
-
-# Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
-# why. `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that is in neither list.
+# Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with why.
+# `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that the file neither reads nor names here,
+# one added since the file was generated.
 NOT_COVERED: dict[str, str] = {}
+
+# The IAM namespaces whose operations this file reads: every one Floci serves (`served_namespaces`, from its service
+# catalog), but those `NOT_COVERED` names, so a service Floci adds is read once the file is regenerated.
+NAMESPACES = tuple(namespace for namespace in served_namespaces() if namespace not in NOT_COVERED)
 
 # An action that adds tags, among those the reference marks as only tagging.
 ADDING_ACTION_RE = re.compile(r"^(Tag|Add|Create|Put|Set|Replicate)")
+# An operation named for the verb Tag, which adds tags to the resource its request names: `TagResource`.
+TAGGING_OPERATION_RE = re.compile(r"^Tag[A-Z]")
 # A request member that carries the tags the operation attaches.
 TAG_MEMBER_RE = re.compile(r"^(\w*tags|tags?list|tagspecifications?)$", re.IGNORECASE)
 # The words of a member's name, as camel case splits it: `TagsToAdd` is Tags, To, Add.
@@ -211,14 +205,13 @@ REQUEST_TAG_KEYS = {"aws:RequestTag/${TagKey}", "aws:TagKeys"}
 TYPED_REQUEST_TAG_NAMESPACES = ("s3",)
 TYPED_REQUEST_TAG_RE = re.compile(r"^(?P<namespace>[a-z0-9-]+):Request(?P<type>[A-Za-z][A-Za-z0-9]*)Tag/"
                                   r"(?:<key>|\$\{TagKey}|tag-key)$")
-# The namespaces whose requests' header members are read as tag sets where the model's documentation of the member
-# says, in the namespace's own words, that it holds one encoded as a query string: S3's PutObject, CopyObject and
-# CreateMultipartUpload send the object's tags as `Tagging`, in the `x-amz-tagging` header, documented "The tag-set must
-# be encoded as URL Query parameters. (For example, "Key1=Value1")", and IoT's CreateTopicRule sends the rule's `tags`
-# in the same header, documented "For URI Request parameters use format: ...key1=value1&key2=value2...". Granted for
-# each namespace whose members say so.
-HEADER_TAG_NAMESPACES = {"s3": "The tag-set must be encoded as URL Query parameters.",
-                         "iot": "For URI Request parameters use format: ...key1=value1&key2=value2..."}
+# The words a model's documentation of a request's header member says it holds a tag set encoded as a query string in,
+# which have it read as one in every namespace: S3's PutObject, CopyObject and CreateMultipartUpload send the object's
+# tags as `Tagging`, in the `x-amz-tagging` header, documented "The tag-set must be encoded as URL Query parameters.
+# (For example, "Key1=Value1")", and IoT's CreateTopicRule sends the rule's `tags` in the same header, documented "For
+# URI Request parameters use format: ...key1=value1&key2=value2...".
+HEADER_TAG_WORDINGS = ("The tag-set must be encoded as URL Query parameters.",
+                       "For URI Request parameters use format: ...key1=value1&key2=value2...")
 # A member's documentation saying the service applies it only when another header has a value: CopyObject's `Tagging`,
 # "This value must be used in conjunction with the x-amz-tagging-directive if you choose REPLACE for the
 # x-amz-tagging-directive." The other header must be a member of the request whose values include it.
@@ -277,6 +270,17 @@ STATED_TAGGING_NAMESPACES = ("s3",)
 # The names request members go by in the Query protocol, for each client Floci serves over Query whose pinned model no
 # longer speaks it, from the last botocore release whose model does: tools/aws/fetch_query_member_names.py copies them.
 QUERY_NAMES = fetch_query_member_names.OUTPUT
+
+# The Service Reference lists the tagging action but does not say whether AWS checks it on
+# the operation's resource or the child it makes. Record only measured exceptions to the child rule.
+# Each entry pairs the action with the AWS probe result and a link to the recording.
+MEASURED_ON_OPERATION: dict[str, tuple[str, str]] = {
+    "s3tables:CreateTable": (
+        "s3tables:TagResource",
+        "In us-west-2 on 2026-12-17, a bucket-only grant returned 200 and a table/*-only grant returned 403 "
+        "naming the table bucket. https://github.com/floci-io/floci/issues/11031#issuecomment-7805545423",
+    ),
+}
 
 NO_TAGS = "no member of the request carries tags"
 # For a request whose only tags are in a member nested deeper than the ones this file reads.
@@ -609,7 +613,8 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
         collection = _collection(model, member["shape"])
         if collection is not None:
             _xml_readable(model, operation, collection, member["shape"])
-            found.append({"member": serialized + collection.pop("step"), **collection})
+            step = collection.pop("step")
+            found.append(with_model_path({"member": serialized + step, **collection}, name + step))
             continue
         wrapped = _wrapped(model, member["shape"])
         if wrapped is not None:
@@ -623,12 +628,13 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
         for inner_name, inner in (element.get("members", {}).items() if element["type"] == "structure" else []):
             inner_collection = _collection(model, inner["shape"]) if TAG_MEMBER_RE.match(inner_name) else None
             if inner_collection is not None:
-                path = (serialized + "[" + shape["member"].get("locationName", "") + "]."
-                        + serialized_name(inner_name, inner, model) + inner_collection.pop("step"))
+                each = "[" + shape["member"].get("locationName", "") + "]."
+                step = inner_collection.pop("step")
+                path = serialized + each + serialized_name(inner_name, inner, model) + step
                 kinds = [name for name in element["members"] if name.lower() == RESOURCE_TYPE]
                 if len(kinds) == 1:
                     inner_collection["resourceType"] = serialized_name(kinds[0], element["members"][kinds[0]], model)
-                found.append({"member": path, **inner_collection})
+                found.append(with_model_path({"member": path, **inner_collection}, name + each + inner_name + step))
     if found:
         return found, None
     return [], NESTED_TAGS if _nested_tags(model, root) else NO_TAGS
@@ -646,10 +652,11 @@ def _text(documentation: str) -> str:
     return re.sub(r" ([.,;:])", r"\1", text).strip()
 
 
-def header_tag_members(model: dict, operation: str, encoded: str) -> list[dict]:
+def header_tag_members(model: dict, operation: str, encoded: tuple[str, ...] = HEADER_TAG_WORDINGS) -> list[dict]:
     """The request's string members in a header whose documentation says they hold a tag set encoded as a query
-    string, in the words `encoded` gives (`HEADER_TAG_NAMESPACES`), each with its header and, where its documentation
-    says the service applies it only when another header has a value (`APPLIED_WHEN_RE`), that header and the value.
+    string, in any of the words `encoded` gives (`HEADER_TAG_WORDINGS`), each with its header and, where its
+    documentation says the service applies it only when another header has a value (`APPLIED_WHEN_RE`), that header
+    and the value.
     Fails where that header is no member of the request taking the value."""
     spec = model["operations"].get(operation)
     if not isinstance(spec, dict) or "input" not in spec:
@@ -661,7 +668,7 @@ def header_tag_members(model: dict, operation: str, encoded: str) -> list[dict]:
         if member.get("location") != "header" or model["shapes"][member["shape"]]["type"] != "string":
             continue
         documentation = _documentation(member)
-        if _text(encoded) not in documentation:
+        if not any(_text(words) in documentation for words in encoded):
             continue
         read = {"member": name, "header": member["locationName"], "encoding": "query"}
         applied = APPLIED_WHEN_RE.search(documentation)
@@ -764,7 +771,8 @@ def tag_key_members(model: dict, operation: str) -> list[tuple[str, dict]]:
         listed = _key_list(model, operation, name, member["shape"])
         if listed is None:
             continue
-        listed = {**listed, "member": serialized_name(name, member, model) + listed["member"]}
+        listed = with_model_path({**listed, "member": serialized_name(name, member, model) + listed["member"]},
+                                 name + listed["member"])
         if member.get("location") == "querystring":
             listed["location"] = "querystring"
         found.append((name, listed))
@@ -858,8 +866,55 @@ def resource_arns(documents: list[dict], namespaces: set[str]) -> dict[str, dict
 # --------------------------------------------------------------------------- #
 # The vendored document
 # --------------------------------------------------------------------------- #
-def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
-    """What the file says for one operation, from its tagging actions and the models of its namespace."""
+def listed_actions(documents: list[dict]) -> dict[str, set[str]]:
+    """The actions of its own namespace the reference lists for each operation, by `<namespace>:<Operation>`."""
+    listed: dict[str, set[str]] = {}
+    for document in documents:
+        namespace = document["Name"]
+        for operation in document.get("Operations", []):
+            if isinstance(operation, dict) and isinstance(operation.get("Name"), str):
+                listed.setdefault(f"{namespace}:{operation['Name']}", set()).update(
+                    f"{namespace}:{entry['Name']}" for entry in operation.get("AuthorizedActions") or []
+                    if isinstance(entry, dict) and entry.get("Service") == namespace
+                    and isinstance(entry.get("Name"), str))
+    return listed
+
+
+def tagged_through(operation: str, models: dict[str, dict], listed: Callable[[str], set[str]]) -> list[dict]:
+    """The actions a request of `operation` carrying tags needs as its namespace's tagging operation needs them, each
+    for the APIs of the clients it is needed in: the action a client's operation named for the verb Tag
+    (`TAGGING_OPERATION_RE`) is authorized as by the method of its route, `<namespace>:<METHOD>`, where the reference
+    lists that action for the tagging operation and for `operation`, and `operation`'s route in that client is of
+    another method. API Gateway authorizes its management API by method (`authorizedByMethod`): v1's `TagResource` is
+    a `PUT` on `/tags/{resource_arn}`, and the reference lists `apigateway:PUT` beside `apigateway:POST` for each v1
+    create taking tags, so their tags need `apigateway:PUT` where `TagResource` would check it for the resource
+    tagged; v2's `TagResource` is a `POST`, its creates' own method, which the request's tags are checked with
+    already. Each names the clients it is needed in (`endpoints`), for a request whose wire protocol gives no API
+    version, which the client serving it tells apart: Floci serves API Gateway v2 as JSON too."""
+    namespace, name = operation.split(":", 1)
+    found: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
+    for client, model in sorted(models.items()):
+        spec = model["operations"].get(name)
+        if spec is None or "http" not in spec or not tag_members(model, name)[0]:
+            continue
+        for tagging, tagging_spec in sorted(model["operations"].items()):
+            if not TAGGING_OPERATION_RE.match(tagging) or "http" not in tagging_spec:
+                continue
+            method = tagging_spec["http"]["method"].upper()
+            action = f"{namespace}:{method}"
+            if method != spec["http"]["method"].upper() and action in listed(operation) \
+                    and action in listed(f"{namespace}:{tagging}"):
+                apis, clients = found.setdefault((action, f"{namespace}:{tagging}"), (set(), set()))
+                apis.update(apis_of(models, [client]))
+                clients.add(client)
+    return [{"action": action, "operation": through, "apis": sorted(apis), "endpoints": sorted(clients)}
+            for (action, through), (apis, clients) in sorted(found.items())]
+
+
+def entry_for(operation: str, upstream: dict, models: dict[str, dict],
+              listed: Callable[[str], set[str]] | None = None) -> dict:
+    """What the file says for one operation, from its tagging actions, the models of its namespace, and the actions
+    of its namespace `listed` gives each operation (`tagged_through`), none where it is None."""
     head = {"tagging": upstream["tagging"]}
     if upstream["createAction"]:
         head["createAction"] = True
@@ -879,10 +934,9 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
                 continue
             read = {key: value for key, value in member.items() if key != "named"}
             members.setdefault(member["member"], with_query_name(read, operation, client, models[client]))
-    if namespace_of(operation) in HEADER_TAG_NAMESPACES:
-        for model in models.values():
-            for member in header_tag_members(model, name, HEADER_TAG_NAMESPACES[namespace_of(operation)]):
-                members.setdefault(member["member"], member)
+    for model in models.values():
+        for member in header_tag_members(model, name):
+            members.setdefault(member["member"], member)
     # A tagging action checked only for one member is checked for that member's tags alone, wherever it sits, and the
     # others need the rest.
     scoped = {action: member for action, member in vendored_scoped(operation).items()
@@ -909,6 +963,11 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
                       NO_TAGS if NO_TAGS in reasons or any(found for found, _reason in readings.values())
                       else NOT_IN_BOTOCORE)
         return {**head, "notRead": reason}
+    if operation in MEASURED_ON_OPERATION:
+        action, _evidence = MEASURED_ON_OPERATION[operation]
+        if upstream["tagging"] != [action]:
+            raise ValueError(f"{operation}: tagging actions {upstream['tagging']} differ from MEASURED_ON_OPERATION")
+        head["onOperation"] = True
     # Which of several tagging actions checks the tags is a question only for tags the request carries.
     if len(upstream["tagging"]) > 1:
         needed, either = vendored_tagging(operation), vendored_either(operation)
@@ -929,7 +988,9 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
             # In the order the API reference names them, so a refusal names the action it names first.
             head["tagging"] = either
             head["anyTagging"] = True
-    return {**head, "tags": [members[path] for path in sorted(members)], **({"tagKeys": tag_keys} if tag_keys else {})}
+    through = tagged_through(operation, models, listed) if listed is not None else []
+    return {**head, **({"taggedThrough": through} if through else {}),
+            "tags": [members[path] for path in sorted(members)], **({"tagKeys": tag_keys} if tag_keys else {})}
 
 
 def key_lists(operation: str, models: dict[str, dict]) -> list[dict]:
@@ -1038,20 +1099,64 @@ def query_clients() -> set[str]:
 
 def with_query_name(member: dict, operation: str, client: str, model: dict) -> dict:
     """The member, with the name its first step goes by in a Query request where `client` is served over Query, its
-    pinned model no longer speaks it, and the last release that does gives the step another name (`QUERY_NAMES`). An
-    older API version (`<client>@<apiVersion>`) is its client's."""
-    client = client_of(client)
-    if client not in query_clients() or speaks_query(model):
+    pinned model no longer speaks it, and the last release that does gives the step another name (`QUERY_NAMES`), and
+    how the Query serializer numbers it where that is not under `member` or `entry`, nor a map's entries' `key` and
+    `value` (`with_query_numbering`). An older API version (`<client>@<apiVersion>`) is its client's."""
+    short = client_of(client)
+    if short not in query_clients():
         return member
+    if speaks_query(model):
+        if "ec2" in _protocols(model):
+            return with_ec2_numbering(member)
+        step = _steps(member["member"])[0]
+        members = model["shapes"][model["operations"][operation.split(":", 1)[1]]["input"]["shape"]]["members"]
+        top = members.get(step) or next((each for each in members.values() if each.get("locationName") == step), None)
+        return member if top is None else with_query_numbering(member, fetch_query_member_names.numbering(top, model))
     clients = json.loads(QUERY_NAMES.read_text(encoding="utf-8")).get("clients", {})
-    if client not in clients:
-        raise ValueError(f"{operation}: {QUERY_NAMES.name} gives no Query names of {client}, which Floci serves over "
+    if short not in clients:
+        raise ValueError(f"{operation}: {QUERY_NAMES.name} gives no Query names of {short}, which Floci serves over "
                          f"Query: add it to fetch_query_member_names.RELEASES and run the script")
     step = _steps(member["member"])[0]
-    renamed = clients[client].get("operations", {}).get(operation.split(":", 1)[1], {}).get(step)
+    name = operation.split(":", 1)[1]
+    renamed = clients[short].get("operations", {}).get(name, {}).get(step)
     if renamed is None:
         return member
-    return {**member, "query": renamed + member["member"][len(step):]}
+    return with_query_numbering({**member, "query": renamed + member["member"][len(step):]},
+                                clients[short].get("numbering", {}).get(name, {}).get(step))
+
+
+def with_model_path(member: dict, model_path: str) -> dict:
+    """The member, with `modelPath`, its path under the model's own member names, where a step's name differs from
+    the one the request sends beyond its case: EC2's `TagSpecifications` goes by `TagSpecification`
+    (`TagSpecification[item].Tag[item]`). A handler may read either name, and TagOnCreate reads both under any spelling,
+    in any case."""
+    return member if model_path.lower() == member["member"].lower() else {**member, "modelPath": model_path}
+
+
+def with_ec2_numbering(member: dict) -> dict:
+    """The member, with the `queryNumbering` EC2's serializer gives every list: each one's elements numbered right under
+    its name, flattened or not in the model (`TagSpecification.1.Tag.1.Key`). It serializes no map as tags."""
+    if "{" in member["member"]:
+        raise ValueError(f"{member['member']}: EC2's serializer numbers a map, which TagOnCreate does not read")
+    return {**member, "queryNumbering": {"flattened": True}}
+
+
+def with_query_numbering(member: dict, numbering: dict | None) -> dict:
+    """The member, with `queryNumbering` where the Query serializer numbers it otherwise than an SDK does by default:
+    each list or map on its path numbered right under its name (`flattened`), as SQS's `Tag.1.Key` for `CreateQueue`'s
+    `tags`, or a map's entries' key and value under other names than `key` and `value`. Outside EC2 only a member
+    reached in one step is numbered so, which every flattened tag member is."""
+    if numbering is None:
+        return member
+    named = {field: numbering[field] for field in ("key", "value") if numbering.get(field, field) != field}
+    if not numbering.get("flattened") and not named:
+        return member
+    if len(_steps(member["member"])) != 1:
+        raise ValueError(f"{member['member']}: the Query serializer numbers it otherwise than an SDK does by default, "
+                         f"which TagOnCreate reads only for a top-level list or map")
+    return {**member, "queryNumbering": {"flattened": bool(numbering.get("flattened")),
+                                         **{field: numbering.get(field, field) for field in ("key", "value")
+                                            if "key" in numbering}}}
 
 
 def vendored_tagging(operation: str) -> list[str] | None:
@@ -1208,10 +1313,11 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         raise ValueError("\n".join(stale))
     operations = {}
     unread = []
+    listed = listed_actions(documents)
     for operation, value in covered.items():
         models = load_models(data, set(namespaces[namespace_of(operation)]))
         try:
-            operations[operation] = entry_for(operation, value, models)
+            operations[operation] = entry_for(operation, value, models, lambda key: listed.get(key, set()))
         except ValueError as e:
             unread.append(str(e))
     if unread:
@@ -1285,6 +1391,28 @@ def render(document: dict) -> str:
 # --------------------------------------------------------------------------- #
 # Gates
 # --------------------------------------------------------------------------- #
+def _through_holds(operation: str, entry: dict, kinds: list[str], clients: list[str]) -> bool:
+    """Whether the entry's `taggedThrough` is a list of actions of its namespace, each with a tagging operation of it,
+    the APIs, in order, it is needed for and the clients it is needed in, beside tags the entry reads and no tagging
+    action of either kind. `clients` are the namespace's, as the document lists them."""
+    through = entry["taggedThrough"]
+    namespace = namespace_of(operation)
+
+    def holds(item) -> bool:
+        return (isinstance(item, dict) and set(item) == {"action", "operation", "apis", "endpoints"}
+                and all(isinstance(item[key], str) and OPERATION_RE.match(item[key])
+                        and namespace_of(item[key]) == namespace for key in ("action", "operation"))
+                and bool(TAGGING_OPERATION_RE.match(item["operation"].split(":", 1)[1]))
+                and isinstance(item["apis"], list) and bool(item["apis"]) and item["apis"] == sorted(set(item["apis"]))
+                and all(isinstance(api, str) and API_RE.fullmatch(api) for api in item["apis"])
+                and isinstance(item["endpoints"], list) and bool(item["endpoints"])
+                and item["endpoints"] == sorted(set(item["endpoints"]))
+                and all(client in clients for client in item["endpoints"]))
+
+    return (isinstance(through, list) and bool(through) and "tags" in kinds and entry.get("anyTagging") is not True
+            and all(holds(item) for item in through))
+
+
 def validate(document: dict) -> list[str]:
     """Problems that make the vendored file unusable, rather than out of date."""
     problems: list[str] = []
@@ -1294,6 +1422,12 @@ def validate(document: dict) -> list[str]:
         return ["namespaces is missing or empty"]
     if not isinstance(operations, dict) or not operations:
         return ["operations is missing or empty"]
+    for operation, (_action, evidence) in MEASURED_ON_OPERATION.items():
+        if operation not in operations:
+            problems.append(f"MEASURED_ON_OPERATION names {operation}, missing from operations")
+        result, links = re.subn(r"\bhttps://[^/\s]+\S*", "", evidence)
+        if not links or not result.strip():
+            problems.append(f"MEASURED_ON_OPERATION needs a probe result and an https link for {operation}")
     if list(namespaces) != sorted(namespaces):
         problems.append("namespaces is not sorted")
     if list(operations) != sorted(operations):
@@ -1323,8 +1457,14 @@ def validate(document: dict) -> list[str]:
                 and not any(isinstance(member, dict) and member.get("tagging") for member in entry.get("tags", []))):
             problems.append(f"{operation} needs no tagging action and its own action takes no tags of the request")
             continue
+        if "taggedThrough" in entry and not _through_holds(operation, entry, kinds,
+                                                           namespaces.get(namespace_of(operation), [])):
+            problems.append(f"{operation} needs {entry['taggedThrough']!r}, not the actions of its namespace's tagging "
+                            f"operation, each with that operation, the APIs it is needed for and the clients of the "
+                            f"namespace it is needed in, beside tags it reads")
+            continue
         if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "requestTagNames", "anyResource",
-                          "anyTagging", *kinds}
+                          "anyTagging", "onOperation", "taggedThrough", *kinds}
                 or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
                 or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True):
             problems.append(f"{operation} carries an unknown field")
@@ -1346,6 +1486,10 @@ def validate(document: dict) -> list[str]:
                 "requestTagKeys" in entry and not entry.get("requestTags")):
             problems.append(f"{operation} reads the request's tags as {entry.get('requestTagKeys', [])}, not the keys "
                             f"REQUEST_TAG_KEY_SOURCES gives an operation whose own action takes them")
+        measured = MEASURED_ON_OPERATION.get(operation)
+        if (entry.get("onOperation", False) is not (measured is not None)
+                or measured is not None and (tagging != [measured[0]] or "tags" not in kinds)):
+            problems.append(f"{operation} tagging scope differs from MEASURED_ON_OPERATION")
         granted = (vendored_entry(operation) or {}).get("grantedOn") if "tags" in kinds else None
         if entry.get("anyResource", False) != (granted == "*"):
             problems.append(f"{operation} is {'' if entry.get('anyResource') else 'not '}checked on any resource, "
@@ -1393,9 +1537,6 @@ def _header_member_problems(operation: str, member: dict) -> list[str]:
             or not re.fullmatch(r"[a-z0-9-]+", header) or member.get("encoding") != "query"):
         return [f"{operation} reads {member!r}, which is no header holding a tag set encoded as a query string"]
     problems = []
-    if namespace_of(operation) not in HEADER_TAG_NAMESPACES:
-        problems.append(f"{operation} reads its tags from the {header} header, while HEADER_TAG_NAMESPACES does not "
-                        f"grant {namespace_of(operation)}")
     if applied is not None and (not isinstance(applied, dict) or set(applied) != {"header", "is"}
                                 or not all(isinstance(value, str) and value for value in applied.values())):
         problems.append(f"{operation}: the tags in {header} are applied when {applied!r}, which names no header and "
@@ -1430,7 +1571,14 @@ def _member_problems(operation: str, member: object) -> list[str]:
                             or vendored_scoped(operation).get(own[0]) != _steps(path)[-1]):
         problems.append(f"{operation}: the tags at {path} need {own!r} alone, not the tagging action "
                         f"{TAG_MEMBER_DESCRIPTIONS.name} checks for that member alone")
-    if set(member) - {"member", "key", "value", "query", "resourceType", "tagging"}:
+    numbering = member.get("queryNumbering")
+    if numbering is not None and not _numbering_holds(numbering, path.endswith("}")):
+        problems.append(f"{operation}: the tags at {path} are numbered in the Query protocol as {numbering!r}, which "
+                        f"is not whether they are flattened and, for a map, its entries' key and value")
+    if not _model_path_holds(member.get("modelPath"), path):
+        problems.append(f"{operation}: the tags at {path} go by {member.get('modelPath')!r} in the model, which is no "
+                        f"path of the same steps")
+    if set(member) - {"member", "modelPath", "key", "value", "query", "queryNumbering", "resourceType", "tagging"}:
         problems.append(f"{operation}: the tags at {path} carry an unknown field")
     return problems
 
@@ -1458,9 +1606,35 @@ def _key_member_problems(operation: str, member: object) -> list[str]:
                             or "location" in member):
         problems.append(f"{operation}: the tag keys at {path} are each a structure's {key!r}, which is no member name, "
                         f"or one in the query string, which holds no structure")
-    if set(member) - {"member", "query", "location", "key"}:
+    numbering = member.get("queryNumbering")
+    if numbering is not None and not _numbering_holds(numbering, False):
+        problems.append(f"{operation}: the tag keys at {path} are numbered in the Query protocol as {numbering!r}, "
+                        f"which is not whether they are flattened")
+    if not _model_path_holds(member.get("modelPath"), path):
+        problems.append(f"{operation}: the tag keys at {path} go by {member.get('modelPath')!r} in the model, which is "
+                        f"no path of the same steps")
+    if set(member) - {"member", "modelPath", "query", "queryNumbering", "location", "key"}:
         problems.append(f"{operation}: the tag keys at {path} carry an unknown field")
     return problems
+
+
+def _model_path_holds(model_path: object, path: str) -> bool:
+    """Whether a member's `modelPath` is absent, or a path taking the same steps as `path` by other names."""
+    if model_path is None:
+        return True
+    shape = re.compile(r"\w+")
+    return (isinstance(model_path, str) and bool(MEMBER_PATH_RE.match(model_path))
+            and model_path.lower() != path.lower()
+            and shape.sub("", re.sub(r"\[[^]]*]", "[]", model_path)) == shape.sub("", re.sub(r"\[[^]]*]", "[]", path)))
+
+
+def _numbering_holds(numbering: object, is_map: bool) -> bool:
+    """Whether a member's `queryNumbering` is whether it is flattened, and for a map its entries' key and value."""
+    fields = {"flattened", "key", "value"} if is_map else {"flattened"}
+    return isinstance(numbering, dict) and set(numbering) == fields \
+        and isinstance(numbering["flattened"], bool) \
+        and all(isinstance(numbering[field], str) and re.fullmatch(r"\w+", numbering[field]) for field in fields - {
+            "flattened"})
 
 
 def derive(document: dict, data: Path) -> list[str]:
@@ -1475,8 +1649,11 @@ def derive(document: dict, data: Path) -> list[str]:
         upstream = {"tagging": all_tagging(entry), "createAction": entry.get("createAction", False),
                     "requestTags": entry.get("requestTags", False),
                     **({"requestTagNames": entry["requestTagNames"]} if "requestTagNames" in entry else {})}
+        # The actions the file says the operation needs as its tagging operation does, which the reference listed for
+        # both, stand for what it lists, which --check does not read.
+        recorded = {through.get("action") for through in entry.get("taggedThrough", []) if isinstance(through, dict)}
         try:
-            expected = entry_for(operation, upstream, models)
+            expected = entry_for(operation, upstream, models, lambda key: recorded)
         except ValueError as e:
             problems.append(str(e))
             continue
@@ -1512,10 +1689,11 @@ def verify_vendored_inputs() -> list[str]:
     return untrue
 
 
-def verify_against(vendored: dict, upstream: dict[str, dict],
-                   arns: dict[str, dict[str, str]] | None = None) -> tuple[list[str], list[str]]:
+def verify_against(vendored: dict, upstream: dict[str, dict], arns: dict[str, dict[str, str]] | None = None,
+                   listed: dict[str, set[str]] | None = None) -> tuple[list[str], list[str]]:
     """What the file claims and AWS does not, and the operations AWS has added since. `arns` are the resource
-    ARNs AWS gives the namespaces the file has them for."""
+    ARNs AWS gives the namespaces the file has them for, and `listed` the actions the reference lists for each
+    operation (`listed_actions`)."""
     untrue: list[str] = []
     for namespace, types in vendored.get("resourceArns", {}).items():
         changed = [] if arns is None else sorted(name for name, arn in types.items()
@@ -1541,6 +1719,11 @@ def verify_against(vendored: dict, upstream: dict[str, dict],
                           f"{entry.get('requestTagNames') or 'aws:RequestTag and aws:TagKeys'}")
         elif not set(actual["clients"]) <= set(vendored["namespaces"][namespace_of(operation)]):
             untrue.append(f"AWS lists {operation} for {actual['clients']}, which the file does not read")
+        for through in entry.get("taggedThrough", []) if listed is not None else []:
+            if through["action"] not in listed.get(operation, set()) \
+                    or through["action"] not in listed.get(through["operation"], set()):
+                untrue.append(f"AWS no longer lists {through['action']} for {operation} and for "
+                              f"{through['operation']}")
     added = sorted(operation for operation in upstream
                    if namespace_of(operation) in vendored["namespaces"] and operation not in vendored["operations"])
     return untrue, added
@@ -1596,7 +1779,7 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
-        untrue, added = verify_against(document, upstream, arns)
+        untrue, added = verify_against(document, upstream, arns, listed_actions(documents))
         untrue += sources
         for claim in untrue:
             print(f"error: {claim}", file=sys.stderr)

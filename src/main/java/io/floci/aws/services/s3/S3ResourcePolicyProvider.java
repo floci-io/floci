@@ -64,6 +64,20 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
         return AwsArnUtils.Arn.global(s3Service.bucketPartition(bucketName), "s3", "", arn.resource()).toString();
     }
 
+    /** The Region the bucket of {@code resourceArn} lives in ({@link S3Service#findBucketRegion}); null for none. */
+    @Override
+    public String resourceRegion(String credentialScope, String resourceArn) {
+        if (!"s3".equalsIgnoreCase(credentialScope) || resourceArn == null) {
+            return null;
+        }
+        AwsArnUtils.Arn arn = s3Arn(resourceArn);
+        String bucketName = arn == null ? null : extractBucketName(arn);
+        if (bucketName == null || bucketName.isEmpty() || "*".equals(bucketName)) {
+            return null;
+        }
+        return s3Service.findBucketRegion(bucketName).orElse(null);
+    }
+
     /**
      * The request's resource, parsed without decoding: every ARN reaching here is already in its
      * decoded form, the data plane's from the request path and a control tagging one re-minted

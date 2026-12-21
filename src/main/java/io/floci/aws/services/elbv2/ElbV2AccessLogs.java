@@ -6,13 +6,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.LogDeliveryBuffer;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -63,7 +64,6 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook {
     private static final Logger LOG = Logger.getLogger(ElbV2AccessLogs.class);
     private static final long INTERVAL_SECONDS = 300;
     private static final String LOGS_FOLDER = "AWSLogs";
-    private static final String LOG_DELIVERY_SERVICE = "logdelivery.elasticloadbalancing";
     private static final Set<String> KMS_ENCRYPTION = Set.of("aws:kms", "aws:kms:dsse");
     private static final String NAME_CHARACTERS = "0123456789abcdefghijklmnopqrstuvwxyz";
     private static final DateTimeFormatter DATE_FOLDER =
@@ -249,20 +249,22 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook {
     }
 
     // With IAM enforcement on, the bucket policy has to let the log delivery service, or in a Region that has one the
-    // legacy Elastic Load Balancing account, put the object; with it off every call is allowed.
+    // legacy Elastic Load Balancing account, do what the generated table says the guide's policy grants
+    // (IamAuthorizedActions#loadBalancerLogDelivery); with it off every call is allowed.
     private boolean permitted(Log log, String key) {
+        IamAuthorizedActions.LoadBalancerLogDelivery delivery = IamAuthorizedActions.loadBalancerLogDelivery();
         String objectArn = S3ResourceArns.object(s3Service.bucketPartition(log.bucket()), log.bucket(), key);
-        if (authorizer.authorize(LOG_DELIVERY_SERVICE, "s3:PutObject", objectArn, log.loadBalancerArn(),
+        if (authorizer.authorize(delivery.service(), delivery.action(), objectArn, log.loadBalancerArn(),
                 log.accountId()) == Decision.ALLOW) {
             return true;
         }
-        Optional<String> legacyAccount = ElbV2LegacyLogDeliveryAccounts.of(log.region());
+        Optional<String> legacyAccount = delivery.legacyAccount(log.region());
         if (legacyAccount.isEmpty()) {
             return false;
         }
         String principal = Arn.global(AwsRegions.partitionFor(log.region()), "iam", legacyAccount.get(), "root")
                 .toString();
-        return authorizer.authorizeAccount(principal, "s3:PutObject", objectArn, log.loadBalancerArn(),
+        return authorizer.authorizeAccount(principal, delivery.action(), objectArn, log.loadBalancerArn(),
                 log.accountId()) == Decision.ALLOW;
     }
 

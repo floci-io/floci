@@ -694,10 +694,11 @@ class EventBridgeV2ServiceTest {
     }
 
     @Test
-    void createSubscriber_classicEventBus_isStillRefused() {
-        String target = "arn:aws:events:us-east-1:000000000000:event-bus/default";
+    void createSubscriber_eventsRuleTarget_isRefused() {
+        String target = "arn:aws:events:us-east-1:000000000000:rule/default";
         assertInvalidInput("Floci delivers EventBridge V2 events only to Amazon SQS queues, Amazon SNS topics, AWS "
-                + "Lambda functions, EventBridge V2 event buses and the universal target aws-sdk:sqs:sendMessage; "
+                + "Lambda functions, EventBridge V2 event buses, EventBridge event buses and the "
+                + "universal target aws-sdk:sqs:sendMessage; "
                 + target + " is not one.",
                 targetRequest(target, "", ""));
     }

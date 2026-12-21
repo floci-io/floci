@@ -848,7 +848,7 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS` | *(unset)* | Comma-separated allowlist of host paths that may be bind-mounted; required with hot-reload on, unset refuses every path |
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ENABLED` | `true` | Re-deploy a function when its S3 deployment object is overwritten. See [Reactive S3 Sync](#reactive-s3-sync-configuration) |
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ASYNC` | `false` | Run that re-deploy in the background so the upload does not wait for it |
-| `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | *(unset)* | Docker network to attach Lambda containers to (overrides `FLOCI_SERVICES_DOCKER_NETWORK`) |
+| `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | *(unset)* | Docker network to attach Lambda containers to (overrides `FLOCI_DOCKER_NETWORK`) |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` | *(unset)* | Additional Docker flags applied to Lambda containers, including `--env`, `--volume`, `--tmpfs`, `--storage-opt`, `--publish`, `--add-host`, `--dns`, `--label`, `--network`, `--user`, `--privileged`, and `--platform`. See [Ephemeral storage](#ephemeral-storage-tmp) for size limits. Explicit `--dns` entries replace automatic embedded DNS and public fallback resolvers. Published ports support `host:container` and `127.0.0.1:host:container` forms. A `host:container` port binds where Floci publishes its other container ports (see [Published Port Address](../configuration/docker.md#published-port-address)) |
 | `FLOCI_SERVICES_LAMBDA_SCALE_CPU_WITH_MEMORY` | `false` | Set the Lambda Docker CPU quota at one vCPU per 1,769 MB of function memory, capped by the Docker host's CPU count. Floci skips the quota if the daemon info request fails or reports quotas are unsupported. Rootless Linux needs a delegated CPU controller |
 | `FLOCI_SERVICES_LAMBDA_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to each Lambda container's `/etc/hosts`; `ip` may be `host-gateway`, mirroring `docker run --add-host` |
@@ -1592,6 +1592,8 @@ For both stream sources, the first retry waits twice `FLOCI_SERVICES_LAMBDA_POLL
 
 For SQS mappings, a function error returns every delivered message to the queue with the queue's `VisibilityTimeout`, so it is received again after that timeout and the queue's `RedrivePolicy` applies as usual. With `FunctionResponseTypes: ["ReportBatchItemFailures"]`, only the messages the function reports are returned and the rest are deleted; a malformed response returns the whole batch.
 
+With [IAM enforcement](iam.md) on, `CreateEventSourceMapping` maps a queue only when the function's execution role is allowed `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on it, whether the mapping is enabled or not. These are the queue actions of `AWSLambdaSQSQueueExecutionRole`, the managed policy the Lambda developer guide names for reading a queue, generated into `iam-authorized-actions.json` (`eventSourceMappingRoleActions`). Otherwise it fails with an `InvalidParameterValueException` naming the first of the three, in that order, that the role lacks: `The function execution role does not have permissions to call ReceiveMessage on SQS`. A mapping to a published version or an alias is checked against the role that version was published with, not the role `$LATEST` has now. Kinesis and DynamoDB Streams mappings are not checked this way.
+
 A DynamoDB Streams mapping created with `StartingPosition: LATEST` delivers only records written after it is created, so a stream that is empty at creation delivers everything written later. After a restart it still resumes from the trim horizon, because native stream records are volatile. Deleting or disabling a mapping stops any poll that has not yet invoked the function. An invocation already running completes, but its checkpoint is not saved: a deleted mapping is never recreated and its result is dropped, and a disabled mapping re-reads that batch when it is enabled again.
 
 ```bash
@@ -1608,6 +1610,12 @@ aws lambda create-event-source-mapping \
   --batch-size 10 \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
+
+`ListEventSourceMappings` accepts `MaxItems` from 1 to 10,000 and returns at most 100
+mappings in each response, as AWS does, with `NextMarker` when more remain. Pass that
+value as `Marker` to continue listing. Markers are signed and scoped to the account,
+region, `FunctionName` and `EventSourceArn` of the listing that issued them; the final
+page omits `NextMarker`.
 
 ### MaximumBatchingWindowInSeconds (SQS)
 

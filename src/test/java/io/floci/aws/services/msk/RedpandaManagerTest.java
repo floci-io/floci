@@ -8,16 +8,16 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -92,7 +92,7 @@ class RedpandaManagerTest {
 
         lenient().when(config.services()).thenReturn(services);
         lenient().when(services.msk()).thenReturn(msk);
-        lenient().when(services.dockerNetwork()).thenReturn(Optional.empty());
+        lenient().when(docker.network()).thenReturn(Optional.empty());
         lenient().when(msk.defaultImage()).thenReturn("redpandadata/redpanda:v26.3.1");
         lenient().when(msk.kafkaHostPortBase()).thenReturn(9300);
         lenient().when(msk.kafkaHostPortMax()).thenReturn(9399);
@@ -385,7 +385,7 @@ class RedpandaManagerTest {
 
     @Test
     void adminBaseUrlResolvesFromThePersistedContainerIdOnTheBrokersNetworkAfterRestart() {
-        when(config.services().dockerNetwork()).thenReturn(Optional.of("floci-net"));
+        when(config.docker().network()).thenReturn(Optional.of("floci-net"));
         when(lifecycleManager.resolveEndpoint("container-460", RedpandaManager.ADMIN_PORT, "floci-net"))
                 .thenReturn(new EndpointInfo("172.18.0.9", RedpandaManager.ADMIN_PORT));
 

@@ -13,7 +13,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data:/app/data
     environment:
-      FLOCI_SERVICES_DOCKER_NETWORK: floci_default
+      FLOCI_DOCKER_NETWORK: floci_default
       FLOCI_SERVICES_RDS_PROXY_BASE_PORT: "7001"
       # FLOCI_STORAGE_HOST_PERSISTENT_PATH is no longer needed.
       # Floci now uses named Docker volumes by default.

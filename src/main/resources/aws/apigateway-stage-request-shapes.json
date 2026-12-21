@@ -1,0 +1,68 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_apigateway_stage_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateStage": "CreateStageRequest"
+  },
+  "shapes": {
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CacheClusterSize": {
+      "type": "string",
+      "enum": [
+        "0.5",
+        "1.6",
+        "6.1",
+        "13.5",
+        "28.4",
+        "58.2",
+        "118",
+        "237"
+      ]
+    },
+    "CanarySettings": {
+      "type": "structure",
+      "members": {
+        "percentTraffic": "Double",
+        "deploymentId": "String",
+        "stageVariableOverrides": "MapOfStringToString",
+        "useStageCache": "Boolean"
+      }
+    },
+    "CreateStageRequest": {
+      "type": "structure",
+      "required": [
+        "restApiId",
+        "stageName",
+        "deploymentId"
+      ],
+      "members": {
+        "restApiId": "String",
+        "stageName": "String",
+        "deploymentId": "String",
+        "description": "String",
+        "cacheClusterEnabled": "Boolean",
+        "cacheClusterSize": "CacheClusterSize",
+        "variables": "MapOfStringToString",
+        "documentationVersion": "String",
+        "canarySettings": "CanarySettings",
+        "tracingEnabled": "Boolean",
+        "tags": "MapOfStringToString"
+      }
+    },
+    "Double": {
+      "type": "double"
+    },
+    "MapOfStringToString": {
+      "type": "map",
+      "key": "String",
+      "value": "String"
+    },
+    "String": {
+      "type": "string"
+    }
+  }
+}

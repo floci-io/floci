@@ -1,12 +1,15 @@
 package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.core.common.jdbc.JdbcConnections;
+import io.floci.aws.testing.RdsRequests;
+import io.floci.aws.testing.RdsRequests.SqlWork;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -15,16 +18,14 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Properties;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.RdsRequests.assumeDocker;
 import static io.floci.aws.testing.RdsRequests.deleteInstance;
 import static io.floci.aws.testing.RdsRequests.rds;
 import static io.floci.aws.testing.RdsRequests.waitForAvailableInstance;
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -37,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Tag("docker")
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
+@Timeout(value = 5, unit = TimeUnit.MINUTES)
 class RdsMysqlIamUserDockerNightlyIntegrationTest {
 
     private static final String MASTER = "admin";
@@ -195,26 +197,9 @@ class RdsMysqlIamUserDockerNightlyIntegrationTest {
         });
     }
 
-    private interface SqlWork<T> {
-        T run(Connection connection) throws SQLException;
-    }
-
-    /**
-     * Runs {@code work} in a new connection. Floci reports an instance before its image has initialized the data
-     * directory, on a server that does not listen on TCP, so a refused connection is tried again until the server
-     * it then starts answers.
-     */
+    /** Runs {@code work} once, in a new connection, as {@link RdsRequests#whenConnected} does. */
     private static <T> T whenConnected(int port, Properties login, SqlWork<T> work) {
-        AtomicReference<T> result = new AtomicReference<>();
-        await().atMost(Duration.ofSeconds(90)).pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1))
-                .ignoreExceptionsInstanceOf(SQLException.class)
-                .until(() -> {
-                    try (Connection connection = connect(port, login)) {
-                        result.set(work.run(connection));
-                        return true;
-                    }
-                });
-        return result.get();
+        return RdsRequests.whenConnected(() -> connect(port, login), work);
     }
 
     private static Properties password(String user, String password) {

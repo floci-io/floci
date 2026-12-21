@@ -6,10 +6,12 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.AwsRequestIds;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -21,6 +23,7 @@ import io.floci.aws.services.cloudtrail.model.EventSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3ResourceArns;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -60,7 +63,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     /** What a trail's ARN resource starts with, its name following. */
     private static final String TRAIL_RESOURCE = "trail/";
     /** The global key a session's source identity is carried as ({@link IamService.CallerArns#carriedKeys}). */
-    private static final String SOURCE_IDENTITY_KEY = "aws:SourceIdentity";
+    private static final String SOURCE_IDENTITY_KEY = IamGlobalConditionKeys.key(ValueSource.SOURCE_IDENTITY);
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
     static final long MAX_PENDING_BYTES_PER_TRAIL = 4L * 1024L * 1024L;
 
@@ -263,6 +266,15 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     public List<Trail> describeTrails(String region, List<String> trailNameOrArnList) {
+        return describeTrails(region, trailNameOrArnList, true);
+    }
+
+    /**
+     * The trails {@code DescribeTrails} answers. With no names, the caller's Region's trails and,
+     * when {@code includeShadowTrails} holds, the shadows of multi-Region trails created in another
+     * Region; named trails are looked up as {@link #findTrail} reads them, whatever the flag.
+     */
+    public List<Trail> describeTrails(String region, List<String> trailNameOrArnList, boolean includeShadowTrails) {
         if (trailNameOrArnList == null || trailNameOrArnList.isEmpty()) {
             List<Trail> results = new ArrayList<>();
             for (String k : store.keys()) {
@@ -270,7 +282,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 CloudTrailEntry entry = store.get(k).orElse(null);
                 if (entry == null) continue;
                 Trail t = entry.trail();
-                if (trailRegion.equals(region) || t.isMultiRegionTrail()) {
+                if (trailRegion.equals(region) || (includeShadowTrails && t.isMultiRegionTrail())) {
                     results.add(t);
                 }
             }
@@ -507,7 +519,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * One management API call. {@code requestParameters} and {@code responseElements} may be null,
      * which the record carries as a JSON null, as CloudTrail does for a call without parameters and
      * for a read-only call or a failed one. {@code sourceIp}, {@code userAgent} and
-     * {@code requestId} are left out of the record, or generated for the request ID, when null.
+     * {@code requestId} are left out of the record, or the request's own ID ({@link AwsRequestIds}) is recorded, the
+     * one its response answers with, when null.
      * {@code globalService} marks a call to a global service such as IAM, which a trail records only
      * when it includes global service events: "Setting this value to true only delivers global service
      * events to the trail if the trail is multi-Region or if the trail's home Region is the partition
@@ -563,7 +576,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     public void emitManagementEvent(ManagementEventInput in, String otherAccount, ObjectNode otherIdentity) {
         Instant eventTime = Instant.now();
         String sharedEventId = UUID.randomUUID().toString();
-        String requestId = in.requestId() != null ? in.requestId() : UUID.randomUUID().toString();
+        String requestId = in.requestId() != null ? in.requestId() : AwsRequestIds.current();
         emitManagementEvent(withIdentity(in, in.userIdentity(), requestId), eventTime, sharedEventId);
         RequestScopes.runAs(otherAccount, () ->
                 emitManagementEvent(withIdentity(in, otherIdentity, requestId), eventTime, sharedEventId));
@@ -594,7 +607,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             record.put("managementEvent", true);
             record.put("readOnly", in.readOnly());
             record.put("eventID", UUID.randomUUID().toString());
-            record.put("requestID", in.requestId() != null ? in.requestId() : UUID.randomUUID().toString());
+            record.put("requestID", in.requestId() != null ? in.requestId() : AwsRequestIds.current());
             if (sharedEventId != null) {
                 record.put("sharedEventID", sharedEventId);
             }
@@ -1191,7 +1204,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         }
         record.set("additionalEventData", addl);
 
-        record.put("requestID", UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase());
+        record.put("requestID", AwsRequestIds.s3());
         record.put("eventID", UUID.randomUUID().toString());
         record.put("readOnly", isReadOnlyEvent(in.eventName()));
 

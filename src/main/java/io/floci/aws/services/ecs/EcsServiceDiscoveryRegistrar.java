@@ -43,6 +43,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -72,6 +74,20 @@ public class EcsServiceDiscoveryRegistrar {
     private final AccountAwareStorageBackend<EcsRegisteredInstances> ledger;
     // namespace ARN → held while a service's Service Connect discovery names are checked and taken
     private final StripedLocks serviceConnectNamespaceLocks = new StripedLocks(256);
+    /**
+     * The client aliases each service checked by {@link #claimClientAliases} holds until it is stored, by its ARN: in
+     * memory only, as a request in flight does not outlive the process.
+     */
+    private final Map<String, ClaimedAliases> claimedAliases = new ConcurrentHashMap<>();
+
+    private record ClaimedAliases(String namespaceArn, List<AliasPair> pairs) {}
+
+    /**
+     * Held only while {@link #storeServiceConnect} sets a service's Service Connect fields and while
+     * {@link #claimClientAliases} reads them, taking no other lock inside: the namespace locks are taken before it,
+     * never inside it.
+     */
+    private static final Object SERVICE_CONNECT_FIELDS = new Object();
     // Cloud Map service id → held while a task registers in it, and while its instances are released and it is deleted
     private final StripedLocks cloudMapServiceLocks = new StripedLocks(256);
     // task ARN → held while its ledger record is read and written back
@@ -707,43 +723,170 @@ public class EcsServiceDiscoveryRegistrar {
                 .sorted(Comparator.comparing(EcsServiceModel::getServiceArn))
                 .toList();
         for (EcsServiceModel svc : members) {
-            Map<String, Object> configuration = svc.getServiceConnectConfiguration();
-            if (configuration == null || !Boolean.TRUE.equals(configuration.get("enabled"))
-                    || !(configuration.get("services") instanceof List<?> entries)) {
-                continue;
-            }
-            for (Object entry : entries) {
-                if (!(entry instanceof Map<?, ?> service) || !(service.get("portName") instanceof String)
-                        || !(service.get("clientAliases") instanceof List<?> clientAliases)) {
-                    continue;
-                }
-                String discoveryName = discoveryNameOf(service);
-                String cloudMapServiceId = cloudMapServiceIdNamed(serviceConnectResourcesOf(svc), discoveryName);
-                if (cloudMapServiceId == null) {
-                    continue;
-                }
-                for (Object clientAlias : clientAliases) {
-                    if (!(clientAlias instanceof Map<?, ?> alias) || !(alias.get("port") instanceof Number port)) {
-                        continue;
-                    }
-                    if (port.doubleValue() != port.longValue() || port.longValue() < 1 || port.longValue() > 65535) {
-                        // Not a whole number in a port's range: no listener can answer it.
-                        continue;
-                    }
-                    String dnsName = alias.get("dnsName") instanceof String named && !named.isBlank()
-                            ? named : discoveryName + "." + namespace.getName();
-                    // A name the hosts file can't hold, as ECS's own validation would refuse, resolves nowhere.
-                    // Names resolve case-insensitively, so one in another case is the same name.
-                    String key = dnsName.toLowerCase(Locale.ROOT);
-                    if (HOST_NAME.matcher(dnsName).matches() && taken.add(key + ":" + port.intValue())) {
-                        String address = addresses.computeIfAbsent(key,
-                                name -> EcsServiceConnectProxy.aliasAddress(addresses.size()));
-                        aliases.add(new ServiceConnectAlias(dnsName, port.intValue(), address, cloudMapServiceId));
-                    }
+            for (AliasPair pair : aliasPairs(svc.getServiceConnectConfiguration(), namespace.getName())) {
+                String cloudMapServiceId = cloudMapServiceIdNamed(serviceConnectResourcesOf(svc),
+                        pair.discoveryName());
+                // An endpoint without its Cloud Map service yet offers none; a pair an earlier service has resolves
+                // to that one.
+                if (cloudMapServiceId != null && taken.add(pair.key())) {
+                    String address = addresses.computeIfAbsent(pair.dnsName().toLowerCase(Locale.ROOT),
+                            name -> EcsServiceConnectProxy.aliasAddress(addresses.size()));
+                    aliases.add(new ServiceConnectAlias(pair.dnsName(), pair.port(), address, cloudMapServiceId));
                 }
             }
         }
         return aliases;
+    }
+
+    /**
+     * A client alias as a task resolves it: its {@code dnsName}, or {@code <discoveryName>.<namespace name>} when it
+     * names none, as ECS defaults it, on its {@code port}, offered by the endpoint named {@code discoveryName}.
+     */
+    private record AliasPair(String dnsName, int port, String discoveryName) {
+
+        /** Names resolve case-insensitively, so a name in another case on the same port is the same pair. */
+        String key() {
+            return dnsName.toLowerCase(Locale.ROOT) + ":" + port;
+        }
+
+        @Override
+        public String toString() {
+            return dnsName + ":" + port;
+        }
+    }
+
+    /**
+     * The client aliases of an enabled Service Connect configuration in the namespace named {@code namespaceName}, in
+     * their order. One not on a whole port in a port's range, which no listener can answer, or whose name a hosts
+     * file can't hold, which resolves nowhere, is left out: ECS's own validation refuses them, but a configuration
+     * stored before it was checked may have them.
+     */
+    private static List<AliasPair> aliasPairs(Map<String, Object> configuration, String namespaceName) {
+        if (configuration == null || !Boolean.TRUE.equals(configuration.get("enabled"))
+                || !(configuration.get("services") instanceof List<?> entries)) {
+            return List.of();
+        }
+        List<AliasPair> pairs = new ArrayList<>();
+        for (Object entry : entries) {
+            if (!(entry instanceof Map<?, ?> service) || !(service.get("portName") instanceof String)
+                    || !(service.get("clientAliases") instanceof List<?> clientAliases)) {
+                continue;
+            }
+            String discoveryName = discoveryNameOf(service);
+            for (Object clientAlias : clientAliases) {
+                if (!(clientAlias instanceof Map<?, ?> alias) || !(alias.get("port") instanceof Number port)
+                        || port.doubleValue() != port.longValue() || port.longValue() < 1
+                        || port.longValue() > 65535) {
+                    continue;
+                }
+                String dnsName = alias.get("dnsName") instanceof String named && !named.isBlank()
+                        ? named : discoveryName + "." + namespaceName;
+                if (HOST_NAME.matcher(dnsName).matches()) {
+                    pairs.add(new AliasPair(dnsName, port.intValue(), discoveryName));
+                }
+            }
+        }
+        return pairs;
+    }
+
+    /** The client aliases of {@code svc} a task resolves: those whose endpoint has its Cloud Map service. */
+    private static List<AliasPair> resolvedPairs(EcsServiceModel svc, String namespaceName) {
+        List<ServiceConnectServiceResource> resources = serviceConnectResourcesOf(svc);
+        return aliasPairs(svc.getServiceConnectConfiguration(), namespaceName).stream()
+                .filter(pair -> cloudMapServiceIdNamed(resources, pair.discoveryName()) != null)
+                .toList();
+    }
+
+    /** A pair and the service, stored or checked, that has it. */
+    private record HeldPair(String serviceArn, AliasPair pair) {}
+
+    /**
+     * Refuses, with {@code errorCode}, client aliases of the configuration the service {@code serviceArn} is about to
+     * take that the namespace cannot give it, with ECS's messages (measured on AWS): a name and port pair the
+     * configuration gives twice, or one another service of the namespace among {@code services} resolves, as
+     * {@link #clientAliases} gives it out (the first service by ARN, and only an endpoint with its Cloud Map service),
+     * its default name compared when it names none. Then holds the pairs for the service until
+     * {@link #releaseClientAliases}, so two requests checked at once cannot both take a pair before either is stored. A service the namespace has
+     * stopped counting (INACTIVE) holds none. A discovery name the namespace cannot take for a service holding
+     * {@code current} is refused first, as {@link #syncServiceConnectServices} refuses it: ECS answers for the name
+     * when its endpoint's default alias is taken with it (measured on AWS).
+     */
+    public void claimClientAliases(String serviceArn, Map<String, Object> configuration, String namespaceArn,
+                                   List<ServiceConnectServiceResource> current,
+                                   Supplier<? extends Collection<EcsServiceModel>> services, String region,
+                                   String errorCode) {
+        Namespace namespace = namespaceArn == null ? null : namespace(namespaceArn, region);
+        if (namespace == null) {
+            claimedAliases.remove(serviceArn);
+            return;
+        }
+        List<String> discoveryNames = discoveryNames(configuration, serviceArn);
+        List<AliasPair> pairs = aliasPairs(configuration, namespace.getName());
+        synchronized (serviceConnectNamespaceLocks.lockFor(namespace.getArn())) {
+            refuseRepeatedNames(discoveryNames, CloudMapService.isDnsNamespace(namespace), errorCode);
+            checkDiscoveryNames(current, discoveryNames, namespace, region, errorCode);
+            // Each pair given more than once is named once, as the configuration first gives it.
+            Map<String, AliasPair> first = new LinkedHashMap<>();
+            Set<String> twice = new LinkedHashSet<>();
+            for (AliasPair pair : pairs) {
+                if (first.putIfAbsent(pair.key(), pair) != null) {
+                    twice.add(pair.key());
+                }
+            }
+            if (!twice.isEmpty()) {
+                throw new AwsException(errorCode, "The following dnsNames: "
+                        + twice.stream().map(first::get).toList() + " have been declared more than once.", 400);
+            }
+            // The claims first, then the services: a claim is let go of only once its service is stored, so a
+            // request that stores its service meanwhile is in one or the other.
+            Map<String, AliasPair> claimed = new LinkedHashMap<>();
+            Map.copyOf(claimedAliases).forEach((claimant, claim) -> {
+                if (!claimant.equals(serviceArn) && claim.namespaceArn().equals(namespace.getArn())) {
+                    claim.pairs().forEach(pair -> claimed.putIfAbsent(pair.key(), pair));
+                }
+            });
+            // Each service's namespace, configuration and endpoints as storeServiceConnect left them together.
+            Map<String, HeldPair> resolved = new LinkedHashMap<>();
+            synchronized (SERVICE_CONNECT_FIELDS) {
+                services.get().stream()
+                        .filter(svc -> namespace.getArn().equals(svc.getServiceConnectNamespaceArn()))
+                        .filter(svc -> !"INACTIVE".equals(svc.getStatus()))
+                        .sorted(Comparator.comparing(EcsServiceModel::getServiceArn))
+                        .forEach(svc -> resolvedPairs(svc, namespace.getName()).forEach(
+                                pair -> resolved.putIfAbsent(pair.key(), new HeldPair(svc.getServiceArn(), pair))));
+            }
+            for (AliasPair pair : pairs) {
+                // Another request's claim, or another service the pair resolves to: the service itself keeps a pair
+                // it resolves, though others stored before this check share it.
+                HeldPair resolver = resolved.get(pair.key());
+                AliasPair holder = claimed.containsKey(pair.key()) ? claimed.get(pair.key())
+                        : resolver != null && !resolver.serviceArn().equals(serviceArn) ? resolver.pair() : null;
+                if (holder != null) {
+                    throw new AwsException(errorCode, "ClientAlias " + pair + " is already used by service with "
+                            + "discovery name " + holder.discoveryName() + " in namespace " + namespace.getArn(), 400);
+                }
+            }
+            claimedAliases.put(serviceArn, new ClaimedAliases(namespace.getArn(), pairs));
+        }
+    }
+
+    /**
+     * Stores a stored service's Service Connect namespace, configuration and endpoints as one change, so
+     * {@link #claimClientAliases} never reads one of them changed and another not yet: a service moving to another
+     * namespace would otherwise show its new aliases on its old endpoints in the old one.
+     */
+    public static void storeServiceConnect(EcsServiceModel svc, Map<String, Object> configuration,
+                                           String namespaceArn, List<ServiceConnectServiceResource> resources) {
+        synchronized (SERVICE_CONNECT_FIELDS) {
+            svc.setServiceConnectConfiguration(configuration);
+            svc.setServiceConnectNamespaceArn(namespaceArn);
+            svc.setServiceConnectResources(resources);
+        }
+    }
+
+    /** Lets go of the pairs {@link #claimClientAliases} held for the service, once it is stored or refused. */
+    public void releaseClientAliases(String serviceArn) {
+        claimedAliases.remove(serviceArn);
     }
 
     /** A service stored before the field existed reads back with none. */

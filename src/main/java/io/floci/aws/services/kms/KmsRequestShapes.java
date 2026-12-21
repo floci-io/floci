@@ -2,6 +2,7 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
@@ -10,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * What KMS's requests take, from the vendored {@code aws/kms-request-shapes.json}, generated from botocore's KMS
@@ -20,8 +22,10 @@ import java.util.Map;
  * Beside them, {@code keyPolicyNames}, the key policy names an operation's member documents, the one it reads when
  * none is given and the ones it can set; {@code ranges}, each integer member's range as the model gives it;
  * {@code lengths}, each string member's length as the model gives it; {@code patterns}, each string member's pattern
- * as the model gives it; and {@code parameterWindows}, the values KMS takes in a member where its API reference gives
- * fewer than its range, vendored by {@code tools/aws/fetch_kms_parameter_windows.py}.
+ * as the model gives it; {@code parameterWindows}, the values KMS takes in a member where its API reference gives
+ * fewer than its range, vendored by {@code tools/aws/fetch_kms_parameter_windows.py}; and {@code resourceQuotas}, the
+ * resource quota the developer guide says an operation meets, vendored by
+ * {@code tools/aws/fetch_kms_resource_quotas.py}.
  */
 final class KmsRequestShapes {
 
@@ -43,13 +47,24 @@ final class KmsRequestShapes {
     record Range(long min, long max) {
     }
 
-    /** The values KMS takes in a member, and the one it reads when a request gives none. */
-    record Window(long min, long max, long defaultValue) {
+    /** A resource quota: its name, as the developer guide gives it, and its default value. */
+    record Quota(String name, int value) {
+    }
+
+    /**
+     * The statement the developer guide says is in the key policy of an AWS managed key, its caller's account
+     * {@code ${Account}} and its service's ViaService name {@code ${ViaService}}; by the service name an AWS managed
+     * key's alias holds after {@code aliasPrefix}, the service whose regional endpoint is its ViaService name, as the
+     * guide's table gives it.
+     */
+    record ManagedKeyPolicy(JsonNode statement, Map<String, String> viaServices, String aliasPrefix) {
     }
 
     private record Readings(Map<String, PolicyNames> policyNames, Map<String, Map<String, Range>> ranges,
             Map<String, Map<String, Range>> lengths, Map<String, Map<String, String>> patterns,
-            Map<String, Map<String, Window>> windows) {
+            Map<String, Map<String, ParameterWindows.Window>> windows, Map<String, Quota> quotas,
+            ManagedKeyPolicy managedKeyPolicy, Map<String, Map<String, List<String>>> enums,
+            Map<String, List<String>> sensitive) {
     }
 
     private static final class Holder {
@@ -84,10 +99,18 @@ final class KmsRequestShapes {
                 .toList();
     }
 
-    /** Whether the input of {@code operation} requires the member {@code member}. */
+    /**
+     * Whether the input of {@code operation} requires the member {@code member}. A member of a structure the input
+     * carries is named by its path, such as {@code XksProxyAuthenticationCredential.AccessKeyId}, and is required when
+     * that structure requires it.
+     */
     static boolean requires(String operation, String member) {
-        RequestShapeModel.Shape input = input(operation);
-        return input != null && input.required() != null && input.required().contains(member);
+        RequestShapeModel.Shape shape = input(operation);
+        String[] path = member.split("\\.");
+        for (int i = 0; i < path.length - 1 && shape != null; i++) {
+            shape = shape.members() == null ? null : Holder.MODEL.shapes().get(shape.members().get(path[i]));
+        }
+        return shape != null && shape.required() != null && shape.required().contains(path[path.length - 1]);
     }
 
     /** The key identifier members the input of {@code operation} requires, in the order the model requires them. */
@@ -119,6 +142,10 @@ final class KmsRequestShapes {
     }
 
     /** The key policy names {@code operation} takes; refused for an operation whose model documents none. */
+    static ManagedKeyPolicy managedKeyPolicy() {
+        return Holder.READINGS.managedKeyPolicy();
+    }
+
     static PolicyNames policyNames(String operation) {
         return require(Holder.READINGS.policyNames().get(operation), operation + " key policy names");
     }
@@ -144,10 +171,42 @@ final class KmsRequestShapes {
                 operation + "." + member + " pattern");
     }
 
+    /**
+     * The length the model gives {@code operation}'s string {@code member}, as {@link #length} reads it, empty where
+     * it gives none.
+     */
+    static Optional<Range> lengthIfModeled(String operation, String member) {
+        return Optional.ofNullable(Holder.READINGS.lengths().getOrDefault(operation, Map.of()).get(member));
+    }
+
+    /** The pattern the model gives {@code operation}'s string {@code member}, empty where it gives none. */
+    static Optional<String> patternIfModeled(String operation, String member) {
+        return Optional.ofNullable(Holder.READINGS.patterns().getOrDefault(operation, Map.of()).get(member));
+    }
+
+    /** The values the model allows in {@code operation}'s string {@code member}, empty where it gives no enum. */
+    static List<String> enumValues(String operation, String member) {
+        return Holder.READINGS.enums().getOrDefault(operation, Map.of()).getOrDefault(member, List.of());
+    }
+
+    /**
+     * Whether the model marks {@code operation}'s string {@code member} sensitive, so a refusal of its value leaves the
+     * value out. A member of a structure the input carries is named by its path, such as
+     * {@code XksProxyAuthenticationCredential.AccessKeyId}.
+     */
+    static boolean sensitive(String operation, String member) {
+        return Holder.READINGS.sensitive().getOrDefault(operation, List.of()).contains(member);
+    }
+
     /** The values KMS takes in {@code operation}'s {@code member}; refused where its API reference gives none. */
-    static Window window(String operation, String member) {
+    static ParameterWindows.Window window(String operation, String member) {
         return require(Holder.READINGS.windows().getOrDefault(operation, Map.of()).get(member),
                 operation + "." + member + " window");
+    }
+
+    /** The resource quota {@code operation} meets; refused where the developer guide names none it meets. */
+    static Quota quota(String operation) {
+        return require(Holder.READINGS.quotas().get(operation), operation + " resource quota");
     }
 
     private static <T> T require(T reading, String what) {
@@ -197,25 +256,41 @@ final class KmsRequestShapes {
                     JsonNodes.asText(member.getValue())));
             patterns.put(operation.getKey(), Map.copyOf(members));
         });
-        Map<String, Map<String, Window>> windows = new HashMap<>();
-        root.path("parameterWindows").properties().forEach(operation -> {
-            Map<String, Window> members = new HashMap<>();
-            operation.getValue().properties().forEach(member -> {
-                JsonNode window = member.getValue();
-                if (!window.path("min").isIntegralNumber() || !window.path("max").isIntegralNumber()
-                        || !window.path("default").isIntegralNumber()) {
-                    throw new IllegalStateException(RESOURCE + " has a malformed window for " + operation.getKey()
-                            + "." + member.getKey());
-                }
-                members.put(member.getKey(), new Window(JsonNodes.longValue(window.path("min")),
-                        JsonNodes.longValue(window.path("max")), JsonNodes.longValue(window.path("default"))));
-            });
-            windows.put(operation.getKey(), Map.copyOf(members));
+        Map<String, Map<String, ParameterWindows.Window>> windows = ParameterWindows.read(root, RESOURCE);
+        Map<String, Quota> quotas = new HashMap<>();
+        root.path("resourceQuotas").properties().forEach(operation -> {
+            int value = JsonNodes.asInt(operation.getValue().path("value"), 0);
+            if (value <= 0) {
+                throw new IllegalStateException(RESOURCE + " has a malformed resource quota for " + operation.getKey());
+            }
+            quotas.put(operation.getKey(), new Quota(JsonNodes.asText(operation.getValue().path("name")), value));
         });
-        if (names.isEmpty() || ranges.isEmpty() || lengths.isEmpty() || patterns.isEmpty()) {
-            throw new IllegalStateException(RESOURCE + " has no key policy names, ranges, lengths or patterns");
+        JsonNode managed = root.path("managedKeyPolicy");
+        Map<String, String> viaServices = new HashMap<>();
+        managed.path("viaServices").properties().forEach(service -> viaServices.put(service.getKey(),
+                JsonNodes.asText(service.getValue())));
+        if (names.isEmpty() || ranges.isEmpty() || lengths.isEmpty() || patterns.isEmpty() || quotas.isEmpty()
+                || !managed.path("statement").isObject() || viaServices.isEmpty()
+                || JsonNodes.asText(managed.path("aliasPrefix"), "").isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no key policy names, ranges, lengths, patterns, "
+                    + "resource quotas or AWS managed key policy");
         }
-        return new Readings(Map.copyOf(names), ranges, lengths, Map.copyOf(patterns), Map.copyOf(windows));
+        return new Readings(Map.copyOf(names), ranges, lengths, Map.copyOf(patterns), Map.copyOf(windows),
+                Map.copyOf(quotas), new ManagedKeyPolicy(managed.path("statement"), Map.copyOf(viaServices),
+                        JsonNodes.asText(managed.path("aliasPrefix"))),
+                enumsByOperation(root.path("enums")), membersByOperation(root.path("sensitive")));
+    }
+
+    /** Each enum member's values by operation. */
+    private static Map<String, Map<String, List<String>>> enumsByOperation(JsonNode section) {
+        Map<String, Map<String, List<String>>> byOperation = new HashMap<>();
+        section.properties().forEach(operation -> {
+            Map<String, List<String>> members = new HashMap<>();
+            operation.getValue().properties().forEach(member -> members.put(member.getKey(),
+                    List.copyOf(texts(member.getValue()))));
+            byOperation.put(operation.getKey(), Map.copyOf(members));
+        });
+        return Map.copyOf(byOperation);
     }
 
     /** Each member's {@code min} and {@code max} by operation, a missing {@code min} read as {@code floor}. */

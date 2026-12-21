@@ -67,7 +67,7 @@ arn-slice	src/main/java/io/floci/aws/services/eventbridgev2/EventBridgeV2EventSo
 arn-slice	src/main/java/io/floci/aws/services/eventbridgev2/EventBridgeV2Service.java	1
 arn-slice	src/main/java/io/floci/aws/services/firehose/model/DeliveryStreamDescription.java	1
 arn-slice	src/main/java/io/floci/aws/services/globalaccelerator/GlobalAcceleratorService.java	1
-arn-slice	src/main/java/io/floci/aws/services/iam/IamService.java	9
+arn-slice	src/main/java/io/floci/aws/services/iam/IamService.java	8
 arn-slice	src/main/java/io/floci/aws/services/iam/StsQueryHandler.java	2
 arn-slice	src/main/java/io/floci/aws/services/lambda/LambdaCodeSigningConfigService.java	1
 arn-slice	src/main/java/io/floci/aws/services/lambda/launcher/ContainerLauncher.java	2

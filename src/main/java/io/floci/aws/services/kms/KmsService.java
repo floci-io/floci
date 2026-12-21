@@ -2,10 +2,12 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.AwsRequestIdFilter;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ElapsedConditionKeys;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
@@ -34,17 +36,39 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.*;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -152,13 +176,16 @@ public class KmsService implements ResourceProvider {
     }
 
     public byte[] generateRandom(int numberOfBytes) {
-        if (numberOfBytes < 1) {
+        KmsRequestShapes.Range range = KmsRequestShapes.range("GenerateRandom", "NumberOfBytes");
+        if (numberOfBytes < range.min()) {
             throw SmithyValidationErrors.validationException("Value '" + numberOfBytes
-                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value greater than or equal to 1");
+                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value greater than or "
+                    + "equal to " + range.min());
         }
-        if (1024 < numberOfBytes) {
+        if (range.max() < numberOfBytes) {
             throw SmithyValidationErrors.validationException("Value '" + numberOfBytes
-                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value less than or equal to 1024");
+                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value less than or equal to "
+                    + range.max());
         }
         byte[] bytes = new byte[numberOfBytes];
         secureRandom.nextBytes(bytes);
@@ -166,7 +193,10 @@ public class KmsService implements ResourceProvider {
     }
 
     private String buildDefaultKeyPolicy() {
-        String account = regionResolver.getAccountId();
+        return buildDefaultKeyPolicy(regionResolver.getAccountId());
+    }
+
+    private String buildDefaultKeyPolicy(String account) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Enable IAM User Permissions\"," +
                "\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", account, "root") + "\"}," +
                "\"Action\":\"kms:*\",\"Resource\":\"*\"}]}";
@@ -391,6 +421,8 @@ public class KmsService implements ResourceProvider {
             replica.getTags().putAll(ReservedTags.stripReservedTags(tags));
             replica.setOrigin(primary.getOrigin());
             replica.setKeyRotationEnabled(primary.isKeyRotationEnabled());
+            replica.setRotationPeriodInDays(primary.getRotationPeriodInDays());
+            replica.setRotationEnabledDate(primary.getRotationEnabledDate());
             replica.setMultiRegion(true);
             replica.setMultiRegionKeyType(MULTI_REGION_REPLICA);
             replica.setMultiRegionPrimaryRegion(primaryRegion);
@@ -781,13 +813,18 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    // LimitType in the model is [1..1000]; the ListKeys docs allow up to 1000, ListAliases up to 100.
-    static final int MAX_LIST_KEYS_LIMIT = 1000;
+    // These actions document smaller page sizes than the model's shared LimitType allows.
     static final int MAX_LIST_ALIASES_LIMIT = 100;
+    private static final int MAX_LIST_RESOURCE_TAGS_LIMIT = 50;
+
+    /** The largest Limit the model's range gives {@code operation}. */
+    private static int largestLimit(String operation) {
+        return Math.toIntExact(KmsRequestShapes.range(operation, "Limit").max());
+    }
 
     public Page<KmsKey> listKeys(String region, String marker, Integer limit) {
         return page(listKeys(region), KmsKey::getKeyId,
-                "ListKeys\n" + regionResolver.getAccountId() + "\n" + region, marker, limit, MAX_LIST_KEYS_LIMIT);
+                "ListKeys\n" + regionResolver.getAccountId() + "\n" + region, marker, limit, largestLimit("ListKeys"));
     }
 
     public Page<KmsAlias> listAliases(String keyId, String region, String marker, Integer limit) {
@@ -799,7 +836,7 @@ public class KmsService implements ResourceProvider {
                 marker, limit, MAX_LIST_ALIASES_LIMIT);
     }
 
-    /** Signs each ListKeys/ListAliases Marker, so only a marker this service issued is accepted. */
+    /** Signs each listing's Marker, so only a marker this service issued is accepted. */
     private final SignedMarkers listMarkers = new SignedMarkers();
 
     /**
@@ -811,8 +848,8 @@ public class KmsService implements ResourceProvider {
      * [1..max]; without a Limit the whole remainder is returned, so callers that never page see
      * every entry.
      */
-    private <T> Page<T> page(List<T> items, Function<T, String> id, String context,
-                             String marker, Integer limit, int max) {
+    <T> Page<T> page(List<T> items, Function<T, String> id, String context,
+                     String marker, Integer limit, int max) {
         String scope = context + "\n";
         List<T> sorted = items.stream().sorted(Comparator.comparing(id)).toList();
         int startIndex = 0;
@@ -906,9 +943,48 @@ public class KmsService implements ResourceProvider {
             throw new AwsException("NotFoundException", "No such policy exists", 400);
         }
         Map<String, Object> result = new HashMap<>();
-        result.put("Policy", key.getPolicy());
+        result.put("Policy", policyOf(key, regionResolver.getAccountId(), region));
         result.put("PolicyName", policyName);
         return result;
+    }
+
+    /**
+     * The key policy of {@code key}, held in the account and Region given. An AWS managed key's is the one
+     * {@link #awsManagedKeyPolicy} gives its reserved alias, whatever was stored for it before, since no caller can
+     * change it.
+     */
+    private String policyOf(KmsKey key, String account, String region) {
+        if (!AWS_KEY_MANAGER.equals(key.getKeyManager())) {
+            return key.getPolicy();
+        }
+        return AccountAwareStorageBackend.readAllInAccount(aliasStore, account,
+                        storageKey -> storageKey.startsWith(region + "::" + AwsManagedKeys.RESERVED_ALIAS_PREFIX))
+                .stream().filter(alias -> key.getKeyId().equals(alias.getTargetKeyId())).findFirst()
+                .map(alias -> awsManagedKeyPolicy(alias.getAliasName(), account, region)).orElse(key.getPolicy());
+    }
+
+    /**
+     * The key policy of the AWS managed key {@code aliasName} names in the account and Region: the default key policy,
+     * and the statement the developer guide says is in the key policy of an AWS managed key
+     * ({@link KmsRequestShapes#managedKeyPolicy}), letting every principal of the account use the key through the
+     * service its alias names, where the guide's table gives that service a ViaService name: the service's endpoint in
+     * the Region, as a request the service forwards names it.
+     */
+    String awsManagedKeyPolicy(String aliasName, String account, String region) {
+        String policy = buildDefaultKeyPolicy(account);
+        KmsRequestShapes.ManagedKeyPolicy managed = KmsRequestShapes.managedKeyPolicy();
+        String named = aliasName.startsWith("alias/") ? aliasName.substring("alias/".length()) : aliasName;
+        String service = named.startsWith(managed.aliasPrefix())
+                ? managed.viaServices().get(named.substring(managed.aliasPrefix().length())) : null;
+        if (service == null) {
+            return policy;
+        }
+        String via = AwsPartitions.forRegionOrCommercial(region).regionalHostname(service, region);
+        ObjectMapper json = JacksonConfig.jsonMapper();
+        ObjectNode document = (ObjectNode) json.readTree(policy);
+        document.withArray("Statement").add(json.readTree(json.writeValueAsString(managed.statement())
+                .replace("${Account}", account).replace("${ViaService}", via)));
+        return json.writeValueAsString(document);
     }
 
     public void putKeyPolicy(String keyId, String policy, String region) {
@@ -973,8 +1049,10 @@ public class KmsService implements ResourceProvider {
                     + "' at 'includeKeyMaterial' failed to satisfy constraint: Member must satisfy enum value set: "
                     + "[ALL_KEY_MATERIAL, ROTATIONS_ONLY]");
         }
-        if (limit != null && (limit < 1 || limit > MAX_LIST_KEYS_LIMIT)) {
-            throw SmithyValidationErrors.validationException("Limit must be between 1 and 1000.");
+        KmsRequestShapes.Range limits = KmsRequestShapes.range("ListKeyRotations", "Limit");
+        if (limit != null && (limit < limits.min() || limit > limits.max())) {
+            throw SmithyValidationErrors.validationException(
+                    "Limit must be between " + limits.min() + " and " + limits.max() + ".");
         }
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
@@ -1003,20 +1081,49 @@ public class KmsService implements ResourceProvider {
             }
             return page(rotations, KeyRotation::cursor,
                     "ListKeyRotations\n" + key.getArn() + "\n" + include, marker,
-                    limit == null ? 100 : limit, MAX_LIST_KEYS_LIMIT);
+                    limit == null ? 100 : limit, largestLimit("ListKeyRotations"));
         }
     }
 
-    public boolean getKeyRotationStatus(String keyId, String region) {
+    /**
+     * What GetKeyRotationStatus reports. The period and next rotation date (epoch milliseconds) are null while
+     * automatic rotation is off, as AWS leaves both out of the response then.
+     */
+    public record KeyRotationStatus(String keyArn, boolean enabled, Integer rotationPeriodInDays,
+                                    Long nextRotationDate) {
+    }
+
+    public KeyRotationStatus getKeyRotationStatus(String keyId, String region) {
         KmsKey key = resolveKey(keyId, region);
         if (KmsKeyUsage.ENCRYPT_DECRYPT != key.getKeyUsage()
-                || KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()) {
-            return false;
+                || KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()
+                || !key.isKeyRotationEnabled()) {
+            return new KeyRotationStatus(key.getArn(), false, null, null);
         }
-        return key.isKeyRotationEnabled();
+        // An AWS managed key, or a key stored before the period was recorded, rotates yearly from its creation.
+        int period = key.getRotationPeriodInDays() == null
+                ? DEFAULT_ROTATION_PERIOD_DAYS : key.getRotationPeriodInDays();
+        return new KeyRotationStatus(key.getArn(), true, period,
+                nextRotationDate(rotationAnchor(key), period, Instant.now()));
+    }
+
+    private static long rotationAnchor(KmsKey key) {
+        return key.getRotationEnabledDate() > 0
+                ? key.getRotationEnabledDate() : Instant.ofEpochSecond(key.getCreationDate()).toEpochMilli();
+    }
+
+    // The first whole period after the anchor that is still ahead, as AWS would have rotated at each one before it.
+    static long nextRotationDate(long anchor, int periodInDays, Instant now) {
+        long period = Duration.ofDays(periodInDays).toMillis();
+        long elapsedPeriods = Math.max(0, now.toEpochMilli() - anchor) / period;
+        return anchor + (elapsedPeriods + 1) * period;
     }
 
     public void enableKeyRotation(String keyId, String region) {
+        enableKeyRotation(keyId, null, region);
+    }
+
+    public void enableKeyRotation(String keyId, Integer rotationPeriodInDays, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
@@ -1024,8 +1131,12 @@ public class KmsService implements ResourceProvider {
             validateRotationOrigin(key);
             validateKeyIsUsableForCryptoOperations(key);
             validateRotationKeySpec(key);
+            key.setRotationEnabledDate(key.isKeyRotationEnabled()
+                    ? rotationAnchor(key) : Instant.now().toEpochMilli());
             key.setKeyRotationEnabled(true);
-            keyStore.put(region + "::" + key.getKeyId(), key);
+            key.setRotationPeriodInDays(rotationPeriodInDays == null
+                    ? DEFAULT_ROTATION_PERIOD_DAYS : rotationPeriodInDays);
+            saveRotationSettings(key, region);
             LOG.infov("Enabled key rotation for KMS key: {0} in {1}", key.getKeyId(), region);
         }
     }
@@ -1038,7 +1149,9 @@ public class KmsService implements ResourceProvider {
             validateRotationOrigin(key);
             validateKeyIsUsableForCryptoOperations(key);
             key.setKeyRotationEnabled(false);
-            keyStore.put(region + "::" + key.getKeyId(), key);
+            key.setRotationPeriodInDays(null);
+            key.setRotationEnabledDate(0);
+            saveRotationSettings(key, region);
             LOG.infov("Disabled key rotation for KMS key: {0} in {1}", key.getKeyId(), region);
         }
     }
@@ -1071,7 +1184,8 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static final int ON_DEMAND_ROTATION_LIMIT = 25;
+    private static final int DEFAULT_ROTATION_PERIOD_DAYS = 365;
+
     public String rotateKeyOnDemand(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
@@ -1087,7 +1201,7 @@ public class KmsService implements ResourceProvider {
                 throw new AwsException("KMSInvalidStateException",
                         "No available key material pending rotation for the key: " + key.getArn() + ".", 400);
             }
-            if (key.getOnDemandRotationCount() >= ON_DEMAND_ROTATION_LIMIT) {
+            if (key.getOnDemandRotationCount() >= KmsRequestShapes.quota("RotateKeyOnDemand").value()) {
                 throw new AwsException("LimitExceededException",
                         "On-demand rotation quota for KMS key " + key.getKeyId() + " is exceeded.", 400);
             }
@@ -1097,29 +1211,42 @@ public class KmsService implements ResourceProvider {
             // decrypting.
             keyTypes.symmetric().addBackingKey(rotated);
             rotated.getBackingKeyRotationDates().put(rotated.getCurrentBackingKeyId(), Instant.now().toEpochMilli());
-            if (MULTI_REGION_PRIMARY.equals(rotated.getMultiRegionKeyType())) {
-                publishMultiRegionRotation(rotated);
-            } else {
-                keyStore.put(region + "::" + rotated.getKeyId(), rotated);
-            }
+            saveWithReplicas(rotated, region, replica -> {
+                replica.setBackingKeys(new HashMap<>(rotated.getBackingKeys()));
+                replica.setCurrentBackingKeyId(rotated.getCurrentBackingKeyId());
+                replica.setBackingKeyRotationDates(new HashMap<>(rotated.getBackingKeyRotationDates()));
+            });
             return rotated.getKeyId();
         }
     }
 
-    private void publishMultiRegionRotation(KmsKey primary) {
+    // Automatic rotation is set on a multi-Region primary and applies to its replicas, so they report the same status.
+    private void saveRotationSettings(KmsKey key, String region) {
+        saveWithReplicas(key, region, replica -> {
+            replica.setKeyRotationEnabled(key.isKeyRotationEnabled());
+            replica.setRotationPeriodInDays(key.getRotationPeriodInDays());
+            replica.setRotationEnabledDate(key.getRotationEnabledDate());
+        });
+    }
+
+    /**
+     * Stores {@code key}. When it is a multi-Region primary, also stores a copy of each of its replicas with
+     * {@code copyToReplica} applied, in the same atomic write.
+     */
+    private void saveWithReplicas(KmsKey key, String region, Consumer<KmsKey> copyToReplica) {
+        if (!MULTI_REGION_PRIMARY.equals(key.getMultiRegionKeyType())) {
+            keyStore.put(region + "::" + key.getKeyId(), key);
+            return;
+        }
         Map<String, KmsKey> updates = new LinkedHashMap<>();
-        String primaryRegion = AwsArnUtils.parse(primary.getArn()).region();
-        updates.put(primaryRegion + "::" + primary.getKeyId(), primary);
-        for (KmsKey candidate : listAllMultiRegionKeys(primary.getKeyId())) {
+        updates.put(region + "::" + key.getKeyId(), key);
+        for (KmsKey candidate : listAllMultiRegionKeys(key.getKeyId())) {
             if (!MULTI_REGION_REPLICA.equals(candidate.getMultiRegionKeyType())) {
                 continue;
             }
             KmsKey replica = new KmsKey(candidate);
-            replica.setBackingKeys(new HashMap<>(primary.getBackingKeys()));
-            replica.setCurrentBackingKeyId(primary.getCurrentBackingKeyId());
-            replica.setBackingKeyRotationDates(new HashMap<>(primary.getBackingKeyRotationDates()));
-            String replicaRegion = AwsArnUtils.parse(replica.getArn()).region();
-            updates.put(replicaRegion + "::" + replica.getKeyId(), replica);
+            copyToReplica.accept(replica);
+            updates.put(AwsArnUtils.parse(replica.getArn()).region() + "::" + replica.getKeyId(), replica);
         }
         keyStore.putAllAtomically(updates);
     }
@@ -1533,7 +1660,7 @@ public class KmsService implements ResourceProvider {
                 key.setArn(regionResolver.buildArn("kms", region, "key/" + keyId));
                 key.setDescription(def.description());
                 key.setKeyManager(AWS_KEY_MANAGER);
-                key.setPolicy(buildDefaultKeyPolicy());
+                key.setPolicy(awsManagedKeyPolicy(def.aliasName(), regionResolver.getAccountId(), region));
                 // AWS rotates its own keys yearly and the customer cannot turn that off, so
                 // GetKeyRotationStatus reports true for every AWS managed key.
                 key.setKeyRotationEnabled(true);
@@ -1670,6 +1797,7 @@ public class KmsService implements ResourceProvider {
                 throw new AwsException("AlreadyExistsException",
                         "An alias with the name " + aliasArn + " already exists", 400);
             }
+            requireAliasQuota("CreateAlias", key, region);
             aliasStore.put(storageKey, alias);
         }
         forgetAliasRead(region, aliasName);
@@ -1698,11 +1826,39 @@ public class KmsService implements ResourceProvider {
                         400);
             }
 
+            if (!newKey.getKeyId().equals(existing.getTargetKeyId())) {
+                requireAliasQuota("UpdateAlias", newKey, region);
+            }
             existing.setTargetKeyId(newKey.getKeyId());
             aliasStore.put(storageKey, existing);
         }
         forgetAliasRead(region, aliasName);
         LOG.infov("Updated KMS alias: {0} -> {1}", aliasName, newKey.getKeyId());
+    }
+
+    /**
+     * Refuses giving {@code key} one more alias where it already has as many as the resource quota {@code operation}
+     * meets allows ({@link KmsRequestShapes#quota}, the developer guide's "Aliases per KMS key", which "you might
+     * encounter [...] when you create or update an alias"), with the LimitExceededException botocore's model gives the
+     * operation and the API reference's description of it. Only a customer managed key takes an alias here, so every
+     * alias it holds is one its account created, which the quota counts. Called under {@code aliasWriteLock}, so two
+     * requests cannot both take the key's last place.
+     */
+    private void requireAliasQuota(String operation, KmsKey key, String region) {
+        String prefix = region + "::";
+        long held = aliasStore.scan(stored -> stored.startsWith(prefix)).stream()
+                .filter(alias -> key.getKeyId().equals(alias.getTargetKeyId()))
+                .count();
+        if (held >= KmsRequestShapes.quota(operation).value()) {
+            throw quotaExceeded();
+        }
+    }
+
+    /** The LimitExceededException, worded as the API reference describes it, of a request a resource quota refuses. */
+    static AwsException quotaExceeded() {
+        return new AwsException("LimitExceededException", "The request was rejected because a length constraint or "
+                + "quota was exceeded. For more information, see Quotas in the AWS Key Management Service Developer "
+                + "Guide.", 400);
     }
 
     public void deleteAlias(String aliasName, String region) {
@@ -2102,7 +2258,7 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static Cipher aesGcmCipher(int mode, byte[] key, byte[] iv, byte[]... aad)
+    static Cipher aesGcmCipher(int mode, byte[] key, byte[] iv, byte[]... aad)
             throws GeneralSecurityException {
         Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
         cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
@@ -2531,6 +2687,17 @@ public class KmsService implements ResourceProvider {
 
     // ──────────────────────────── Tags ────────────────────────────
 
+    public Page<Map.Entry<String, String>> listResourceTags(String keyId, String region, String marker, Integer limit) {
+        String storedKeyId = resolveStoredKeyId(keyId, region);
+        synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
+            KmsKey key = resolveKey(keyId, storedKeyId, region);
+            // Detach the entries while holding the same lock as TagResource and UntagResource.
+            List<Map.Entry<String, String>> tags = key.getTags().entrySet().stream().map(Map.Entry::copyOf).toList();
+            return page(tags, Map.Entry::getKey, "ListResourceTags\n" + key.getArn(), marker,
+                    limit == null ? MAX_LIST_RESOURCE_TAGS_LIMIT : limit, MAX_LIST_RESOURCE_TAGS_LIMIT);
+        }
+    }
+
     public void tagResource(String keyId, Map<String, String> tags, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
@@ -2634,8 +2801,8 @@ public class KmsService implements ResourceProvider {
     }
 
     /**
-     * Whether the key {@code keyArn} names, read in the account and Region of the ARN, is one AWS manages, whose key
-     * policy AWS writes to let every principal of the account use it through the service it belongs to.
+     * Whether the key {@code keyArn} names, read in the account and Region of the ARN, is one AWS manages
+     * ({@code KeyManager} {@code AWS}).
      */
     public boolean isAwsManagedKey(String keyArn) {
         return keyAt(keyArn).map(key -> AWS_KEY_MANAGER.equals(key.getKeyManager())).orElse(false);
@@ -2654,7 +2821,7 @@ public class KmsService implements ResourceProvider {
      * another service makes on the caller's behalf, as {@link #recordUses} records one, with its own request ID.
      */
     public void recordUse(String operation, String keyArn) {
-        recordUses(operation, Collections.singletonList(keyArn), AwsRequestIdFilter.newRequestId());
+        recordUses(operation, Collections.singletonList(keyArn), AwsRequestIds.mint());
     }
 
     /**
@@ -2837,7 +3004,10 @@ public class KmsService implements ResourceProvider {
      * which IAM evaluates as the key's resource policy; empty when that account holds no such key, or for an alias.
      */
     public Optional<String> findKeyPolicy(String keyArn) {
-        return keyAt(keyArn).map(KmsKey::getPolicy).filter(policy -> !policy.isBlank());
+        return keyAt(keyArn).map(key -> {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+            return policyOf(key, arn.accountId(), arn.region());
+        }).filter(policy -> policy != null && !policy.isBlank());
     }
 
     /**

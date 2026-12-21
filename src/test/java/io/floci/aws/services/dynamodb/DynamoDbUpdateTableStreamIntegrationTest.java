@@ -11,6 +11,7 @@ import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
 class DynamoDbUpdateTableStreamIntegrationTest {
@@ -159,6 +160,16 @@ class DynamoDbUpdateTableStreamIntegrationTest {
         ddb("DescribeTable", "{\"TableName\": \"" + table + "\"}")
                 .body("Table.StreamSpecification.StreamViewType", equalTo("NEW_IMAGE"))
                 .body("Table.LatestStreamArn", not(equalTo(first)));
+    }
+
+    @Test
+    void disablingLeavesStreamSpecificationOutAndKeepsTheLatestStream() {
+        String table = createTable(true);
+        String first = latestStreamArn(table);
+        ddb("UpdateTable", "{\"TableName\": \"%s\", \"StreamSpecification\": {\"StreamEnabled\": false}}"
+                .formatted(table)).statusCode(200)
+                .body("TableDescription.StreamSpecification", nullValue())
+                .body("TableDescription.LatestStreamArn", equalTo(first));
     }
 
     @Test

@@ -9,6 +9,7 @@ public final class AwsArnShapes {
     private static final Pattern SQS_QUEUE_NAME = Pattern.compile("[A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo");
 
     private static final String ASSUMED_ROLE = "assumed-role/";
+    private static final String FEDERATED_USER = "federated-user/";
 
     private AwsArnShapes() {
     }
@@ -23,6 +24,23 @@ public final class AwsArnShapes {
     public static boolean isIamUser(AwsArnUtils.Arn arn) {
         return isIamIdentity(arn) && arn.resource().startsWith("user/")
                 && !arn.resource().substring(5).isBlank();
+    }
+
+    /**
+     * A session principal, which the IAM User Guide says "include IAM role sessions or an AWS STS federated user
+     * principals": {@code arn:<partition>:sts::<account>:assumed-role/<role>/<session>} or
+     * {@code arn:<partition>:sts::<account>:federated-user/<name>}.
+     */
+    public static boolean isSessionPrincipal(AwsArnUtils.Arn arn) {
+        if (!"sts".equals(arn.service()) || !arn.region().isEmpty() || arn.accountId().isBlank()) {
+            return false;
+        }
+        String resource = arn.resource();
+        if (resource.startsWith(ASSUMED_ROLE)) {
+            int sessionSlash = resource.indexOf('/', ASSUMED_ROLE.length());
+            return sessionSlash > ASSUMED_ROLE.length() && sessionSlash < resource.length() - 1;
+        }
+        return resource.startsWith(FEDERATED_USER) && resource.length() > FEDERATED_USER.length();
     }
 
     /** An account's root principal, {@code arn:<partition>:iam::<account>:root}. */

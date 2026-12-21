@@ -55,6 +55,55 @@ RDS Data API (`rds-data`) is documented separately because it uses REST JSON rou
 
 RDS endpoints return the us-east-1 hosted zone ID `Z2R2ITUGPM61AM` in all regions until regional values are captured. Floci Route 53 resolves aliases by DNS name and does not check this ID. The us-east-1 value is shown in the [AWS CLI RDS example](https://docs.aws.amazon.com/cli/v1/reference/rds/describe-db-instances.html).
 
+## PostgreSQL load sampling
+
+Use `--enable-performance-insights` or `--no-enable-performance-insights` with the AWS CLI's
+`create-db-instance` and `modify-db-instance` for RDS PostgreSQL, or with `create-db-cluster`
+and `modify-db-cluster` for Aurora PostgreSQL. Floci reads the effective enablement, retention
+period and Database Insights mode from the RDS configuration on each sampling interval, including
+after a restart. An Aurora cluster that explicitly controls Performance Insights applies its
+settings to existing and new members. Members inherit the Database Insights mode from the
+cluster. Disablement stops new samples, and stored samples expire on their existing schedule.
+
+Enable Performance Insights on an RDS PostgreSQL instance or Aurora PostgreSQL cluster to collect
+local database activity. Floci samples active client sessions from
+[`pg_stat_activity`](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY)
+every second by default, opening a short-lived connection per backend for each poll. Set
+`FLOCI_SERVICES_RDS_POSTGRES_TELEMETRY_INTERVAL_SECONDS` to change the interval. Idle snapshots
+contain zero active sessions. Very short queries may finish between samples. A session with no
+reported wait may be running or runnable on the CPU. Each snapshot counts all active client
+sessions and keeps details for up to 32, ordered by query start. SQL text is capped at 1,024 characters.
+
+| Dimension | PostgreSQL source |
+| --- | --- |
+| SQL | Query ID when available, and normalized SQL or the current query text |
+| Wait | Wait event type and name, including PostgreSQL lock waits |
+| Database | Database name |
+| User | Session user |
+| Host | Client IP as the engine sees it, which can be the proxy address. Unix socket sessions have no client IP. |
+
+Keep `track_activities` enabled. To get normalized SQL on PostgreSQL 14 or later, preload
+[`pg_stat_statements`](https://www.postgresql.org/docs/16/pgstatstatements.html) through the backend
+startup configuration, enable query ID calculation (`compute_query_id = auto` or `on`), and run `CREATE EXTENSION pg_stat_statements` in the
+configured initial database, or in `postgres` when no initial database was configured. PostgreSQL
+must report the active query ID and have previously recorded a matching statement to supply normalized
+text. PostgreSQL can omit the ID for queries sent over the extended protocol. The fallback uses current
+query text, which can contain literals and is subject to `track_activity_query_size`. Use synthetic
+workloads and treat the local history as sensitive. The collector uses the master login and its `pg_monitor`
+privileges to see activity across users and databases. A shared extension needs schema `USAGE` and
+view `SELECT` grants for the collector. The view must be owned by the master login or a PostgreSQL
+superuser because querying a view can run SQL functions with the caller's privileges.
+
+Floci keys history by AWS account, Region, and `DbiResourceId`. Aurora members share a PostgreSQL
+backend, so its load is attributed to the current writer's resource ID. Collection leaves paused
+backends asleep. Each sample expires according to the retention setting in effect when it was
+recorded. History also has estimated storage budgets of 64 MiB per resource, 256 MiB per account,
+and 512 MiB across the emulator. The oldest samples in a scope are evicted when its budget is reached.
+Use the `persistent`, `hybrid`, or `wal` RDS storage mode to retain history across a normal
+emulator restart. The Performance Insights API and dashboard are tracked in
+[#11395](https://github.com/floci-io/floci/issues/11395) and
+[floci-ui #676](https://github.com/floci-io/floci-ui/issues/676).
+
 ## Supported Management Actions
 
 <!-- floci:actions:start -->
@@ -187,6 +236,8 @@ RDS endpoints return the us-east-1 hosted zone ID `Z2R2ITUGPM61AM` in all region
 | `RemoveTagsFromResource` | Remove tags from a DB resource |
 <!-- floci:actions:end -->
 
+DB subnet group names are stored in lower case, as on AWS: Create and Describe report the lower-case name and any case finds the group. A group persisted before this by an older build under a mixed-case name keeps working and is renamed to lower case, with its tags, the first time it is looked up, listed or tagged.
+
 `CreateDBInstance` stores `StorageEncrypted`, `KmsKeyId`, `BackupRetentionPeriod`,
 `PreferredBackupWindow`, `PreferredMaintenanceWindow` and `CopyTagsToSnapshot`, and
 `DescribeDBInstances` returns them; `ModifyDBInstance` changes the backup settings and
@@ -229,7 +280,8 @@ interval is one of 0, 1, 5, 10, 15, 30 or 60 and needs a `MonitoringRoleArn` whe
 retention period is 7, 731 or a multiple of 31 up to 713 (7 when Performance Insights is turned on
 without one), and `advanced` Database Insights needs Performance Insights with a retention period of
 at least 465 days. A refused create leaves no cluster behind, and a refused modify stores none of its
-changes. Floci collects no Enhanced Monitoring or Performance Insights data.
+changes. See [PostgreSQL load sampling](#postgresql-load-sampling) for the data collected when
+Performance Insights is enabled.
 `DescribeDBClusterAutomatedBackups` reports the backup window of the cluster a backup was taken from.
 
 !!! note "Stopping and starting"
@@ -438,7 +490,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      FLOCI_SERVICES_DOCKER_NETWORK: my-project_default
+      FLOCI_DOCKER_NETWORK: my-project_default
       FLOCI_SERVICES_RDS_PROXY_BASE_PORT: "7001"
 ```
 
@@ -503,7 +555,10 @@ services:
     data-plane behaviors. `SessionPinningFilters` is accepted and stored on every engine family; AWS
     documents it as effective only for the MySQL engine family. `DefaultAuthScheme=IAM_AUTH` is
     supported for control-plane workflows, but a real-mode proxy using that scheme cannot register a
-    target until backend IAM authentication is implemented.
+    target until backend IAM authentication is implemented. `SQLSERVER` proxies register RDS for
+    SQL Server instance targets, but a real-mode `SQLSERVER` proxy with `IAMAuth` `REQUIRED` or
+    `ENABLED` cannot register a target because the relay does not implement IAM authentication for
+    SQL Server.
     Requests to `RegisterDBProxyTargets`, `DeregisterDBProxyTargets`, and
     `DescribeDBProxyTargets` use the `default` target group when `TargetGroupName` is omitted,
     matching the RDS API contract.
@@ -635,10 +690,14 @@ sharing Floci's address on a proxy port:
   example, so that shape is Floci's reading.
 - A relay container at the address forwards each connection to the instance's auth proxy, so IAM authentication,
   TLS and the master login work as they do on the proxy port. The relay is on the VPC's network and on RDS's Docker
-  network (`FLOCI_SERVICES_RDS_DOCKER_NETWORK`, else `FLOCI_SERVICES_DOCKER_NETWORK`, else Floci's own), and reaches
+  network (`FLOCI_SERVICES_RDS_DOCKER_NETWORK`, else `FLOCI_DOCKER_NETWORK`, else Floci's own), and reaches
   Floci there: with Floci in a container, at its address on that network, which Floci is on as RDS's database
   containers need it to be. IAM authentication tokens bind to the name and port,
   and the managed master-user secret carries them.
+- The relay gets the routes of its subnet's route table, as an EC2 instance does
+  (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, on by default), and again whenever a route or an association of its
+  VPC changes, or a router its routes go through does, so a client in a peered VPC, or one behind a transit gateway,
+  reaches the endpoint.
 - A stop removes the relay and a start serves the instance again at the address it had; a restart of Floci does the
   same. A `ModifyDBInstance` that names another `DBSubnetGroupName` serves the instance in a subnet of that group;
   a running instance keeps its old address until the new subnet serves it, and keeps it when that subnet has no
@@ -1121,6 +1180,19 @@ one creates nothing. MySQL, MariaDB and Aurora MySQL list none, so their roles t
 Associations are recorded, not exercised: Floci does not check the role in IAM and does not hand the
 role's credentials to the database, so an `aws_s3` import still needs credentials of its own. Deleting a cluster or instance drops its
 associations, and snapshots, restores and read replicas start without any.
+
+## Managed master user password validation
+
+`CreateDBCluster`, `CreateDBInstance`, `ModifyDBCluster` and `ModifyDBInstance` reject a request that
+sets `ManageMasterUserPassword=true` together with `MasterUserPassword`
+(`InvalidParameterValue`, "mutually exclusive"), and a request that names
+`MasterUserSecretKmsKeyId` without `ManageMasterUserPassword=true`
+(`InvalidParameterCombination`). A modify of a cluster or instance that already manages its
+password may carry the key without `ManageMasterUserPassword`. `ModifyDBCluster` and `ModifyDBInstance` also
+refuse `ManageMasterUserPassword=false` without `MasterUserPassword` on a resource that currently
+manages its password (`InvalidParameterCombination`, "You must specify MasterUserPassword when you
+stop managing the master user password..."), and a supplied `MasterUserPassword` shorter than 8 characters
+(`InvalidParameterValue`, "not a valid password because it is shorter than 8 characters") before the managed secret is released; on an unmanaged resource `false` is accepted. Refusals happen before anything is created or changed.
 
 ## Aurora managed password rotation
 

@@ -10,7 +10,6 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -30,12 +29,14 @@ import io.floci.aws.services.stepfunctions.model.RoutingConfiguration;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import io.floci.aws.services.stepfunctions.model.StateMachineVersion;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -47,7 +48,21 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.*;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -928,6 +943,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         ResolvedStateMachine resolved = resolveStateMachineForExecution(selection.stateMachineArn());
         StateMachine sm = resolved.stateMachine();
         MockedTestCase mockedTestCase = resolveMockedTestCase(sm, selection);
+        validateExecutionInput(input);
         String execName = (name != null && !name.isBlank()) ? name : UUID.randomUUID().toString();
         boolean express = "EXPRESS".equals(sm.getType());
         // An EXPRESS name is not unique on AWS: every start is its own execution that runs alongside
@@ -1054,6 +1070,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             throw new AwsException("StateMachineTypeNotSupported",
                     "StartSyncExecution is only supported for EXPRESS state machines", 400);
         }
+        validateExecutionInput(input);
         DataKeyRenewal dataKey = dataKeyRenewal(sm, RoleUse.SYNCHRONOUS_EXPRESS, "StartSyncExecution");
         encryptionKey(sm).ifPresent(keyCheck);
         dataKey.request().run();
@@ -1322,9 +1339,24 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }).orElse(false));
     }
 
+    /** ListExecutions declares InvalidArn, not DescribeStateMachine's InvalidName, for a malformed alias qualifier. */
+    private void requireStateMachineForListing(String stateMachineArn) {
+        try {
+            describeStateMachine(stateMachineArn);
+        } catch (AwsException e) {
+            if ("InvalidName".equals(e.getErrorCode())) {
+                throw new AwsException("InvalidArn", "Invalid Arn: '" + stateMachineArn + "'", 400);
+            }
+            throw e;
+        }
+    }
+
     /** Returns a filtered, newest-first page of executions for the ListExecutions API. */
     public PaginatedResult<ExecutionSnapshot> listExecutions(String stateMachineArn, String statusFilter,
                                                               Integer maxResults, String nextToken) {
+        if (stateMachineArn != null) {
+            requireStateMachineForListing(stateMachineArn);
+        }
         int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken, LIST_EXECUTIONS_MAX_TOKEN_LENGTH);
         List<ExecutionSnapshot> matching = listExecutions(stateMachineArn).stream()
                 .map(execution -> new ExecutionSnapshot(execution, execution.getStatus()))
@@ -1564,7 +1596,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Activities ────────────────────────────
 
     public Activity createActivity(String name, String region, Map<String, String> tags) {
-        return createActivity(name, region, tags, null, keyUsable("CreateActivity"));
+        return createActivity(name, region, tags, null);
+    }
+
+    /**
+     * Creates an activity encrypted as {@code encryptionConfiguration} gives, in the API's shape, checking a customer
+     * managed key the way CreateActivity does.
+     */
+    public Activity createActivity(String name, String region, Map<String, String> tags,
+                                   JsonNode encryptionConfiguration) {
+        return createActivity(name, region, tags, encryptionConfiguration, keyUsable("CreateActivity"));
     }
 
     /**
@@ -2680,6 +2721,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         return new Diagnostic("ERROR", code,
                 message.substring(0, locationMatcher.start()).trim(), locationMatcher.group(1));
+    }
+
+    private void validateExecutionInput(String input) {
+        if (input == null) {
+            return;
+        }
+        try {
+            if (objectMapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(input).isMissingNode()) {
+                throw new AwsException("InvalidExecutionInput", "The provided JSON input data is not valid.", 400);
+            }
+        } catch (JacksonException e) {
+            throw new AwsException("InvalidExecutionInput", "The provided JSON input data is not valid.", 400);
+        }
     }
 
     private static void validateStateMachineName(String name) {

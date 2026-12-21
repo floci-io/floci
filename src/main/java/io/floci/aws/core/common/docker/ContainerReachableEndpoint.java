@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.core.docker.DockerHostResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;

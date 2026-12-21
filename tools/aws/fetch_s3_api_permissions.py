@@ -36,6 +36,38 @@ tools/aws/fetch_s3_required_actions.py copies from the user guide, and the opera
 out. Nothing in the output is written by hand, and the generators read it against the Service Reference's authorized
 actions and botocore's requests and responses.
 
+It also copies each request header's sentence naming the permission the header needs, for the generators to read with
+the user guide's row saying when it is required:
+
+    x-amz-bypass-governance-retention
+    ... To use this header, you must have the s3:BypassGovernanceRetention permission.
+
+and each sentence of an operation's page that says what each choice of version needs, both actions of it:
+
+    If you pass a version ID in your request, you need both the s3:GetObjectVersion and s3:GetObjectVersionAttributes
+    permissions. If you do not pass a version ID in your request, you need the s3:GetObject and s3:GetObjectAttributes
+    permissions.
+
+    https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectAttributes.html
+
+and the sentences of an operation's page that say which permission lets a read of a missing object be told apart:
+
+    If the object that you request doesn't exist, the error that Amazon S3 returns depends on whether you also have
+    the s3:ListBucket permission. If you have the s3:ListBucket permission on the bucket, Amazon S3 returns an HTTP
+    status code 404 Not Found error.
+
+    https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html
+
+and the ways an operation's page says its request sets access permissions, each with the headers it uses, on the page
+of each operation above and of the own operation of each action authorizing one (CreateBucket's PutBucketAcl):
+
+    You can set access permissions using one of the following methods:
+    - Specify a canned ACL with the x-amz-acl request header. ...
+    - Specify access permissions explicitly with the x-amz-grant-read, x-amz-grant-read-acp, x-amz-grant-write-acp,
+      and x-amz-grant-full-control headers. ...
+
+    https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectAcl.html
+
 Run from anywhere in the repo:
     python3 tools/aws/fetch_s3_api_permissions.py           # rewrite the vendored file
     python3 tools/aws/fetch_s3_api_permissions.py --verify  # online: the file still says it
@@ -101,6 +133,22 @@ HEADER_ITEM_RES = (
 )
 # What a request element says a request not sending it is taken to set (CopyObject's AnnotationDirective).
 DEFAULT_RE = re.compile(r"^If this header isn't specified, (?P<default>[A-Z][A-Za-z0-9-]*) is the default behavior\.$")
+# What a page says each choice of version needs, both actions of it (GetObjectAttributes).
+VERSION_RE = re.compile(rf"^If you (?P<without>do not )?pass a version ID in your request, you need (?:both )?the "
+                        rf"(?P<actions>{ACTION}(?: and {ACTION})+) permissions\.$")
+# What a page says lets a read of a missing object be told apart (GetObject, HeadObject, GetObjectAttributes): the
+# sentence opening it, and the one naming the resource the permission is needed on.
+MISSING_OBJECT_RE = re.compile(rf"^If the object (?:that )?you request does(?:n[’']t| not) exist, the error (?:that )?"
+                               rf"Amazon S3 returns depends on whether you also have the (?P<action>{ACTION}) "
+                               rf"permission\.$")
+MISSING_OBJECT_FOUND_RE = re.compile(rf"^If you have the (?P<action>{ACTION}) permission on the (?P<resource>[a-z]+), "
+                                     rf"Amazon S3 returns an HTTP status code 404 Not Found(?: \(\"no such key\"\))? "
+                                     rf"error\.$")
+# The ways a page says its request sets access permissions (PutObjectAcl, PutBucketAcl's "by using"), each a list item
+# naming its headers.
+SETTING_METHODS_RE = re.compile(r"^You can set access permissions (?:by )?using one of the following methods:$")
+SETTING_METHOD_RE = re.compile(rf"^Specify (?:a canned ACL|access permissions explicitly) with the "
+                               rf"(?P<headers>{HEADER}(?:, {HEADER})*(?:,? and {HEADER})?) (?:request )?headers?\.$")
 RESPONSE_ELEMENT_RE = re.compile(rf"^This header is only returned if the requester has the (?P<action>{ACTION}) "
                                  rf"permission\.$")
 # Sentences naming an action that need no permission beside the operation's own, read so a reworded one is refused:
@@ -124,13 +172,14 @@ NOT_A_CONDITION_RES = (
     re.compile(rf"^If you request the current version of an object without a specific versionId in the request "
                rf"header, only the {ACTION} permission is required\.$"),
     re.compile(rf"^The {ACTION} permission is not required in this scenario\.$"),
-    # and the bypass header's own permission. S3 asks for it only of a request overriding governance mode, which the
-    # user guide's rows say ("Required if you want to delete an object that's protected by governance mode") and its
-    # note on the console bears out: "By default, the Amazon S3 console includes the
-    # x-amz-bypass-governance-retention:true header. If you try to delete objects protected by governance mode and
-    # have the s3:BypassGovernanceRetention permission, the operation will succeed."
-    re.compile(rf"^To use this header, you must have the {ACTION} permission\.$"),
 )
+# What a request header's element says the header needs (x-amz-bypass-governance-retention), copied to
+# `headerPermissions` rather than to `required`: S3 asks for it only of a request overriding governance mode, which the
+# user guide's rows say ("Required if you want to delete an object that's protected by governance mode") and its note on
+# the console bears out: "By default, the Amazon S3 console includes the x-amz-bypass-governance-retention:true header.
+# If you try to delete objects protected by governance mode and have the s3:BypassGovernanceRetention permission, the
+# operation will succeed."
+HEADER_ELEMENT_RE = re.compile(rf"^To use this header, you must have the (?P<action>{ACTION}) permission\.$")
 
 
 def text(fragment: str) -> str:
@@ -207,13 +256,15 @@ def _permissions(matched: re.Match, member: str | None = None, default: str | No
     return found
 
 
-def read_page(operation: str, page: str, actions: set[str]) -> tuple[list[dict], list[dict]]:
-    """What the operation's page says its requests need beside its own action, and what its responses return only
-    with a permission. Each sentence of a request or response element, or of the list of the permissions specific
-    headers need, that names one of the namespace's `actions` has to say it in a wording the reference has used."""
+def read_page(operation: str, page: str, actions: set[str]) -> tuple[list[dict], list[dict], list[dict]]:
+    """What the operation's page says its requests need beside its own action, what its responses return only with a
+    permission, and what its request headers need. Each sentence of a request or response element, or of the list of
+    the permissions specific headers need, that names one of the namespace's `actions` has to say it in a wording the
+    reference has used."""
     content = body(page)
     required: list[dict] = []
     returned: list[dict] = []
+    headers: list[dict] = []
     for element in ELEMENT_RE.finditer(content):
         if element.group("operation") != operation:
             raise ValueError(f"{API_PAGE.format(operation=operation)} lists the element {element.group('element')} of "
@@ -230,6 +281,11 @@ def read_page(operation: str, page: str, actions: set[str]) -> tuple[list[dict],
                     raise _refused(operation, where, sentence)
                 returned.append({"operation": operation, "element": element.group("element"), "sentence": sentence,
                                  "action": matched.group("action")})
+                continue
+            header = HEADER_ELEMENT_RE.match(sentence)
+            if header is not None:
+                headers.append({"operation": operation, "element": element.group("element"), "sentence": sentence,
+                                "action": header.group("action")})
                 continue
             matched = next((m for m in (pattern.match(sentence) for pattern in REQUEST_ELEMENT_RES) if m), None)
             if matched is None:
@@ -257,7 +313,85 @@ def read_page(operation: str, page: str, actions: set[str]) -> tuple[list[dict],
                 if matched is None:
                     raise _refused(operation, "a header's permissions", sentence)
                 required.append({"operation": operation, "sentence": sentence, "permissions": _permissions(matched)})
-    return required, returned
+    return required, returned, headers
+
+
+def version_permissions(operation: str, page: str, actions: set[str]) -> list[dict]:
+    """What the operation's page says each choice of version needs: whether the request passes a version ID, and the
+    actions it needs then, each of the namespace's `actions`."""
+    found = []
+    for sentence in sentences(body(page)):
+        matched = VERSION_RE.match(sentence)
+        if matched is None:
+            continue
+        named = re.findall(ACTION, matched.group("actions"))
+        unknown = sorted(set(named) - actions)
+        if unknown:
+            raise ValueError(f"{API_PAGE.format(operation=operation)} says a version choice needs {unknown}, which the "
+                             f"Service Reference does not list")
+        found.append({"operation": operation, "sentence": sentence, "versionId": not matched.group("without"),
+                      "actions": named})
+    return found
+
+
+def missing_object_permissions(operation: str, page: str, actions: set[str]) -> list[dict]:
+    """What the operation's page says lets a read of a missing object be told apart: the action, one of the
+    namespace's `actions`, and the resource it is needed on, with the sentence opening it and the one naming the
+    resource. A page opening it without naming the resource, or naming another action there, is refused."""
+    said = sentences(body(page))
+    found = []
+    for index, sentence in enumerate(said):
+        matched = MISSING_OBJECT_RE.match(sentence)
+        if matched is None:
+            continue
+        resource = MISSING_OBJECT_FOUND_RE.match(said[index + 1]) if index + 1 < len(said) else None
+        if resource is None or resource.group("action") != matched.group("action"):
+            raise ValueError(f"{API_PAGE.format(operation=operation)} says '{sentence}' without naming the resource "
+                             f"{matched.group('action')} is needed on: its wording changed")
+        if matched.group("action") not in actions:
+            raise ValueError(f"{API_PAGE.format(operation=operation)} says a missing object is told apart with "
+                             f"{matched.group('action')}, which the Service Reference does not list")
+        found.append({"operation": operation, "sentence": sentence, "resourceSentence": resource.group(0),
+                      "action": matched.group("action"), "resource": resource.group("resource")})
+    return found
+
+
+def setting_methods(operation: str, page: str) -> list[dict]:
+    """The ways the operation's page says its request sets access permissions, each with the sentence naming its
+    headers, under the sentence opening them. A list item opening otherwise is refused."""
+    content = body(page)
+    found = []
+    for paragraph in PARAGRAPH_RE.finditer(content):
+        opening = text(paragraph.group("paragraph"))
+        if not SETTING_METHODS_RE.match(opening):
+            continue
+        start = content.find("<ul", paragraph.end())
+        items = _top_items(_list_at(content, start)) if start >= 0 else ""
+        methods = []
+        for item in ITEM_RE.finditer(items):
+            first = sentences(item.group("item"))[0]
+            matched = SETTING_METHOD_RE.match(first)
+            if matched is None:
+                raise ValueError(f"{API_PAGE.format(operation=operation)} gives the way to set access permissions "
+                                 f"'{first}', which names its headers in no wording it used: its wording changed")
+            methods.append({"sentence": first, "headers": re.findall(HEADER, matched.group("headers"))})
+        if not methods:
+            raise ValueError(f"{API_PAGE.format(operation=operation)} lists no way to set access permissions: its "
+                             f"layout changed")
+        found.append({"operation": operation, "sentence": opening, "methods": methods})
+    return found
+
+
+def _top_items(listed: str) -> str:
+    """The items of a list without the lists inside them, as the grantees each explicit permission names."""
+    # The list ends at its closing tag's name, as `_list_at` cuts it.
+    inner = listed[listed.find(">") + 1:listed.rfind("</ul")]
+    while (stripped := re.sub(r"<ul\b(?:(?!<ul\b).)*?</ul>", "", inner, flags=re.S)) != inner:
+        inner = stripped
+    if re.search(r"<ul\b", inner):
+        raise ValueError("a list of the ways to set access permissions holds a list that is never closed: the page's "
+                         "layout changed")
+    return inner
 
 
 def _list_at(content: str, start: int) -> str:
@@ -278,18 +412,42 @@ def reference_actions(reference: dict) -> set[str]:
     return found
 
 
+def setting_operations(reference: dict, index: str) -> list[str]:
+    """The operations whose pages the ways to set what an action governs are read from: each `operations` keeps, and
+    the own operation of each action of the namespace the Service Reference lists as authorizing one of them, where the
+    API reference's S3 operations page documents it (CreateBucket's s3:PutBucketAcl, PutBucketAcl)."""
+    documented = listed(index)
+    named = operations(reference, index)
+    found = set(named)
+    for operation in reference.get("Operations", []):
+        if operation["Name"] in named:
+            found.update(action["Name"] for action in operation.get("AuthorizedActions") or []
+                         if action["Service"] == NAMESPACE and action["Name"] in documented)
+    return sorted(found)
+
+
 def build(reference: dict, index: str, pages: dict[str, str]) -> dict:
     named = operations(reference, index)
+    read = setting_operations(reference, index)
     actions = reference_actions(reference)
     required: list[dict] = []
     returned: list[dict] = []
+    headers: list[dict] = []
+    versions: list[dict] = []
+    missing: list[dict] = []
+    setting: list[dict] = []
     for operation in named:
         found = read_page(operation, pages[operation], actions)
         required += found[0]
         returned += found[1]
+        headers += found[2]
+        versions += version_permissions(operation, pages[operation], actions)
+        missing += missing_object_permissions(operation, pages[operation], actions)
+    for operation in read:
+        setting += setting_methods(operation, pages[operation])
     return {
         "_source": {
-            "pages": [REFERENCE, OPERATIONS_PAGE, *(API_PAGE.format(operation=operation) for operation in named)],
+            "pages": [REFERENCE, OPERATIONS_PAGE, *(API_PAGE.format(operation=operation) for operation in read)],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each sentence the API reference page of an operation the Service Reference lists as authorized by "
@@ -297,10 +455,21 @@ def build(reference: dict, index: str, pages: dict[str, str]) -> dict:
                     "header or words naming what the request sets, the values it must have, the value a request not "
                     "sending the element is taken to have where the element says so (with that sentence), and whether "
                     "the action is needed on the source object a copy reads; and each response element it says is "
-                    "returned only with a permission, with the sentence that says so and the action.",
+                    "returned only with a permission, with the sentence that says so and the action; each request "
+                    "header's sentence naming the permission it needs, with the element and the action; and each "
+                    "sentence saying what a choice of version needs, with whether the request passes a version ID and "
+                    "the actions it needs then; and each pair of sentences saying which permission lets a read of a "
+                    "missing object be told apart, with the action and the resource it is needed on; and the ways a "
+                    "page says its request sets access permissions, each with the headers it uses, read from the page "
+                    "of each such operation and of the own operation of each action the Service Reference lists as "
+                    "authorizing one.",
         },
         "required": required,
         "returnedOnlyIf": returned,
+        "headerPermissions": headers,
+        "versionPermissions": versions,
+        "missingObjectPermissions": missing,
+        "settingMethods": setting,
     }
 
 
@@ -311,11 +480,12 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict, str, dict[str, str]]:
-    """The Service Reference, the operations page and the page of each operation `operations` keeps."""
+    """The Service Reference, the operations page and the page of each operation `setting_operations` keeps, which
+    holds each `operations` keeps."""
     reference = json.loads(fetch(REFERENCE))
     index = fetch(OPERATIONS_PAGE)
     return reference, index, {operation: fetch(API_PAGE.format(operation=operation))
-                              for operation in operations(reference, index)}
+                              for operation in setting_operations(reference, index)}
 
 
 def stale(vendored: dict, reference: dict, index: str, pages: dict[str, str]) -> bool:

@@ -740,7 +740,7 @@ class CognitoCfnIntegrationTest {
     private static void assertCertificateIsGone(String certificateArn) {
         awsAction("CertificateManager", "DescribeCertificate", "{\"CertificateArn\": \"" + certificateArn + "\"}")
             .then()
-            .statusCode(404)
+            .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"));
     }
 

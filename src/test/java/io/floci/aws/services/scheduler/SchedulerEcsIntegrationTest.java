@@ -112,7 +112,8 @@ class SchedulerEcsIntegrationTest {
 
         harness.dispatcherFor(scheduleName).tick(fireAt);
 
-        describeTaskStartedBy(cluster, "chronos-schedule/" + scheduleName)
+        String startedBy = ("chronos-schedule/" + scheduleName).substring(0, 36);
+        describeTaskStartedBy(cluster, startedBy)
                 .body("tasks[0].group", equalTo("family:" + family))
                 .body("tasks[0].overrides.cpu", nullValue())
                 .body("tasks[0].overrides.containerOverrides[0].command", nullValue());

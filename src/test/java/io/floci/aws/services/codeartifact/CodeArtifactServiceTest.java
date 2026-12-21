@@ -1689,6 +1689,22 @@ class CodeArtifactServiceTest {
     }
 
     @Test
+    void aZeroDurationAskedForByARoleSessionLastsUntilItsCredentialsExpire() {
+        service.createDomain(REGION, "dom", null, Map.of());
+        Instant sessionExpiration = Instant.now().plusSeconds(1800);
+
+        assertEquals(sessionExpiration.getEpochSecond(), service.getAuthorizationToken(REGION, "dom", null, 0L, null,
+                sessionExpiration).expirationEpochSeconds());
+        // Another duration is the one asked for, and a zero one from any other credential lasts the default.
+        long asked = service.getAuthorizationToken(REGION, "dom", null, 900L, null, sessionExpiration)
+                .expirationEpochSeconds() - Instant.now().getEpochSecond();
+        assertTrue(asked > 890 && asked <= 900, "asked " + asked);
+        long otherwise = service.getAuthorizationToken(REGION, "dom", null, 0L, null, null)
+                .expirationEpochSeconds() - Instant.now().getEpochSecond();
+        assertTrue(otherwise > 43190 && otherwise <= 43200, "otherwise " + otherwise);
+    }
+
+    @Test
     void getAuthorizationTokenRejectsDurationsOutsideTheDocumentedRange() {
         service.createDomain(REGION, "dom", null, Map.of());
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -184,8 +185,8 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
         if (resolved != null && resolved.isObject()) {
             resolved.properties().iterator().forEachRemaining(field -> {
                 if (!OUTSIDE_THE_REQUEST.contains(field.getKey()) && !field.getValue().isNull()) {
-                    request.set(CfnApiShapeConverter.lowerFirst(field.getKey()),
-                            CfnApiShapeConverter.convert(field.getValue(), CfnApiShapeConverter.OMIT_NULL_PROPERTIES));
+                    request.set(ApiShapeConverter.lowerFirst(field.getKey()),
+                            ApiShapeConverter.convert(field.getValue(), ApiShapeConverter.OMIT_NULL_PROPERTIES));
                 }
             });
         }

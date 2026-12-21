@@ -36,7 +36,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -45,7 +44,6 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.PortAllocator;
@@ -60,6 +58,8 @@ import io.floci.aws.testing.GpuFixtures;
 import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -2113,12 +2113,13 @@ class Ec2ContainerManagerTest {
         List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness);
         List<Instance> shutDown = new CopyOnWriteArrayList<>();
         harness.manager.setGuestShutdownHandler(shutDown::add);
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
         RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
         when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
         when(restart.exec()).thenAnswer(invocation -> {
-            when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenReturn(ContainerLiveness.NOT_RUNNING);
+            liveness.set(ContainerLiveness.NOT_RUNNING);
             exitWatches.getFirst().onNext(exitStatus(0));
-            when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenReturn(ContainerLiveness.RUNNING);
+            liveness.set(ContainerLiveness.RUNNING);
             return null;
         });
 
@@ -2126,7 +2127,7 @@ class Ec2ContainerManagerTest {
 
         harness.manager.reboot(instance);
         awaitUntil(() -> exitWatches.size() == 2, Duration.ofSeconds(5));
-        when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        liveness.set(ContainerLiveness.NOT_RUNNING);
         exitWatches.getLast().onNext(exitStatus(130));
 
         assertEquals(1, shutDown.size(), "only the exit after the reboot is the guest's");
@@ -2217,6 +2218,7 @@ class Ec2ContainerManagerTest {
         List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness);
         List<Instance> shutDown = new CopyOnWriteArrayList<>();
         harness.manager.setGuestShutdownHandler(shutDown::add);
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
         RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
         when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
         CountDownLatch firstRestartMayFinish = new CountDownLatch(1);
@@ -2228,9 +2230,9 @@ class Ec2ContainerManagerTest {
             }
             // The second restart's exit reaches the watch the first reboot re-armed.
             awaitUntil(() -> exitWatches.size() >= 2, Duration.ofSeconds(5));
-            when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenReturn(ContainerLiveness.NOT_RUNNING);
+            liveness.set(ContainerLiveness.NOT_RUNNING);
             exitWatches.getLast().onNext(exitStatus(0));
-            when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenReturn(ContainerLiveness.RUNNING);
+            liveness.set(ContainerLiveness.RUNNING);
             return null;
         });
 
@@ -3479,6 +3481,16 @@ class Ec2ContainerManagerTest {
         return watches;
     }
 
+    /**
+     * Stubs the container's liveness once, before the manager's threads use the mock. Stubbing a mock again while
+     * another thread calls it can attach the answer to that other call, so the test flips the returned value instead.
+     */
+    private static AtomicReference<ContainerLiveness> stubLiveness(LaunchHarness harness) {
+        AtomicReference<ContainerLiveness> liveness = new AtomicReference<>(ContainerLiveness.RUNNING);
+        when(harness.lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenAnswer(invocation -> liveness.get());
+        return liveness;
+    }
+
     private static Instance launchRunningInstance(LaunchHarness harness, String instanceId,
                                                   List<ResultCallback<WaitResponse>> exitWatches) throws Exception {
         harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
@@ -4421,13 +4433,13 @@ class Ec2ContainerManagerTest {
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.services()).thenReturn(services);
         when(services.ec2()).thenReturn(ec2);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
         when(ec2.sshPortRangeStart()).thenReturn(2200);
         when(ec2.sshPortRangeEnd()).thenReturn(2299);
         when(ec2.imdsPort()).thenReturn(9169);
         when(ec2.instanceResourceLimits()).thenReturn(true);
 
         EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
+        when(docker.network()).thenReturn(Optional.empty());
         when(docker.logMaxSize()).thenReturn("10m");
         when(docker.logMaxFile()).thenReturn("3");
         when(docker.extraLabels()).thenReturn(List.of());

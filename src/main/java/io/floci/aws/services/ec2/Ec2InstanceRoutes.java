@@ -12,10 +12,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
@@ -52,8 +48,6 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
     /** The VPCs ({@code account/region/vpc}) that have had a programmable route since Floci started. */
     private final Set<String> routedVpcs = ConcurrentHashMap.newKeySet();
-    /** Instances an update is queued for; a change that finds one queued leaves it to that update. */
-    private final Set<String> queued = ConcurrentHashMap.newKeySet();
     /** Instances whose queued program runs even with no route due: restored ones, which may hold Floci's routes. */
     private final Set<String> reconcile = ConcurrentHashMap.newKeySet();
     /** The instances and destinations told their route to a peering connection is a blackhole under enforcement. */
@@ -73,9 +67,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
 
     /** The routes a program reported it set in the namespace numbered {@code namespace}. */
     private record Programmed(long namespace, List<VpcRoutes.Entry> routes) {}
-    /** Started by the first update, so a service that never has one starts no thread. */
-    private ExecutorService updates;
-    private boolean closed;
+    private final KeyedUpdateQueue updates = new KeyedUpdateQueue("ec2-instance-routes", "EC2 instance");
 
     Ec2InstanceRoutes(Ec2Service ec2, Ec2ContainerManager containers, BooleanSupplier enabled) {
         this.ec2 = ec2;
@@ -161,29 +153,12 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
 
     /** Waits until the updates queued so far have run; for tests. */
     void awaitUpdates() throws Exception {
-        updates().submit(() -> { }).get(60, TimeUnit.SECONDS);
+        updates.awaitUpdates();
     }
 
     /** Stops the update thread; no update runs after. */
-    synchronized void close() {
-        closed = true;
-        if (updates != null) {
-            updates.shutdownNow();
-        }
-    }
-
-    private synchronized ExecutorService updates() {
-        if (closed) {
-            throw new RejectedExecutionException("EC2 instance route updates are stopped");
-        }
-        if (updates == null) {
-            updates = Executors.newSingleThreadExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "ec2-instance-routes");
-                thread.setDaemon(true);
-                return thread;
-            });
-        }
-        return updates;
+    void close() {
+        updates.close();
     }
 
     private static String vpcKey(Instance instance) {
@@ -215,23 +190,14 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     private void queue(Instance instance) {
         String instanceId = instance.getInstanceId();
         String owner = instance.getOwnerId();
-        if (!queued.add(instanceId)) {
-            return;
-        }
-        try {
-            updates().execute(() -> {
-                queued.remove(instanceId);
-                // As it is when the update runs, not when it was queued.
-                Instance current = ec2.findInstanceById(owner, instanceId);
-                boolean forced = reconcile.remove(instanceId);
-                if (current != null) {
-                    program(current, forced);
-                }
-            });
-        } catch (RejectedExecutionException e) {
-            queued.remove(instanceId);
-            LOG.warnv("Could not update the routes of EC2 instance {0}: {1}", instanceId, e.getMessage());
-        }
+        updates.queue(instanceId, () -> {
+            // As it is when the update runs, not when it was queued.
+            Instance current = ec2.findInstanceById(owner, instanceId);
+            boolean forced = reconcile.remove(instanceId);
+            if (current != null) {
+                program(current, forced);
+            }
+        });
     }
 
     /**
@@ -307,29 +273,40 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     }
 
     /**
-     * The routes of {@code instance}'s subnet's table that it can be given. One through an instance that isn't running,
-     * a detached interface or a target that is gone is a blackhole, as on AWS: the traffic is dropped, not sent
-     * around a stopped firewall or NAT instance by another route. None through itself, nor a link-local one; one
-     * covering an address the instance reaches Floci at is left out by {@link VpcRoutes#script}, which resolves those
-     * addresses as the instance does.
+     * The routes of {@code instance}'s subnet's table that it can be given ({@link #subnetRoutes}), but none through
+     * itself; a route to a peering connection or a transit gateway is a blackhole under security group enforcement.
      */
     List<VpcRoutes.Entry> routesOf(Instance instance) {
         if (instance.getVpcId() == null || instance.getSubnetId() == null) {
             return List.of();
         }
-        List<RouteTable> tables = ec2.describeRouteTables(instance.getOwnerId(), instance.getRegion(), List.of(),
-                Map.of("vpc-id", List.of(instance.getVpcId())));
-        List<RouteTable> applicable = VpcRoutes.applicableTables(instance.getVpcId(),
-                List.of(instance.getSubnetId()), tables);
-        return VpcRoutes.resolve("EC2 instance " + instance.getInstanceId(), instance.getOwnerId(),
-                        instance.getRegion(), applicable, ec2, true).stream()
-                .filter(entry -> VpcRoutes.notLinkLocal("EC2 instance " + instance.getInstanceId(), entry))
+        return subnetRoutes(ec2, "EC2 instance " + instance.getInstanceId(), instance.getOwnerId(),
+                        instance.getRegion(), instance.getVpcId(), instance.getSubnetId()).stream()
                 .filter(entry -> !instance.getInstanceId().equals(entry.targetInstanceId()))
-                .map(entry -> entry.gatewayIp() == null || entry.targetInstanceId() == null
-                        || isRunning(instance.getOwnerId(), entry.targetInstanceId())
-                        ? entry : new VpcRoutes.Entry(entry.destinationCidrBlock(), null, entry.targetInstanceId()))
                 .map(entry -> entry.tunnel() && ec2.isSecurityGroupEnforcementEnabled()
                         ? unsupportedUnderEnforcement(instance, entry) : entry)
+                .toList();
+    }
+
+    /**
+     * The routes of {@code subnetId}'s table that a namespace in it can be given. One through an instance that isn't
+     * running, a detached interface or a target that is gone is a blackhole, as on AWS: the traffic is dropped, not
+     * sent around a stopped firewall or NAT instance by another route. No link-local one; one covering an address the
+     * namespace reaches Floci at is left out by {@link VpcRoutes#script}, which resolves those addresses as the
+     * namespace does.
+     *
+     * @param programmedFor what the routes are for, for the log
+     */
+    static List<VpcRoutes.Entry> subnetRoutes(Ec2Service ec2, String programmedFor, String accountId, String region,
+                                              String vpcId, String subnetId) {
+        List<RouteTable> tables = ec2.describeRouteTables(accountId, region, List.of(),
+                Map.of("vpc-id", List.of(vpcId)));
+        List<RouteTable> applicable = VpcRoutes.applicableTables(vpcId, List.of(subnetId), tables);
+        return VpcRoutes.resolve(programmedFor, accountId, region, applicable, ec2, true).stream()
+                .filter(entry -> VpcRoutes.notLinkLocal(programmedFor, entry))
+                .map(entry -> entry.gatewayIp() == null || entry.targetInstanceId() == null
+                        || isRunning(ec2, accountId, entry.targetInstanceId())
+                        ? entry : new VpcRoutes.Entry(entry.destinationCidrBlock(), null, entry.targetInstanceId()))
                 .toList();
     }
 
@@ -348,7 +325,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
         return new VpcRoutes.Entry(entry.destinationCidrBlock(), null, null);
     }
 
-    private boolean isRunning(String accountId, String instanceId) {
+    private static boolean isRunning(Ec2Service ec2, String accountId, String instanceId) {
         Instance target = ec2.findInstanceById(accountId, instanceId);
         return target != null && target.getState() != null && "running".equals(target.getState().getName());
     }

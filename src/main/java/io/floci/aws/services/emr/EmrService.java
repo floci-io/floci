@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.HttpProbes;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -15,7 +14,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.SparkConnectProxy;
@@ -42,6 +40,8 @@ import io.floci.aws.services.emrserverless.SparkConnectSessionOwner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
 import io.quarkus.runtime.StartupEvent;
@@ -2721,6 +2721,22 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         List<EmrReleaseCatalog.InstanceType> types = EmrReleaseCatalog.INSTANCE_TYPES;
         return Pagination.paginate(types, positionIn(types), INSTANCE_TYPE_PAGE, marker,
                 "ListSupportedInstanceTypes|" + label, EmrService::invalidToken);
+    }
+
+    /**
+     * The version the release catalogue lists for an application a cluster names without one, or null where the
+     * label is not in the catalogue or the catalogue does not list the application.
+     */
+    public String catalogVersion(String releaseLabel, String applicationName) {
+        if (releaseLabel == null || applicationName == null) {
+            return null;
+        }
+        return findRelease(releaseLabel)
+                .flatMap(r -> r.applications().stream()
+                        .filter(a -> a.name().equalsIgnoreCase(applicationName))
+                        .findFirst())
+                .map(EmrReleaseCatalog.Application::version)
+                .orElse(null);
     }
 
     private Optional<EmrReleaseCatalog.Release> findRelease(String label) {

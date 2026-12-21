@@ -94,7 +94,7 @@ returns with `imageStatus` `ACTIVE`, the status AWS gives an image in standard s
   - `GetDownloadUrlForLayer` returns `<scheme>://<repository URI host>/v2/<repo>/blobs/<digest>`, served by Floci's registry endpoint without credentials, in place of AWS's pre-signed S3 URL.
   - `BatchCheckLayerAvailability` lists held layers as `AVAILABLE`, and a layer the repository does not hold under `failures` as `MissingLayerDigest`.
 - **Image deletion.** `BatchDeleteImage` follows the AWS rules. Deleting by `imageTag` removes only that tag: when other tags reference the same manifest they keep serving the shared digest, so `docker pull`, `batch-get-image` and `describe-images` by a surviving tag still find the image. The manifest is deleted once the last tag referencing it goes. Deleting by `imageDigest` removes the image together with all of its tags, and the response reports one `imageIds` entry per removed tag, as the API reference's example does. Unknown tags come back per entry under `failures` as `ImageNotFound`. A manifest write to the repository, a `docker push`, a `crane delete` or a `PutImage`, is coordinated with the delete that rewrites a shared manifest under its surviving tags, so a push that arrives during the delete is never overwritten by the restore; it waits and lands after it.
-- **Authorization.** `GetAuthorizationToken` returns `Base64("AWS:floci")` plus a proxy endpoint. The backing `registry:2` runs without auth, so any `aws ecr get-login-password | docker login` succeeds.
+- **Authorization.** `GetAuthorizationToken` returns `Base64("AWS:floci")` plus a proxy endpoint, Floci's own port. Floci's registry endpoint takes the login, so any `aws ecr get-login-password | docker login` to that endpoint succeeds. The backing `registry:2` itself takes only Floci's own requests (see [The backing registry](#the-backing-registry)).
 - **Pull through cache rule configuration.** Pull-through cache rule actions persist AWS-compatible rule metadata with account and Region isolation. A rule created without `upstreamRepositoryPrefix` reports `ROOT` only when its upstream is another ECR registry; for any other upstream the field is left out of the response, as AWS does. A rule stored by an earlier Floci release keeps the `ROOT` it was saved with until it is recreated. `UpdatePullThroughCacheRule` preserves fields omitted by the request and refreshes `updatedAt`. `ValidatePullThroughCacheRule` checks that the rule exists and reports it as valid; Floci does not contact the upstream registry or validate credentials. Rules do not proxy or cache images from the configured upstream registry.
 - **Registry settings.** The registry policy, replication configuration and scanning configuration are kept per account and Region and returned as written. Floci does not replicate or scan images, or evaluate the registry policy.
   - Each request is checked against the constraints of the ECR service model, vendored in `src/main/resources/aws/ecr-request-shapes.json` by `tools/aws/regen_ecr_shapes.py`: member types, required members, lengths and counts, patterns and enum values. A request outside them is `InvalidParameterException` in ECR's form, `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'`.
@@ -189,6 +189,21 @@ changing image pull-time tracking.
 | `FLOCI_SERVICES_ECR_TLS_ENABLED` | `false` | Reserved for future ACM-backed TLS |
 
 When Docker reports the chosen registry port as already in use, for example by another emulator on the same daemon, Floci tries the next free port in the range. When no port in the range is free, startup fails and the error names the ports Docker refused. Any other startup error, such as an unreachable Docker daemon or a failed image pull, fails at once.
+
+### The backing registry
+
+Only Floci uses the backing registry: `docker login`, push and pull, and the images Lambda, ECS and EMR Serverless
+pull all go to Floci's own port, where ECR's repository and tag checks apply. The registry takes only Floci's own
+requests: it authenticates each one with a credential Floci makes afresh each time it starts and holds only in memory,
+and refuses a request without it. Because of that, when Floci starts and adopts a registry an earlier run left
+running, it restarts the registry first: pushes and pulls through Floci wait a few seconds for it.
+
+A push or pull sent straight to the backing registry's own port (`FLOCI_SERVICES_ECR_REGISTRY_BASE_PORT`, `5100` by
+default), even with an ECR token, is refused with `401`. Address images by the `repositoryUri` ECR returns, and log
+in to the `proxyEndpoint` that `GetAuthorizationToken` returns: both are on Floci's own port.
+
+Floci uses the registry only once it refuses a request without the credential. A registry image that ignores the
+authentication settings is not used, and the ECR start fails with an error that says so.
 
 ### Docker Compose port mapping
 

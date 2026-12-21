@@ -6,6 +6,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CustomResourceLiveness;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -22,7 +24,11 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ecr.EcrService;
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
 import io.floci.aws.services.lambda.durable.DurableWire;
 import io.floci.aws.services.lambda.durable.model.DurableErrorObject;
@@ -136,6 +142,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int LIST_FUNCTIONS_PAGE_SIZE = 50;
     private static final int FUNCTION_URL_CONFIGS_PAGE_SIZE = 50;
     private static final int MAX_LIST_FUNCTIONS_ITEMS = 10_000;
+    private static final int LIST_ESM_PAGE_SIZE = 100;
+    private static final int MAX_LIST_ESM_ITEMS = 10_000;
     private static final int MAX_ENVIRONMENT_BYTES = 4096;
     private static final int MAX_ENVIRONMENT_DIAGNOSTIC_BYTES = 5120;
     // UpdateFunctionCode S3Bucket (3-63 characters, [0-9A-Za-z\.\-_]*(?<!\.)) and S3Key (1-1024) shapes.
@@ -234,6 +242,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final CustomResourceLiveness customResourceLiveness;
     private final DurableExecutionService durableExecutionService;
     private final ObjectMapper objectMapper;
+    // Floci's ECR, which an image function's tag is resolved to a digest through; null in a test without it.
+    private final EcrService ecrService;
+    // null in unit tests, which check no execution role
+    private final RoleResourceAccessAuthorizer roleAccess;
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Object> policyMutationLocks = new ConcurrentHashMap<>();
@@ -241,6 +253,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final SignedMarkers listFunctionMarkers = new SignedMarkers();
     private final SignedMarkers codeSigningFunctionMarkers = new SignedMarkers();
     private final SignedMarkers functionUrlMarkers = new SignedMarkers();
+    private final SignedMarkers eventSourceMappingMarkers = new SignedMarkers();
 
     /**
      * Package-private constructor for testing without CDI. Config defaults
@@ -287,6 +300,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                   RegionResolver regionResolver,
                   StorageFactory storageFactory,
                   Ec2Service ec2Service) {
+        this(functionStore, warmPool, codeStore, zipExtractor, config, regionResolver, storageFactory, ec2Service,
+                null);
+    }
+
+    /** Package-private constructor for tests that resolve an image function's digest through a supplied ECR. */
+    LambdaService(LambdaFunctionStore functionStore,
+                  WarmPool warmPool,
+                  CodeStore codeStore,
+                  ZipExtractor zipExtractor,
+                  EmulatorConfig config,
+                  RegionResolver regionResolver,
+                  StorageFactory storageFactory,
+                  Ec2Service ec2Service,
+                  EcrService ecrService) {
+        this.ecrService = ecrService;
+        this.roleAccess = null;
         this.functionStore = functionStore;
         this.executorService = null;
         this.concurrencyLimiter = new LambdaConcurrencyLimiter();
@@ -341,7 +370,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 customResourceLiveness, durableExecutionService, objectMapper, null);
     }
 
-    @Inject
     public LambdaService(LambdaFunctionStore functionStore,
                          LambdaExecutorService executorService,
                          LambdaConcurrencyLimiter concurrencyLimiter,
@@ -365,6 +393,71 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          DurableExecutionService durableExecutionService,
                          ObjectMapper objectMapper,
                          LambdaCodeSigningConfigService codeSigningConfigService) {
+        this(functionStore, executorService, concurrencyLimiter, warmPool, codeStore, zipExtractor, config,
+                regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
+                kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
+                customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, null);
+    }
+
+    public LambdaService(LambdaFunctionStore functionStore,
+                         LambdaExecutorService executorService,
+                         LambdaConcurrencyLimiter concurrencyLimiter,
+                         WarmPool warmPool,
+                         CodeStore codeStore,
+                         ZipExtractor zipExtractor,
+                         EmulatorConfig config,
+                         RegionResolver regionResolver,
+                         EsmStore esmStore,
+                         LambdaAliasStore aliasStore,
+                         LambdaTargetResolver targetResolver,
+                         S3Service s3Service,
+                         SqsService sqsService,
+                         SqsEventSourcePoller poller,
+                         KinesisEventSourcePoller kinesisPoller,
+                         DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller,
+                         StorageFactory storageFactory,
+                         LambdaLayerService layerService,
+                         Ec2Service ec2Service,
+                         CustomResourceLiveness customResourceLiveness,
+                         DurableExecutionService durableExecutionService,
+                         ObjectMapper objectMapper,
+                         LambdaCodeSigningConfigService codeSigningConfigService,
+                         EcrService ecrService) {
+        this(functionStore, executorService, concurrencyLimiter, warmPool, codeStore, zipExtractor, config,
+                regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
+                kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
+                customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
+                null);
+    }
+
+    @Inject
+    public LambdaService(LambdaFunctionStore functionStore,
+                         LambdaExecutorService executorService,
+                         LambdaConcurrencyLimiter concurrencyLimiter,
+                         WarmPool warmPool,
+                         CodeStore codeStore,
+                         ZipExtractor zipExtractor,
+                         EmulatorConfig config,
+                         RegionResolver regionResolver,
+                         EsmStore esmStore,
+                         LambdaAliasStore aliasStore,
+                         LambdaTargetResolver targetResolver,
+                         S3Service s3Service,
+                         SqsService sqsService,
+                         SqsEventSourcePoller poller,
+                         KinesisEventSourcePoller kinesisPoller,
+                         DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller,
+                         StorageFactory storageFactory,
+                         LambdaLayerService layerService,
+                         Ec2Service ec2Service,
+                         CustomResourceLiveness customResourceLiveness,
+                         DurableExecutionService durableExecutionService,
+                         ObjectMapper objectMapper,
+                         LambdaCodeSigningConfigService codeSigningConfigService,
+                         EcrService ecrService,
+                         RoleResourceAccessAuthorizer roleAccess) {
+        this.roleAccess = roleAccess;
+        this.ecrService = ecrService;
         this.customResourceLiveness = customResourceLiveness;
         this.durableExecutionService = durableExecutionService;
         this.functionStore = functionStore;
@@ -698,6 +791,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             String imageUri = (String) code.get("ImageUri");
             if (imageUri != null) {
                 fn.setImageUri(imageUri);
+                fn.setResolvedImageUri(resolveImageUri(imageUri));
             }
             String zipFileBase64 = (String) code.get("ZipFile");
             if (zipFileBase64 != null) {
@@ -930,26 +1024,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return LambdaArnUtils.resolveWithRegion(region, functionName, queryQualifier);
     }
 
-    private record ResolvedFunctionTarget(String functionArn, String functionName) {}
+    private record ResolvedFunctionTarget(String functionArn, String functionName, String role) {}
 
     private ResolvedFunctionTarget resolveFunctionTarget(String region, LambdaArnUtils.ResolvedFunctionRef fnRef) {
         String name = fnRef.name();
         LambdaFunction fn = getFunction(region, name);
         String qualifier = fnRef.qualifier();
         if (qualifier == null) {
-            return new ResolvedFunctionTarget(fn.getFunctionArn(), name);
+            return new ResolvedFunctionTarget(fn.getFunctionArn(), name, fn.getRole());
         }
         if ("$LATEST".equals(qualifier)) {
-            return new ResolvedFunctionTarget(fn.getFunctionArn() + ":$LATEST", name);
+            return new ResolvedFunctionTarget(fn.getFunctionArn() + ":$LATEST", name, fn.getRole());
         }
         if (qualifier.chars().allMatch(Character::isDigit)) {
             LambdaFunction versionFn = functionStore.get(region, name, qualifier)
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                             "Function version not found: " + name + ":" + qualifier, 404));
-            return new ResolvedFunctionTarget(versionFn.getFunctionArn(), name);
+            return new ResolvedFunctionTarget(versionFn.getFunctionArn(), name, versionFn.getRole());
         }
         LambdaAlias alias = getAlias(region, name, qualifier);
-        return new ResolvedFunctionTarget(alias.getAliasArn(), name);
+        String role = functionStore.get(region, name, alias.getFunctionVersion())
+                .map(LambdaFunction::getRole).orElse(fn.getRole());
+        return new ResolvedFunctionTarget(alias.getAliasArn(), name, role);
     }
 
     public List<LambdaFunction> listFunctions(String region) {
@@ -957,11 +1053,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public PaginatedResult<LambdaFunction> listFunctions(String region, String maxItems, String marker) {
-        List<String> errors = new ArrayList<>();
-        Integer requested = LambdaPagination.parseMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS);
         String scope = regionResolver.getAccountId() + "\n" + region + "\n";
         return LambdaPagination.paginate(listFunctions(region), LambdaFunction::getFunctionName,
                 requested, LIST_FUNCTIONS_PAGE_SIZE, marker, listFunctionMarkers, scope);
@@ -977,13 +1069,51 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // identifies neither state (issue #3007). The monitor is reentrant and per function ARN, so
         // the nested acquisitions further down, and publishVersion's own when Publish is set, are
         // no-ops rather than a second lock.
+        // The registry lookup can take seconds, so it runs before the lock rather than holding other updaters.
+        // A dry run changes nothing, so it never reaches the registry.
+        String imageUri = (String) request.get("ImageUri");
+        String resolvedImageUri = imageUri == null || booleanMember(request, "DryRun")
+                ? null : resolveImageUri(imageUri);
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-            return updateFunctionCodeLocked(region, fn, request);
+            // Read again under the lock: a DeleteFunction during the lookup must not be undone by saving the old object.
+            return updateFunctionCodeLocked(region, getFunction(region, functionName), request, resolvedImageUri);
         }
     }
 
+    /**
+     * The image's repository pinned to the digest Floci's ECR holds for its tag, which is what AWS records as
+     * Code.ResolvedImageUri when the image is deployed. Null where the image is not in Floci's ECR or its digest
+     * cannot be read (no Docker, no such tag): GetFunction then reports the URI as given.
+     */
+    private String resolveImageUri(String imageUri) {
+        Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
+        if (image.isEmpty() || ecrService == null) {
+            return null;
+        }
+        String tag = image.get().tag();
+        String digest;
+        try {
+            digest = ecrService.ownImageDigest(imageUri, regionResolver.getAccountId()).orElse(null);
+        } catch (AwsException e) {
+            throw new AwsException("ServiceException", "The image " + imageUri + " could not be resolved: "
+                    + e.getMessage(), 500);
+        }
+        if (digest == null) {
+            return null;
+        }
+        String uri = imageUri;
+        int at = uri.indexOf('@');
+        if (at >= 0) {
+            uri = uri.substring(0, at);
+        }
+        if (tag != null && uri.endsWith(":" + tag)) {
+            uri = uri.substring(0, uri.length() - tag.length() - 1);
+        }
+        return uri + "@" + digest;
+    }
+
     private LambdaFunction updateFunctionCodeLocked(String region, LambdaFunction fn,
-                                                    Map<String, Object> request) {
+                                                    Map<String, Object> request, String resolvedImageUri) {
         String functionName = fn.getFunctionName();
         List<String> architectures = validateArchitectures(request.get("Architectures"));
 
@@ -1007,7 +1137,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             fn.setS3Key(null);
         }
         if (imageUri != null) {
-            fn.setImageUri(imageUri);
+            synchronized (lockForImageUriPair(fn.getFunctionArn())) {
+                fn.setImageUri(imageUri);
+                fn.setResolvedImageUri(resolvedImageUri);
+            }
         }
         if (s3Bucket != null && s3Key != null) {
             if ("hot-reload".equals(s3Bucket)) {
@@ -1913,6 +2046,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String queueUrl = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? AwsArnUtils.arnToQueueUrl(eventSourceArn, config != null ? config.effectiveBaseUrl() : null)
                 : null;
+        if (queueUrl != null) {
+            requireQueueAccess(target.role(), eventSourceArn, resolvedRegion);
+        }
 
         EventSourceMapping esm = new EventSourceMapping();
         esm.setUuid(UUID.randomUUID().toString());
@@ -1951,6 +2087,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         LOG.infov("Created ESM {0}: {1} → {2}", esm.getUuid(), eventSourceArn, resolvedName);
         return esm;
+    }
+
+    /**
+     * With IAM enforcement on, refuses to map a queue to a function whose execution role may not read it, as Lambda
+     * refuses CreateEventSourceMapping, whether the mapping is enabled or not: the role is checked for each action the
+     * managed policy the Lambda developer guide names allows on a queue
+     * ({@link IamAuthorizedActions#eventSourceMappingRoleActions}). Measured in us-east-1 on 2026-12-20: Lambda asks
+     * for ReceiveMessage, then DeleteMessage, then GetQueueAttributes, the policy's order, and names the first one the
+     * role lacks.
+     */
+    private void requireQueueAccess(String roleArn, String queueArn, String region) {
+        if (roleAccess == null || !config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        String namespace = AwsArnUtils.parse(queueArn).service();
+        for (String action : IamAuthorizedActions.eventSourceMappingRoleActions(namespace)) {
+            if (roleAccess.resourceRefusal(roleArn, action, queueArn, region).isPresent()) {
+                throw new AwsException("InvalidParameterValueException",
+                        "The function execution role does not have permissions to call "
+                                + action.substring(namespace.length() + 1) + " on SQS", 400);
+            }
+        }
     }
 
     private EventSourceMapping.DestinationConfig parseDestinationConfig(Map<String, Object> request) {
@@ -2463,6 +2621,19 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return mappings;
     }
 
+    public PaginatedResult<EventSourceMapping> listEventSourceMappings(String functionArn, String eventSourceArn,
+                                                                       String maxItems, String marker) {
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, MAX_LIST_ESM_ITEMS);
+        List<EventSourceMapping> mappings = listEventSourceMappings(functionArn, eventSourceArn);
+        String function = functionArn == null || functionArn.isBlank() ? ""
+                : LambdaArnUtils.resolve(functionArn).name();
+        String source = eventSourceArn == null || eventSourceArn.isBlank() ? "" : eventSourceArn;
+        String scope = regionResolver.getAccountId() + "\n" + regionResolver.getRegion() + "\n"
+                + function + "\n" + source + "\n";
+        return LambdaPagination.paginate(mappings, EventSourceMapping::getUuid, requested, LIST_ESM_PAGE_SIZE,
+                marker, eventSourceMappingMarkers, scope);
+    }
+
     public EventSourceMapping updateEventSourceMapping(String uuid, Map<String, Object> request) {
         validateEventSourceMappingStructures(request);
 
@@ -2819,6 +2990,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setS3Key(fn.getS3Key());
             snapshot.setHotReloadHostPath(fn.getHotReloadHostPath());
             snapshot.setImageUri(fn.getImageUri());
+            snapshot.setResolvedImageUri(fn.getResolvedImageUri());
             snapshot.setImageConfigCommand(fn.getImageConfigCommand());
             snapshot.setImageConfigEntryPoint(fn.getImageConfigEntryPoint());
             snapshot.setImageConfigWorkingDirectory(fn.getImageConfigWorkingDirectory());
@@ -3747,11 +3919,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public PaginatedResult<LambdaUrlConfig> listFunctionUrlConfigs(
             String region, String functionName, String maxItems, String marker) {
         requireFunctionUrlsAvailable(region);
-        List<String> errors = new ArrayList<>();
-        Integer requested = LambdaPagination.parseMaxItems(maxItems, FUNCTION_URL_CONFIGS_PAGE_SIZE, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer requested = LambdaPagination.requireMaxItems(maxItems, FUNCTION_URL_CONFIGS_PAGE_SIZE);
 
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, null);
         validateFunctionUrlQualifier(ref.qualifier());
@@ -4080,6 +4248,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     /** Package-private (not private) so tests can hold this lock to prove a critical section waits for it. */
     Object lockForConcurrencyOp(String functionArn) {
         return functionStore.lockForConcurrencyOp(functionArn);
+    }
+
+    /** Package-private so LambdaController can read ImageUri/ResolvedImageUri as a consistent pair. */
+    Object lockForImageUriPair(String functionArn) {
+        return functionStore.lockForImageUriPair(functionArn);
     }
 
     public LambdaFunction getFunctionByUrlId(String urlId) {
@@ -4445,7 +4618,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         String principalOrgId = (String) request.get("PrincipalOrgID");
         if (principalOrgId != null) {
-            stringEquals.put("aws:PrincipalOrgID", principalOrgId);
+            stringEquals.put(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_ID), principalOrgId);
         }
         String eventSourceToken = (String) request.get("EventSourceToken");
         if (eventSourceToken != null) {

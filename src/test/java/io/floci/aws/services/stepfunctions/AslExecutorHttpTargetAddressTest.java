@@ -6,6 +6,7 @@ import io.floci.aws.services.eventbridge.EventBridgeInvoker;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import io.vertx.core.net.SelfSignedCertificate;
 import io.vertx.mutiny.core.Vertx;
 import io.vertx.mutiny.core.http.HttpServer;
@@ -143,6 +144,19 @@ class AslExecutorHttpTargetAddressTest {
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         assertEquals(1, hits.get());
+    }
+
+    @Test
+    void theRequestLogCarriesNeitherTheQueryNorTheUserInfoOfTheEndpoint() {
+        String secret = "APIKEYVALUE0123";
+        List<String> logged = LogCapture.capture(AslExecutor.class, () -> {
+            Execution execution = run(executor(null),
+                    "http://user:" + secret + "@127.0.0.1:" + port + "/json?api_key=" + secret);
+            assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
+        }).stream().map(LogCapture::formatted).toList();
+
+        assertTrue(logged.stream().anyMatch(line -> line.contains("/json")), logged.toString());
+        assertTrue(logged.stream().noneMatch(line -> line.contains(secret)), logged.toString());
     }
 
     @Test

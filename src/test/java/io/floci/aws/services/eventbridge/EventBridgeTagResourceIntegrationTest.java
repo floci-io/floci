@@ -419,7 +419,7 @@ class EventBridgeTagResourceIntegrationTest {
 
     @Test
     @Order(10)
-    void deleteArchiveClearsCentralTagging() {
+    void archiveTagsAreRefusedAndDeleteLeavesNoCentralTagging() {
         String busName = "archive-tag-bus";
         String busArn = given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
@@ -449,7 +449,7 @@ class EventBridgeTagResourceIntegrationTest {
             .statusCode(200)
             .extract().jsonPath().getString("ArchiveArn");
 
-        // Tag the archive
+        // AWS does not tag archives: the call is refused as an operation disabled in the region
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", "AWSEvents.TagResource")
@@ -464,9 +464,11 @@ class EventBridgeTagResourceIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
+            .statusCode(400)
+            .body("__type", equalTo("UnknownOperationException"))
+            .body("message", equalTo("Operation is disabled in this region."));
 
-        // Verify it is registered in central tagging service
+        // Nothing is registered in the central tagging service
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", "ResourceGroupsTaggingAPI_20170126.GetResources")
@@ -475,11 +477,7 @@ class EventBridgeTagResourceIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("ResourceTagMappingList", hasSize(1))
-            .body("ResourceTagMappingList[0].ResourceARN", equalTo(archiveArn))
-            .body("ResourceTagMappingList[0].Tags", hasSize(1))
-            .body("ResourceTagMappingList[0].Tags[0].Key", equalTo("ArchiveType"))
-            .body("ResourceTagMappingList[0].Tags[0].Value", equalTo("Testing"));
+            .body("ResourceTagMappingList", hasSize(0));
 
         // Delete the archive
         given()

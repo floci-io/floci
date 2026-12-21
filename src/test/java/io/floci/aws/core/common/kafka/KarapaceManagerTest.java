@@ -2,18 +2,18 @@ package io.floci.aws.core.common.kafka;
 
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -82,7 +82,7 @@ class KarapaceManagerTest {
 
         lenient().when(config.services()).thenReturn(services);
         lenient().when(services.pipes()).thenReturn(pipes);
-        lenient().when(services.dockerNetwork()).thenReturn(Optional.empty());
+        lenient().when(docker.network()).thenReturn(Optional.empty());
         lenient().when(pipes.kafkaRestBridge()).thenReturn(bridge);
         lenient().when(bridge.defaultImage()).thenReturn("ghcr.io/aiven-open/karapace:6.2.4");
         lenient().when(bridge.hostPortBase()).thenReturn(9500);

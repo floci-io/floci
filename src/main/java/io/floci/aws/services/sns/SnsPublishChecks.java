@@ -2,6 +2,7 @@ package io.floci.aws.services.sns;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 
 import java.math.BigDecimal;
@@ -20,8 +21,6 @@ final class SnsPublishChecks {
     private static final int MAX_ID_LENGTH = 80;
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_NUMBER_PRECISION = 38;
-    private static final String ALLOWED_CHARACTERS =
-            "#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]";
     private static final List<String> TYPE_PREFIXES = List.of("String", "Number", "Binary");
     private static final Set<String> RESERVED_NAMES = reservedNames();
 
@@ -198,20 +197,12 @@ final class SnsPublishChecks {
     }
 
     private static void requireAllowedCharacters(String name, String text, String field) {
-        for (int i = 0; i < text.length(); ) {
-            int codePoint = text.codePointAt(i);
-            if (!isAllowedCharacter(codePoint)) {
-                throw invalidValue("Invalid binary character '#x" + hex(codePoint)
-                        + "' was found in the message attribute '" + name + "' " + field
-                        + ", the set of allowed characters is " + ALLOWED_CHARACTERS + ".");
-            }
-            i += Character.charCount(codePoint);
+        int codePoint = XmlCharacters.firstDisallowed(text);
+        if (codePoint >= 0) {
+            throw invalidValue("Invalid binary character '#x" + hex(codePoint)
+                    + "' was found in the message attribute '" + name + "' " + field
+                    + ", the set of allowed characters is " + XmlCharacters.ALLOWED + ".");
         }
-    }
-
-    private static boolean isAllowedCharacter(int c) {
-        return c == 0x9 || c == 0xA || c == 0xD || 0x20 <= c && c <= 0xD7FF
-                || 0xE000 <= c && c <= 0xFFFD || 0x10000 <= c;
     }
 
     private static void checkValue(String name, MessageAttributeValue attribute) {

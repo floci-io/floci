@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -28,8 +29,8 @@ import java.util.Set;
 public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(CodeBuildCfnProvisioner.class);
-    private static final CfnApiShapeConverter.Rules API_SHAPE =
-            new CfnApiShapeConverter.Rules(Map.of("BuildSpec", "buildspec"), Set.of(), Set.of(), false);
+    private static final ApiShapeConverter.Rules API_SHAPE =
+            new ApiShapeConverter.Rules(Map.of("BuildSpec", "buildspec"), Set.of(), Set.of(), false);
 
     private final CodeBuildJsonHandler codeBuildJsonHandler;
     private final RegionResolver regionResolver;
@@ -50,7 +51,7 @@ public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        ObjectNode request = (ObjectNode) CfnApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
+        ObjectNode request = (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
         boolean update = r.getPhysicalId() != null && !r.getPhysicalId().isBlank();
         String name = JsonNodes.asText(request.path("name"), null);
         if (name == null || name.isBlank()) {

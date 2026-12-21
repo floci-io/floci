@@ -69,7 +69,13 @@ class CfnSchemaCoverageTest {
             Path.of("src/main/resources/cloudformation/writable-property-gaps.tsv");
     private static final Path ROLLBACK_POLICY =
             Path.of("src/main/resources/cloudformation/rollback-policy.tsv");
-    private static final int UNCHECKED_ROLLBACK_POLICIES = 44;
+    private static final int UNCHECKED_ROLLBACK_POLICIES = 39;
+    private static final Path REPLACEMENT_POLICY =
+            Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
+    // These three counts only go down: a type moves to the engine, or its row is read.
+    private static final int PROVISIONER_ROWS = 70;
+    private static final int INLINE_ROWS = 20;
+    private static final int UNCHECKED_ROWS = 72;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final Path SCHEMA_SURFACE =
@@ -139,14 +145,14 @@ class CfnSchemaCoverageTest {
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable
      * property of the type counts as read without a name appearing in the source. Explicit, one entry
-     * per helper: {@code camelisedProperties} (AppSync), {@code CfnApiShapeConverter} over the resolved node
+     * per helper: {@code camelisedProperties} (AppSync), {@code ApiShapeConverter} over the resolved node
      * (CodeBuild, CodePipeline), {@code jsonObjectToMap} over it (Cognito user pool), {@code
      * toCamelCase} over it (Lambda web), {@code requestBody} (IoT domain configuration), {@code
      * request} (EventBridge V2).
      */
     private static final Set<String> WHOLESALE_CALLS = Set.of(
             "camelisedProperties(props, ctx)",
-            "CfnApiShapeConverter.convert(ctx.engine().resolveNode(props)",
+            "ApiShapeConverter.convert(ctx.engine().resolveNode(props)",
             "jsonObjectToMap(ctx.engine().resolveNode(props))",
             "toCamelCase(ctx.engine().resolveNodeOmittingNoValue(props)",
             "toCamelCase(resolved,",
@@ -212,6 +218,35 @@ class CfnSchemaCoverageTest {
         long unchecked = policies.values().stream().filter(policy -> policy.startsWith("unchecked:")).count();
         assertEquals(UNCHECKED_ROLLBACK_POLICIES, unchecked, "The unchecked rows of " + ROLLBACK_POLICY
                 + " only shrink: lower the number when a row is decided, and decide a new type's policy.");
+    }
+
+    @Test
+    void replacementPolicyCoversExactlyTheRollbackPolicyTypes() {
+        Map<String, String> policies = readTypeRows(REPLACEMENT_POLICY);
+        assertSameLines(render(policies), render(readTypeRows(ROLLBACK_POLICY)),
+                REPLACEMENT_POLICY + " does not match " + ROLLBACK_POLICY + ".",
+                "(missing types): add their replacement policies", "(extra types): remove their replacement policies");
+
+        // A file-wide search can attribute calls only when the owner serves exclusively engine types.
+        Map<String, List<String>> typesByOwner = inventory().entrySet().stream()
+                .collect(Collectors.groupingBy(Map.Entry::getValue,
+                        Collectors.mapping(Map.Entry::getKey, Collectors.toList())));
+        Map<String, ProvisionerScan> scans = scanProvisioners();
+        for (Map.Entry<String, List<String>> owner : typesByOwner.entrySet()) {
+            if (owner.getValue().stream().allMatch(type -> "engine".equals(policies.get(type)))) {
+                ProvisionerScan scan = scans.get(owner.getKey());
+                assertTrue(scan != null, () -> "No provisioner source scanned for " + owner.getKey());
+                assertTrue(!scan.classCode().contains("ReplacementCleanup.record("),
+                        () -> owner.getKey() + " calls ReplacementCleanup.record but serves only engine types");
+            }
+        }
+
+        assertEquals(PROVISIONER_ROWS, policies.values().stream().filter("provisioner"::equals).count(),
+                "The provisioner rows of " + REPLACEMENT_POLICY + " only shrink");
+        assertEquals(INLINE_ROWS, policies.values().stream().filter(policy -> policy.startsWith("inline:")).count(),
+                "The inline rows of " + REPLACEMENT_POLICY + " only shrink");
+        assertEquals(UNCHECKED_ROWS, policies.values().stream().filter(policy -> policy.startsWith("unchecked:")).count(),
+                "The unchecked rows of " + REPLACEMENT_POLICY + " only shrink");
     }
 
     @Test

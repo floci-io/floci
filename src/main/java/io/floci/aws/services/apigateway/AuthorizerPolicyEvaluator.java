@@ -3,6 +3,7 @@ package io.floci.aws.services.apigateway;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -136,9 +137,14 @@ public class AuthorizerPolicyEvaluator {
         return permits(policyDocument.toString(), methodArn, requestConditions(connection));
     }
 
-    /** Returns whether an already validated policy grants invocation of the method ARN. */
+    /**
+     * Returns whether an already validated policy grants invocation of the method ARN: allows, without denying, the
+     * action the developer guide checks an authorizer's policy for ({@code execute-api:Invoke}, its statement's verb
+     * {@code invoke}), as the generated table gives it.
+     */
     public boolean permits(String policyDocument, String methodArn, Map<String, List<String>> conditions) {
         return iamPolicyEvaluator.evaluate(CallerContext.of(List.of(policyDocument)), null,
-                "execute-api:Invoke", methodArn, conditions) == IamPolicyEvaluator.Decision.ALLOW;
+                IamAuthorizedActions.executeApiAuthorizerPolicy(), methodArn, conditions)
+                == IamPolicyEvaluator.Decision.ALLOW;
     }
 }

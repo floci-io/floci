@@ -950,9 +950,16 @@ public class RdsQueryHandler {
         Boolean publiclyAccessible;
         Boolean deletionProtection;
         try {
-            // These request members are accepted, but their modify behavior is not yet emulated.
+            // MultiAZ is accepted, but its modify behavior is not yet emulated; the managed-password members are validated below.
             parseOptionalBoolean(params, "MultiAZ");
-            parseOptionalBoolean(params, "ManageMasterUserPassword");
+            Boolean manage = parseOptionalBoolean(params, "ManageMasterUserPassword");
+            String secretKey = params.getFirst("MasterUserSecretKmsKeyId");
+            RdsService.validatePasswordNotManaged(manage, newPassword);
+            if (secretKey != null || Boolean.FALSE.equals(manage)) {
+                boolean currentlyManaged = service.getDbInstance(id, region).getMasterUserSecretArn() != null;
+                RdsService.validateSecretKeyNeedsManagement(manage, secretKey, currentlyManaged);
+                RdsService.validatePasswordNeededToUnmanage(manage, newPassword, currentlyManaged);
+            }
             iamEnabled = parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication");
             autoMinorVersionUpgrade = parseOptionalBoolean(params, "AutoMinorVersionUpgrade");
             publiclyAccessible = parseOptionalBoolean(params, "PubliclyAccessible");
@@ -1023,7 +1030,8 @@ public class RdsQueryHandler {
                 params.getFirst("LicenseModel"),
                 optionalInt(params.getFirst("Iops")),
                 optionalInt(params.getFirst("StorageThroughput")),
-                params.getFirst("PerformanceInsightsKMSKeyId"));
+                params.getFirst("PerformanceInsightsKMSKeyId"),
+                params.getFirst("DatabaseInsightsMode"));
     }
 
     /**
@@ -1669,6 +1677,7 @@ public class RdsQueryHandler {
         Boolean manageMasterUserPassword = manageStr != null ? Boolean.parseBoolean(manageStr) : null;
         String masterUserSecretKmsKeyId = params.getFirst("MasterUserSecretKmsKeyId");
         try {
+            RdsService.validatePasswordNotManaged(manageMasterUserPassword, newPassword);
             Boolean copyTagsToSnapshot = parseOptionalBoolean(params, "CopyTagsToSnapshot");
             LogExportChanges exportChanges = cloudwatchLogsExportChanges(params);
             Double serverlessV2Min = parseDoubleParam(params, "ServerlessV2ScalingConfiguration.MinCapacity");
@@ -3600,6 +3609,7 @@ public class RdsQueryHandler {
     }
 
     private String dbInstanceInnerXml(DbInstance i) {
+        RdsService.PerformanceInsightsSettings insights = service.effectivePerformanceInsights(i);
         DbEndpoint ep = i.getEndpoint();
         String engineStr = instanceEngine(i);
         String statusStr = statusLabel(reportedStatus(i));
@@ -3658,7 +3668,7 @@ public class RdsQueryHandler {
            .elem("DbiResourceId", i.getDbiResourceId())
            .elem("DBInstanceArn", i.getDbInstanceArn())
            .elem("MonitoringInterval", i.getMonitoringInterval())
-           .elem("PerformanceInsightsEnabled", i.isPerformanceInsightsEnabled())
+           .elem("PerformanceInsightsEnabled", insights.enabled())
            .elem("EngineLifecycleSupport", i.getEngineLifecycleSupport());
         if (i.getBackupRetentionPeriod() > 0) {
             // Point in time restore copies the source's current data, so the latest restorable time is now.
@@ -3667,11 +3677,14 @@ public class RdsQueryHandler {
         if (i.getMonitoringRoleArn() != null && !i.getMonitoringRoleArn().isBlank()) {
             xml.elem("MonitoringRoleArn", i.getMonitoringRoleArn());
         }
-        if (i.isPerformanceInsightsEnabled()) {
+        if (insights.mode() != null) {
+            xml.elem("DatabaseInsightsMode", insights.mode());
+        }
+        if (insights.enabled()) {
             if (i.getPerformanceInsightsKmsKeyId() != null) {
                 xml.elem("PerformanceInsightsKMSKeyId", i.getPerformanceInsightsKmsKeyId());
             }
-            xml.elem("PerformanceInsightsRetentionPeriod", i.getPerformanceInsightsRetentionPeriod());
+            xml.elem("PerformanceInsightsRetentionPeriod", insights.retentionDays());
         }
         if (i.getMaxAllocatedStorage() != null) {
             xml.elem("MaxAllocatedStorage", i.getMaxAllocatedStorage());

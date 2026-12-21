@@ -7,6 +7,7 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucketMetadataConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucketMetadataTableConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateMultipartUpload.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketAnalyticsConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketCors.html",
@@ -15,6 +16,7 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketInventoryConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketLifecycle.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketMetadataConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketMetadataTableConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketMetricsConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketOwnershipControls.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketReplication.html",
@@ -32,13 +34,17 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketLifecycle.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketLifecycleConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketMetadataConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketMetadataTableConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketMetricsConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketNotification.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketNotificationConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketReplication.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectAcl.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectAttributes.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLegalHold.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLockConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectRetention.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectTagging.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectTorrent.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetPublicAccessBlock.html",
@@ -55,6 +61,7 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListParts.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAccelerateConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAcl.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAnalyticsConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketCors.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketEncryption.html",
@@ -63,10 +70,15 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketLifecycle.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketLifecycleConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketMetricsConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketNotification.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketNotificationConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketOwnershipControls.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketReplication.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketTagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketVersioning.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectAcl.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectLegalHold.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectLockConfiguration.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectRetention.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectTagging.html",
@@ -76,8 +88,8 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html"
     ],
     "fetcher": "tools/aws/fetch_s3_api_permissions.py",
-    "retrieved": "2026-12-12",
-    "note": "Each sentence the API reference page of an operation the Service Reference lists as authorized by an action beside its own says a request needs an action beside its own in, with the element, header or words naming what the request sets, the values it must have, the value a request not sending the element is taken to have where the element says so (with that sentence), and whether the action is needed on the source object a copy reads; and each response element it says is returned only with a permission, with the sentence that says so and the action."
+    "retrieved": "2026-12-19",
+    "note": "Each sentence the API reference page of an operation the Service Reference lists as authorized by an action beside its own says a request needs an action beside its own in, with the element, header or words naming what the request sets, the values it must have, the value a request not sending the element is taken to have where the element says so (with that sentence), and whether the action is needed on the source object a copy reads; and each response element it says is returned only with a permission, with the sentence that says so and the action; each request header's sentence naming the permission it needs, with the element and the action; and each sentence saying what a choice of version needs, with whether the request passes a version ID and the actions it needs then; and each pair of sentences saying which permission lets a read of a missing object be told apart, with the action and the resource it is needed on; and the ways a page says its request sets access permissions, each with the headers it uses, read from the page of each such operation and of the own operation of each action the Service Reference lists as authorizing one."
   },
   "required": [
     {
@@ -210,6 +222,107 @@
       "element": "ObjectLockRetainUntilDate",
       "sentence": "This header is only returned if the requester has the s3:GetObjectRetention permission.",
       "action": "s3:GetObjectRetention"
+    }
+  ],
+  "headerPermissions": [
+    {
+      "operation": "DeleteObject",
+      "element": "BypassGovernanceRetention",
+      "sentence": "To use this header, you must have the s3:BypassGovernanceRetention permission.",
+      "action": "s3:BypassGovernanceRetention"
+    },
+    {
+      "operation": "DeleteObjects",
+      "element": "BypassGovernanceRetention",
+      "sentence": "To use this header, you must have the s3:BypassGovernanceRetention permission.",
+      "action": "s3:BypassGovernanceRetention"
+    }
+  ],
+  "versionPermissions": [
+    {
+      "operation": "GetObjectAttributes",
+      "sentence": "If you pass a version ID in your request, you need both the s3:GetObjectVersion and s3:GetObjectVersionAttributes permissions.",
+      "versionId": true,
+      "actions": [
+        "s3:GetObjectVersion",
+        "s3:GetObjectVersionAttributes"
+      ]
+    },
+    {
+      "operation": "GetObjectAttributes",
+      "sentence": "If you do not pass a version ID in your request, you need the s3:GetObject and s3:GetObjectAttributes permissions.",
+      "versionId": false,
+      "actions": [
+        "s3:GetObject",
+        "s3:GetObjectAttributes"
+      ]
+    }
+  ],
+  "missingObjectPermissions": [
+    {
+      "operation": "GetObject",
+      "sentence": "If the object that you request doesn\u2019t exist, the error that Amazon S3 returns depends on whether you also have the s3:ListBucket permission.",
+      "resourceSentence": "If you have the s3:ListBucket permission on the bucket, Amazon S3 returns an HTTP status code 404 Not Found error.",
+      "action": "s3:ListBucket",
+      "resource": "bucket"
+    },
+    {
+      "operation": "GetObjectAttributes",
+      "sentence": "If the object that you request does not exist, the error Amazon S3 returns depends on whether you also have the s3:ListBucket permission.",
+      "resourceSentence": "If you have the s3:ListBucket permission on the bucket, Amazon S3 returns an HTTP status code 404 Not Found (\"no such key\") error.",
+      "action": "s3:ListBucket",
+      "resource": "bucket"
+    },
+    {
+      "operation": "HeadObject",
+      "sentence": "If the object you request doesn't exist, the error that Amazon S3 returns depends on whether you also have the s3:ListBucket permission.",
+      "resourceSentence": "If you have the s3:ListBucket permission on the bucket, Amazon S3 returns an HTTP status code 404 Not Found error.",
+      "action": "s3:ListBucket",
+      "resource": "bucket"
+    }
+  ],
+  "settingMethods": [
+    {
+      "operation": "PutBucketAcl",
+      "sentence": "You can set access permissions by using one of the following methods:",
+      "methods": [
+        {
+          "sentence": "Specify a canned ACL with the x-amz-acl request header.",
+          "headers": [
+            "x-amz-acl"
+          ]
+        },
+        {
+          "sentence": "Specify access permissions explicitly with the x-amz-grant-read, x-amz-grant-read-acp, x-amz-grant-write-acp, and x-amz-grant-full-control headers.",
+          "headers": [
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp",
+            "x-amz-grant-full-control"
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "PutObjectAcl",
+      "sentence": "You can set access permissions using one of the following methods:",
+      "methods": [
+        {
+          "sentence": "Specify a canned ACL with the x-amz-acl request header.",
+          "headers": [
+            "x-amz-acl"
+          ]
+        },
+        {
+          "sentence": "Specify access permissions explicitly with the x-amz-grant-read, x-amz-grant-read-acp, x-amz-grant-write-acp, and x-amz-grant-full-control headers.",
+          "headers": [
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp",
+            "x-amz-grant-full-control"
+          ]
+        }
+      ]
     }
   ]
 }

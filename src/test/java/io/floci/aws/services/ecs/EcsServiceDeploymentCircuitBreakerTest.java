@@ -18,6 +18,7 @@ import io.floci.aws.services.ecs.model.ServiceRevision;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -352,7 +353,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
         assertEquals(List.of(original.getTaskArn()), runningTasks(service).stream().map(EcsTask::getTaskArn).toList());
         assertEquals("SUCCESSFUL", deploymentOf(service, "cb-rollback", successfulDeploymentId).getStatus());
         assertEquals("COMPLETED", liveDeployment(service, "cb-rollback").getRolloutState());
-        verify(publisher, times(2)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+        verify(publisher, times(2)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
                 argThat(reason -> reason.contains(successfulDeploymentId)), eq(REGION));
         // Neither revision has registries or endpoints: the rollback leaves the running task's registrations alone.
         verify(discoveryRegistrar, never()).reregisterTask(any(), any(), any(), any());
@@ -431,6 +432,59 @@ class EcsServiceDeploymentCircuitBreakerTest {
         // and once more in the endpoints the rollback restored.
         verify(discoveryRegistrar, times(2)).reregisterTask(argThat(task -> restoredTask.equals(task.getTaskArn())),
                 argThat(svc -> serviceArn.equals(svc.getServiceArn())), any(), eq(REGION));
+    }
+
+    /**
+     * The client aliases a request checked are let go of when it fails before the service is stored: a services store
+     * refusing CreateService's write, or the write that settles the finished deployment UpdateService reads first.
+     * Held on, they would refuse every later request for them.
+     */
+    @Test
+    void aRequestFailingAfterItsClientAliasesWereCheckedLetsGoOfThem() {
+        discoveryRegistrar = mock(EcsServiceDiscoveryRegistrar.class);
+        when(discoveryRegistrar.namespaceArn("first", REGION)).thenReturn(cloudMapNamespaceArn("first"));
+        FailingServicesStore store = new FailingServicesStore();
+        EcsService service = newService(new InMemoryStorageFactory(EcsServiceFixtures.ACCOUNT)
+                .withStore("ecs-services.json", store));
+        healthy = true;
+        service.createCluster("cb-alias-cluster", REGION);
+        registerTaskDef(service, "cb-alias-fam", "app:1");
+        Map<String, Object> connect = Map.of("enabled", true, "namespace", "first",
+                "services", List.of(Map.of("portName", "web")));
+        CreateServiceRequest request = new CreateServiceRequest();
+        request.setCluster("cb-alias-cluster");
+        request.setServiceName("cb-alias");
+        request.setTaskDefinition("cb-alias-fam");
+        request.setDesiredCount(0);
+        request.setLaunchType(LaunchType.FARGATE);
+        request.setServiceConnectConfiguration(connect);
+        String serviceArn = "arn:aws:ecs:" + REGION + ":" + EcsServiceFixtures.ACCOUNT
+                + ":service/cb-alias-cluster/cb-alias";
+
+        store.failNextPut = true;
+        assertThrows(IllegalStateException.class, () -> service.createService(request, REGION));
+        verify(discoveryRegistrar).releaseClientAliases(serviceArn);
+
+        service.createService(request, REGION);
+        clearInvocations(discoveryRegistrar);
+        store.failNextPut = true;
+        assertThrows(IllegalStateException.class, () -> service.updateService("cb-alias-cluster", "cb-alias", null,
+                null, null, null, false, connect, REGION));
+        verify(discoveryRegistrar).releaseClientAliases(serviceArn);
+    }
+
+    /** A services store whose next write fails, as a full disk would make it. */
+    private static final class FailingServicesStore extends InMemoryStorage<String, EcsServiceModel> {
+        boolean failNextPut;
+
+        @Override
+        public synchronized void put(String key, EcsServiceModel value) {
+            if (failNextPut) {
+                failNextPut = false;
+                throw new IllegalStateException("store refused the write");
+            }
+            super.put(key, value);
+        }
     }
 
     private static String cloudMapNamespaceArn(String name) {

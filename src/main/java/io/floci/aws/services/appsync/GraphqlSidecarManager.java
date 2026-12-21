@@ -1,7 +1,6 @@
 package io.floci.aws.services.appsync;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -9,6 +8,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -131,7 +131,7 @@ public class GraphqlSidecarManager implements ContainerTeardown {
         ContainerSpec spec = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withDynamicPort(GRAPHQL_PORT)
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withEmbeddedDns()
                 // The sidecar calls Floci back for every field that has a resolver, so it needs a
                 // route to the host even when the embedded DNS server is not the one answering.

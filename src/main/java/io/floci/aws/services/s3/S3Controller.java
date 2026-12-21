@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamConditionContextResolver;
@@ -62,7 +63,17 @@ import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HEAD;
+import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.OPTIONS;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -330,7 +341,8 @@ public class S3Controller {
             return Response.ok(uiPages.landingHtml(), MediaType.TEXT_HTML).build();
         }
         try {
-            s3Service.authorizeWithoutBucketPolicy(requestAuthorization(httpHeaders, uriInfo));
+            s3Service.authorizeWithoutBucketPolicy(requestAuthorization(httpHeaders, uriInfo),
+                    IamAuthorizedActions.actionFor("s3", "ListBuckets"), null, regionResolver.getRegion());
             boolean includeRegion = List.of("bucket-region", "continuation-token", "max-buckets", "prefix")
                     .stream().anyMatch(queryParams::containsKey);
             String prefix = queryParams.getFirst("prefix");
@@ -437,7 +449,8 @@ public class S3Controller {
                 return handlePutBucketVersioning(bucket, body);
             }
             if (hasQueryParam(uriInfo, "abac")) {
-                s3Service.authorizeBucketWrite(bucket, "s3:PutBucketAbac", authorization);
+                s3Service.authorizeBucketWrite(bucket, IamAuthorizedActions.actionFor("s3", "PutBucketAbac"),
+                        authorization);
                 return handlePutBucketAbac(bucket, body);
             }
             if (hasQueryParam(uriInfo, "tagging")) {
@@ -565,7 +578,8 @@ public class S3Controller {
                 }
             }
 
-            s3Service.authorizeWithoutBucketPolicy(authorization);
+            s3Service.authorizeWithoutBucketPolicy(authorization, IamAuthorizedActions.actionFor("s3", "CreateBucket"),
+                    bucket, regionResolver.getRegion());
             String locationConstraint = null;
             Map<String, String> creationTags = Map.of();
             if (body != null && body.length > 0) {
@@ -730,7 +744,8 @@ public class S3Controller {
                 return handleGetBucketVersioning(bucket);
             }
             if (params.has("abac")) {
-                s3Service.authorizeBucketRead(bucket, "s3:GetBucketAbac", authorization);
+                s3Service.authorizeBucketRead(bucket, IamAuthorizedActions.actionFor("s3", "GetBucketAbac"),
+                        authorization);
                 return handleGetBucketAbac(bucket);
             }
             if (params.has("versions")) {
@@ -974,11 +989,12 @@ public class S3Controller {
             if (params.has("tagging")) {
                 checkVersionId(bucket, versionId);
                 byte[] tags = readWholeBody(body);
-                List<Map<String, List<String>>> requested = RequestTagChecks.of("s3:PutObjectTagging",
+                String taggingAction = IamAuthorizedActions.actionFor("s3", "PutObjectTagging");
+                List<Map<String, List<String>>> requested = RequestTagChecks.of(taggingAction,
                         httpHeaders::getHeaderString, ResteasyRequests.queryParameters(uriInfo),
                         new String(tags, StandardCharsets.UTF_8)).map(RequestTagChecks::own).orElse(List.of());
                 for (Map<String, List<String>> conditions : withRequestTags(null, requested)) {
-                    s3Service.authorizeObjectWrite(bucket, key, versionId, "s3:PutObjectTagging", authorization,
+                    s3Service.authorizeObjectWrite(bucket, key, versionId, taggingAction, authorization,
                             conditions);
                 }
                 return handlePutObjectTagging(bucket, key, versionId, tags);
@@ -986,15 +1002,19 @@ public class S3Controller {
             if (params.has("retention")) {
                 checkVersionId(bucket, versionId);
                 String retention = new String(readWholeBody(body), StandardCharsets.UTF_8);
-                s3Service.authorizeObjectWrite(bucket, key, null, "s3:PutObjectRetention", authorization,
+                s3Service.authorizeObjectWrite(bucket, key, null, IamAuthorizedActions.actionFor("s3",
+                        "PutObjectRetention"), authorization,
                         S3ObjectActions.retentionBodyConditions(retention, clock.instant()));
                 // The bypass is needed only for a change that shortens or removes a governance lock.
                 boolean bypass = "true".equalsIgnoreCase(
                         httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
                 boolean overrides = bypass && s3Service.retentionChangeOverridesGovernance(
                         bucket, key, versionId, retentionRetainUntil(retention));
-                if (overrides && s3Service.checksAccess(authorization)) {
-                    s3Service.authorizeObjectWrite(bucket, key, "s3:BypassGovernanceRetention", authorization);
+                // The action it needs then is the generated table's (IamAuthorizedActions#governanceBypass).
+                Optional<IamAuthorizedActions.GovernanceBypass> governance =
+                        IamAuthorizedActions.governanceBypass("s3", "PutObjectRetention");
+                if (overrides && governance.isPresent() && s3Service.checksAccess(authorization)) {
+                    s3Service.authorizeObjectWrite(bucket, key, governance.get().action(), authorization);
                 }
                 return handlePutObjectRetention(bucket, key, versionId, retention,
                         effectiveBypass(bypass, overrides, authorization));
@@ -1002,14 +1022,16 @@ public class S3Controller {
             if (params.has("legal-hold")) {
                 checkVersionId(bucket, versionId);
                 byte[] legalHold = readWholeBody(body);
-                s3Service.authorizeObjectWrite(bucket, key, null, "s3:PutObjectLegalHold", authorization,
+                s3Service.authorizeObjectWrite(bucket, key, null,
+                        IamAuthorizedActions.actionFor("s3", "PutObjectLegalHold"), authorization,
                         S3ObjectActions.legalHoldBodyConditions(
                                 new String(legalHold, StandardCharsets.UTF_8), clock.instant()));
                 return handlePutObjectLegalHold(bucket, key, versionId, legalHold);
             }
             if (params.has("acl")) {
                 checkVersionId(bucket, versionId);
-                s3Service.authorizeObjectWrite(bucket, key, versionId, "s3:PutObjectAcl", authorization, null);
+                s3Service.authorizeObjectWrite(bucket, key, versionId, IamAuthorizedActions.actionFor("s3",
+                        "PutObjectAcl"), authorization, null);
                 s3Service.putObjectAcl(bucket, key, versionId,
                         new String(readWholeBody(body), StandardCharsets.UTF_8),
                         httpHeaders.getHeaderString("x-amz-acl"),
@@ -1023,7 +1045,8 @@ public class S3Controller {
 
             if (params.has("annotation")) {
                 checkVersionId(bucket, versionId);
-                s3Service.authorizeObjectWrite(bucket, key, versionId, "s3:PutObjectAnnotation", authorization, null);
+                s3Service.authorizeObjectWrite(bucket, key, versionId, IamAuthorizedActions.actionFor("s3",
+                        "PutObjectAnnotation"), authorization, null);
                 return handlePutObjectAnnotation(bucket, key, readWholeBody(body), uriInfo, httpHeaders);
             }
 
@@ -1116,7 +1139,6 @@ public class S3Controller {
                             .withSseCustomerKeyMd5(sseCustomerKeyMd5)
                             .withAcl(cannedAcl)
                             .withGrantRead(httpHeaders.getHeaderString("x-amz-grant-read"))
-                            .withGrantWrite(httpHeaders.getHeaderString("x-amz-grant-write"))
                             .withGrantFullControl(httpHeaders.getHeaderString("x-amz-grant-full-control"))
                             .withGrantReadAcp(httpHeaders.getHeaderString("x-amz-grant-read-acp"))
                             .withGrantWriteAcp(httpHeaders.getHeaderString("x-amz-grant-write-acp"))
@@ -1223,9 +1245,13 @@ public class S3Controller {
                 }
             }
             if (params.has("attributes")) {
-                // GetObjectAttributes needs the read beside its own action, as IAM checks it.
+                // GetObjectAttributes needs the read beside its own action, as IAM checks it: the actions the
+                // table gives its choice of version beside the read.
                 authorizeObjectDataRead(httpHeaders, uriInfo, bucket, key, versionId, authorization);
-                s3Service.authorizeObjectRead(bucket, key, versionId, "s3:GetObjectAttributes", authorization);
+                for (String action : IamAuthorizedActions.versionedAlso("s3:GetObjectAttributes",
+                        uriInfo.getQueryParameters())) {
+                    s3Service.authorizeObjectRead(bucket, key, versionId, action, authorization);
+                }
                 String described = key;
                 authorizeKmsKeys(httpHeaders, uriInfo, "s3:GetObjectAttributes",
                         () -> s3Service.objectKmsKey(bucket, described, versionId), null);
@@ -1485,7 +1511,7 @@ public class S3Controller {
                 .elem("Message", ByteRange.NOT_SATISFIABLE_MESSAGE)
                 .elem("RangeRequested", rangeHeader)
                 .elem("ActualObjectSize", totalSize)
-                .elem("RequestId", UUID.randomUUID().toString())
+                .elem("RequestId", AwsRequestIds.s3())
                 .end("Error")
                 .build();
         return Response.status(416)
@@ -1504,7 +1530,7 @@ public class S3Controller {
                 .elem("Message", PartRange.NOT_SATISFIABLE_MESSAGE)
                 .elem("PartNumberRequested", partNumber.toString())
                 .elem("ActualPartCount", actualPartCount)
-                .elem("RequestId", UUID.randomUUID().toString())
+                .elem("RequestId", AwsRequestIds.s3())
                 .end("Error")
                 .build();
         return Response.status(416).entity(xml).type(MediaType.APPLICATION_XML).build();
@@ -1693,7 +1719,8 @@ public class S3Controller {
 
             if (params.has("tagging")) {
                 checkVersionId(bucket, params.first("versionId"));
-                s3Service.authorizeObjectWrite(bucket, key, versionId, "s3:DeleteObjectTagging", authorization, null);
+                s3Service.authorizeObjectWrite(bucket, key, versionId, IamAuthorizedActions.actionFor("s3",
+                        "DeleteObjectTagging"), authorization, null);
                 return withVersionId(Response.noContent(), s3Service.deleteObjectTagging(bucket, key, versionId))
                         .build();
             }
@@ -1703,8 +1730,8 @@ public class S3Controller {
                 // operations", so the bypass header asks for no permission of its own here.
                 boolean bypass = "true".equalsIgnoreCase(
                         httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
-                s3Service.authorizeObjectWrite(bucket, key, versionId, "s3:DeleteObjectAnnotation", authorization,
-                        null);
+                s3Service.authorizeObjectWrite(bucket, key, versionId, IamAuthorizedActions.actionFor("s3",
+                        "DeleteObjectAnnotation"), authorization, null);
                 return handleDeleteObjectAnnotation(bucket, key, uriInfo, httpHeaders, bypass);
             }
             if (uploadId != null) {
@@ -1839,7 +1866,6 @@ public class S3Controller {
                                 .withChecksumAlgorithm(getChecksumAlgorithm(httpHeaders))
                                 .withAcl(httpHeaders.getHeaderString("x-amz-acl"))
                                 .withGrantRead(httpHeaders.getHeaderString("x-amz-grant-read"))
-                                .withGrantWrite(httpHeaders.getHeaderString("x-amz-grant-write"))
                                 .withGrantFullControl(httpHeaders.getHeaderString("x-amz-grant-full-control"))
                                 .withGrantReadAcp(httpHeaders.getHeaderString("x-amz-grant-read-acp"))
                                 .withGrantWriteAcp(httpHeaders.getHeaderString("x-amz-grant-write-acp"))
@@ -1943,6 +1969,7 @@ public class S3Controller {
                 if (obj.getSseKmsKeyId() != null) {
                     resp.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
                 }
+                appendBucketKeyHeader(resp, obj);
                 appendSseCustomerHeaders(resp, obj);
                 return resp.build();
             }
@@ -2085,7 +2112,8 @@ public class S3Controller {
                 s3Service.findBucketRegion(bucket).orElse(null));
         for (Map<String, List<String>> conditions : withRequestTags(carried,
                 tags.map(RequestTagChecks::own).orElse(List.of()))) {
-            s3Service.authorizeObjectWrite(bucket, key, null, "s3:PutObject", authorization, conditions);
+            s3Service.authorizeObjectWrite(bucket, key, null, IamAuthorizedActions.actionFor("s3",
+                    operation.substring(operation.indexOf(':') + 1)), authorization, conditions);
             for (String action : actions) {
                 s3Service.authorizeObjectCreationSetting(bucket, key, action, authorization, conditions);
             }
@@ -3470,6 +3498,7 @@ public class S3Controller {
         if (obj.getSseKmsKeyId() != null) {
             resp.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(resp, obj);
         appendSseCustomerHeaders(resp, obj);
         appendChecksumHeaders(resp, obj.getChecksum());
         appendLockHeaders(resp, obj);
@@ -3513,6 +3542,7 @@ public class S3Controller {
         if (obj.getSseKmsKeyId() != null) {
             resp.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(resp, obj);
         appendSseCustomerHeaders(resp, obj);
         if (overrides.contentLanguage() != null) {
             resp.header("Content-Language", overrides.contentLanguage());
@@ -3549,6 +3579,17 @@ public class S3Controller {
         }
         if (upload.effectiveSseKmsKeyId() != null) {
             response.header("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
+        }
+        appendBucketKeyHeader(response, upload.isBucketKeyEnabled());
+    }
+
+    private static void appendBucketKeyHeader(Response.ResponseBuilder response, S3Object object) {
+        appendBucketKeyHeader(response, object.isBucketKeyEnabled());
+    }
+
+    private static void appendBucketKeyHeader(Response.ResponseBuilder response, boolean enabled) {
+        if (enabled) {
+            response.header(BUCKET_KEY_HEADER, "true");
         }
     }
 
@@ -3651,7 +3692,6 @@ public class S3Controller {
                         .withAnnotationDirective(annotationDirective)
                         .withAcl(cannedAcl)
                         .withGrantRead(httpHeaders.getHeaderString("x-amz-grant-read"))
-                        .withGrantWrite(httpHeaders.getHeaderString("x-amz-grant-write"))
                         .withGrantFullControl(httpHeaders.getHeaderString("x-amz-grant-full-control"))
                         .withGrantReadAcp(httpHeaders.getHeaderString("x-amz-grant-read-acp"))
                         .withGrantWriteAcp(httpHeaders.getHeaderString("x-amz-grant-write-acp"))
@@ -3676,6 +3716,7 @@ public class S3Controller {
         if (copy.getSseKmsKeyId() != null) {
             response.header("x-amz-server-side-encryption-aws-kms-key-id", copy.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(response, copy);
         if (copy.getVersionId() != null) {
             response.header("x-amz-version-id", copy.getVersionId());
         }
@@ -4259,7 +4300,7 @@ public class S3Controller {
             }
         }
         String xml = xmlBuilder
-                .elem("RequestId", UUID.randomUUID().toString())
+                .elem("RequestId", AwsRequestIds.s3())
                 .end("Error")
                 .build();
         Response.ResponseBuilder response = Response.status(e.getHttpStatus())
@@ -4612,6 +4653,7 @@ public class S3Controller {
         if (obj.getSseKmsKeyId() != null) {
             response.header("x-amz-server-side-encryption-aws-kms-key-id", obj.getSseKmsKeyId());
         }
+        appendBucketKeyHeader(response, obj);
         if (obj.getVersionId() != null) {
             response.header("x-amz-version-id", obj.getVersionId());
         }
@@ -5413,7 +5455,15 @@ public class S3Controller {
         if (sourceTags.isEmpty()) {
             return;
         }
-        String action = "s3:PutObjectTagging";
+        // The tagging action a copy putting the object with tags needs, from the tag-on-create table.
+        for (String action : IamConditionContextResolver.taggingActions(IamAuthorizedActions.actionFor("s3",
+                "CopyObject"))) {
+            authorizeCopiedTag(credential, checksIdentity, action, destBucket, destKey, authorization);
+        }
+    }
+
+    private void authorizeCopiedTag(String credential, boolean checksIdentity, String action, String destBucket,
+                                    String destKey, S3Service.RequestAuthorization authorization) {
         if (checksIdentity) {
             String resource = S3ResourceArns.object(
                     s3Service.bucketPartition(destBucket), destBucket, destKey);

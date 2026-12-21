@@ -18,10 +18,12 @@ import java.util.Optional;
 public class SageMakerStoredResourceArns implements StoredResourceArns {
 
     private final SageMakerService sageMaker;
+    private final SageMakerDomainService domains;
 
     @Inject
-    public SageMakerStoredResourceArns(SageMakerService sageMaker) {
+    public SageMakerStoredResourceArns(SageMakerService sageMaker, SageMakerDomainService domains) {
         this.sageMaker = sageMaker;
+        this.domains = domains;
     }
 
     @Override
@@ -36,10 +38,16 @@ public class SageMakerStoredResourceArns implements StoredResourceArns {
     }
 
     @Override
+    public Optional<String> resolveStoredArn(String arn) {
+        return domains.resolveStoredArn(arn);
+    }
+
+    @Override
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "sagemaker")) {
             return Map.of();
         }
-        return StoredResourceArns.withEmptyValues(sageMaker.storedTags(arn));
+        return StoredResourceArns.withEmptyValues(domains.supportsArn(arn)
+                ? domains.storedTags(arn) : sageMaker.storedTags(arn));
     }
 }

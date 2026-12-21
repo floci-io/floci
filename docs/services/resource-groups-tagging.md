@@ -44,6 +44,11 @@ lists both violations in one message. The `Tags` violation quotes the map, the
 form a recorded 51-tag refusal carries, while the two list members are named
 without echoing their values. Nothing is tagged or untagged.
 
+`GetTagValues` holds its required `Key` to the model's `TagKey` the same way,
+1 to 128 characters. A key left out, or sent as JSON null, takes the not-null
+violation on `key`, and an empty or longer one the length violation. A tag
+really named `null` stays reachable through the string `"null"`.
+
 ## Resource discovery
 
 Reads merge two sources for the request's region and account:

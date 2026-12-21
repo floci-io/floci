@@ -2,6 +2,7 @@ package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.PodIdentityAssociationSummary;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -49,8 +51,15 @@ class EksPodIdentityWebhookTest {
     private volatile CountDownLatch readGate;
 
     private EksPodIdentityWebhook webhook(String endpoint) {
+        return webhook(endpoint, Duration.ofMillis(500));
+    }
+
+    /** A read lists the service accounts as they are when it starts, however long the cluster takes to answer. */
+    private EksPodIdentityWebhook webhook(String endpoint, Duration lookupTimeout) {
         return new EksPodIdentityWebhook(eks, addons, associations, () -> endpoint,
                 cluster -> {
+                    String listed = MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "List",
+                            "items", List.copyOf(serviceAccounts.values())));
                     reads.incrementAndGet();
                     CountDownLatch gate = readGate;
                     if (gate != null) {
@@ -61,11 +70,9 @@ class EksPodIdentityWebhookTest {
                         }
                     }
                     EksClusterManager.ServiceAccountRead failure = unreadable;
-                    return failure != null ? failure : EksClusterManager.ServiceAccountRead.found(
-                            MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "List",
-                                    "items", List.copyOf(serviceAccounts.values()))));
+                    return failure != null ? failure : EksClusterManager.ServiceAccountRead.found(listed);
                 },
-                cluster -> "eu-west-1", Duration.ofMillis(500));
+                cluster -> "eu-west-1", lookupTimeout);
     }
 
     @BeforeEach
@@ -190,6 +197,64 @@ class EksPodIdentityWebhookTest {
         assertEquals(Boolean.TRUE, response(review).get("allowed"));
         assertNull(patchOf(review));
         Mockito.verifyNoInteractions(associations);
+    }
+
+    /** An EKS Auto Mode cluster runs the agent built in, as AWS pre-installs it: its pods are patched without the add-on. */
+    @Test
+    void anAutoModeClusterIsPatchedWithoutThePodIdentityAgentAddon() throws Exception {
+        when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+        Cluster cluster = new Cluster();
+        cluster.setName(CLUSTER_NAME);
+        cluster.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"),
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/auto-node"));
+        when(eks.findPreRegionalCluster(ACCOUNT_ID, CLUSTER_NAME)).thenReturn(Optional.of(cluster));
+
+        Map<String, Object> review = webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app")))));
+
+        assertEquals(3, patchOf(review).size());
+        Mockito.verify(associations).list(any(), eq("payments"), eq("checkout"), any(), any());
+    }
+
+    /**
+     * In a cluster that turned Auto Mode on later and has no add-on, a role ARN still applies: the cluster's node kept
+     * from before doesn't answer the Pod Identity address, while IAM roles for service accounts answer on every node.
+     */
+    @Test
+    void aRoleArnAppliesWhenOnlyAutoModesBuiltInAgentWouldAnswer() throws Exception {
+        when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+        Cluster cluster = new Cluster();
+        cluster.setName(CLUSTER_NAME);
+        cluster.setCreatedWithAutoModeCompute(false);
+        cluster.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"),
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/auto-node"));
+        when(eks.findPreRegionalCluster(ACCOUNT_ID, CLUSTER_NAME)).thenReturn(Optional.of(cluster));
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+
+        assertEquals("aws-iam-token", patch.get(0).get("value").get(0).get("name").asString());
+        assertFalse(patch.toString().contains("AWS_CONTAINER_CREDENTIALS_FULL_URI"), patch.toString());
+    }
+
+    /** A cluster created with Auto Mode on answers Pod Identity on its node, so Pod Identity takes precedence, as on AWS. */
+    @Test
+    void podIdentityTakesPrecedenceInAClusterCreatedWithAutoMode() throws Exception {
+        when(addons.isInstalled(any(), eq(EksPodIdentityWebhook.POD_IDENTITY_ADDON))).thenReturn(false);
+        Cluster cluster = new Cluster();
+        cluster.setName(CLUSTER_NAME);
+        cluster.setCreatedWithAutoModeCompute(true);
+        cluster.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"),
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/auto-node"));
+        when(eks.findPreRegionalCluster(ACCOUNT_ID, CLUSTER_NAME)).thenReturn(Optional.of(cluster));
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+
+        assertEquals("eks-pod-identity-token", patch.get(0).get("value").get(0).get("name").asString());
+        assertFalse(patch.toString().contains("AWS_ROLE_ARN"), patch.toString());
     }
 
     /** The account is in the webhook URL because the API server calls Floci with no credentials. */
@@ -582,6 +647,39 @@ class EksPodIdentityWebhookTest {
 
         assertTrue(response(reviewOf("checkout")).containsKey("patch"));
         assertEquals(2, reads.get());
+    }
+
+    /**
+     * The read in flight listed the service accounts before this one existed, so its pods wait for the read that
+     * follows it, and they share that one read.
+     */
+    @Test
+    void podsArrivingWhileAReadRunsShareTheReadThatFollowsIt() throws Exception {
+        webhook = webhook(FLOCI_ENDPOINT, Duration.ofSeconds(10));
+        noPodIdentity();
+        serviceAccount("plain", Map.of());
+        reviewOf("plain");
+        readGate = new CountDownLatch(1);
+        webhook.readKnownAccounts();
+        await().atMost(Duration.ofSeconds(5)).until(() -> reads.get() == 2);
+        serviceAccount("checkout", Map.of("eks.amazonaws.com/role-arn", ROLE_ARN));
+
+        List<FutureTask<Map<String, Object>>> pods = List.of(new FutureTask<>(() -> reviewOf("checkout")),
+                new FutureTask<>(() -> reviewOf("checkout")));
+        List<Thread> waiting = new ArrayList<>();
+        for (FutureTask<Map<String, Object>> pod : pods) {
+            Thread thread = new Thread(pod);
+            thread.start();
+            waiting.add(thread);
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> waiting.stream()
+                .allMatch(thread -> thread.getState() == Thread.State.TIMED_WAITING));
+        readGate.countDown();
+
+        for (FutureTask<Map<String, Object>> pod : pods) {
+            assertTrue(response(pod.get(5, TimeUnit.SECONDS)).containsKey("patch"));
+        }
+        assertEquals(3, reads.get());
     }
 
     @Test

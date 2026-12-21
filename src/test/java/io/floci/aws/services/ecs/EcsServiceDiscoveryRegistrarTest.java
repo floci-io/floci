@@ -22,11 +22,14 @@ import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -595,6 +598,162 @@ class EcsServiceDiscoveryRegistrarTest {
 
         assertEquals(List.of(new ServiceConnectAlias("web-", 80, "127.255.0.1", web.getId())),
                 registrar.clientAliases(namespaceArn, List.of(svc), REGION));
+    }
+
+    /**
+     * A pair a request checked is the service's from then on, though the service isn't stored yet: a second request
+     * claiming it meanwhile is refused, until the first lets it go.
+     */
+    @Test
+    void aClientAliasPairClaimedByARequestNotStoredYetIsRefusedUntilReleased() {
+        String namespaceName = uniqueName("scns");
+        createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        String webArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/web-svc";
+        String apiArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/api-svc";
+
+        registrar.claimClientAliases(webArn, aliasedOn("front", "app", 80), namespaceArn, List.of(), List::of,
+                REGION, "ClientException");
+        AwsException refused = assertThrows(AwsException.class, () -> registrar.claimClientAliases(apiArn,
+                aliasedOn("back", "app", 80), namespaceArn, List.of(), List::of, REGION, "ClientException"));
+        assertEquals("ClientAlias app:80 is already used by service with discovery name front in namespace "
+                + namespaceArn, refused.getMessage());
+
+        registrar.releaseClientAliases(webArn);
+        registrar.claimClientAliases(apiArn, aliasedOn("back", "app", 80), namespaceArn, List.of(), List::of,
+                REGION, "ClientException");
+        registrar.releaseClientAliases(apiArn);
+    }
+
+    /**
+     * A pair counts against a request only where a task resolves it from another service: not from one whose
+     * endpoint has no Cloud Map service (as a rollback that could not take its names leaves it), and, when two
+     * services stored before the check share a pair, only from the one it resolves to, the first by ARN.
+     */
+    @Test
+    void aClientAliasPairCountsWhereATaskResolvesIt() {
+        String namespaceName = uniqueName("scns");
+        Service web = createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        EcsServiceModel withoutEndpoint = storedOn(namespaceArn, "a-svc", aliasedOn("front", "app", 80), List.of());
+        String otherArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/z-svc";
+
+        registrar.claimClientAliases(otherArn, aliasedOn("back", "app", 80), namespaceArn, List.of(),
+                () -> List.of(withoutEndpoint), REGION, "ClientException");
+        registrar.releaseClientAliases(otherArn);
+
+        List<ServiceConnectServiceResource> firstEndpoints = List.of(new ServiceConnectServiceResource("front",
+                web.getArn()));
+        EcsServiceModel first = storedOn(namespaceArn, "a-svc", aliasedOn("front", "app", 80), firstEndpoints);
+        EcsServiceModel second = storedOn(namespaceArn, "b-svc", aliasedOn("back", "app", 80),
+                List.of(new ServiceConnectServiceResource("back", web.getArn())));
+        registrar.claimClientAliases(first.getServiceArn(), aliasedOn("front", "app", 80), namespaceArn,
+                firstEndpoints, () -> List.of(first, second), REGION, "InvalidParameterException");
+        registrar.releaseClientAliases(first.getServiceArn());
+        AwsException refused = assertThrows(AwsException.class, () -> registrar.claimClientAliases(
+                second.getServiceArn(), aliasedOn("back", "app", 80), namespaceArn, second.getServiceConnectResources(),
+                () -> List.of(first, second), REGION, "InvalidParameterException"));
+        assertEquals("ClientAlias app:80 is already used by service with discovery name front in namespace "
+                + namespaceArn, refused.getMessage());
+
+        // Another request's claim comes first, though the pair resolves to the service itself.
+        String claimantArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/d-svc";
+        registrar.claimClientAliases(claimantArn, aliasedOn("other", "free", 81), namespaceArn, List.of(),
+                () -> List.of(first, second), REGION, "ClientException");
+        EcsServiceModel resolving = storedOn(namespaceArn, "a-svc", aliasedOn("front", "free", 81), firstEndpoints);
+        AwsException claimedFirst = assertThrows(AwsException.class, () -> registrar.claimClientAliases(
+                resolving.getServiceArn(), aliasedOn("front", "free", 81), namespaceArn, firstEndpoints,
+                () -> List.of(resolving), REGION, "InvalidParameterException"));
+        assertEquals("ClientAlias free:81 is already used by service with discovery name other in namespace "
+                + namespaceArn, claimedFirst.getMessage());
+        registrar.releaseClientAliases(claimantArn);
+    }
+
+    /**
+     * A pair given in three entries is named once in the refusal. AWS was measured with two entries only, which name
+     * it once.
+     */
+    @Test
+    void aClientAliasPairGivenThreeTimesIsNamedOnce() {
+        String namespaceName = uniqueName("scns");
+        createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        List<Map<String, Object>> entries = new ArrayList<>();
+        for (String discoveryName : List.of("one", "two", "three")) {
+            entries.add(Map.of("portName", discoveryName, "discoveryName", discoveryName,
+                    "clientAliases", List.of(Map.of("port", 7070, "dnsName", "dup.local"))));
+        }
+
+        AwsException refused = assertThrows(AwsException.class, () -> registrar.claimClientAliases(
+                "arn:aws:ecs:" + REGION + ":000000000000:service/c/dup-svc", Map.of("enabled", true, "services",
+                        entries), namespaceArn, List.of(), List::of, REGION, "ClientException"));
+        assertEquals("The following dnsNames: [dup.local:7070] have been declared more than once.",
+                refused.getMessage());
+    }
+
+    /**
+     * A request checking its aliases while another service moves to another namespace reads that service either as
+     * it was or as moved, never its new aliases on its old endpoints in the old namespace.
+     */
+    @Test
+    void aClientAliasCheckWaitsForAServiceConnectChangeInProgress() throws Exception {
+        String namespaceName = uniqueName("scns");
+        Service web = createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        String claimantArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/z-svc";
+        AtomicReference<Throwable> outcome = new AtomicReference<>();
+        Thread[] checking = new Thread[1];
+        List<EcsServiceModel> stored = new ArrayList<>();
+        EcsServiceModel moving = new EcsServiceModel() {
+            @Override
+            public void setServiceConnectNamespaceArn(String arn) {
+                if (checking[0] == null && !namespaceArn.equals(arn)) {
+                    // The configuration is the new one already; the namespace and endpoints are not yet.
+                    checking[0] = new Thread(() -> {
+                        try {
+                            registrar.claimClientAliases(claimantArn, aliasedOn("back", "moved", 80), namespaceArn,
+                                    List.of(), () -> stored, REGION, "ClientException");
+                        } catch (Throwable e) {
+                            outcome.set(e);
+                        }
+                    });
+                    checking[0].start();
+                    ThreadStates.awaitBlockedOrTerminated(checking[0], Duration.ofSeconds(10), "the alias check");
+                }
+                super.setServiceConnectNamespaceArn(arn);
+            }
+        };
+        moving.setServiceName("a-svc");
+        moving.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/a-svc");
+        moving.setStatus("ACTIVE");
+        moving.setServiceConnectConfiguration(aliasedOn("front", "old", 80));
+        moving.setServiceConnectNamespaceArn(namespaceArn);
+        moving.setServiceConnectResources(List.of(new ServiceConnectServiceResource("front", web.getArn())));
+        stored.add(moving);
+
+        EcsServiceDiscoveryRegistrar.storeServiceConnect(moving, aliasedOn("front", "moved", 80),
+                namespaceArn.replace(":namespace/", ":namespace/other-"), List.of());
+        checking[0].join(10_000);
+
+        assertEquals(null, outcome.get(), "the pair is free in the namespace the service left");
+        registrar.releaseClientAliases(claimantArn);
+    }
+
+    private static EcsServiceModel storedOn(String namespaceArn, String serviceName, Map<String, Object> configuration,
+                                            List<ServiceConnectServiceResource> endpoints) {
+        EcsServiceModel svc = new EcsServiceModel();
+        svc.setServiceName(serviceName);
+        svc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/" + serviceName);
+        svc.setStatus("ACTIVE");
+        svc.setServiceConnectConfiguration(configuration);
+        svc.setServiceConnectNamespaceArn(namespaceArn);
+        svc.setServiceConnectResources(endpoints);
+        return svc;
+    }
+
+    private static Map<String, Object> aliasedOn(String discoveryName, String dnsName, int port) {
+        return Map.of("enabled", true, "services", List.of(Map.of("portName", "http", "discoveryName", discoveryName,
+                "clientAliases", List.of(Map.of("port", port, "dnsName", dnsName)))));
     }
 
     @Test

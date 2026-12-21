@@ -43,7 +43,7 @@ class BackupPaginationIntegrationTest {
         for (String name : vaultNames) {
             try {
                 // Delete recovery points first so the vault can be removed.
-                PaginatedResult<RecoveryPoint> points = service.listRecoveryPointsByBackupVault(name, REGION, null, null);
+                PaginatedResult<RecoveryPoint> points = service.listRecoveryPointsByBackupVault(name, REGION, null, null, null, null);
                 for (RecoveryPoint rp : points.items()) {
                     try { service.deleteRecoveryPoint(name, rp.getRecoveryPointArn(), REGION); } catch (Exception ignored) {}
                 }

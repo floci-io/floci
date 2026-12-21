@@ -12,6 +12,8 @@ import io.floci.aws.services.appintegrations.AppIntegrationsController;
 import io.floci.aws.services.appsync.AppSyncController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
 import io.floci.aws.services.aps.ApsController;
+import io.floci.aws.services.aps.ApsDataPlaneController;
+import io.floci.aws.services.aps.ApsScraperController;
 import io.floci.aws.services.athena.AthenaRestController;
 import io.floci.aws.services.backup.BackupController;
 import io.floci.aws.services.batch.BatchController;
@@ -26,6 +28,7 @@ import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreIdentityCon
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryController;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePolicyController;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreToolsController;
+import io.floci.aws.services.bedrockruntime.ApplyGuardrailController;
 import io.floci.aws.services.bedrockruntime.BedrockRuntimeController;
 import io.floci.aws.services.cloudfront.CloudFrontController;
 import io.floci.aws.services.cloudfront.CloudFrontKeyValueStoreController;
@@ -494,7 +497,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         // id too as a safety net (catalog lookup is exact-match).
                         Set.of("bedrock", "bedrock-runtime"),
                         Set.of(),
-                        Set.of(BedrockRuntimeController.class)),
+                        Set.of(BedrockRuntimeController.class, ApplyGuardrailController.class)),
                 descriptor("eks", "eks", config.services().eks().enabled(), true,
                         "eks", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -885,7 +888,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "aps", storageMode(config.storage().services().aps().mode(), config.storage().mode()),
                         config.storage().services().aps().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("aps"), Set.of(), Set.of(ApsController.class)),
+                        Set.of(), Set.of("aps"), Set.of(),
+                        Set.of(ApsController.class, ApsDataPlaneController.class, ApsScraperController.class)),
                 descriptor("lakeformation", "lakeformation", config.services().lakeformation().enabled(), true,
                         "lakeformation",
                         storageMode(config.storage().services().lakeformation().mode(), config.storage().mode()),

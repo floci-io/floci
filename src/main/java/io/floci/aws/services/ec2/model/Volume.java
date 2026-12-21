@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -20,6 +21,8 @@ public class Volume {
     private String availabilityZone;
     private boolean encrypted;
     private String kmsKeyId;          // the KMS key an encrypted volume was created with, as given; null when none
+    // 0 for none, which Describe leaves out, and so does the volume's ec2:VolumeIops key that IAM reads from it.
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private int iops;
     private Integer throughput;        // MiB/s; only meaningful for gp3 (null otherwise)
     private String snapshotId;

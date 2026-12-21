@@ -1,9 +1,6 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.scheduler.model.DeadLetterConfig;
-import io.floci.aws.services.scheduler.model.RetryPolicy;
-import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.quarkus.test.junit.QuarkusTest;
@@ -15,14 +12,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
-import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
-import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -87,6 +80,37 @@ class SchedulerUniversalSqsIntegrationTest {
     }
 
     @Test
+    void refusedCharactersLeaveAnEmptyInvalidPayloadInTheDeadLetterQueue() {
+        String queueUrl = harness.createQueue(uniqueName("usqs-characters"));
+        String dlqName = uniqueName("usqs-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        fire("{\"QueueUrl\":\"" + queueUrl + "\",\"MessageBody\":\"a\\u0001b\"}", dlqName);
+
+        assertEquals(0, sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION).size());
+        Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
+        assertEquals("{}", message.getBody());
+        assertEquals("InvalidMessageContents", message.getMessageAttributes().get("ERROR_CODE").getStringValue());
+        assertEquals("true", message.getMessageAttributes().get("CONTAINS_INVALID_PAYLOAD").getStringValue());
+        assertEquals("true", message.getMessageAttributes().get("IS_PAYLOAD_TRUNCATED").getStringValue());
+    }
+
+    @Test
+    void aRequestTheDeadLetterQueueWouldRefuseIsLeftOut() {
+        String dlqName = uniqueName("usqs-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        fire("{\"QueueUrl\":\"" + dlqUrl + "-missing\",\"MessageBody\":\"a\ufffeb\"}", dlqName);
+
+        Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
+        assertEquals("{}", message.getBody());
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue",
+                message.getMessageAttributes().get("ERROR_CODE").getStringValue());
+        assertEquals("true", message.getMessageAttributes().get("CONTAINS_INVALID_PAYLOAD").getStringValue());
+        assertEquals("true", message.getMessageAttributes().get("IS_PAYLOAD_TRUNCATED").getStringValue());
+    }
+
+    @Test
     void traceHeaderAndBinaryAttributeAreDelivered() {
         String queueUrl = harness.createQueue(uniqueName("usqs-valid"));
         String traceHeader = "Root=1-5759e988-bd862e3fe1be46a994272793";
@@ -119,14 +143,6 @@ class SchedulerUniversalSqsIntegrationTest {
     }
 
     private void fire(String input, String dlqName) {
-        String scheduleName = uniqueName("usqs");
-        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
-        harness.createSchedule(scheduleName, atExpression(fireAt), "ENABLED", UNIVERSAL_SEND_MESSAGE, input);
-        Schedule schedule = schedulerService.getSchedule(scheduleName, null, REGION);
-        if (dlqName != null) {
-            schedule.getTarget().setDeadLetterConfig(new DeadLetterConfig(queueArn(dlqName)));
-            schedule.getTarget().setRetryPolicy(new RetryPolicy(3600, 2));
-        }
-        harness.dispatcherFor(scheduleName).tick(fireAt.plusSeconds(5));
+        harness.fireOnce(UNIVERSAL_SEND_MESSAGE, input, dlqName);
     }
 }

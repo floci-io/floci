@@ -87,6 +87,8 @@ aws sns verify-sms-sandbox-phone-number --phone-number +15555550100 --one-time-p
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
+The inspection endpoint lists messages oldest first, so the last one is the newest code.
+
 A wrong code fails with `VerificationException` and the number stays `Pending`. AWS requires the
 error's `Status` member but documents no values for it, so Floci picks one: the number's verification
 status, `Pending`. `Pending` and `Verified` are the only statuses SNS publishes for a sandbox number,

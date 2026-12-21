@@ -553,6 +553,11 @@ public class EventBridgeHandler {
     // ──────────────────────────── Archives ────────────────────────────
 
     private Response handleCreateArchive(JsonNode request, String region) {
+        // AWS refuses a tag list on an archive, as it does the tag operations, and creates nothing; an empty list is accepted.
+        JsonNode tags = request.path("Tags");
+        if (tags.isArray() && !tags.isEmpty()) {
+            throw EventBridgeErrors.archiveTagsUnsupported();
+        }
         String archiveName = JsonNodes.asText(request.path("ArchiveName"), null);
         String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
         String description = JsonNodes.asText(request.path("Description"), null);

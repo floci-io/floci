@@ -18,13 +18,14 @@ class TaskSettingsTest {
         assertNull(settings.targetSchema());
         assertEquals(8, settings.maxFullLoadSubTasks());
         assertEquals(10_000, settings.commitRate());
+        assertEquals(32, settings.lobMaxSizeKb());
         assertEquals(settings, TaskSettings.parse(" "));
         assertEquals(settings, TaskSettings.parse("{}"));
     }
 
     @Test
     void readsTheFullLoadAndTargetMetadataMembers() {
-        TaskSettings settings = TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"dw\"},"
+        TaskSettings settings = TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"dw\",\"LobMaxSize\":64},"
                 + "\"FullLoadSettings\":{\"TargetTablePrepMode\":\"TRUNCATE_BEFORE_LOAD\","
                 + "\"MaxFullLoadSubTasks\":49,\"CommitRate\":50000}}");
 
@@ -32,6 +33,21 @@ class TaskSettingsTest {
         assertEquals("dw", settings.targetSchema());
         assertEquals(49, settings.maxFullLoadSubTasks());
         assertEquals(50_000, settings.commitRate());
+        assertEquals(64, settings.lobMaxSizeKb());
+    }
+
+    @Test
+    void lobMaxSizeZeroMeansNoLimitOfItsOwnAndANegativeOneIsRejected() {
+        assertEquals(0, TaskSettings.parse("{\"TargetMetadata\":{\"LobMaxSize\":0}}").lobMaxSizeKb());
+        assertThrows(IllegalArgumentException.class,
+                () -> TaskSettings.parse("{\"TargetMetadata\":{\"LobMaxSize\":-1}}"));
+    }
+
+    @Test
+    void lobMaxSizeIsAtMostTheHundredMegabytesTheGuideAllows() {
+        assertEquals(102_400, TaskSettings.parse("{\"TargetMetadata\":{\"LobMaxSize\":102400}}").lobMaxSizeKb());
+        assertThrows(IllegalArgumentException.class,
+                () -> TaskSettings.parse("{\"TargetMetadata\":{\"LobMaxSize\":102401}}"));
     }
 
     @Test

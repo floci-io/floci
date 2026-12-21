@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -69,6 +70,7 @@ class EventBridgeV2QueueRetryTest {
     private static final String ACCOUNT = "000000000000";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String QUEUE_ARN_PREFIX = "arn:aws:sqs:us-east-1:000000000000:";
+    private static final String DEAD_LETTER_ACTION = IamAuthorizedActions.subscriberDelivery().deadLetter();
     private static final String URL_PREFIX = "http://floci.test:4566/" + ACCOUNT + "/";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
     private static final String INGESTED = "2026-12-01T22:52:52.762Z";
@@ -493,6 +495,17 @@ class EventBridgeV2QueueRetryTest {
         awaitDeadLetters(1);
         assertEquals("group-1", deadLetters.get(0).groupId());
         assertNull(deadLetters.get(0).deduplicationId());
+    }
+
+    @Test
+    void standardDeadLetterQueue_leavesTheDelayToTheQueue() {
+        targetExists = false;
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", "", "{\"EventGroupId\":\"group-1\"}"));
+
+        awaitDeadLetters(1);
+        assertNull(deadLetters.get(0).delaySeconds());
     }
 
     @Test
@@ -1062,13 +1075,13 @@ class EventBridgeV2QueueRetryTest {
     @Test
     void refusedRole_forTheDeadLetterQueue_retriesTheSendFiveTimesWithTheDeliveryWaitsThenDropsIt() {
         refuse("target");
-        when(role.mayCall(any(), eq("sqs:SendMessage"), eq(queueRequest("dead")))).thenReturn(false);
+        when(role.mayPerform(any(), eq(DEAD_LETTER_ACTION), eq(QUEUE_ARN_PREFIX + "dead"))).thenReturn(false);
         subscribe(null, "{\"MaxRetryAttempts\":0}");
 
         put(entry("one", ""));
 
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> verify(role, times(6))
-                .mayCall(any(), eq("sqs:SendMessage"), eq(queueRequest("dead"))));
+                .mayPerform(any(), eq(DEAD_LETTER_ACTION), eq(QUEUE_ARN_PREFIX + "dead")));
         assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2), Duration.ofSeconds(8),
                 Duration.ofSeconds(32), Duration.ofSeconds(128)), waits);
         assertEquals(List.of(), deadLetters);
@@ -1078,7 +1091,8 @@ class EventBridgeV2QueueRetryTest {
     @Test
     void refusedRole_forTheDeadLetterQueue_thenAllowedOnARetry_sendsTheRecord() {
         refuse("target");
-        when(role.mayCall(any(), eq("sqs:SendMessage"), eq(queueRequest("dead")))).thenReturn(false, false, true);
+        when(role.mayPerform(any(), eq(DEAD_LETTER_ACTION), eq(QUEUE_ARN_PREFIX + "dead")))
+                .thenReturn(false, false, true);
         SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}");
 
         put(entry("one", ""));

@@ -98,14 +98,12 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(r);
         }
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case FILE_SYSTEM -> provisionFileSystem(r, props, ctx);
             case MOUNT_TARGET -> provisionMountTarget(r, props, ctx);
             case ACCESS_POINT -> provisionAccessPoint(r, props, ctx);
             default -> throw new IllegalStateException("EfsCfnProvisioner cannot handle " + r.getResourceType());
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private static String snapshotAttribute(String resourceType) {

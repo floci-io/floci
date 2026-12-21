@@ -8,10 +8,13 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
 
 import java.util.ArrayList;
@@ -376,6 +379,45 @@ class CloudFormationEc2InstanceIntegrationTest {
     private void assertInstanceRunning(String instanceId) {
         Instance instance = ec2.describeInstances(REGION, List.of(instanceId), null).get(0).getInstances().get(0);
         assertEquals("running", instance.getState().getName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void instanceInheritsLaunchTemplateSecurityGroupsUnlessOverridden(boolean override) {
+        String stackName = "cfn-ec2-lt-groups-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.42.0.0/16"}},
+                  "Subnet": {"Type": "AWS::EC2::Subnet", "Properties": {
+                    "VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.42.1.0/24"}},
+                  "TemplateGroup": {"Type": "AWS::EC2::SecurityGroup", "Properties": {
+                    "VpcId": {"Ref": "Vpc"}, "GroupDescription": "Template group"}},
+                  "InstanceGroup": {"Type": "AWS::EC2::SecurityGroup", "Properties": {
+                    "VpcId": {"Ref": "Vpc"}, "GroupDescription": "Instance group"}},
+                  "Lt": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {"LaunchTemplateData": {
+                    "ImageId": "ami-12345678", "InstanceType": "t3.micro",
+                    "SecurityGroupIds": [{"Fn::GetAtt": ["TemplateGroup", "GroupId"]}]}}},
+                  "Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                    "SubnetId": {"Ref": "Subnet"}, %s
+                    "LaunchTemplate": {"LaunchTemplateId": {"Ref": "Lt"}, "Version": "1"}}}
+                }, "Outputs": {
+                  "InstanceId": {"Value": {"Ref": "Server"}},
+                  "GroupId": {"Value": {"Fn::GetAtt": ["%s", "GroupId"]}}
+                }}
+                """.formatted(override ? """
+                "SecurityGroupIds": [{"Fn::GetAtt": ["InstanceGroup", "GroupId"]}],
+                """ : "", override ? "InstanceGroup" : "TemplateGroup");
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            Stack stack = CfnStackWaits.createStack(cfn, stackName, template, "CREATE_COMPLETE");
+            String id = CfnStackWaits.output(stack, "InstanceId");
+            List<String> groups = client.describeInstances(r -> r.instanceIds(id))
+                    .reservations().getFirst().instances().getFirst().securityGroups().stream()
+                    .map(GroupIdentifier::groupId).toList();
+            assertEquals(List.of(CfnStackWaits.output(stack, "GroupId")), groups);
+        } finally {
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+        }
     }
 
     @Test

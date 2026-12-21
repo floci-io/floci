@@ -1,13 +1,20 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.VendoredResources;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Outcome;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Refusal;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
 import io.floci.aws.services.iam.IamService.HeldPolicies;
 import io.floci.aws.services.iam.IamService.HeldPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
+import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.UnaryOperator;
 
 /**
  * The access denied message AWS returns when a policy refuses a call, and the end of it that names the
@@ -15,34 +22,85 @@ import java.util.List;
  */
 public final class AccessDeniedMessages {
 
-    /** A policy type the end of the message names, as AWS words it. */
+    /**
+     * What the guide's examples give a policy type: the reason an implicit denial ends with, the refused action at
+     * {@code {action}}, or null when the guide gives none; the one an explicit denial ends with, and whether it then
+     * names the denying policy by its ARN.
+     */
+    private record Wording(String noAllow, String explicitDeny, boolean namesPolicyArn) {}
+
+    private static final String ACTION = "{action}";
+
+    /**
+     * Each policy type the IAM user guide's access denied examples give, by its name as the guide words it, generated
+     * from the guide's troubleshooting page by {@code tools/aws/fetch_iam_access_denied_messages.py}.
+     */
+    private static final Map<String, Wording> WORDINGS = VendoredResources.read(
+            "aws/iam-access-denied-messages.json", "IAM access denied messages", input -> {
+                JsonNode types = JacksonConfig.jsonMapper().readTree(input).path("policyTypes");
+                if (!types.isObject() || types.isEmpty()) {
+                    throw new IllegalStateException("Malformed IAM access denied message table");
+                }
+                Map<String, Wording> wordings = new HashMap<>();
+                for (JsonNode type : types) {
+                    JsonNode explicitDeny = type.path("explicitDeny");
+                    String noAllow = type.path("noAllow").path("reason").asString(null);
+                    if (!type.path("name").isString() || !explicitDeny.path("reason").isString()
+                            || noAllow != null && !noAllow.contains(ACTION)) {
+                        throw new IllegalStateException("Malformed IAM access denied message table: " + type);
+                    }
+                    wordings.put(type.get("name").asString(), new Wording(noAllow,
+                            explicitDeny.get("reason").asString(), explicitDeny.path("namesPolicyArn").asBoolean()));
+                }
+                return Map.copyOf(wordings);
+            });
+
+    /**
+     * A policy type the end of the message names, worded as the guide's example of it words it: each constant is the
+     * guide's name of the type, upper-cased, with each run of other characters as an underscore.
+     */
     public enum PolicyType {
-        SERVICE_CONTROL_POLICY("a", "service control policy"),
-        RESOURCE_BASED_POLICY("a", "resource-based policy"),
-        ROLE_TRUST_POLICY("the", "role trust policy"),
-        IDENTITY_BASED_POLICY("an", "identity-based policy"),
-        PERMISSIONS_BOUNDARY("a", "permissions boundary"),
-        SESSION_POLICY("a", "session policy");
+        SERVICE_CONTROL_POLICY,
+        RESOURCE_BASED_POLICY,
+        ROLE_TRUST_POLICY,
+        IDENTITY_BASED_POLICY,
+        PERMISSIONS_BOUNDARY,
+        SESSION_POLICY,
+        VPC_ENDPOINT_POLICY;
 
-        private final String article;
-        private final String name;
+        private final Wording wording;
 
-        PolicyType(String article, String name) {
-            this.article = article;
-            this.name = name;
+        PolicyType() {
+            this.wording = WORDINGS.entrySet().stream()
+                    .filter(named -> named.getKey().toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]+", "_")
+                            .equals(name()))
+                    .map(Map.Entry::getValue)
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalStateException("The IAM access denied message table gives no "
+                            + "policy type named as " + name()));
         }
 
         public String explicitDeny() {
             return explicitDeny(null);
         }
 
-        /** Names the policy by its ARN too when one is given, as AWS names a managed policy or a boundary. */
+        /**
+         * Names the policy by its ARN too when one is given and the guide's example of the type names the denying
+         * policy so, as AWS names a managed policy or a boundary.
+         */
         public String explicitDeny(String policyArn) {
-            return "with an explicit deny in " + article + " " + name + (policyArn == null ? "" : ": " + policyArn);
+            return wording.explicitDeny() + (policyArn == null || !wording.namesPolicyArn() ? "" : ": " + policyArn);
         }
 
+        /**
+         * @throws IllegalStateException when the guide gives no implicit denial of the type
+         */
         public String noAllow(String action) {
-            return "because no " + name + " allows the " + action + " action";
+            if (wording.noAllow() == null) {
+                throw new IllegalStateException("The IAM access denied message table gives no implicit denial by "
+                        + "a " + name());
+            }
+            return wording.noAllow().replace(ACTION, action);
         }
 
         public String refusal(SimulationDecision decision, String action, String policyArn) {
@@ -50,13 +108,37 @@ public final class AccessDeniedMessages {
         }
     }
 
+    private static final String USER = "User: ";
+    private static final String NOT_AUTHORIZED = " is not authorized to perform: ";
+
     private AccessDeniedMessages() {
     }
 
     /** The message, ending with {@code reason} when there is one. */
     public static String notAuthorized(String callerArn, String action, String resource, String reason) {
-        return "User: " + callerArn + " is not authorized to perform: " + action + " on resource: " + resource
+        return USER + callerArn + NOT_AUTHORIZED + action + " on resource: " + resource
                 + (reason == null ? "" : " " + reason);
+    }
+
+    /** {@code message}, a {@link #notAuthorized} message, naming {@code callerArn} as its caller instead. */
+    public static String withCaller(String message, String callerArn) {
+        int end = message.indexOf(NOT_AUTHORIZED);
+        return message.startsWith(USER) && end > 0 ? USER + callerArn + message.substring(end) : message;
+    }
+
+    /** {@code message}, a {@link #notAuthorized} message, writing the action it names as {@code spelling} gives it. */
+    public static String withAction(String message, UnaryOperator<String> spelling) {
+        int start = message.indexOf(NOT_AUTHORIZED);
+        if (!message.startsWith(USER) || start < 0) {
+            return message;
+        }
+        start += NOT_AUTHORIZED.length();
+        int end = message.indexOf(" on resource: ", start);
+        if (end < 0) {
+            return message;
+        }
+        String action = message.substring(start, end);
+        return message.replace(action, spelling.apply(action));
     }
 
     /**
@@ -81,6 +163,7 @@ public final class AccessDeniedMessages {
             case PERMISSIONS_BOUNDARY -> PolicyType.PERMISSIONS_BOUNDARY.refusal(decision, action,
                     held == null ? null : held.permissionsBoundaryArn());
             case SESSION -> PolicyType.SESSION_POLICY.refusal(decision, action, null);
+            case VPC_ENDPOINT -> PolicyType.VPC_ENDPOINT_POLICY.refusal(decision, action, null);
         };
     }
 

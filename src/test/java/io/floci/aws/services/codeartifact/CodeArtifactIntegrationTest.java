@@ -3,11 +3,14 @@ package io.floci.aws.services.codeartifact;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.xml.XmlPath;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.emptyIterable;
@@ -15,6 +18,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CodeArtifactIntegrationTest {
@@ -455,6 +459,80 @@ class CodeArtifactIntegrationTest {
         given().header("Authorization", AUTH)
                 .post("/v1/authorization-token?domain=token-domain&duration=899")
                 .then().statusCode(400).body("__type", equalTo("ValidationException"));
+    }
+
+    /**
+     * With IAM enforcement off a duration of 0 asked for in a role session still lasts until the session's credentials
+     * expire, and the account's root user, whose caller is not checked, gets a token.
+     */
+    @Test
+    void aZeroDurationAskedForInARoleSessionLastsAsLongAsTheSessionWithEnforcementOff() {
+        given().contentType("application/json").header("Authorization", AUTH).body("{}")
+                .post("/v1/domain?domain=session-token-domain")
+                .then().statusCode(200);
+        String roleName = "token-session-" + UUID.randomUUID().toString().substring(0, 8);
+        given().header("Authorization", signedFor("000000000000", "iam")).formParam("Action", "CreateRole")
+                .formParam("RoleName", roleName).formParam("AssumeRolePolicyDocument", """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"sts:AssumeRole"}]}""")
+                .post("/").then().statusCode(200);
+        try {
+            XmlPath credentials = given().header("Authorization", signedFor("000000000000", "sts"))
+                    .formParam("Action", "AssumeRole")
+                    .formParam("RoleArn", "arn:aws:iam::000000000000:role/" + roleName)
+                    .formParam("RoleSessionName", "token").post("/")
+                    .then().statusCode(200).extract().xmlPath();
+            String prefix = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
+            long now = Instant.now().getEpochSecond();
+
+            long expiration = given().header("Authorization",
+                            signedFor(credentials.getString(prefix + "AccessKeyId"), "codeartifact"))
+                    .header("X-Amz-Security-Token", credentials.getString(prefix + "SessionToken"))
+                    .post("/v1/authorization-token?domain=session-token-domain&duration=0")
+                    .then().statusCode(200).extract().jsonPath().getLong("expiration");
+            // AssumeRole's session lasts an hour when the request asks for no duration.
+            assertTrue(expiration > now + 3500 && expiration <= now + 3605, "expires in " + (expiration - now));
+            given().header("Authorization", signedFor("000000000000", "codeartifact"))
+                    .post("/v1/authorization-token?domain=session-token-domain")
+                    .then().statusCode(200).body("authorizationToken", notNullValue());
+        } finally {
+            given().header("Authorization", signedFor("000000000000", "iam")).formParam("Action", "DeleteRole")
+                    .formParam("RoleName", roleName).post("/");
+            given().header("Authorization", AUTH).delete("/v1/domain?domain=session-token-domain");
+        }
+    }
+
+    /**
+     * A federated user's session is no role's: a duration of 0 it asks for gives the default 12 hours, not its own
+     * fifteen minutes.
+     */
+    @Test
+    void aZeroDurationAskedForInAFederatedUsersSessionLastsTheDefault() {
+        given().contentType("application/json").header("Authorization", AUTH).body("{}")
+                .post("/v1/domain?domain=federated-token-domain")
+                .then().statusCode(200);
+        try {
+            XmlPath credentials = given().header("Authorization", signedFor("000000000000", "sts"))
+                    .formParam("Action", "GetFederationToken").formParam("Name", "token-federated")
+                    .formParam("DurationSeconds", "900").post("/")
+                    .then().statusCode(200).extract().xmlPath();
+            String prefix = "GetFederationTokenResponse.GetFederationTokenResult.Credentials.";
+            long now = Instant.now().getEpochSecond();
+
+            long expiration = given().header("Authorization",
+                            signedFor(credentials.getString(prefix + "AccessKeyId"), "codeartifact"))
+                    .header("X-Amz-Security-Token", credentials.getString(prefix + "SessionToken"))
+                    .post("/v1/authorization-token?domain=federated-token-domain&duration=0")
+                    .then().statusCode(200).extract().jsonPath().getLong("expiration");
+            assertTrue(expiration > now + 43190 && expiration <= now + 43205, "expires in " + (expiration - now));
+        } finally {
+            given().header("Authorization", AUTH).delete("/v1/domain?domain=federated-token-domain");
+        }
+    }
+
+    private static String signedFor(String accessKeyId, String service) {
+        return "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/20260904/us-east-1/" + service
+                + "/aws4_request, SignedHeaders=host, Signature=0";
     }
 
     /**

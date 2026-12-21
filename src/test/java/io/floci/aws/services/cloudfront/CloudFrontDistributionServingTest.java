@@ -1359,7 +1359,7 @@ class CloudFrontDistributionServingTest {
                 "Header", "X-App", "Value", "floci", "Override", "true"))));
         config.put("CorsConfig", new LinkedHashMap<>(Map.of(
                 "AccessControlAllowCredentials", "false",
-                "AccessControlAllowHeaders", List.of(),
+                "AccessControlAllowHeaders", List.of("Content-Type"),
                 "AccessControlAllowMethods", List.of("GET", "HEAD"),
                 "AccessControlAllowOrigins", List.of("*"),
                 "OriginOverride", "true")));
@@ -1524,7 +1524,7 @@ class CloudFrontDistributionServingTest {
 
         Map<String, Object> cors = new LinkedHashMap<>();
         cors.put("AccessControlAllowCredentials", "false");
-        cors.put("AccessControlAllowHeaders", List.of());
+        cors.put("AccessControlAllowHeaders", List.of("Content-Type"));
         cors.put("AccessControlAllowMethods", List.of("GET"));
         cors.put("AccessControlAllowOrigins", List.of("*"));
         cors.put("AccessControlExposeHeaders", List.of());

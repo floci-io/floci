@@ -22,12 +22,34 @@ The Bedrock control plane (`aws bedrock ...`) is a separate service: foundation 
 | `ConverseStream` | `POST /model/{modelId}/converse-stream` | `stub`: emits a static assistant turn as `messageStart`/`contentBlockDelta`/`contentBlockStop`/`messageStop`/`metadata` events. `proxy`: forwards a streaming request to the configured OpenAI-compatible backend and translates each SSE chunk into a Bedrock event as it arrives. Text deltas reach the client incrementally, not all at once. Response body is `application/vnd.amazon.eventstream`-framed. If the upstream stream ends without a `finish_reason` or `"[DONE]"` (e.g. a dropped connection), the failure is reported as an in-band `modelStreamErrorException` event, since the HTTP 200 is already committed by the time streaming starts, matching real Bedrock's own behavior for a mid-stream failure. |
 | `CountTokens` | `POST /model/{modelId}/count-tokens` | Estimates `inputTokens` deterministically for either a `converse` (`messages`, optional `system`, `toolConfig`, `additionalModelRequestFields`) or base64-encoded `invokeModel` (`body`) input payload, without invoking a model backend. |
 | `InvokeModelWithResponseStream` | `POST /model/{modelId}/invoke-with-response-stream` | `stub` and `proxy`: return 501 `UnsupportedOperationException`. `cli`: translates Anthropic Claude Messages and OpenAI Chat Completions bodies to a ConverseStream call and streams the model's own events in `chunk` frames, see [InvokeModel with the cli backend](#invokemodel-with-the-cli-backend). |
+| `ApplyGuardrail` | `POST /guardrail/{guardrailIdentifier}/version/{guardrailVersion}/apply` | Checks text against a guardrail stored through [Bedrock](bedrock.md), see [ApplyGuardrail](#applyguardrail). Only custom words and regexes are evaluated. |
 
 `modelId` is URL-decoded by JAX-RS and echoed verbatim. Plain model ids (e.g. `anthropic.claude-3-haiku-20240307-v1:0`), inference-profile ids (e.g. `us.anthropic.claude-3-5-sonnet-20241022-v2:0`), and full ARNs containing slashes (e.g. `arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-3-5-sonnet-20241022-v2:0`) are all accepted.
 
-Converse accepts `messages`, `system`, `inferenceConfig`, and `toolConfig` fields. Only `messages` is validated (non-empty array). With the `stub` backend, other fields are accepted and ignored, and tool-use round-tripping is not implemented. With the `proxy` backend, `system`, `toolConfig.tools` and `toolConfig.toolChoice`, and `inferenceConfig` (`maxTokens`, `temperature`, `topP`, `stopSequences`) are translated and forwarded (see below).
+Converse accepts `messages`, `system`, `inferenceConfig`, and `toolConfig` fields. `messages` must be a non-empty array. With the `stub` backend, other fields are accepted and ignored, and tool-use round-tripping is not implemented. With the `proxy` backend, `system`, `toolConfig.tools` and `toolConfig.toolChoice`, and `inferenceConfig` (`maxTokens`, `temperature`, `topP`, `stopSequences`) are translated and forwarded (see below).
+
+Converse and ConverseStream check `toolConfig` and the tool history before any backend runs, and return `400 ValidationException` for: an empty `toolConfig.tools` list, two tools with the same name, a tool name outside `[a-zA-Z0-9_-]+` or longer than 64 characters, a `toolChoice` naming a tool that is not in `tools`, `toolUse` or `toolResult` blocks without `toolConfig`, and a message that does not answer every `toolUse` id of the previous message with a `toolResult`. Converse was measured against AWS for these checks; ConverseStream applies the same checks but was not measured. InvokeModel is not checked this way.
 
 With the `stub` and `proxy` backends, InvokeModel bodies are passed through as opaque bytes and not parsed. The `cli` backend parses them, see below.
+
+## ApplyGuardrail
+
+`ApplyGuardrail` reads the guardrail's `DRAFT` or a published version from the Bedrock control plane, in the request's Region. It evaluates two policies:
+
+- Custom words match case-insensitively, only as whole words: a longer word that contains one does not match. A word disabled for the `source` (`inputEnabled` or `outputEnabled` false) is not evaluated, and one whose action for the `source` is `NONE` is reported without intervening.
+- Regexes match anywhere in the text. `BLOCK` intervenes, `ANONYMIZE` replaces each match with `{name}`, the regex's name, and `NONE` only reports. Overlapping matches are replaced by the earlier one's name.
+
+A `BLOCK` answers `blockedInputMessaging` or `blockedOutputsMessaging`, by `source`; otherwise an `ANONYMIZE` answers each text block masked. `outputScope` `FULL` also lists the words and regexes that were not found. Text qualified only as `grounding_source` or `query` is not evaluated. Usage counts one unit per started 1,000 evaluated characters for each policy the guardrail configures; regexes count as free sensitive information units, only when one matched. As AWS does, the response also carries `output`, a copy of `outputs`, and, when blocked, `blockedResponse` with the blocked message; neither is in the model, so SDKs ignore them.
+
+The request is checked against the constraints `tools/aws/regen_bedrock_runtime_shapes.py` generates from botocore's model, except the identifier and version in the path, which AWS judges by its own rules, the identifier first. Errors, as AWS answers them:
+
+- An identifier not shaped like the guardrail ids AWS mints (twelve lowercase letters or digits), or an ARN naming another Region: `400 ValidationException`, `Guardrail was enabled but input is in incorrect format.`
+- A version that is not a number, `DRAFT` or `ENFORCED`: `400 ValidationException`, `The provided request is not valid`.
+- A number with a leading zero, such as `0`: `400 ValidationException` naming the pattern.
+- A guardrail or version that does not exist, including an unpublished or deleted one: `400 ValidationException`, `The guardrail identifier or version provided in the request does not exist.`
+- A content block, or an image source, that sets no member or more than one (both are unions in the model): `400 ValidationException`, `The input fails to satisfy the constraints specified by Amazon Bedrock.`
+
+Denied topics, content filters, managed word lists, PII entities, contextual grounding and images are not evaluated: a guardrail configuring only those answers `NONE` (`actionReason` `No action.`), `outputScope` `FULL` lists each denied topic enabled for the `source` as not detected, even on text AWS would flag, and an image block is accepted but not checked. Each regex must finish within one second for the whole request, or the request fails with `500 InternalServerException`.
 
 ## Configuration
 
@@ -229,7 +251,11 @@ OpenAI Chat Completions bodies:
 - `model`, when present, must match the model ID in the path; `stream` must match the operation (`false` for `InvokeModel`, `true` for `InvokeModelWithResponseStream`) or be omitted, and `n` must be 1. `stream_options` only shapes the stream and does not reach the command. Every other field, such as `reasoning_effort`, goes unchanged to `additionalModelRequestFields`.
 - The response has one choice. Reasoning text comes first in `content`, inside `<reasoning>` tags, as Bedrock returns it. `finish_reason` is `tool_calls` for `tool_use`, `length` for `max_tokens` and `model_context_window_exceeded`, `content_filter` for `content_filtered` and `guardrail_intervened`, and `stop` otherwise.
 
-These return `400 ValidationException` before the command starts, for both operations: a body that is not exactly one JSON object (anything after the object counts), a model of another family, a missing or malformed field, a sampling parameter out of its range, empty content, document or audio input, server tools such as `bash_20241022`, `tool_choice` `none`, and `tool_choice` without at least one tool. An empty `tools` array without `tool_choice` is accepted and sends no tool configuration, since Converse needs at least one tool. The `X-Amzn-Bedrock-*` token count and latency response headers are not set.
+These return `400 ValidationException` before the command starts, for both operations: a body that is not exactly one JSON object (anything after the object counts), a model of another family, a missing or malformed field, a sampling parameter out of its range, empty content, document or audio input, server tools such as `bash_20241022`, `tool_choice` `none`, and `tool_choice` without at least one tool. An empty `tools` array without `tool_choice` is accepted and sends no tool configuration, since Converse needs at least one tool.
+
+The response carries the headers `X-Amzn-Bedrock-Input-Token-Count`, `X-Amzn-Bedrock-Output-Token-Count`, `X-Amzn-Bedrock-Cache-Read-Input-Token-Count` and `X-Amzn-Bedrock-Cache-Write-Input-Token-Count`, from the command's `metadata` usage (`inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheWriteInputTokens`; 0 when it reports none), and `X-Amzn-Bedrock-Invocation-Latency`, the latency Floci measured in milliseconds. The token counts and latency are the values the stream's `amazon-bedrock-invocationMetrics` reports. The `stub` backend sets them from its synthetic usage (10 input and 12 output tokens, no cache tokens, 1 ms), the values its Converse answer reports, for every model id. The `proxy` backend does not set them.
+
+A browser page on another origin can read these headers only if Floci exposes them: add `X-Amzn-Bedrock-Input-Token-Count,X-Amzn-Bedrock-Output-Token-Count,X-Amzn-Bedrock-Cache-Read-Input-Token-Count,X-Amzn-Bedrock-Cache-Write-Input-Token-Count,X-Amzn-Bedrock-Invocation-Latency` to `FLOCI_SECURITY_EXTRA_CORS_EXPOSE_HEADERS`, alongside any names already listed there (see [Environment Variables](../configuration/environment-variables.md)). Like every CORS header, it takes effect only for an origin in `FLOCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS`.
 
 #### Streaming with InvokeModelWithResponseStream
 
@@ -331,49 +357,6 @@ if codex.returncode != 0:
 else:
     print(json.dumps({"contentBlockDelta": {"delta": {"text": output}}}))
 ```
-
-### Example: agent-cli-adapters
-
-[agent-cli-adapters](https://github.com/maxkuo-gc/agent-cli-adapters) is a ready-made command for both Claude Code and Codex that keeps the conversation history and system prompt and streams the answer. Install a binary from its releases, sign in to the CLI once (`claude auth login` or `codex login`), and point Floci at it:
-
-```bash
-export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND=cli
-export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_COMMAND=/usr/local/bin/agent-cli-adapters
-export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS=claude,--model,sonnet
-# Codex: export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS=codex,--model,gpt-6-sol
-```
-
-`--model` answers every request with that CLI model, so an application keeps the Bedrock model IDs it already sends. Without it, the adapter maps each model ID to a CLI model name, as its README describes.
-
-Floci translates `InvokeModel` bodies to Converse before running the command, so the same command answers all four operations: Anthropic Claude Messages bodies with `claude`, and OpenAI Chat Completions bodies on an `openai.*` model ID with `codex`.
-
-```python
-import json
-
-import boto3
-from botocore.config import Config
-
-client = boto3.client(
-    "bedrock-runtime",
-    endpoint_url="http://localhost:4566",
-    region_name="us-east-1",
-    aws_access_key_id="test",
-    aws_secret_access_key="test",
-    # Above Floci's request timeout, and no retry that would start the command again.
-    config=Config(read_timeout=330, retries={"total_max_attempts": 1}),
-)
-response = client.invoke_model(
-    modelId="us.anthropic.claude-sonnet-5-5",
-    body=json.dumps({
-        "anthropic_version": "bedrock-2023-05-31",
-        "max_tokens": 200,
-        "messages": [{"role": "user", "content": "Say hi in one word."}],
-    }),
-)
-print(json.loads(response["body"].read())["content"][0]["text"])
-```
-
-The adapter answers text only: it returns `ValidationException` for tools, images, documents, structured output and extended thinking. To run Floci in a container, its repository has a Dockerfile that adds the adapter and both CLIs to a Floci image.
 
 ## Examples
 

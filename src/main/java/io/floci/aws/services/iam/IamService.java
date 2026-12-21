@@ -9,9 +9,11 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.QueryServiceModels;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestMfaClaim;
@@ -138,20 +140,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static final String SCOPED_IDENTITY_SESSION_BASE_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
     /**
-     * GetFederationToken credentials cannot call any IAM operation, nor any STS operation except
-     * GetCallerIdentity, whatever their policies allow. The enforcement filter answers
-     * GetCallerIdentity before reading any policy, so denying all of {@code sts:*} leaves it callable.
+     * What GetFederationToken credentials cannot call, whatever their policies allow, as the STS API reference says:
+     * "You cannot call any IAM operations using the AWS CLI or the AWS API." and "You cannot call any AWS STS
+     * operations except GetCallerIdentity, GetScopedCredentials, or GetDelegatedAccessToken." A deny of each operation
+     * botocore's IAM and STS models define, but the STS operations the vendored reference lets the session call
+     * ({@link StsRequestShapes#sessionLimit}), so an action that is no operation, as {@code iam:PassRole} or
+     * {@code sts:GetServiceBearerToken}, is the session's policies' to decide. GetFederationToken takes no MFA
+     * information, so the session's IAM operations are denied whether or not MFA would let it call them.
      */
-    private static final String FEDERATED_USER_SESSION_LIMITS =
-            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":[\"iam:*\",\"sts:*\"],\"Resource\":\"*\"}]}";
-    /**
-     * The STS operations a GetSessionToken session reaches, every other one being refused whatever
-     * its policies allow: "You cannot call any AWS STS API except AssumeRole or GetCallerIdentity"
-     * (STS API Reference, GetSessionToken, "Permissions"). GetCallerIdentity is named here for the
-     * reading rather than for the filter, which answers it before it reads a policy at all.
-     */
-    private static final Set<String> STS_ACTIONS_A_SESSION_TOKEN_REACHES =
-            Set.of("sts:AssumeRole", "sts:GetCallerIdentity");
+    private static final class FederatedUserLimits {
+        static final String POLICY = federatedUserLimits();
+    }
     /** What the IAM half of that refusal adds, naming what the credentials do not carry. */
     private static final String WITHOUT_MFA_INFORMATION = " that include no MFA information";
     /**
@@ -2366,6 +2365,23 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {
                 counts.merge(policyArn, 1, Integer::sum);
             }
+        }
+    }
+
+    /** How many of this account's users and roles use each policy as their permissions boundary. */
+    public Map<String, Integer> permissionsBoundaryUsageCounts() {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        String accountId = requestAccountId();
+        AccountAwareStorageBackend.readAllInAccount(users, accountId, k -> true)
+                .forEach(user -> tallyBoundaryUsage(user.getPermissionsBoundaryArn(), counts));
+        AccountAwareStorageBackend.readAllInAccount(roles, accountId, k -> true)
+                .forEach(role -> tallyBoundaryUsage(role.getPermissionsBoundaryArn(), counts));
+        return counts;
+    }
+
+    private static void tallyBoundaryUsage(String permissionsBoundaryArn, Map<String, Integer> counts) {
+        if (permissionsBoundaryArn != null) {
+            counts.merge(permissionsBoundaryArn, 1, Integer::sum);
         }
     }
 
@@ -5498,6 +5514,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * The MFA claim a request for {@code action} makes, where the STS model documents members its request passes an
+     * MFA device and its code in ({@link StsRequestShapes#mfaMembers}), read from its {@code form}: AWS STS "provides
+     * two API operations that let users pass MFA information", and the model gives the members of each. Null where
+     * the action's request passes none, or the request names neither member; the form is read only for an action
+     * whose request passes them.
+     */
+    public RequestMfaClaim presentedMfaClaim(RequestContext requestContext, String accessKeyId, String action,
+                                             Supplier<Map<String, String>> form) {
+        Optional<StsRequestShapes.MfaMembers> members = StsRequestShapes.mfaMembers(action);
+        if (members.isEmpty()) {
+            return null;
+        }
+        Map<String, String> params = form.get();
+        String serialNumber = params.get(members.get().device());
+        String tokenCode = params.get(members.get().code());
+        if (serialNumber == null && tokenCode == null) {
+            return null;
+        }
+        return requestMfaClaim(requestContext, accessKeyId, serialNumber, tokenCode);
+    }
+
+    /**
      * The MFA claim of the request in flight, computed on the first ask and remembered on the
      * request for every later one, since a code is spent when it authenticates and the filter and
      * the operation both have to read one answer.
@@ -6890,18 +6928,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         return AwsArnShapes.isAccountRoot(issuerArn);
     }
 
-    /** The IAM user whose key minted the session, while it is still that user rather than a same-named one. */
+    /**
+     * The IAM user whose key minted the session, found by its user ID, which the IAM User Guide says a rename keeps
+     * ("The unique ID for the user remains the same"): so the session goes on acting as a user renamed since, as the
+     * user's access keys do, and as nobody once the user is deleted, even when another takes its name. The name the
+     * issuer ARN holds is read first, since a user is seldom renamed.
+     */
     private Optional<IamUser> issuingUser(SessionCredential session) {
         String issuerArn = session.getIssuerArn();
         String issuerUserId = session.getIssuerUserId();
         if (issuerArn == null || issuerUserId == null) {
             return Optional.empty();
         }
-        String userName = issuerArn.substring(issuerArn.lastIndexOf('/') + 1);
-        Optional<IamUser> user = users instanceof AccountAwareStorageBackend<IamUser> aware
-                ? aware.getForAccount(AwsArnUtils.parse(issuerArn).accountId(), userName)
+        AwsArnUtils.Arn issuer = AwsArnUtils.parse(issuerArn);
+        String accountId = issuer.accountId();
+        String userName = issuer.resourceId();
+        Optional<IamUser> named = users instanceof AccountAwareStorageBackend<IamUser> aware
+                ? aware.getForAccount(accountId, userName)
                 : users.get(userName);
-        return user.filter(candidate -> issuerUserId.equals(candidate.getUserId()));
+        return named.filter(candidate -> issuerUserId.equals(candidate.getUserId()))
+                .or(() -> AccountAwareStorageBackend.scanInAccount(users, accountId, key -> true).stream()
+                        .filter(candidate -> issuerUserId.equals(candidate.getUserId()))
+                        .findFirst());
     }
 
     /**
@@ -6909,13 +6957,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * credentials cannot reach, whatever its policies allow, and empty for every other credential.
      * AWS limits them twice over (STS API Reference, GetSessionToken, "Permissions"): "You cannot
      * call any IAM API operations unless MFA authentication information is included in the
-     * request", and "You cannot call any AWS STS API except AssumeRole or GetCallerIdentity".
+     * request", and "You cannot call any AWS STS API except AssumeRole, GetCallerIdentity,
+     * GetScopedCredentials, GetWebIdentityToken, or GetDelegatedAccessToken." Both are read from the
+     * vendored reference ({@link StsRequestShapes#sessionLimit}).
      *
      * <p>The MFA half reads the device the session was minted behind rather than this request,
      * which is where AWS puts it: such credentials reach IAM "only if you include MFA information
      * in the request for credentials". The STS half is not conditioned on a device, the reference
-     * publishing the two bullets apart, so AssumeRole and GetCallerIdentity are reachable either
-     * way and no other STS operation is.
+     * publishing the two bullets apart, so the STS operations it names are reachable either way
+     * and no other STS operation is.
      *
      * <p>Asked only about the two namespaces it can refuse, so no request on another service pays
      * for the session read. {@code sts:GetSessionToken} and {@code sts:GetFederationToken} are
@@ -6931,19 +6981,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return Optional.empty();
         }
         String namespace = action.substring(0, namespaceEnd);
-        boolean iamAction = "iam".equals(namespace);
-        if (!iamAction && !"sts".equals(namespace)) {
+        String operation = action.substring(namespaceEnd + 1);
+        StsRequestShapes.SessionNamespaces namespaces = StsRequestShapes.sessionNamespaces();
+        boolean iamAction = namespaces.iam().equals(namespace);
+        if (!iamAction && !namespaces.sts().equals(namespace)) {
             return Optional.empty();
         }
-        if (!iamAction && STS_ACTIONS_A_SESSION_TOKEN_REACHES.contains(action)) {
+        StsRequestShapes.SessionLimit limit = StsRequestShapes.sessionLimit("GetSessionToken");
+        if (!iamAction && limit.stsOperations().contains(operation)) {
             return Optional.empty();
         }
         Optional<SessionCredential> session = findSessionForCallerContext(accessKeyId)
                 .filter(IamService::isSessionTokenSession);
-        if (session.isEmpty() || (iamAction && session.get().getMfaAuthenticatedAt() != null)) {
+        if (session.isEmpty()
+                || (iamAction && limit.iamWithMfa() && session.get().getMfaAuthenticatedAt() != null)) {
             return Optional.empty();
         }
-        String operation = action.substring(namespaceEnd + 1);
         return Optional.of(iamAction
                 ? sessionCredentialRefusal(operation) + WITHOUT_MFA_INFORMATION
                 : sessionCredentialRefusal(operation));
@@ -7013,11 +7066,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 .orElse(CallerContext.of(List.of()));
     }
 
+    /** The policy of {@link FederatedUserLimits}. */
+    private static String federatedUserLimits() {
+        Set<String> reached = StsRequestShapes.sessionLimit("GetFederationToken").stsOperations();
+        ArrayNode actions = POLICY_MAPPER.createArrayNode();
+        QueryServiceModels.operations("iam").stream().sorted().forEach(operation -> actions.add("iam:" + operation));
+        QueryServiceModels.operations("sts").stream().filter(operation -> !reached.contains(operation)).sorted()
+                .forEach(operation -> actions.add("sts:" + operation));
+        ObjectNode deny = POLICY_MAPPER.createObjectNode();
+        deny.put("Effect", "Deny");
+        deny.set("Action", actions);
+        deny.put("Resource", "*");
+        ObjectNode policy = POLICY_MAPPER.createObjectNode();
+        policy.put("Version", "2012-10-17");
+        policy.set("Statement", POLICY_MAPPER.createArrayNode().add(deny));
+        return policy.toString();
+    }
+
     /** Adds the IAM and STS limits that bind a federated session on top of whatever it is granted. */
     private static CallerContext withFederatedUserLimits(CallerContext context) {
         List<String> identityPolicies = context.identityPolicies() == null
                 ? new ArrayList<>() : new ArrayList<>(context.identityPolicies());
-        identityPolicies.add(FEDERATED_USER_SESSION_LIMITS);
+        identityPolicies.add(FederatedUserLimits.POLICY);
         return new CallerContext(identityPolicies, context.sessionPolicyDocument(), context.boundaryPolicyDocument());
     }
 
@@ -7609,23 +7679,24 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
          * requests made during the role session".
          */
         public void putPrincipalKeys(Map<String, List<String>> context) {
-            context.put("aws:PrincipalArn", List.of(principalArn));
+            IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_ARN, List.of(principalArn));
             putMfaKeys(context);
             if (principalType != null) {
-                context.put("aws:PrincipalType", List.of(principalType));
+                IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_TYPE, List.of(principalType));
             }
             if (userId != null) {
-                context.put("aws:userid", List.of(userId));
+                IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_ID, List.of(userId));
             }
             if (userName != null) {
-                context.put("aws:username", List.of(userName));
+                IamGlobalConditionKeys.put(context, ValueSource.USER_NAME, List.of(userName));
             }
-            principalTags.forEach((key, value) -> context.put("aws:PrincipalTag/" + key, List.of(value)));
+            String principalTag = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.PRINCIPAL_TAG);
+            principalTags.forEach((key, value) -> context.put(principalTag + key, List.of(value)));
             if (organization != null) {
                 organization.putOrganizationKeys(context);
             }
             if (tokenIssueTime != null) {
-                context.put("aws:TokenIssueTime", List.of(tokenIssueTime.toString()));
+                IamGlobalConditionKeys.put(context, ValueSource.TOKEN_ISSUE_TIME, List.of(tokenIssueTime.toString()));
             }
             carriedKeys.forEach((key, value) -> context.put(key, List.of(value)));
         }
@@ -7649,9 +7720,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (sessionMfa == null) {
                 return;
             }
-            context.put("aws:MultiFactorAuthPresent", List.of(Boolean.toString(sessionMfa.present())));
+            IamGlobalConditionKeys.put(context, ValueSource.MFA_PRESENT,
+                    List.of(Boolean.toString(sessionMfa.present())));
             if (sessionMfa.present()) {
-                context.put("aws:MultiFactorAuthAge", List.of(Long.toString(sessionMfa.authAgeSeconds())));
+                IamGlobalConditionKeys.put(context, ValueSource.MFA_AGE,
+                        List.of(Long.toString(sessionMfa.authAgeSeconds())));
             }
         }
     }
@@ -8688,10 +8761,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     private void tallyBoundaryUsage(String permissionsBoundaryArn, Map<String, Integer> boundaryUsageCounts,
                                      Set<String> referencedAwsManagedArns) {
-        if (permissionsBoundaryArn == null) {
-            return;
-        }
-        boundaryUsageCounts.merge(permissionsBoundaryArn, 1, Integer::sum);
+        tallyBoundaryUsage(permissionsBoundaryArn, boundaryUsageCounts);
         if (AwsManagedPolicies.isManagedPolicyArn(permissionsBoundaryArn)) {
             referencedAwsManagedArns.add(permissionsBoundaryArn);
         }

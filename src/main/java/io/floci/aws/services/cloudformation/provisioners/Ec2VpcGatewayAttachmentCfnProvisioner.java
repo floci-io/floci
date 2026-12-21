@@ -73,16 +73,34 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
             return;
         }
 
-        ec2Service.attachInternetGateway(ctx.region(), igwId, vpcId);
-        // Only after the new pair is attached, so a failed update leaves the previous
-        // attachment in place instead of orphaning it.
+        // Detach first: attach rejects a VPC that already has a gateway, and a gateway that is
+        // still attached elsewhere. If the new attach fails, put the old pair back.
         detachAttachment(prior, ctx.region());
+        try {
+            ec2Service.attachInternetGateway(ctx.region(), igwId, vpcId);
+        } catch (RuntimeException e) {
+            reattachAttachment(prior, ctx.region());
+            throw e;
+        }
         r.setPhysicalId(physicalId);
     }
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         detachAttachment(physicalId, region);
+    }
+
+    /** Best-effort restore of the pair encoded in a physical id after a failed update. */
+    private void reattachAttachment(String physicalId, String region) {
+        String[] parts = physicalId == null ? new String[0] : physicalId.split("\\|", 3);
+        if (parts.length != 3 || !IGW_KIND.equals(parts[0])) {
+            return;
+        }
+        try {
+            ec2Service.attachInternetGateway(region, parts[2], parts[1]);
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not restore VPC gateway attachment {0} after a failed update", physicalId);
+        }
     }
 
     /** Detaches the pair encoded in a physical id, ignoring ids this provisioner did not write. */

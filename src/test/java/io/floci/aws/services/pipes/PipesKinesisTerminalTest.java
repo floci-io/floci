@@ -85,7 +85,7 @@ class PipesKinesisTerminalTest {
             doThrow(new RuntimeException("target down")).when(target).invoke(eq(pipe), anyString(), eq("eu-west-1"));
         }
         if ("drop".equals(outcome)) {
-            when(sqs.sendMessage(anyString(), anyString(), anyInt(), anyString()))
+            when(sqs.sendMessage(anyString(), anyString(), any(), anyString()))
                     .thenThrow(new RuntimeException("dlq down"));
         }
         EmulatorConfig config = mock(EmulatorConfig.class);
@@ -100,7 +100,7 @@ class PipesKinesisTerminalTest {
             verify(target, times("filtered".equals(outcome) ? 0 : recordCount))
                     .invoke(eq(pipe), anyString(), eq("eu-west-1"));
             verify(sqs, times("dlq".equals(outcome) || "drop".equals(outcome) ? recordCount : 0))
-                    .sendMessage(anyString(), anyString(), eq(0), eq("eu-west-1"));
+                    .sendMessage(anyString(), anyString(), isNull(), eq("eu-west-1"));
             verify(target, times("topic".equals(outcome) ? recordCount : 0))
                     .publishDeadLetter(eq(dlq), anyString(), eq("eu-west-1"));
             assertEquals(recordCount == 0 ? 0 : 1, terminalRecordPages.get(), "the terminal record page must be consumed once");

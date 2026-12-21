@@ -497,14 +497,14 @@ public class SageMakerService {
         resourceTags(arn).putAll(tags);
         persistByArn(arn);
         ObjectNode out = mapper.createObjectNode();
-        out.set("Tags", tagsArray(resourceTags(arn)));
+        out.set("Tags", tagsArray(mapper, resourceTags(arn)));
         return out;
     }
 
     public ObjectNode listTags(JsonNode request) {
         String arn = required(request, "ResourceArn");
         ObjectNode out = mapper.createObjectNode();
-        out.set("Tags", tagsArray(resourceTags(arn)));
+        out.set("Tags", tagsArray(mapper, resourceTags(arn)));
         return out;
     }
 
@@ -807,7 +807,7 @@ public class SageMakerService {
         return out;
     }
 
-    private ArrayNode tagsArray(Map<String, String> tags) {
+    static ArrayNode tagsArray(ObjectMapper mapper, Map<String, String> tags) {
         ArrayNode arr = mapper.createArrayNode();
         tags.forEach((k, v) -> {
             ObjectNode n = mapper.createObjectNode();
@@ -834,8 +834,8 @@ public class SageMakerService {
         return page(remaining, max, render, itemsField, value -> encodeCursor(cursorOf.apply(value), scope));
     }
 
-    private static SortOptions sortOptions(JsonNode request, String defaultSortBy, String defaultSortOrder,
-                                           String... allowed) {
+    static SortOptions sortOptions(JsonNode request, String defaultSortBy, String defaultSortOrder,
+                                   String... allowed) {
         String sortBy = text(request, "SortBy");
         String sortOrder = text(request, "SortOrder");
         sortBy = sortBy == null ? defaultSortBy : sortBy;
@@ -854,7 +854,7 @@ public class SageMakerService {
         return new SortOptions(sortBy, sortOrder);
     }
 
-    private record SortOptions(String sortBy, String sortOrder) {
+    record SortOptions(String sortBy, String sortOrder) {
     }
 
 

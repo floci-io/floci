@@ -50,6 +50,7 @@ class Ec2InstanceTypeCatalogTest {
                 "r6g.large",
                 "r6g.xlarge",
                 "r6gd.large",
+                "r6gd.xlarge",
                 "i4i.large",
                 "t4g.micro",
                 "t4g.small",

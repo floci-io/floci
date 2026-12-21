@@ -208,7 +208,7 @@ public class AwsJsonCborController {
             gen.writeNumber(JsonNodes.longValue(node));
         } else if (node.isBoolean()) {
             gen.writeBoolean(node.booleanValue());
-        } else if (node.isNull()) {
+        } else if (node.isNull() || node.isMissingNode()) {
             gen.writeNull();
         } else {
             gen.writeString(JsonNodes.asText(node));

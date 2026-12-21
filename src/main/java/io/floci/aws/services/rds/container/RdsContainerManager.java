@@ -9,10 +9,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -26,6 +24,8 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -751,6 +751,15 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         }
         AutoPauseController controller = autoPauses.get(runtimeId);
         return controller != null ? controller.acquire(waitForResume) : Lease.NONE;
+    }
+
+    /** Returns a running backend for passive observation without acquiring a client lease or waking it. */
+    public RdsContainerHandle postgresTelemetryBackend(String runtimeId) {
+        AutoPauseController controller = autoPauses.get(runtimeId);
+        if (controller != null && controller.state() != AutoPauseController.State.RUNNING) {
+            return null;
+        }
+        return activeContainers.get(runtimeId);
     }
 
     /**

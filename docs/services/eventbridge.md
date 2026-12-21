@@ -25,12 +25,12 @@
 | `ListRuleNamesByTarget` | Find rule names whose targets contain an exact ARN, with bus selection and pagination |
 | `PutEvents` | Publish custom events to an event bus |
 | `TestEventPattern` | Test whether a sample event matches a given pattern (no targets fired) |
-| `ListTagsForResource` | - |
-| `TagResource` | - |
-| `UntagResource` | - |
+| `ListTagsForResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
+| `TagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
+| `UntagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `PutPermission` | - |
 | `RemovePermission` | - |
-| `CreateArchive` | - |
+| `CreateArchive` | A non-empty `Tags` list answers 400 `UnknownOperationException` "Operation is disabled in this region." and creates nothing; an empty list is accepted |
 | `DescribeArchive` | - |
 | `UpdateArchive` | - |
 | `DeleteArchive` | - |
@@ -54,6 +54,10 @@
 `ListRules`, `ListConnections`, `ListArchives` and `ListReplays` accept `NextToken` values of 1 to 2048
 characters. Empty or overlong tokens return `ValidationException`; unrecognized
 cursors within those bounds return `InvalidToken`.
+
+`ListRules` for an `EventBusName`, given by name or ARN, that names no event bus in the caller's
+account and Region answers `ResourceNotFoundException` (`Event bus <name> does not exist.`), as
+`ListRuleNamesByTarget` does. Omitting `EventBusName` lists the default bus.
 
 ## Find rules by target
 

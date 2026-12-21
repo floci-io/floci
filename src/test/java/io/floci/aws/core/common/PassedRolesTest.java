@@ -23,7 +23,11 @@ import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -241,6 +245,14 @@ class PassedRolesTest {
         assertEquals(List.of(passed("export", ssm)), PassedRoles.of("ssm:StartAutomationExecution", json(
                 "{\"DocumentName\":\"AWS-ExportPatchReportToS3\",\"Parameters\":{\"assumeRole\":[\"" + ROLES
                         + "export\"]}}"), LOOKUPS));
+        // AWSEC2-SQLServerDBRestore's and AWSSupport-RunEC2RescueForWindowsTool's pages name their role parameter
+        // only in their required permissions: "The AutomationAssumeRole parameter requires the following actions to
+        // successfully use the runbook."
+        for (String runbook : List.of("AWSEC2-SQLServerDBRestore", "AWSSupport-RunEC2RescueForWindowsTool")) {
+            assertEquals(List.of(passed("restore", ssm)), PassedRoles.of("ssm:StartAutomationExecution", json(
+                    "{\"DocumentName\":\"" + runbook + "\",\"Parameters\":{\"AutomationAssumeRole\":[\"" + ROLES
+                            + "restore\"]}}"), LOOKUPS));
+        }
         // No role given its role parameter, a role given another parameter, or a name AWS owns no runbook under passes
         // none.
         for (String body : List.of(
@@ -1079,6 +1091,27 @@ class PassedRolesTest {
                 + "{\"authorizerCredentials\":\"" + ROLES + "swagger\"}}}}";
         assertEquals(List.of(passed("swagger", apiGateway)), PassedRoles.of("apigateway:ImportApi",
                 json(JacksonConfig.jsonMapper().createObjectNode().put("body", swagger).toString()), LOOKUPS));
+    }
+
+    @Test
+    void anImportedDefinitionHoldsAKeyOfItsOwnWithAValueJsonOrYaml() {
+        PassedRoles.Lookups taken = mock(PassedRoles.Lookups.class);
+        when(taken.openApiDefinitions(eq("apigateway:ImportRestApi"), anyString()))
+                .thenAnswer(call -> List.of(call.getArgument(1, String.class)));
+        String key = "x-amazon-apigateway-policy";
+        assertTrue(PassedRoles.importedDefinitionHolds("apigateway:ImportRestApi", key, json(
+                "{\"openapi\":\"3.0.1\",\"x-amazon-apigateway-policy\":{\"Version\":\"2012-10-17\"}}"), taken));
+        assertTrue(PassedRoles.importedDefinitionHolds("apigateway:ImportRestApi", key, request("application/x-yaml",
+                "openapi: 3.0.1\nx-amazon-apigateway-policy:\n  Version: '2012-10-17'\n"
+                        .getBytes(StandardCharsets.UTF_8)), taken));
+        // A null, a key under a path or another operation's, and a definition that does not parse hold none.
+        for (String definition : List.of("{\"x-amazon-apigateway-policy\":null}",
+                "{\"paths\":{\"/a\":{\"x-amazon-apigateway-policy\":{}}}}", "{not a definition")) {
+            assertFalse(PassedRoles.importedDefinitionHolds("apigateway:ImportRestApi", key, json(definition), taken),
+                    definition);
+        }
+        assertFalse(PassedRoles.importedDefinitionHolds("apigateway:PutRestApi", key,
+                json("{\"x-amazon-apigateway-policy\":{}}"), taken));
     }
 
     @Test

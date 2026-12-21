@@ -14,6 +14,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -111,6 +112,94 @@ class RequestResourceMembersTest {
                   "operations": {"ec2:CreateFleet": {"resources": [%s]}}
                 }
                 """.formatted(resource);
+    }
+
+    /**
+     * A route from a thing a request names reaches resources of a type of its namespace, those its record lists in a
+     * member or those formats of that type filled from the thing's ARN, with keys, or checked as an action of the
+     * namespace acting on that type, or both; anything else is refused.
+     */
+    @Test
+    void routesFromWhatARequestNamesAreReadAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"bedrock": ["bedrock-runtime"]},
+                  "arnFormats": {"bedrock": {
+                    "foundation-model": "arn:${Partition}:bedrock:${Region}::foundation-model/${ResourceId}",
+                    "inference-profile": "arn:${Partition}:bedrock:${Region}:${Account}:inference-profile/${ResourceId}",
+                    "project": "arn:${Partition}:bedrock:${Region}:${Account}:project/${ResourceId}"
+                  }},
+                  "routes": {"bedrock:Converse": {"through": "modelId", "types": {"inference-profile": [
+                    {"listed": "models.modelArn", "type": "foundation-model", "keys": ["bedrock:InferenceProfileArn"],
+                     "regionKey": "aws:RequestedRegion"},
+                    {"from": "arn:aws:bedrock:${Region}:${Account}:inference-profile/global.${ModelName}",
+                     "to": ["arn:aws:bedrock:${Region}::foundation-model/${ModelName}",
+                            "arn:aws:bedrock:::foundation-model/${ModelName}"],
+                     "type": "foundation-model", "keys": ["bedrock:InferenceProfileArn"],
+                     "regionKey": "aws:RequestedRegion", "regionless": "unspecified"},
+                    {"from": "arn:aws:bedrock:${Region}:${Account}:inference-profile/us.openai.gpt-5.5",
+                     "to": ["arn:aws:bedrock:${Region}:${Account}:project/default"], "type": "project",
+                     "action": "bedrock:InvokeModel"}]}}},
+                  "operations": {"bedrock:Converse": {"types": ["foundation-model", "inference-profile"],
+                    "resources": [{"types": ["foundation-model", "inference-profile"], "through": "modelId"}]},
+                    "bedrock:InvokeModel": {"types": ["foundation-model", "inference-profile", "project"],
+                      "resources": [{"types": ["foundation-model", "inference-profile"], "through": "modelId"}]}}
+                }
+                """);
+        RequestResourceMembers.Routes routes = parse(document.toString()).routes().get("bedrock:Converse");
+        assertEquals("modelId", routes.through());
+        List<RequestResourceMembers.Route> fromProfile = routes.types().get("inference-profile");
+        assertEquals(new RequestResourceMembers.Route("models.modelArn", null, List.of(), "foundation-model",
+                List.of("bedrock:InferenceProfileArn"), "aws:RequestedRegion", null, null), fromProfile.getFirst());
+        assertEquals("bedrock:InvokeModel", fromProfile.get(2).action());
+        assertEquals(List.of(), fromProfile.get(2).keys());
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:000000000000:project/default"), fromProfile.get(2).filledFrom(
+                "arn:aws:bedrock:us-east-1:000000000000:inference-profile/us.openai.gpt-5.5"));
+        assertEquals(List.of(), fromProfile.get(2).filledFrom(
+                "arn:aws:bedrock:us-east-1:000000000000:inference-profile/us.openai.gpt-5.5-mini"));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6",
+                        "arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-4-6"),
+                fromProfile.get(1).filledFrom(
+                        "arn:aws:bedrock:us-east-1:000000000000:inference-profile/global.anthropic.claude-sonnet-4-6"));
+        assertEquals(List.of(), fromProfile.get(1).filledFrom(
+                "arn:aws:bedrock:us-east-1:000000000000:inference-profile/us.amazon.nova-micro-v1:0"));
+        assertEquals(List.of(), fromProfile.getFirst().filledFrom(
+                "arn:aws:bedrock:us-east-1:000000000000:inference-profile/global.anthropic.claude-sonnet-4-6"));
+
+        String profileFormat = "\"from\":\"arn:aws:bedrock:${Region}:${Account}:inference-profile/${Id}\",";
+        String keys = ",\"keys\":[\"bedrock:InferenceProfileArn\"]";
+        for (String route : List.of(
+                "{\"listed\":\"models.modelArn\",\"type\":\"model\"" + keys + "}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"foundation-model\",\"keys\":[]}",
+                "{\"listed\":\"models[].modelArn\",\"type\":\"foundation-model\"" + keys + "}",
+                "{\"listed\":\"models.modelArn\"," + profileFormat
+                        + "\"to\":[\"arn:aws:bedrock:${Region}::foundation-model/${Id}\"],\"type\":\"foundation-model\""
+                        + keys + "}",
+                "{" + profileFormat + "\"to\":[\"arn:aws:bedrock:${Region}:${Account}:inference-profile/${Id}\"],"
+                        + "\"type\":\"foundation-model\"" + keys + "}",
+                "{" + profileFormat + "\"to\":[\"arn:aws:bedrock:${Region}::foundation-model/${Other}\"],"
+                        + "\"type\":\"foundation-model\"" + keys + "}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"foundation-model\"" + keys
+                        + ",\"regionless\":\"unspecified\"}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"foundation-model\",\"action\":\"s3:GetObject\"}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"foundation-model\",\"action\":\"bedrock:invoke\"}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"project\"" + keys + "}",
+                "{\"listed\":\"models.modelArn\",\"type\":\"project\",\"action\":\"bedrock:Converse\"}")) {
+            ObjectNode changed = document.deepCopy();
+            ((ArrayNode) changed.path("routes").path("bedrock:Converse").path("types").path("inference-profile"))
+                    .set(0, MAPPER.readTree(route));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("routes bedrock:Converse"), failure.getMessage());
+        }
+        ObjectNode unnamed = document.deepCopy();
+        ((ObjectNode) unnamed.path("routes").path("bedrock:Converse")).put("through", "model.id");
+        ObjectNode unacted = document.deepCopy();
+        ((ObjectNode) unacted.path("operations").path("bedrock:Converse")).set("types",
+                MAPPER.readTree("[\"foundation-model\"]"));
+        for (ObjectNode changed : List.of(unnamed, unacted)) {
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("routes bedrock:Converse"), failure.getMessage());
+        }
     }
 
     /**
@@ -789,10 +878,23 @@ class RequestResourceMembersTest {
                     + "{\"resources\":[],\"creates\":[{\"type\":\"part\",\"parent\":\"thing\",\"arn\":\"ThingArn\"}]}}}"),
                     part);
         }
-        // An ARN member past one structure, a member filling a variable past two, or one filling it from a list in a
-        // structure or past a structure of a list's structure's list.
+        // An ARN member past one structure, a member filling a variable past two, or one filling it past a structure
+        // of a list's structure's list.
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"A[].B.ThingArn\"}")));
-        for (String bad : List.of("A.Names[]", "A[].Names[].Value.Item.Name", "A[].Names[].Values[]", "A[].B.C.Name")) {
+        for (String bad : List.of("A[].Names[].Value.Item.Name", "A[].Names[].Values[]", "A[].B.C.Name")) {
+            assertThrows(IllegalStateException.class, () -> parse(document(formats,
+                    "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
+        }
+        // A list of strings in a top-level structure fills one for each of its values (ImportInstance's
+        // `LaunchSpecification.GroupIds[]`), and so does one in a structure inside it (CreateFleet's
+        // `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), past it none.
+        assertEquals(Map.of("ThingName", new Member("A", false, new Member("Names", true))),
+                parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.Names[]\"}}"))
+                        .operations().get("a:Op").getFirst().fill());
+        assertEquals(Map.of("ThingName", new Member("A", false, new Member("B", false, new Member("Names", true)))),
+                parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.B.Names[]\"}}"))
+                        .operations().get("a:Op").getFirst().fill());
+        for (String bad : List.of("A.B.C.Names[]", "A.B.Names[].Name")) {
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
         }
@@ -1081,7 +1183,8 @@ class RequestResourceMembersTest {
                                     .formats().get(namespace).get(other.types().getFirst()).format(), other,
                                     accountGiven(other, given), given.keySet()))), other).stream())
                             .distinct().toList();
-                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(), resource.used());
+                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(),
+                            resource.used() ? type : null);
                     // A request whose members its path, query or headers carry is a REST one.
                     WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
                     assertEquals(named, RequestResources.of(operation.getKey(),
@@ -1297,15 +1400,18 @@ class RequestResourceMembersTest {
      * service acts on for a request naming none.
      */
     private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults) {
-        return runningOn(namespace, arn, defaults, false);
+        return runningOn(namespace, arn, defaults, null);
     }
 
-    /** As {@link #runningOn(String, String, boolean)}, giving {@code arn} too as each resource the service uses. */
-    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, boolean used) {
+    /**
+     * As {@link #runningOn(String, String, boolean)}, giving the resource of type {@code used} the service uses, none
+     * for null, by the id {@code x}, which the format of an example ARN ({@link #example}) names it by.
+     */
+    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, String used) {
         return new StoredResourceArns() {
             @Override
-            public List<String> used(String operation, String type, Map<String, String> request, String region) {
-                return used ? List.of(arn) : List.of();
+            public List<Used> used(String operation, String type, Map<String, String> request, String region) {
+                return type.equals(used) ? List.of(new Used("x")) : List.of();
             }
 
             @Override
@@ -1530,6 +1636,44 @@ class RequestResourceMembersTest {
                 keys.replace("[\"group\"]", "[\"nothing\"]"), keys.replace("[\"group\"]", "[]"))) {
             assertThrows(IllegalStateException.class, () -> parse(inheriting(inherits, bad)), bad);
         }
+    }
+
+    /**
+     * An operation whose launches' resources from a thing its request names are checked as another action
+     * (CreateFleet's, as {@code ec2:RunInstances}) is read with that action, the thing's type and the types the
+     * launches use that they are checked as it on; refused where the operation acts on no thing of the type, the
+     * action is no operation of the table taking such a thing's parameters, or it acts on no type the launches use.
+     */
+    @Test
+    void anOperationsLaunchesAreCheckedAsAnActionTakingTheThingsParameters() throws Exception {
+        String inherits = "{\"member\":\"Template\",\"type\":\"template\",\"names\":[\"Template.TemplateId\"],"
+                + "\"members\":[\"GroupIds\",\"ImageId\"]}";
+        String keys = "{\"a:Template\":{\"value\":\"arn\",\"types\":[\"group\"]}}";
+        String fleet = ",\"a:Fleet\":{\"types\":[\"template\"],\"resources\":[{\"type\":\"template\","
+                + "\"fill\":{\"TemplateId\":\"Configs[].TemplateId\"}}]}";
+        String launched = launching(inherits, keys, fleet, "{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"template\"}}");
+        assertEquals(Map.of("a:Fleet", new RequestResourceMembers.InheritedAs("a:Run", "template", Set.of())),
+                parse(launched).inheritedAs());
+        assertEquals(Map.of("a:Fleet", new RequestResourceMembers.InheritedAs("a:Run", "template", Set.of("group"))),
+                parse(launching(inherits, keys, fleet,
+                        "{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"template\",\"uses\":[\"group\"]}}"))
+                        .inheritedAs());
+        assertEquals(Map.of(), parse(inheriting(inherits, keys)).inheritedAs());
+        assertEquals(Map.of("ec2:CreateFleet", new RequestResourceMembers.InheritedAs("ec2:RunInstances",
+                "launch-template", Set.of("network-interface", "security-group", "volume"))),
+                RequestResourceMembers.table().inheritedAs());
+        for (String bad : List.of("{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"group\"}}",
+                "{\"a:Fleet\":{\"action\":\"a:Fleet\",\"type\":\"template\"}}",
+                "{\"a:Other\":{\"action\":\"a:Run\",\"type\":\"template\"}}",
+                "{\"a:Fleet\":{\"action\":\"a:Run\",\"type\":\"template\",\"uses\":[\"volume\"]}}")) {
+            assertThrows(IllegalStateException.class, () -> parse(launching(inherits, keys, fleet, bad)), bad);
+        }
+    }
+
+    /** {@link #inheriting}, with the operations {@code operations} adds and the table's {@code inheritedAs}. */
+    private static String launching(String inherits, String keys, String operations, String inheritedAs) {
+        String document = inheriting(inherits, keys);
+        return document.substring(0, document.length() - 2) + operations + "},\"inheritedAs\":" + inheritedAs + "}";
     }
 
     private static String inheriting(String inherits, String keys) {

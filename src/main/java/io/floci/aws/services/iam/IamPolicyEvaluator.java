@@ -6,6 +6,8 @@ import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -83,7 +85,14 @@ public class IamPolicyEvaluator {
 
     public enum ResourcePolicyDecision {
         ALLOW,
-        ALLOW_DIRECT_IAM_USER,
+        /**
+         * An Allow that names the caller itself, an IAM user or a session principal, rather than the role a session
+         * assumed or the account. Within the account the IAM User Guide ("Policy evaluation logic") says it grants
+         * directly: "If a resource-based policy grants permission directly to the IAM user or the session principal
+         * that is making the request, then an implicit deny in an identity-based policy, a permissions boundary, or a
+         * session policy does not impact the final decision."
+         */
+        ALLOW_DIRECT,
         /**
          * An Allow that names the caller only through its account: an account ID, the account's
          * root ARN or, in an S3 bucket policy, its canonical user ID. That "delegates authority to
@@ -116,8 +125,11 @@ public class IamPolicyEvaluator {
     /** What a request came to: allowed, denied by an explicit Deny, or denied for want of an Allow. */
     public enum Outcome { ALLOW, EXPLICIT_DENY, IMPLICIT_DENY }
 
-    /** The policy family that decided a request. */
-    public enum PolicyLayer { IDENTITY, RESOURCE, SESSION, PERMISSIONS_BOUNDARY, SERVICE_CONTROL }
+    /**
+     * The policy family that decided a request. {@link #VPC_ENDPOINT}, the policy of the VPC endpoint a request was
+     * made through, decides only on the enforcement path, beside what this evaluator decided.
+     */
+    public enum PolicyLayer { IDENTITY, RESOURCE, SESSION, PERMISSIONS_BOUNDARY, SERVICE_CONTROL, VPC_ENDPOINT }
 
     /**
      * The statement that decided a request.
@@ -362,11 +374,10 @@ public class IamPolicyEvaluator {
                             Map<String, List<String>> ctx) {
         ResourcePolicyDecision resolvedDecision = resourcePolicyDecision == null
                 ? ResourcePolicyDecision.NEUTRAL : resourcePolicyDecision;
-        boolean crossAccount = accountRelationship == null
-                || accountRelationship == ResourceAccountRelationship.CROSS_ACCOUNT;
         if (resolvedDecision == ResourcePolicyDecision.EXPLICIT_DENY) {
             return Refusal.explicitDeny(resourceStatement());
         }
+        boolean directSameAccountGrant = grantsDirectlyWithinTheAccount(resolvedDecision, accountRelationship);
         if (policies.scp().refusal() != null) {
             return policies.scp().refusal();
         }
@@ -375,7 +386,8 @@ public class IamPolicyEvaluator {
         if (identityDeny != null) {
             return Refusal.explicitDeny(identityDeny);
         }
-        if (firstMatch(PolicyLayer.IDENTITY, -1, policies.identity(), false, loweredAction, resource, ctx) == null) {
+        if (!directSameAccountGrant && firstMatch(PolicyLayer.IDENTITY, -1, policies.identity(), false,
+                loweredAction, resource, ctx) == null) {
             return Refusal.noAllow(PolicyLayer.IDENTITY);
         }
         if (policies.boundary() != null) {
@@ -384,9 +396,7 @@ public class IamPolicyEvaluator {
             if (boundaryDeny != null) {
                 return Refusal.explicitDeny(boundaryDeny);
             }
-            boolean directSameAccountUserGrant = !crossAccount
-                    && resolvedDecision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
-            if (!directSameAccountUserGrant && firstMatch(PolicyLayer.PERMISSIONS_BOUNDARY, -1,
+            if (!directSameAccountGrant && firstMatch(PolicyLayer.PERMISSIONS_BOUNDARY, -1,
                     policies.boundary(), false, loweredAction, resource, ctx) == null) {
                 return Refusal.noAllow(PolicyLayer.PERMISSIONS_BOUNDARY);
             }
@@ -397,7 +407,8 @@ public class IamPolicyEvaluator {
             if (sessionDeny != null) {
                 return Refusal.explicitDeny(sessionDeny);
             }
-            if (firstMatch(PolicyLayer.SESSION, -1, policies.session(), false, loweredAction, resource, ctx) == null) {
+            if (!directSameAccountGrant && firstMatch(PolicyLayer.SESSION, -1, policies.session(), false,
+                    loweredAction, resource, ctx) == null) {
                 return Refusal.noAllow(PolicyLayer.SESSION);
             }
         }
@@ -417,11 +428,10 @@ public class IamPolicyEvaluator {
         ResourceAccountRelationship relationship = accountRelationship == null
                 ? ResourceAccountRelationship.CROSS_ACCOUNT : accountRelationship;
         boolean resourceAllow = resolvedDecision == ResourcePolicyDecision.ALLOW
-                || resolvedDecision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER
+                || resolvedDecision == ResourcePolicyDecision.ALLOW_DIRECT
                 || resolvedDecision == ResourcePolicyDecision.GRANT
                 || resolvedDecision == ResourcePolicyDecision.ALLOW_ACCOUNT
                         && relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
-        boolean directIamUserResourceAllow = resolvedDecision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
 
         // 1. Explicit deny in ANY policy → DENY, whatever else would have been decided.
         DecidingStatement deny = scp.firstDeny();
@@ -466,31 +476,44 @@ public class IamPolicyEvaluator {
             return implicitDeny(PolicyLayer.RESOURCE);
         }
 
-        // 4. A same-account resource policy that names an IAM user ARN grants directly to that
-        //    user. Its boundary's implicit deny does not cap the grant; explicit denies were
-        //    already handled above. Other grants remain limited by the boundary intersection.
-        //    AWS checks the boundary ahead of the session policy, so a request both lack is
-        //    stopped at the boundary.
-        boolean directSameAccountUserGrant = directIamUserResourceAllow
-                && relationship == ResourceAccountRelationship.SAME_ACCOUNT;
+        // 4. A same-account resource policy that names the caller itself, an IAM user or a session
+        //    principal, grants directly to it. Neither its boundary's implicit deny nor its session
+        //    policy's caps the grant; explicit denies were already handled above. Other grants
+        //    remain limited by the boundary and session policy intersection. AWS checks the
+        //    boundary ahead of the session policy, so a request both lack is stopped at the boundary.
+        boolean directSameAccountGrant = grantsDirectlyWithinTheAccount(resolvedDecision, relationship);
         boolean boundaryAllows = boundaryDocs == null
                 || firstMatch(PolicyLayer.PERMISSIONS_BOUNDARY, -1, boundaryDocs, false,
                         loweredAction, resource, ctx) != null;
-        if (!directSameAccountUserGrant && !boundaryAllows) {
+        if (!directSameAccountGrant && !boundaryAllows) {
             return implicitDeny(PolicyLayer.PERMISSIONS_BOUNDARY);
         }
 
         // 5. Session policy (if present) must also allow (intersection)
-        if (sessionDocs != null
-                && firstMatch(PolicyLayer.SESSION, -1, sessionDocs, false, loweredAction, resource, ctx) == null) {
+        boolean sessionAllows = sessionDocs == null
+                || firstMatch(PolicyLayer.SESSION, -1, sessionDocs, false, loweredAction, resource, ctx) != null;
+        if (!directSameAccountGrant && !sessionAllows) {
             return implicitDeny(PolicyLayer.SESSION);
         }
 
         // 6. Allowed: the identity statement that granted it, or the resource policy alone. A direct
-        //    grant the boundary does not allow is the resource policy's, whatever identity said.
-        DecidingStatement granting = identityAllow != null && !(directSameAccountUserGrant && !boundaryAllows)
+        //    grant the boundary or the session policy does not allow is the resource policy's,
+        //    whatever identity said.
+        DecidingStatement granting = identityAllow != null && boundaryAllows && sessionAllows
                 ? identityAllow : resourceStatement();
         return new DecisionRecord(Outcome.ALLOW, granting.layer(), granting);
+    }
+
+    /**
+     * Whether {@code decision} grants to the caller itself within its own account, which no implicit deny in an
+     * identity-based policy, a permissions boundary or a session policy limits
+     * ({@link ResourcePolicyDecision#ALLOW_DIRECT}). An unknown relationship is taken as across accounts, where it
+     * does not.
+     */
+    private static boolean grantsDirectlyWithinTheAccount(ResourcePolicyDecision decision,
+                                                          ResourceAccountRelationship relationship) {
+        return decision == ResourcePolicyDecision.ALLOW_DIRECT
+                && relationship == ResourceAccountRelationship.SAME_ACCOUNT;
     }
 
     private static DecisionRecord implicitDeny(PolicyLayer layer) {
@@ -515,7 +538,8 @@ public class IamPolicyEvaluator {
             Map<String, List<String>> conditionCtx) {
         String callerArn = principalArn;
         if (callerArn == null) {
-            List<String> principalArns = normalizeConditionContext(conditionCtx).get("aws:principalarn");
+            List<String> principalArns = normalizeConditionContext(conditionCtx)
+                    .get(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ARN).toLowerCase(Locale.ROOT));
             if (principalArns != null && !principalArns.isEmpty()) {
                 callerArn = principalArns.getFirst();
             }
@@ -541,14 +565,14 @@ public class IamPolicyEvaluator {
         if (resourcePolicies == null || resourcePolicies.isEmpty()) {
             return ResourcePolicyDecision.NEUTRAL;
         }
-        Map<String, List<String>> ctx = resourcePolicyContext(conditionCtx);
+        Map<String, List<String>> ctx = resourcePolicyContext(conditionCtx, resource);
         String loweredAction = lowercase(action);
         List<PolicyStatement> stmts = parseAll(resourcePolicies);
         if (firstResourceExplicitDeny(stmts, principal, loweredAction, resource, ctx) >= 0) {
             return ResourcePolicyDecision.EXPLICIT_DENY;
         }
-        if (anyResourceDirectIamUserAllow(stmts, principal, loweredAction, resource, ctx, null)) {
-            return ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
+        if (anyResourceDirectAllow(stmts, principal, loweredAction, resource, ctx, null)) {
+            return ResourcePolicyDecision.ALLOW_DIRECT;
         }
         return switch (strongestResourceAllow(stmts, principal, loweredAction, resource, ctx, null, false)) {
             case CALLER -> ResourcePolicyDecision.ALLOW;
@@ -699,7 +723,7 @@ public class IamPolicyEvaluator {
         details.put("IAM Policy", identityDecision);
         details.put("Resource Policy", switch (resourceDecision) {
             case EXPLICIT_DENY -> SimulationDecision.EXPLICIT_DENY;
-            case ALLOW, ALLOW_DIRECT_IAM_USER, ALLOW_ACCOUNT, GRANT -> SimulationDecision.ALLOWED;
+            case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT, GRANT -> SimulationDecision.ALLOWED;
             case NEUTRAL, MISSING_REQUIRED_ALLOW -> SimulationDecision.IMPLICIT_DENY;
         });
         if (boundaryDecision != null) {
@@ -798,7 +822,7 @@ public class IamPolicyEvaluator {
     private List<MatchedStatement> matchedResourceStatements(DecisionRecord record, CachedDocument document,
             RequestPrincipal principal, ResourceAccountRelationship relationship, SimulationDecision boundaryDecision,
             String action, String resource, Map<String, List<String>> requestCtx) {
-        Map<String, List<String>> ctx = resourcePolicyContext(requestCtx);
+        Map<String, List<String>> ctx = resourcePolicyContext(requestCtx, resource);
         PolicySource source = PolicySource.resource();
         if (record.outcome() == Outcome.EXPLICIT_DENY && record.layer() == PolicyLayer.RESOURCE) {
             int index = firstResourceExplicitDeny(document.statements(), principal, action, resource, ctx);
@@ -813,7 +837,7 @@ public class IamPolicyEvaluator {
         if ((implicitDeny && crossAccount) || resourceGranted) {
             List<Integer> indexes = new ArrayList<>();
             if (!implicitDeny && boundaryDecision == SimulationDecision.IMPLICIT_DENY) {
-                anyResourceDirectIamUserAllow(document.statements(), principal, action, resource, ctx, indexes);
+                anyResourceDirectAllow(document.statements(), principal, action, resource, ctx, indexes);
             } else {
                 strongestResourceAllow(document.statements(), principal, action, resource, ctx, indexes, crossAccount);
             }
@@ -1392,18 +1416,19 @@ public class IamPolicyEvaluator {
      * ForAnyValue does not match).
      */
     /**
-     * The context a resource policy is evaluated in: the request's, without the keys read for identity policies alone
-     * ({@link IamConditionContextResolver#identityPolicyKeys}), which AWS gives such a policy no value for, as the KMS
-     * developer guide says of a key policy and {@code kms:ResourceAliases} ("IAM policies only").
+     * The context the policy of {@code resource} is evaluated in: the request's, without the keys read on it for
+     * identity policies alone ({@link IamConditionContextResolver#identityPolicyKeys}), which AWS gives such a policy
+     * no value for, as the KMS developer guide says of a key policy, {@code kms:ResourceAliases} ("IAM policies only")
+     * and {@code aws:ResourceTag/tag-key} ("It isn't supported in key policies").
      */
-    private Map<String, List<String>> resourcePolicyContext(Map<String, List<String>> conditionCtx) {
+    private Map<String, List<String>> resourcePolicyContext(Map<String, List<String>> conditionCtx, String resource) {
         Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
-        Set<String> identityOnly = IamConditionContextResolver.identityPolicyKeys();
-        if (ctx.keySet().stream().noneMatch(identityOnly::contains)) {
+        Predicate<String> identityOnly = IamConditionContextResolver.identityPolicyKeys(resource);
+        if (ctx.keySet().stream().noneMatch(identityOnly)) {
             return ctx;
         }
         Map<String, List<String>> kept = new LinkedHashMap<>(ctx);
-        kept.keySet().removeAll(identityOnly);
+        kept.keySet().removeIf(identityOnly);
         return kept;
     }
 
@@ -1549,12 +1574,12 @@ public class IamPolicyEvaluator {
         return strongest;
     }
 
-    private boolean anyResourceDirectIamUserAllow(List<PolicyStatement> stmts, RequestPrincipal principal,
+    private boolean anyResourceDirectAllow(List<PolicyStatement> stmts, RequestPrincipal principal,
                                                  String action, String resource, Map<String, List<String>> ctx,
                                                  List<Integer> indexes) {
         for (int index = 0; index < stmts.size(); index++) {
             PolicyStatement stmt = stmts.get(index);
-            if (stmt.isAllow() && matchesDirectIamUserStatement(stmt, principal, action, resource, ctx)) {
+            if (stmt.isAllow() && matchesDirectGrantStatement(stmt, principal, action, resource, ctx)) {
                 if (indexes == null) {
                     return true;
                 }
@@ -1564,14 +1589,30 @@ public class IamPolicyEvaluator {
         return indexes != null && !indexes.isEmpty();
     }
 
-    private boolean matchesDirectIamUserStatement(PolicyStatement stmt, RequestPrincipal principal,
-                                                  String action, String resource, Map<String, List<String>> ctx) {
-        if (principal.type() != RequestPrincipal.Type.IAM
-                || !AwsArnUtils.isArn(principal.arn())
-                || !AwsArnShapes.isIamUser(AwsArnUtils.parse(principal.arn()))) {
+    /**
+     * Whether an Allow grants to the caller itself: an IAM user, or a session principal, which the IAM User Guide says
+     * "include IAM role sessions or an AWS STS federated user principals", a role session a service assumed included,
+     * which carries its role's ARN beside a session ARN with no session name. The statement names the caller's own ARN,
+     * or its Principal is a wildcard and its {@code aws:PrincipalArn} condition names the caller's principal ARN, which
+     * for a role session is its role's ARN ("Identity-based policy types, such as permissions boundaries or session
+     * policies, do not limit permissions granted using the aws:PrincipalArn condition key with a wildcard(*) in the
+     * Principal element"). A statement naming a role's ARN as its Principal grants through the role, and
+     * "Resource-based policies that grant permissions to an IAM role ARN are limited by an implicit deny in a
+     * permissions boundary or session policy".
+     */
+    private boolean matchesDirectGrantStatement(PolicyStatement stmt, RequestPrincipal principal,
+                                                String action, String resource, Map<String, List<String>> ctx) {
+        if (principal.type() != RequestPrincipal.Type.IAM || !AwsArnUtils.isArn(principal.arn())) {
             return false;
         }
-        String principalArn = principal.arn();
+        AwsArnUtils.Arn caller = AwsArnUtils.parse(principal.arn());
+        if (principal.roleArn() == null && !AwsArnShapes.isIamUser(caller)
+                && !AwsArnShapes.isSessionPrincipal(caller)) {
+            return false;
+        }
+        String callerArn = principal.arn();
+        String principalArn = principal.roleArn() != null
+                ? principal.roleArn() : AwsArnShapes.assumedRoleToRoleArn(callerArn).orElse(callerArn);
         if (stmt.getPrincipals() == null) {
             return false;
         }
@@ -1584,7 +1625,7 @@ public class IamPolicyEvaluator {
             }
             if ("AWS".equalsIgnoreCase(type) || "*".equals(type)) {
                 for (String pattern : patterns) {
-                    if (pattern.equals(principalArn)) {
+                    if (pattern.equals(callerArn)) {
                         directMatch = true;
                         break;
                     }
@@ -1616,7 +1657,7 @@ public class IamPolicyEvaluator {
                 Map<String, List<String>> fieldMap = opEntry.getValue();
                 if (fieldMap != null) {
                     for (Map.Entry<String, List<String>> field : fieldMap.entrySet()) {
-                        if ("aws:PrincipalArn".equalsIgnoreCase(field.getKey())) {
+                        if (IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ARN).equalsIgnoreCase(field.getKey())) {
                             List<String> values = field.getValue();
                             if (values != null && values.contains(principalArn)) {
                                 return true;

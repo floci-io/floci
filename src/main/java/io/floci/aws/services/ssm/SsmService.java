@@ -50,9 +50,20 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.*;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -864,7 +875,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         boolean tag = key != null && key.startsWith("tag:") && key.length() > "tag:".length();
         // Set.of rejects a null lookup, so an absent key is checked before the membership test.
         if (!tag && (key == null || !DESCRIBE_PARAMETERS_FILTER_KEYS.contains(key))) {
-            throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
+            throw invalidFilterKey();
         }
         if (filter.option() != null) {
             Set<String> options = "Path".equals(key) ? Set.of("Recursive", "OneLevel")
@@ -886,7 +897,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static void validateGetParametersByPathFilter(ParameterStringFilter filter) {
         String key = filter.key();
         if (key == null || !GET_PARAMETERS_BY_PATH_FILTER_KEYS.contains(key)) {
-            throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
+            throw invalidFilterKey();
         }
         if (!"Label".equals(key)) {
             validateDescribeParametersFilter(filter);
@@ -899,6 +910,11 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             throw new AwsException("InvalidFilterValue",
                     "The filter value isn't valid. Verify the value and try again.", 400);
         }
+    }
+
+    /** The refusal of a filter key an SSM list operation does not take. */
+    static AwsException invalidFilterKey() {
+        return new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
     }
 
     private static AwsException invalidFilterOption() {
@@ -2435,12 +2451,6 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 ? Optional.of(regionResolver.buildArn("ssm", region,
                         DOCUMENT_PREFIX + SessionDocumentResolver.DEFAULT_DOCUMENT_NAME))
                 : Optional.empty();
-    }
-
-    @Override
-    public Optional<String> findImplicitDefault(String type, String region) {
-        // Only a request with a declared default can select the shell document by omitting its name.
-        return Optional.empty();
     }
 
     @Override

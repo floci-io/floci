@@ -2,9 +2,27 @@ package io.floci.aws.services.appsync;
 
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.appsync.model.*;
+import io.floci.aws.services.appsync.model.ApiAssociation;
+import io.floci.aws.services.appsync.model.ApiKey;
+import io.floci.aws.services.appsync.model.AppSyncType;
+import io.floci.aws.services.appsync.model.ChannelNamespace;
+import io.floci.aws.services.appsync.model.DataSource;
+import io.floci.aws.services.appsync.model.DomainName;
+import io.floci.aws.services.appsync.model.FunctionConfiguration;
+import io.floci.aws.services.appsync.model.GraphqlApi;
+import io.floci.aws.services.appsync.model.Resolver;
+import io.floci.aws.services.appsync.model.SourceApiAssociation;
+import io.floci.aws.services.appsync.model.SourceApiAssociationSummary;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -361,8 +379,9 @@ public class AppSyncController {
 
     @GET
     @Path("/v1/apis/{apiId}/types/{typeName}")
-    public Response getType(@PathParam("apiId") String apiId, @PathParam("typeName") String typeName) {
-        AppSyncType type = service.getType(apiId, typeName);
+    public Response getType(@PathParam("apiId") String apiId, @PathParam("typeName") String typeName,
+                            @QueryParam("format") String format) {
+        AppSyncType type = service.getType(apiId, typeName, format);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("type", objectMapper.valueToTree(type));
         return Response.ok(root).build();
@@ -392,9 +411,10 @@ public class AppSyncController {
     @GET
     @Path("/v1/apis/{apiId}/types")
     public Response listTypes(@PathParam("apiId") String apiId,
+                              @QueryParam("format") String format,
                               @QueryParam("maxResults") Integer maxResults,
                               @QueryParam("nextToken") String nextToken) {
-        AppSyncService.Page<AppSyncType> page = service.listTypes(apiId, maxResults, nextToken);
+        AppSyncService.Page<AppSyncType> page = service.listTypes(apiId, maxResults, nextToken, format);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("types");
         page.items().forEach(items::addPOJO);

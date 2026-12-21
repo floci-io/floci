@@ -14,9 +14,11 @@ import java.util.Set;
  * {@code CreateReplicationTask} example in the API reference reports for a task created without settings.
  *
  * @param targetSchema the schema tables are created in, or {@code null} to keep each table's source schema
+ * @param lobMaxSizeKb {@code TargetMetadata.LobMaxSize}, the largest LOB a column holds in kilobytes, 32 by default
+ *                     and at most 102400; 0 sets no limit of its own
  */
 public record TaskSettings(String targetTablePrepMode, String targetSchema, int maxFullLoadSubTasks,
-                           int commitRate) {
+                           int commitRate, int lobMaxSizeKb) {
 
     public static final String DROP_AND_CREATE = "DROP_AND_CREATE";
     public static final String TRUNCATE_BEFORE_LOAD = "TRUNCATE_BEFORE_LOAD";
@@ -28,9 +30,12 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
     private static final int MAX_FULL_LOAD_SUB_TASKS = 49;
     private static final int DEFAULT_COMMIT_RATE = 10_000;
     private static final int MAX_COMMIT_RATE = 50_000;
+    private static final int DEFAULT_LOB_MAX_SIZE_KB = 32;
+    private static final int MAX_LOB_MAX_SIZE_KB = 102_400;
 
     public static TaskSettings defaults() {
-        return new TaskSettings(DROP_AND_CREATE, null, DEFAULT_MAX_FULL_LOAD_SUB_TASKS, DEFAULT_COMMIT_RATE);
+        return new TaskSettings(DROP_AND_CREATE, null, DEFAULT_MAX_FULL_LOAD_SUB_TASKS, DEFAULT_COMMIT_RATE,
+                DEFAULT_LOB_MAX_SIZE_KB);
     }
 
     /**
@@ -73,6 +78,9 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
         int commitRate = fullLoad == null ? DEFAULT_COMMIT_RATE
                 : JsonMembers.boundedInt(fullLoad, "CommitRate", DEFAULT_COMMIT_RATE, 1, MAX_COMMIT_RATE,
                         "FullLoadSettings");
-        return new TaskSettings(prepMode, targetSchema, subTasks, commitRate);
+        int lobMaxSizeKb = targetMetadata == null ? DEFAULT_LOB_MAX_SIZE_KB
+                : JsonMembers.boundedInt(targetMetadata, "LobMaxSize", DEFAULT_LOB_MAX_SIZE_KB, 0, MAX_LOB_MAX_SIZE_KB,
+                        "TargetMetadata");
+        return new TaskSettings(prepMode, targetSchema, subTasks, commitRate, lobMaxSizeKb);
     }
 }

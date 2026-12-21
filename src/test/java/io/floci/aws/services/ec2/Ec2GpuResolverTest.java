@@ -8,8 +8,8 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.testing.GpuFixtures;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

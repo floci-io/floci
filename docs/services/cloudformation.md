@@ -271,7 +271,7 @@ cross-resource references.
 | API Gateway v2 | `Api`, `Authorizer`, `Route`, `Integration`, `Stage`, `Deployment`, `DomainName`, `ApiMapping`, `VpcLink` |
 | AppSync | `GraphQLApi`, `GraphQLSchema`, `DataSource`, `FunctionConfiguration`, `Resolver`, `ApiKey`. `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS. |
 | AppConfig | `Application`, `Environment` (`Tags` and `DeletionProtectionCheck` are accepted and not stored), `ConfigurationProfile` (`Tags`, `KmsKeyIdentifier`, `RetrievalRoleArn`, `Validators` and `DeletionProtectionCheck` are accepted and not stored), `DeploymentStrategy` (`Tags` are accepted and not stored; `ReplicateTo: SSM_DOCUMENT` writes no SSM document). `Ref` returns the AppConfig ID of each. See [AppConfig](appconfig.md#cloudformation) for updates and replacement. |
-| Step Functions | `StateMachine` |
+| Step Functions | `Activity` (`Ref` and `Arn` return the activity ARN; workers poll it with GetActivityTask as one made by CreateActivity; a change to `Name` or `EncryptionConfiguration` replaces the activity and deletes the old one once the update commits; `Tags` update in place, keeping tags added outside the stack), `StateMachine` |
 | CodePipeline | `Pipeline`, `CustomActionType`, `Webhook` |
 | CodeBuild | `Project` |
 | CodeDeploy | `Application`, `DeploymentConfig`, `DeploymentGroup` |
@@ -280,14 +280,14 @@ cross-resource references.
 | Verified Permissions | `PolicyStore`, `PolicyTemplate`, `Policy` |
 | ACM | `Certificate` |
 | EventBridge | `Rule`, `EventBus`, `EventBusPolicy`, `ApiDestination`, `Archive` (`KmsKeyIdentifier` is ignored), `Connection` (Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied) |
-| EventBridge V2 | `EventBus`, `Subscriber` (delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions) |
+| EventBridge V2 | `EventBus`, `ResourcePolicy` (Ref returns the bus ARN), `Subscriber` (delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions) |
 | EventBridge Scheduler | `Schedule`, `ScheduleGroup` |
 | Transfer Family | `Server` (management plane only; Ref returns the server ARN; Arn, ServerId and State attributes supported; AS2 managed egress IPs are not modeled; Domain replacement and IdentityProviderType changes are not supported), `User` (management plane only; Ref returns the user ARN; Arn attribute supported; Policy and PosixProfile are not supported; a ServerId or UserName change replaces the user) |
 | Backup | `BackupVault` |
 | GuardDuty | `MalwareProtectionPlan` (management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected) |
 | Pipes | `Pipe` |
 | Kinesis | `Stream` |
-| Kinesis Data Firehose | `DeliveryStream` (`DeliveryStreamName`, `Tags` and, from an S3 destination, `BucketARN`, `RoleARN`, `Prefix`, `ErrorOutputPrefix`, `CompressionFormat`, `BufferingHints`, `CloudWatchLoggingOptions` and `ProcessingConfiguration` are applied; other properties are ignored, and a destination member the template drops on update keeps its stored value, as on AWS) |
+| Kinesis Data Firehose | `DeliveryStream` (`DeliveryStreamName`, `Tags` and, from an S3 destination, `BucketARN`, `RoleARN`, `Prefix`, `ErrorOutputPrefix`, `CompressionFormat`, `BufferingHints`, `CloudWatchLoggingOptions` and, from an extended S3 destination, `ProcessingConfiguration`, `DynamicPartitioningConfiguration`, `FileExtension` and `CustomTimeZone` are applied; other properties are ignored, and a destination member the template drops on update keeps its stored value, as on AWS) |
 | IoT Core | `Authorizer`, `DomainConfiguration` (`ServerCertificates` resolves to a JSON string), `Policy` (deleted after detaching it from its principals; on AWS the delete fails with `DeleteConflictException` while the policy is attached), `Thing`, `TopicRule` |
 | CloudFront | `CachePolicy`, `ConnectionGroup`, `Distribution`, `DistributionTenant`, `Function` (`KeyValueStoreAssociations` is ignored), `KeyGroup`, `OriginAccessControl`, `OriginRequestPolicy`, `PublicKey`, `ResponseHeadersPolicy` |
 | CloudWatch | `Alarm`, `CompositeAlarm`, `Dashboard`, `OTelEnrichment` (one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters back), `ResourceMetricsConfiguration` (Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back). Composite alarms have backing definitions with name Ref and Arn GetAtt, rollback, and replacement cleanup. Composite actions are stored only; suppression properties are rejected. |
@@ -546,7 +546,7 @@ written as `Fn::Sub`, or an `Fn::If` whose other branch changed is therefore no 
 mapping value, a used `AWS::SSM::Parameter::Value` parameter whose stored value moved, or a dynamic
 reference whose value moved is. A `Ref` or `Fn::GetAtt` of a resource, `Fn::ImportValue` and
 `Fn::GetStackOutput` are compared as written. A new `Description`, template `Metadata` or `Rules`,
-an unused parameter, mapping or condition, a `DependsOn`, a `CreationPolicy`, or an output whose
+an unused parameter, mapping or condition, a valid `DependsOn`, a `CreationPolicy`, or an output whose
 condition is false is not an update; tags that differ from the stack's are, and a template with a
 nested stack is always updated, since its child template is read again. Each new stack update or
 change set reads its `AWS::Include` fragments from S3 and applies the SAM transform with the
@@ -732,6 +732,16 @@ create-only.
 - A failed update puts the groups back. The rollback is complete when the update changed nothing
   else Floci applies; a change to the password, IAM authentication, subnet group, CA certificate or
   roles is still reported as not rolled back.
+- A failed update of a kept `AWS::RDS::DBCluster` puts back what the update changed in place, as AWS
+  sends the previous template's declared values on rollback: the master password, IAM authentication,
+  backup and maintenance windows and `DeletionProtection` when that template declared them,
+  and always the groups the cluster had (the VPC default if no template declared any),
+  `EnableHttpEndpoint`, Serverless v2 scaling the cluster had, and its `AssociatedRoles`: roles the
+  update added are removed and roles it removed are associated again. A role that cannot be put back
+  leaves the stack in `UPDATE_ROLLBACK_FAILED`. The stack otherwise reaches `UPDATE_ROLLBACK_COMPLETE`. A property the previous template did not declare keeps
+  the update's value, and so does scaling the cluster did not have, as AWS sends nothing for them.
+  Floci keeps the previous password with the rollback record, as the cluster itself does, and drops
+  the record when the update commits.
 - `StorageEncrypted` is createOnly, so changing it, including dropping `StorageEncrypted: true`,
   replaces the instance under a new generated name. The old instance is deleted once the update
   commits, or kept, with the replacement deleted, when the update rolls back. An instance with a
@@ -1058,7 +1068,14 @@ before provisioning:
   caller supplies is treated as an SSM parameter *name*, and floci substitutes the current value of
   that SSM parameter into the template. This is the pattern CDK uses to pull bootstrap values (image
   tags, bucket names) from Parameter Store.
-- `AWS::SSM::Parameter::Value<List<String>>` and `AWS::SSM::Parameter::Name` typed parameters are
+- **`AWS::SSM::Parameter::Value<List<String>>`, `<CommaDelimitedList>` and `<List<...>>`** parameters
+  are read the same way, and a `Ref` to one is the stored list, each member trimmed: a `StringList` of
+  `a.example, b.example` is `["a.example", "b.example"]`. A missing parameter fails the stack with
+  `Unable to fetch parameters [...] from parameter store for this account`. Known differences: AWS
+  refuses a `String` parameter read as a list form, and a `StringList` read as `Value<String>`
+  (`Types for SSM parameters [...] defined in CFN template and SSM are incompatible`), and checks
+  that each member of an AWS-specific list form exists; floci does neither.
+- `AWS::SSM::Parameter::Name` and the other `AWS::SSM::Parameter::Value<...>` typed parameters are
   **not yet** resolved — they are passed through as their literal input.
 - **A declared parameter needs a value.** One that the request gives no value and the template no
   `Default` fails `CreateStack`, `UpdateStack` and `CreateChangeSet` with `ValidationError`
@@ -1140,6 +1157,25 @@ so a macro declared alongside SAM is also absent from `Processed`.
 
 Real AWS's answer for these shapes is unmeasured, co-declared with SAM or not. `StagesAvailable`
 always lists both stages, matching AWS.
+
+## Resource dependencies
+
+Each name in `DependsOn`, whether supplied as a string or in a list, must identify
+a resource in the template after its transforms run. An undefined name raises
+`ValidationError` even when an update changes only `DependsOn` in a SAM template or
+an `AWS::Include` snippet. A parameter with the same name does not satisfy the dependency.
+[CloudFormation DependsOn attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-dependson.html)
+
+## Depending on a SAM REST API stage
+
+For an `AWS::Serverless::Api` with an alphanumeric literal `StageName`, use
+`<ApiLogicalId><StageName>Stage` in `DependsOn`. For example, a base path mapping
+with `DependsOn: MyApiGammaStage` waits for the `Gamma` stage of `MyApi`.
+Floci resolves this dependency to `MyApiStage`, the logical ID in its processed
+template. A resource declared under that name in the input template takes precedence.
+If two APIs generate the same SAM stage logical ID and the input template declares no
+resource under that ID, using it in `DependsOn` returns `ValidationError`.
+[AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html)
 
 ## Explicit SAM REST API authentication
 
@@ -1255,7 +1291,7 @@ send the callback with `https.request` on port 443 instead of following the sche
 `ECONNREFUSED` on port 443 and leave the custom resource waiting until its response timeout.
 
 Set `FLOCI_TLS_ENABLED=true` on Floci before starting the stack. Keep
-`FLOCI_TLS_AWS_HTTPS_PORT=443` (the default) and ensure that listener starts successfully and is
+`FLOCI_TLS_HTTPS_PORT=443` (the default) and ensure that listener starts successfully and is
 reachable from the Lambda container at the hostname in `ResponseURL`. A failed port-443 bind is
 logged as a warning; HTTPS on port 4566 alone does not satisfy a handler that hard-codes port 443.
 Floci injects a CA bundle and `NODE_EXTRA_CA_CERTS` into launched Lambda containers, so keep
@@ -1366,6 +1402,14 @@ restores it, for the changes that rollback covers. `none:<reason>`: the previous
 it, for that reason. `unchecked:<reason>`: not decided yet, so they are not provisioned again. A resource that
 nothing restores is left `UPDATE_FAILED`. A nested stack is not in the table. A new type needs a row, and
 `CfnSchemaCoverageTest` fails without it.
+
+`src/main/resources/cloudformation/replacement-policy.tsv` records for the same types who records a replaced
+resource, so that its old physical id is deleted after the update commits and restored when it rolls back.
+`engine`: the dispatcher records it once the provisioner returns. `provisioner`: the provisioner records it itself.
+`own:<reason>`: the provisioner handles the replacement itself, for that reason. `inline:<reason>`: the provisioner still
+deletes the old resource during the update, so a later failure cannot bring it back. `unchecked:<reason>`: not read
+yet. `CfnSchemaCoverageTest` needs a row per type and pins the number of `provisioner`, `inline` and `unchecked`
+rows, which only goes down.
 
 An `AWS::Route53::RecordSetGroup` whose zone-change rollback cannot delete the records it wrote into
 the new zone first points back at its old records, so the group already matches the template the

@@ -11,7 +11,17 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
-import io.floci.aws.services.apigatewayv2.model.*;
+import io.floci.aws.services.apigatewayv2.model.Api;
+import io.floci.aws.services.apigatewayv2.model.Authorizer;
+import io.floci.aws.services.apigatewayv2.model.Deployment;
+import io.floci.aws.services.apigatewayv2.model.Integration;
+import io.floci.aws.services.apigatewayv2.model.IntegrationResponse;
+import io.floci.aws.services.apigatewayv2.model.IntegrationSubtype;
+import io.floci.aws.services.apigatewayv2.model.Model;
+import io.floci.aws.services.apigatewayv2.model.Route;
+import io.floci.aws.services.apigatewayv2.model.RouteResponse;
+import io.floci.aws.services.apigatewayv2.model.Stage;
+import io.floci.aws.services.apigatewayv2.model.VpcLink;
 import io.floci.aws.services.apigatewayv2.proxy.AwsServiceIntegrationMapper;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
 import io.floci.aws.services.apigatewayv2.proxy.ResponseParameterMapper;
@@ -216,6 +226,16 @@ public class ApiGatewayV2Service {
     public boolean hasWebSocketApi(String apiId) {
         return apiStore.scanAllAccountEntries(key -> key.endsWith("::" + apiId)).stream()
                 .anyMatch(entry -> "WEBSOCKET".equals(entry.value().getProtocolType()));
+    }
+
+    /**
+     * Whether a WebSocket API of this ID, in any owner's account, has its default execute-api endpoint disabled, so
+     * connection management may reach it through a custom domain alone.
+     */
+    public boolean webSocketApiEndpointDisabled(String apiId) {
+        return apiStore.scanAllAccountEntries(key -> key.endsWith("::" + apiId)).stream()
+                .anyMatch(entry -> "WEBSOCKET".equals(entry.value().getProtocolType())
+                        && entry.value().isDisableExecuteApiEndpoint());
     }
 
     private static String regionFromApiKey(String key) {

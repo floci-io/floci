@@ -1,9 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.VendoredResources;
-
-import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -19,7 +15,8 @@ final class CfnRollbackPolicy {
     private static final String RESOURCE_NAME = "cloudformation/rollback-policy.tsv";
 
     private static final class Holder {
-        static final Map<String, String> BY_TYPE = load();
+        static final Map<String, String> BY_TYPE = CfnPolicyTable.load(RESOURCE_NAME,
+                "CloudFormation rollback policy table", CfnRollbackPolicy::parse);
     }
 
     private CfnRollbackPolicy() {
@@ -29,30 +26,8 @@ final class CfnRollbackPolicy {
         return "replay".equals(Holder.BY_TYPE.get(resourceType));
     }
 
-    private static Map<String, String> load() {
-        return VendoredResources.read(RESOURCE_NAME, "CloudFormation rollback policy table",
-                in -> parse(new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().toList()));
-    }
-
     static Map<String, String> parse(List<String> lines) {
-        Map<String, String> byType = new HashMap<>();
-        int lineNumber = 0;
-        for (String line : lines) {
-            lineNumber++;
-            if (line.isBlank()) {
-                continue;
-            }
-            String[] columns = line.split("\t", -1);
-            if (columns.length != 2 || columns[0].isBlank() || !validPolicy(columns[1])) {
-                throw new IllegalStateException("Expected 'type<TAB>policy' in " + RESOURCE_NAME
-                        + " at line " + lineNumber + " but found: " + line);
-            }
-            if (byType.putIfAbsent(columns[0], columns[1]) != null) {
-                throw new IllegalStateException("Duplicate resource type in " + RESOURCE_NAME
-                        + " at line " + lineNumber + ": " + line);
-            }
-        }
-        return Map.copyOf(byType);
+        return CfnPolicyTable.parse(RESOURCE_NAME, lines, CfnRollbackPolicy::validPolicy);
     }
 
     private static boolean validPolicy(String policy) {

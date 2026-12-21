@@ -20,6 +20,11 @@ final class EventBridgeErrors {
         return notFound("Event bus " + bus + " does not exist.");
     }
 
+    /** AWS does not tag archives: its tag operations, and CreateArchive with tags, answer as an operation disabled here. */
+    static AwsException archiveTagsUnsupported() {
+        return new AwsException("UnknownOperationException", "Operation is disabled in this region.", 400);
+    }
+
     static AwsException archiveNotFound(String archive) {
         return notFound("Archive " + archive + " does not exist.");
     }

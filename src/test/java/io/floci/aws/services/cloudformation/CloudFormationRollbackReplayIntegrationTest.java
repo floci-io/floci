@@ -6,8 +6,10 @@ import io.floci.aws.services.cloudfront.model.CachePolicy;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -16,6 +18,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -42,6 +46,11 @@ class CloudFormationRollbackReplayIntegrationTest {
               "Subject": {"Type": "%s", "Properties": %s}%s%s
             }}
             """;
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("resources")
@@ -157,6 +166,10 @@ class CloudFormationRollbackReplayIntegrationTest {
     }
 
     private static Stream<Arguments> resources() {
+        return Stream.of(cloudFrontResources(), iotResources(), wafResources()).flatMap(Function.identity());
+    }
+
+    private static Stream<Arguments> cloudFrontResources() {
         String cachePolicy = """
                 {"CachePolicyConfig": {
                   "Name": {"Ref": "AWS::StackName"},
@@ -249,6 +262,93 @@ class CloudFormationRollbackReplayIntegrationTest {
                         responseHeadersPolicy.formatted(true, ""),
                         responseHeadersPolicy.formatted(false, addedComment),
                         "", cloudFrontConfiguration("response-headers-policy", "ResponseHeadersPolicyConfig"), "added"));
+    }
+
+    private static Stream<Arguments> iotResources() {
+        String policy = """
+                {"PolicyDocument": {
+                  "Version": "2012-10-17",
+                  "Statement": [{"Effect": "Allow", "Action": "iot:%s", "Resource": "*"}]
+                }%s}""";
+        String thing = """
+                {"AttributePayload": {"Attributes": {"SerialNumber": "%s"%s}}}""";
+        String topicRule = """
+                {"TopicRulePayload": {
+                  "Sql": "SELECT * FROM '%s'",
+                  "Actions": [{"Sqs": {"QueueUrl": {"Ref": "Queue"}, "RoleArn": {"Fn::GetAtt": ["RuleRole", "Arn"]}}}]%s
+                }}""";
+        String ruleResources = """
+                , "Queue": {"Type": "AWS::SQS::Queue"},
+                "RuleRole": {"Type": "AWS::IAM::Role", "Properties": {
+                  "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [
+                    {"Effect": "Allow", "Principal": {"Service": "iot.amazonaws.com"}, "Action": "sts:AssumeRole"}
+                  ]}
+                }}""";
+        return Stream.of(
+                Arguments.of("AWS::IoT::Policy",
+                        policy.formatted("Connect", ""),
+                        policy.formatted("Publish", ", \"Tags\": [{\"Key\": \"stack\", \"Value\": \"added\"}]"),
+                        "", iotConfiguration("policies", "policyArn", "defaultVersionId"), "Publish"),
+                Arguments.of("AWS::IoT::Thing",
+                        thing.formatted("SN-1", ""),
+                        thing.formatted("SN-2", ", \"Location\": \"lab\""),
+                        "", iotConfiguration("things", "thingArn", "version", "lastModifiedDate"), "SN-2"),
+                Arguments.of("AWS::IoT::TopicRule",
+                        topicRule.formatted("rollback/before", ""),
+                        topicRule.formatted("rollback/after", ", \"Description\": \"added\""),
+                        ruleResources, iotConfiguration("rules", "ruleArn"), "rollback/after"));
+    }
+
+    private static Stream<Arguments> wafResources() {
+        String ipSet = """
+                {"Scope": "REGIONAL", "IPAddressVersion": "IPV4", "Addresses": ["%s"]%s}""";
+        String webAcl = """
+                {"Scope": "REGIONAL", "DefaultAction": {"%s": {}},
+                 "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true,
+                                      "MetricName": {"Ref": "AWS::StackName"}}%s}""";
+        String addedDescription = ", \"Description\": \"added\"";
+        return Stream.of(
+                Arguments.of("AWS::WAFv2::IPSet",
+                        ipSet.formatted("192.0.2.0/24", ""),
+                        ipSet.formatted("198.51.100.0/24", addedDescription),
+                        "", wafConfiguration("IPSet"), "198.51.100.0/24"),
+                Arguments.of("AWS::WAFv2::WebACL",
+                        webAcl.formatted("Allow", ""),
+                        webAcl.formatted("Block", addedDescription),
+                        "", wafConfiguration("WebACL"), "Block"));
+    }
+
+    private static Function<String, List<Map<String, Object>>> iotConfiguration(
+            String path, String arnField, String... changingFields) {
+        return physicalId -> {
+            Map<String, Object> configuration = given().get("/" + path + "/" + physicalId)
+                    .then().statusCode(200).extract().jsonPath().getMap("$");
+            for (String field : changingFields) {
+                configuration.remove(field);
+            }
+            Map<String, Object> tags = given().queryParam("resourceArn", configuration.get(arnField))
+                    .get("/tags").then().statusCode(200).extract().jsonPath().getMap("$");
+            return List.of(configuration, tags);
+        };
+    }
+
+    private static Function<String, List<Map<String, Object>>> wafConfiguration(String type) {
+        return physicalId -> {
+            String[] idParts = physicalId.split("\\|");
+            Map<String, Object> response = wafRead("Get" + type, """
+                    {"Name": "%s", "Id": "%s", "Scope": "%s"}""".formatted(idParts[0], idParts[1], idParts[2]));
+            response.remove("LockToken");
+            Map<?, ?> resource = (Map<?, ?>) response.get(type);
+            Map<String, Object> tags = wafRead("ListTagsForResource", """
+                    {"ResourceARN": "%s"}""".formatted(resource.get("ARN")));
+            return List.of(response, tags);
+        };
+    }
+
+    private static Map<String, Object> wafRead(String action, String body) {
+        return given().contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "AWSWAF_20190729." + action)
+                .body(body).post("/").then().statusCode(200).extract().jsonPath().getMap("$");
     }
 
     private static Function<String, XmlParser.XmlElement> cloudFrontConfiguration(String path, String configElement) {

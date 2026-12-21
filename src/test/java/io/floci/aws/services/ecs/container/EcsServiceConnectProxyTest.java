@@ -13,6 +13,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -103,6 +106,85 @@ class EcsServiceConnectProxyTest {
                 + "add rule ip floci_service_connect output ip daddr 127.255.0.2 tcp dport 80 "
                 + "dnat to 127.255.0.2:61001\\n' | nft -f -",
                 EcsServiceConnectProxy.natScript(ALIASES, List.of(61000, 61001)));
+    }
+
+    /** A bridge task's aliases sit where its loopback ones would, in 240.255.0.0/16, which leaves its containers. */
+    @Test
+    void aBridgeTasksAliasesAreAtTheSamePlacesOutsideLoopback() {
+        assertEquals(List.of(
+                        new ServiceConnectAlias("orders.shop", 8080, "240.255.0.1", "srv-orders"),
+                        new ServiceConnectAlias("payments.shop", 80, "240.255.0.2", "srv-payments"),
+                        new ServiceConnectAlias("late.shop", 80, "240.255.1.1", "srv-late")),
+                EcsServiceConnectProxy.bridgeAliases(List.of(ALIASES.get(0), ALIASES.get(1),
+                        new ServiceConnectAlias("late.shop", 80, EcsServiceConnectProxy.aliasAddress(254), "srv-late"))));
+    }
+
+    /** A bridge task's containers reach its proxy's listeners at the proxy helper's address, each by its own rule. */
+    @Test
+    void aBridgeTasksProxyListensOnItsHelpersAddressAndEachContainerIsSentThere() {
+        List<ServiceConnectAlias> aliases = EcsServiceConnectProxy.bridgeAliases(ALIASES);
+        EcsServiceConnectProxy started = startedProxy();
+
+        assertEquals(List.of(61000, 61001), started.startBridge("task", "helper", "172.18.0.9", aliases));
+
+        String script = listenerScripts(started, 2).getFirst();
+        // Reachable on the task's network, it serves only the addresses of the task's containers, none at first.
+        assertTrue(script.contains(": > /run/floci-service-connect/peers; ")
+                && script.contains("'grep -qxF \"$SOCAT_PEERADDR\" /run/floci-service-connect/peers || exit 0' "),
+                script);
+        assertTrue(script.contains("'TCP-LISTEN:61000,bind=172.18.0.9,fork,reuseaddr,nodelay,backlog=4096'")
+                && script.contains("'TCP-LISTEN:61001,bind=172.18.0.9,fork,reuseaddr,nodelay,backlog=4096'")
+                && script.contains("socat -u /dev/null 'TCP:172.18.0.9:61001,nodelay'"), script);
+        verify(firewallManager, never()).runInNamespace(anyString(), anyString(), anyInt());
+
+        when(firewallManager.runInNamespace(eq("app"), anyString(), anyInt()))
+                .thenReturn(new ContainerExec.Result(0, "", "", false));
+        clearInvocations(started);
+        assertTrue(started.redirectBridge("task", "helper", "app", "172.18.0.5", aliases, "172.18.0.9",
+                List.of(61000, 61001)));
+        InOrder order = inOrder(started, firewallManager);
+        order.verify(started).exec("helper", new String[]{"sh", "-c",
+                "echo \"$PEER\" >> /run/floci-service-connect/peers"}, List.of("PEER=172.18.0.5"));
+        order.verify(firewallManager).runInNamespace("app", "printf 'add table ip floci_service_connect\\n"
+                + "add chain ip floci_service_connect output { type nat hook output priority -100; }\\n"
+                + "add rule ip floci_service_connect output ip daddr 240.255.0.1 tcp dport 8080 "
+                + "dnat to 172.18.0.9:61000\\n"
+                + "add rule ip floci_service_connect output ip daddr 240.255.0.2 tcp dport 80 "
+                + "dnat to 172.18.0.9:61001\\n' | nft -f -", 30);
+    }
+
+    /** Without its rule a bridge task's container resolves aliases nothing answers: logged, and the task runs on. */
+    @Test
+    void aBridgeContainerWithoutItsRuleIsReportedAndTheTaskRunsOn() {
+        when(firewallManager.runInNamespace(eq("app"), anyString(), anyInt()))
+                .thenReturn(new ContainerExec.Result(1, "", "nft: no nat", false));
+
+        EcsServiceConnectProxy started = startedProxy();
+        assertFalse(started.redirectBridge("task", "helper", "app", "172.18.0.5",
+                EcsServiceConnectProxy.bridgeAliases(ALIASES), "172.18.0.9", List.of(61000, 61001)));
+    }
+
+    /** The awsvpc proxy, on loopback, serves the task alone without a peer check. */
+    @Test
+    void anAwsvpcTasksProxyChecksNoPeer() {
+        assertFalse(EcsServiceConnectProxy.startScript(ALIASES, List.of(61000, 61001)).contains("peers"));
+    }
+
+    /**
+     * A container without an IPv4 address on the task's network gets no rule, so no alias of it reaches anything; nor
+     * does one whose lookup fell back to loopback, which is never the address its connections come from.
+     */
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"127.0.0.1", "not-an-address"})
+    void aBridgeContainerWithoutAnAddressGetsNoRule(String address) {
+        EcsServiceConnectProxy started = startedProxy();
+
+        assertFalse(started.redirectBridge("task", "helper", "app", address,
+                EcsServiceConnectProxy.bridgeAliases(ALIASES), "172.18.0.9", List.of(61000, 61001)));
+
+        verify(started, never()).exec(anyString(), any(), any());
+        verify(firewallManager, never()).runInNamespace(anyString(), anyString(), anyInt());
     }
 
     @Test

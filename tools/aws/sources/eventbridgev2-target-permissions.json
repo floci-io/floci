@@ -1,0 +1,208 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-targets.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-sqs.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-lambda.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-sns.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-kinesis.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-firehose.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-msk.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-sfn.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-http.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-universal-targets.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-subscribers.html"
+    ],
+    "fetcher": "tools/aws/fetch_eventbridgev2_target_permissions.py",
+    "retrieved": "2026-12-19",
+    "note": "Each page the EventBridge user guide's targets page links, with its title, every sentence saying what is needed that names an IAM action, with those actions, and every sentence naming the call a delivery makes, with the operation; and every sentence of the subscribers page naming an action on the dead-letter queue."
+  },
+  "targets": [
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-sqs.html",
+      "title": "Amazon SQS queue target",
+      "grants": [
+        {
+          "sentence": "The role needs sqs:SendMessage on the queue.",
+          "actions": [
+            "sqs:SendMessage"
+          ]
+        },
+        {
+          "sentence": "If the queue is encrypted with a customer managed key, the role also needs kms:GenerateDataKey and kms:Decrypt on that key.",
+          "actions": [
+            "kms:GenerateDataKey",
+            "kms:Decrypt"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "sentence": "EventBridge calls SendMessageBatch, so one target call carries up to 10 events, and one queue message carries one event.",
+          "operation": "SendMessageBatch"
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-lambda.html",
+      "title": "Lambda function target",
+      "grants": [
+        {
+          "sentence": "The role needs lambda:InvokeFunction on the function, including its alias or version if you name one.",
+          "actions": [
+            "lambda:InvokeFunction"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "sentence": "One Invoke carries the whole batch as a JSON array.",
+          "operation": "Invoke"
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-sns.html",
+      "title": "Amazon SNS topic target",
+      "grants": [
+        {
+          "sentence": "The role needs sns:Publish on the topic.",
+          "actions": [
+            "sns:Publish"
+          ]
+        },
+        {
+          "sentence": "If the topic is encrypted with a customer managed key, the role also needs kms:GenerateDataKey and kms:Decrypt on that key.",
+          "actions": [
+            "kms:GenerateDataKey",
+            "kms:Decrypt"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "sentence": "EventBridge calls PublishBatch, so one target call carries up to 10 events, and each topic message carries one event.",
+          "operation": "PublishBatch"
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-kinesis.html",
+      "title": "Kinesis stream target",
+      "grants": [
+        {
+          "sentence": "The role needs kinesis:PutRecords on the stream.",
+          "actions": [
+            "kinesis:PutRecords"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "sentence": "EventBridge calls PutRecords, so one target call carries up to 500 events, one record each.",
+          "operation": "PutRecords"
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-firehose.html",
+      "title": "Amazon Data Firehose stream target",
+      "grants": [
+        {
+          "sentence": "The role needs firehose:PutRecordBatch on the stream.",
+          "actions": [
+            "firehose:PutRecordBatch"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "sentence": "EventBridge calls PutRecordBatch, so one target call carries up to 500 events, one record each.",
+          "operation": "PutRecordBatch"
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-msk.html",
+      "title": "Amazon MSK cluster target",
+      "grants": [],
+      "calls": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-sfn.html",
+      "title": "Step Functions state machine target",
+      "grants": [
+        {
+          "sentence": "The role needs states:StartExecution on the state machine, or states:StartSyncExecution for REQUEST_RESPONSE.",
+          "actions": [
+            "states:StartExecution",
+            "states:StartSyncExecution"
+          ]
+        }
+      ],
+      "calls": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-http.html",
+      "title": "HTTP targets: API Gateway and API destinations",
+      "grants": [
+        {
+          "sentence": "For an API Gateway endpoint, the role needs execute-api:Invoke on the method's ARN.",
+          "actions": [
+            "execute-api:Invoke"
+          ]
+        },
+        {
+          "sentence": "For an API destination, the role needs events:InvokeApiDestination on the API destination.",
+          "actions": [
+            "events:InvokeApiDestination"
+          ]
+        }
+      ],
+      "calls": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html",
+      "title": "Event bus target: bus to bus",
+      "grants": [
+        {
+          "sentence": "The role needs events:PutEvents on the destination bus for events that carry a PutEvents envelope, and events:PutRawEvents for events published with PutRawEvents.",
+          "actions": [
+            "events:PutEvents",
+            "events:PutRawEvents"
+          ]
+        }
+      ],
+      "calls": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-universal-targets.html",
+      "title": "Universal targets for a Custom Event Bus",
+      "grants": [
+        {
+          "sentence": "The delivery role in RoleArn needs the IAM action for the API you invoke, such as dynamodb:PutItem, and sqs:SendMessage on the dead-letter queue.",
+          "actions": [
+            "dynamodb:PutItem",
+            "sqs:SendMessage"
+          ]
+        },
+        {
+          "sentence": "The delivery role needs dynamodb:PutItem on the table.",
+          "actions": [
+            "dynamodb:PutItem"
+          ]
+        }
+      ],
+      "calls": []
+    }
+  ],
+  "deadLetter": [
+    {
+      "sentence": "sqs:SendMessage on the dead-letter queue in OnFailureConfiguration.Arn.",
+      "actions": [
+        "sqs:SendMessage"
+      ]
+    }
+  ]
+}

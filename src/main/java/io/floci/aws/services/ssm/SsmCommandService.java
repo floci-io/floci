@@ -4,12 +4,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
 import io.floci.aws.services.ssm.model.InstanceInformation;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -320,6 +320,20 @@ public class SsmCommandService implements Resettable {
             }
             return true;
         });
+    }
+
+    List<Command> listCommands(String commandId, String instanceId, List<SsmCommandFilters.Filter> filters,
+                               String region) {
+        return SsmCommandFilters.apply(listCommands(commandId, instanceId, region), filters,
+                command -> new SsmCommandFilters.Fields(command.getStatus(), command.getStatusDetails(),
+                        command.getDocumentName(), command.getRequestedDateTime()));
+    }
+
+    List<CommandInvocation> listCommandInvocations(String commandId, String instanceId,
+                                                   List<SsmCommandFilters.Filter> filters, String region) {
+        return SsmCommandFilters.apply(listCommandInvocations(commandId, instanceId, region), filters,
+                invocation -> new SsmCommandFilters.Fields(invocation.getStatus(), invocation.getStatusDetails(),
+                        invocation.getDocumentName(), invocation.getRequestedDateTime()));
     }
 
     public List<CommandInvocation> listCommandInvocations(String commandId, String instanceId, String region) {

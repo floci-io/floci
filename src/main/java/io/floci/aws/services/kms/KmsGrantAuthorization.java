@@ -1,6 +1,8 @@
 package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.kms.model.KmsGrant;
 import tools.jackson.databind.JsonNode;
@@ -131,8 +133,9 @@ final class KmsGrantAuthorization {
      * evaluated when the request is made by an AWS service" ("Using grant constraints").
      */
     private static boolean sourceArnMet(Object sourceArn, Map<String, List<String>> context) {
+        String key = IamGlobalConditionKeys.key(ValueSource.SOURCE_ARN);
         return !(sourceArn instanceof String arn) || !IamConditionContextResolver.forwardedCall(context)
-                || IamConditionContextResolver.conditionValues(context, "aws:SourceArn").contains(arn);
+                || IamConditionContextResolver.conditionValues(context, key).contains(arn);
     }
 
     /**

@@ -1241,6 +1241,23 @@ class S3ServiceTest {
         assertTrue(deleted.compareTo(put) > 0, put + " then " + deleted);
     }
 
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" "})
+    void notificationUsesDefaultRegionAndPartitionForLegacyBucket(String storedRegion) throws IOException {
+        RecordingLambdaInvoker invoker = new RecordingLambdaInvoker();
+        S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), tempDir,
+                true, invoker, new RegionResolver("us-gov-west-1", "000000000000"));
+        service.createBucket("legacy-bucket", storedRegion);
+        service.putBucketNotificationConfiguration("legacy-bucket", lambdaNotificationConfig("", ""), true);
+
+        service.putObject("legacy-bucket", "key", new byte[0], "text/plain", null);
+
+        JsonNode event = onlyRecordedS3Event(invoker);
+        assertEquals("arn:aws-us-gov:s3:::legacy-bucket", event.path("s3").path("bucket").path("arn").asString());
+        assertEquals("us-gov-west-1", event.path("awsRegion").asString());
+    }
+
     @Test
     void notificationCarriesDocumentedEventFieldsAndConfiguredId() throws IOException {
         RecordingLambdaInvoker invoker = new RecordingLambdaInvoker();

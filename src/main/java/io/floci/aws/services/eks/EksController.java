@@ -142,8 +142,28 @@ public class EksController {
     @DELETE
     @Path("/clusters/{name}")
     public Response deleteCluster(@PathParam("name") String name) {
+        // Read before the delete: stopping the node forgets what tells whether port 443 served it.
+        String named = endpointNameBeforeDelete(name);
         Cluster cluster = eksService.deleteClusterInRequestRegion(name);
-        return Response.ok(Map.of("cluster", toClusterResponse(cluster))).build();
+        return Response.ok(Map.of("cluster", toClusterResponse(cluster, named))).build();
+    }
+
+    /**
+     * The endpoint name every caller is given for the cluster about to be deleted ({@link #endpointNameForEveryCaller});
+     * null when it is given none, or when the cluster can't be read.
+     */
+    private String endpointNameBeforeDelete(String name) {
+        try {
+            return endpointNameForEveryCaller(eksService.requireClusterInRequestRegion(name));
+        } catch (AwsException expected) {
+            // The delete looks the cluster up again and reports the same error, so no name is needed here.
+            return null;
+        }
+    }
+
+    /** The endpoint name every caller is given ({@link EksClusterManager#endpointNameForEveryCaller}), or null. */
+    private String endpointNameForEveryCaller(Cluster cluster) {
+        return clusterManager == null ? null : clusterManager.endpointNameForEveryCaller(cluster).orElse(null);
     }
 
     /**
@@ -170,8 +190,14 @@ public class EksController {
      * causes Jackson to omit the property due to @JsonInclude(NON_DEFAULT).
      */
     private Cluster toClusterResponse(Cluster stored) {
+        return toClusterResponse(stored, stored == null ? null : endpointNameForEveryCaller(stored));
+    }
+
+    /** As above; {@code named} is the endpoint name every caller is given, or null for none. */
+    private Cluster toClusterResponse(Cluster stored, String named) {
         Cluster cluster = stored == null ? null : EksService.withReportedDefaults(stored);
-        String reported = cluster == null || EksService.privateEndpoint(cluster).isEmpty()
+        String reported = named != null ? named
+                : cluster == null || EksService.privateEndpoint(cluster).isEmpty()
                 || clusterManager == null || !clusterManager.privateEndpointResolves() ? null
                 : reportedEndpoint(cluster);
         if (cluster != null && reported != null && !Objects.equals(cluster.getEndpoint(), reported)) {

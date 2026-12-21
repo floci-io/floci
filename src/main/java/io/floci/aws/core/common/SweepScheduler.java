@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;

@@ -80,6 +80,9 @@ then carries only `arn`, `creationTime` and `logGroupName`, as on AWS. It cannot
 `logGroupNamePrefix`: that request is an `InvalidParameterException`. Continue a page with the
 same pattern.
 
+`logGroupIdentifiers` keeps only the groups it names, by name or by ARN. An ARN of another account or Region names no local group, and an empty or malformed list is refused rather than ignored. Floci does not refuse it
+alongside the other filters; AWS documents `includeLinkedAccounts` as the only one allowed with it.
+
 `CreateLogGroup` stores `logGroupClass` as `STANDARD` (the default), `INFREQUENT_ACCESS`, or
 `DELIVERY`. `DescribeLogGroups` returns the stored class and applies an optional `logGroupClass`
 filter before pagination. Continue with the same class filter when using `nextToken`.
@@ -511,6 +514,13 @@ decompressed body is limited to 5 MiB: a larger one returns HTTP 413
 `InvalidRequestException`, and an empty body reads as no input. Other JSON operations do not
 decompress their body.
 
+`PutMetricData` checks the request before any datum, in this order. Each `EntityMetricData` entry
+needs a non-empty `MetricData`. `EntityMetricData` with entries needs `StrictEntityValidation`. The
+request needs at least one datum. Then a non-empty `Namespace` is required. In a Query request, a
+`MetricData` or `EntityMetricData` index missing below the highest one is an empty member, so the
+request fails there. Before all of these, such an index of 0, one above 214748369, or one that skips
+more than 10 members fails the request with `MalformedInput`.
+
 JSON and Query metric publication require finite numeric values in the inclusive range -2^360
 through 2^360. They reject incomplete `StatisticValues` sets and datums combining `Value` with
 `StatisticValues` before storing any part of the batch. Missing statistics return `MissingParameter`;
@@ -887,6 +897,13 @@ Alarms stored before Floci recorded it report their last state update.
 `StateReason` and 4000 characters for `StateReasonData` before changing alarm state.
 Length checks count Unicode code points and preserve empty and whitespace values.
 
+A state set by `SetAlarmState` is held against the alarm evaluator until the alarm's next
+evaluation: 10 seconds for an alarm with a 10, 20 or 30 second period, 60 seconds for a longer
+period, and the `EvaluationInterval` for a PromQL alarm. The first evaluation after the hold
+returns the alarm to its evaluated state. `PutMetricAlarm` ends the hold. When `SetAlarmState` changes an alarm to `ALARM` and
+its actions are enabled, the alarm's action targets (such as scaling policies) are invoked
+once, as on AWS; setting the state it already has invokes nothing.
+
 ### PromQL alarms {#promql-alarms}
 
 `PutMetricAlarm` with `EvaluationCriteria.PromQLCriteria` creates a PromQL alarm over the metrics
@@ -1158,7 +1175,7 @@ Updating an alarm replaces its metric definition, so changing between `Metrics` 
 metric does not retain the previous definition.
 
 This is management-plane support: the alarm evaluator currently evaluates only single-metric
-alarms and [PromQL alarms](#promql-alarms), not metric-math expressions. `SetAlarmState` remains available for manual transitions.
+alarms and [PromQL alarms](#promql-alarms), not metric-math expressions. `SetAlarmState` remains available for manual transitions and holds its state for up to 60 seconds, as described above.
 
 ### DescribeAlarms filters {#describealarms-filters}
 

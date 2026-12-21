@@ -102,8 +102,7 @@ public final class RdsBackendConnector {
         return switch (engine) {
             case MYSQL, MARIADB -> "jdbc:mysql://" + host + ":" + port + "/" + databasePath(database)
                     + "?useSSL=false&allowPublicKeyRetrieval=true";
-            case POSTGRES -> "jdbc:postgresql://" + host + ":" + port + "/" + databasePath(database)
-                    + "?sslmode=disable";
+            case POSTGRES -> JdbcConnections.postgresUrl(host, port, databasePath(database), "sslmode=disable");
             case SQLSERVER -> throw new IllegalArgumentException(
                     "In-process JDBC connections are not supported for SQL Server");
         };

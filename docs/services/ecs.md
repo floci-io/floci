@@ -456,12 +456,18 @@ one, where AWS would leave it unplaced. Placement constraints and strategies are
 
 #### Task metadata endpoint
 
-Floci serves the [task metadata endpoint version
-4](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v4-fargate.html)
-and injects `ECS_CONTAINER_METADATA_URI_V4` into every container it launches. AWS serves it on the
-link-local address `169.254.170.2`, which a local container cannot be given, so Floci serves the
-same paths on its own port; applications and the AWS SDKs read the environment variable rather than
-the address, so they work unchanged.
+Inside a task container, `ECS_CONTAINER_METADATA_URI_V4` is the full URI for that container's
+metadata. The Amazon ECS agent serves `/v4/{id}` at the link-local address `169.254.170.2`.
+Floci serves the same path on the host and port configured for its containers. Applications can
+use the injected URI in either environment. To read metadata for the whole task, append `/task`,
+as on [AWS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v4-fargate.html).
+
+```sh
+curl -fsS "${ECS_CONTAINER_METADATA_URI_V4}/task"
+```
+
+The response includes `TaskARN` and the task's `Containers`. For the separate endpoint the
+AWS SDK uses to obtain credentials, see [Task IAM role credentials](#task-iam-role-credentials).
 
 | Path | Returns |
 |---|---|
@@ -591,6 +597,21 @@ ending with no period ("The DNS name that you provided is invalid. [...]"). An e
 ECS's default name. A port above 65535 is not refused, as ECS answers it with a `ServerException`
 rather than a validation error. A configuration with `enabled` false is not checked, as on AWS.
 
+A client alias's name and port pair is one service's in its namespace, the name compared as it
+resolves (without case, and `<discoveryName>.<namespace name>` for an alias naming no `dnsName`), as
+measured on AWS. A configuration giving a pair twice is refused ("The following dnsNames:
+[<name>:<port>] have been declared more than once."), and so is a pair another service of the
+namespace resolves ("ClientAlias <name>:<port> is already used by service with discovery name <its
+discoveryName> in namespace <namespace ARN>"), after the discovery name checks, with the same error
+codes. The same name on another port, or another name on the same port, is taken. A service whose
+status is `INACTIVE`, or an endpoint without its Cloud Map service (as a rollback that could not take
+its names leaves it), holds no pair. A pair that configurations stored before this check share
+resolves to the service whose ARN sorts first, which may keep it.
+
+A service whose configuration has `enabled` false holds no pair here. AWS still refused a pair right
+after its holder set `enabled` to false, and how long it keeps refusing it then has not been
+measured, so a pair given up this way can be free here while AWS still refuses it.
+
 In Docker mode each running task of the service is an instance of the Cloud Map service of each of
 its endpoints, registered when the task starts and deregistered when it stops, as ECS registers its
 tasks. The instance has the task's id and ECS's attributes (as measured on AWS):
@@ -629,7 +650,19 @@ instance, or whose Cloud Map service is gone, closes the connection.
 
 For this an `awsvpc` task of a service with Service Connect always shares one network namespace,
 as on Fargate, whatever [`shared-task-network`](#same-task-localhost-for-awsvpc-tasks) says. Its
-helper runs the proxy with `socat`, so no Envoy image is pulled. Limits:
+helper runs the proxy with `socat`, so no Envoy image is pulled.
+
+A `bridge` task of a service with Service Connect gets the aliases too, as ECS runs Service Connect
+in bridge tasks on EC2, where it gives the Service Connect container a namespace of its own and each
+container another. Floci starts the task's proxy in a helper of its own on the task's Docker network
+before any container starts, listening on the helper's address there. Each container keeps its own
+namespace, with the aliases in its hosts file at addresses in 240.255.0.0/16 (a container's own
+namespace can't send loopback traffic to another, so the reserved 240.0.0.0/4 takes the place of
+127.255.0.0/16), and once it starts a `nat` rule in its namespace sends each alias address and port
+to the proxy's listener. The proxy serves only the task's own containers: each container's address
+on the task's network is added to the proxy's list before its rule, and a connection from any other
+address is closed. A container's address stays listed until its task stops, even if that container
+exits first. A `host` mode task gets no proxy and resolves no alias. Limits:
 
 - Endpoints of `bridge` or `host` mode services are not routed when Floci registered their tasks on
   the Docker host's loopback (`127.0.0.1`, when Floci runs natively): those instances are left out
@@ -642,7 +675,11 @@ helper runs the proxy with `socat`, so no Envoy image is pulled. Limits:
 - A task resolves the aliases of the endpoints its namespace has when it starts. A task started
   before another service's endpoint existed doesn't resolve that endpoint's alias until it is
   replaced.
-- Bridge and host mode tasks get no proxy and resolve no alias, and neither does a `RunTask` task.
+- A `host` mode task gets no proxy and resolves no alias, and neither does a `RunTask` task.
+- A `bridge` task's container gets its `nat` rule just after it starts, as its namespace exists only
+  then: a connection it makes to an alias before that goes nowhere. Where the rule can't be added,
+  as on a rootless engine or a kernel without `nft_chain_nat`, Floci logs a warning and that
+  container's aliases go nowhere; the task runs on.
 - Floci follows only the instances ECS registers. An instance registered by `RegisterInstance` in an
   endpoint's Cloud Map service reaches the proxies at the next registration ECS makes there.
 - The proxy only forwards TCP: no health-based balancing, outlier detection, retries, timeouts,
@@ -1116,6 +1153,7 @@ Every `awsvpc` task receives an ENI in its subnet. With `FLOCI_NETWORK_SECURITY_
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED` | `false` | Vend real task IAM role credentials to task containers |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS` | `21600` | Lifetime of the vended credentials |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT` | `51679` | Floci-side port serving the credentials endpoint |
+| `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST` | (unset) | The one address that port listens on; unset, only where the proxies forward (see [Task IAM role credentials](#task-iam-role-credentials)) |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXY_IMAGE` | `floci/network-helper:local` | Image for the per-network credentials proxy |
 
 ### Image pulls
@@ -1152,7 +1190,8 @@ Off by default. With `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED=true`, a 
 definition sets a resolvable `taskRoleArn` gets credentials for that role the way real ECS vends
 them: Floci
 writes `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` into every container in the task, pointing at one
-`/v2/credentials/{id}` path per task, and the AWS SDKs pick it up with no code change.
+`/v2/credentials/{id}` path per task, and the AWS SDKs pick it up with no code change. A
+`taskRoleArn` in RunTask's `overrides` takes the place of the definition's.
 
 The published path stays the same when credentials renew, including when a task first reads it
 after the previous credentials expire. Reads near expiry return a fresh session. Credentials
@@ -1165,6 +1204,17 @@ so Floci runs a small proxy container that holds that address on the task's netw
 `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT`. Each task container is also given its own address
 in `169.254.0.0/16`, without which it would have no route to the endpoint at all. Docker only
 allows both of those on a user-defined network.
+
+That port serves credentials to anyone who has a task's path, with no other authentication, so it
+listens only where the proxies connect. In a container whose `QUARKUS_HTTP_HOST` is a wildcard, as
+the Docker image's is, it listens on every address of the container, whose port Floci publishes
+nowhere: the proxies reach Floci at its address on their network. Otherwise it never listens on
+every address, only on `127.0.0.1`, where Docker Desktop delivers `host.docker.internal`, on the
+`docker0` bridge address, where `host.docker.internal` points on Linux, on Floci's own Docker network
+addresses in a container, opened as it joins those networks, and on `FLOCI_DOCKER_HOST_OVERRIDE` when that is an address of this host
+(outside loopback, with `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`).
+`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST` names the one address instead, for a Docker daemon
+whose `host-gateway-ip` is not the `docker0` address; outside loopback it needs the same consent.
 
 A task under security-group enforcement gets its credentials the same way. Its containers share the
 helper's protected namespace, so the helper takes the one link-local address for the whole task, and

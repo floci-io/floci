@@ -21,6 +21,7 @@ import io.floci.aws.testing.PartitionMatrix;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -178,7 +179,7 @@ class EventBridgeServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "event-bus/missing", "event-bus/", "rule/missing", "archive/missing", "replay/missing"
+            "event-bus/missing", "event-bus/", "rule/missing", "replay/missing"
     })
     void listTagsForResourceRejectsMissingOrUnsupportedResources(String resource) {
         String arn = "arn:aws:events:us-east-1:000000000000:" + resource;
@@ -202,7 +203,7 @@ class EventBridgeServiceTest {
     }
 
     @Test
-    void tagOperationsPersistBusRuleAndArchiveTagsThroughTheSharedLookup() {
+    void tagOperationsPersistBusAndRuleTagsThroughTheSharedLookupAndRefuseAnArchive() {
         EventBus bus = service.createEventBus("tagged-bus", null, null, REGION);
         Rule defaultRule = service.putRule("tagged-rule", null, null, "rate(1 minute)",
                 RuleState.ENABLED, null, null, null, REGION);
@@ -211,7 +212,7 @@ class EventBridgeServiceTest {
         Archive archive = service.createArchive("tagged-archive", bus.getArn(), null, null, 0, REGION);
         Mockito.clearInvocations(busStore, ruleStore, archiveStore);
 
-        for (String arn : List.of(bus.getArn(), defaultRule.getArn(), customRule.getArn(), archive.getArchiveArn())) {
+        for (String arn : List.of(bus.getArn(), defaultRule.getArn(), customRule.getArn())) {
             service.tagResource(arn, Map.of("owner", arn, "remove", "value"), REGION);
             assertEquals(Map.of("owner", arn, "remove", "value"), service.listTagsForResource(arn, REGION));
             service.untagResource(arn, List.of("remove"), REGION);
@@ -220,7 +221,15 @@ class EventBridgeServiceTest {
 
         verify(busStore, Mockito.times(2)).put(anyString(), any());
         verify(ruleStore, Mockito.times(4)).put(anyString(), any());
-        verify(archiveStore, Mockito.times(2)).put(anyString(), any());
+        // AWS does not tag archives: the operations are refused, and nothing is stored.
+        for (Runnable tagOperation : List.<Runnable>of(
+                () -> service.tagResource(archive.getArchiveArn(), Map.of("owner", "x"), REGION),
+                () -> service.untagResource(archive.getArchiveArn(), List.of("owner"), REGION),
+                () -> service.listTagsForResource(archive.getArchiveArn(), REGION))) {
+            AwsException refused = assertThrows(AwsException.class, tagOperation::run);
+            assertEquals("UnknownOperationException", refused.getErrorCode());
+        }
+        verify(archiveStore, never()).put(anyString(), any());
         Mockito.clearInvocations(busStore, ruleStore, archiveStore);
         for (String arn : List.of(bus.getArn(), defaultRule.getArn(), customRule.getArn())) {
             Map<String, String> snapshot = service.storedTags(arn);
@@ -233,6 +242,66 @@ class EventBridgeServiceTest {
         verify(busStore, never()).put(anyString(), any());
         verify(ruleStore, never()).put(anyString(), any());
         verify(archiveStore, never()).put(anyString(), any());
+    }
+
+    /**
+     * AWS does not tag archives: the tag operations on an archive ARN, existing or not, answer 400
+     * UnknownOperationException "Operation is disabled in this region.", on the service and on the wire.
+     */
+    @Test
+    void archiveTagOperationsAreRefusedAsEventBridgeAnswersWhetherOrNotTheArchiveExists() throws Exception {
+        EventBus bus = service.createEventBus("archive-tags", null, null, REGION);
+        String existing = service.createArchive("guarded", bus.getArn(), null, null, 0, REGION).getArchiveArn();
+        String missing = existing.replace("archive/guarded", "archive/missing");
+        EventBridgeHandler handler = new EventBridgeHandler(service, JacksonConfig.jsonMapper());
+
+        for (String arn : List.of(existing, missing)) {
+            for (Executable tagOperation : List.<Executable>of(
+                    () -> service.tagResource(arn, Map.of("a", "b"), REGION),
+                    () -> service.untagResource(arn, List.of("a"), REGION),
+                    () -> service.listTagsForResource(arn, REGION))) {
+                assertArchiveTagsRefused(assertThrows(AwsException.class, tagOperation));
+            }
+            for (String action : List.of("TagResource", "UntagResource", "ListTagsForResource")) {
+                try (Response response = handler.handle(action, JacksonConfig.jsonMapper().readTree(
+                        "{\"ResourceARN\":\"" + arn + "\",\"Tags\":[{\"Key\":\"a\",\"Value\":\"b\"}],"
+                                + "\"TagKeys\":[\"a\"]}"), REGION)) {
+                    assertEquals(400, response.getStatus(), action);
+                    assertTrue(String.valueOf(response.getEntity()).contains("UnknownOperationException"), action);
+                    assertTrue(String.valueOf(response.getEntity()).contains("Operation is disabled in this region."),
+                            action);
+                }
+            }
+        }
+        assertTrue(service.storedTags(existing).isEmpty());
+    }
+
+    /** CreateArchive with a non-empty Tags list gets the same answer and creates nothing; an empty list is accepted. */
+    @Test
+    void createArchiveRefusesATagListAndAcceptsAnEmptyOne() throws Exception {
+        String source = service.createEventBus("archive-create-tags", null, null, REGION).getArn();
+        EventBridgeHandler handler = new EventBridgeHandler(service, JacksonConfig.jsonMapper());
+
+        try (Response response = handler.handle("CreateArchive", JacksonConfig.jsonMapper().readTree(
+                "{\"ArchiveName\":\"tagged\",\"EventSourceArn\":\"" + source
+                        + "\",\"Tags\":[{\"Key\":\"a\",\"Value\":\"b\"}]}"), REGION)) {
+            assertEquals(400, response.getStatus());
+            assertTrue(String.valueOf(response.getEntity()).contains("UnknownOperationException"));
+        }
+        assertEquals("ResourceNotFoundException",
+                assertThrows(AwsException.class, () -> service.describeArchive("tagged", REGION)).getErrorCode());
+
+        try (Response response = handler.handle("CreateArchive", JacksonConfig.jsonMapper().readTree(
+                "{\"ArchiveName\":\"untagged\",\"EventSourceArn\":\"" + source + "\",\"Tags\":[]}"), REGION)) {
+            assertEquals(200, response.getStatus());
+            assertTrue(((JsonNode) response.getEntity()).has("ArchiveArn"));
+        }
+    }
+
+    private static void assertArchiveTagsRefused(AwsException error) {
+        assertEquals("UnknownOperationException", error.getErrorCode());
+        assertEquals("Operation is disabled in this region.", error.getMessage());
+        assertEquals(400, error.getHttpStatus());
     }
 
     @Test
@@ -1130,6 +1199,52 @@ class EventBridgeServiceTest {
                 () -> service.listRules(null, null, 1, token, REGION));
         assertEquals("InvalidToken", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
+    }
+
+    @Test
+    void listRulesRefusesAnEventBusThatDoesNotExist() {
+        for (String bus : List.of("no-such-bus", "arn:aws:events:us-east-1:000000000000:event-bus/no-such-bus")) {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> service.listRules(bus, null, null, null, REGION));
+            assertEquals("ResourceNotFoundException", ex.getErrorCode());
+            assertEquals(400, ex.getHttpStatus());
+            assertEquals("Event bus no-such-bus does not exist.", ex.getMessage());
+        }
+    }
+
+    @Test
+    void listRulesChecksLimitAndTokenConstraintsBeforeTheEventBus() {
+        AwsException limit = assertThrows(AwsException.class,
+                () -> service.listRules("no-such-bus", null, 101, null, REGION));
+        assertEquals("ValidationException", limit.getErrorCode());
+        assertTrue(limit.getMessage().contains("'101' at 'limit'"), limit.getMessage());
+
+        AwsException token = assertThrows(AwsException.class,
+                () -> service.listRules("no-such-bus", null, null, "", REGION));
+        assertEquals("ValidationException", token.getErrorCode());
+        assertEquals("NextToken must contain 1 to 2048 characters.", token.getMessage());
+    }
+
+    @Test
+    void listRulesRefusesAnEventBusThatWasDeleted() {
+        service.createEventBus("deleted-bus", null, null, REGION);
+        service.deleteEventBus("deleted-bus", REGION);
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.listRules("deleted-bus", null, null, null, REGION));
+        assertEquals("ResourceNotFoundException", ex.getErrorCode());
+        assertEquals("Event bus deleted-bus does not exist.", ex.getMessage());
+    }
+
+    @Test
+    void listRulesReadsTheDefaultBusByNameAndByArn() {
+        service.putRule("on-default", null, null, "rate(1 minute)", RuleState.ENABLED, null, null, null, REGION);
+
+        assertEquals(List.of("on-default"), service.listRules("default", null, null, null, REGION)
+                .items().stream().map(Rule::getName).toList());
+        assertEquals(List.of("on-default"), service.listRules(
+                "arn:aws:events:us-east-1:000000000000:event-bus/default", null, null, null, REGION)
+                .items().stream().map(Rule::getName).toList());
     }
 
     // ──────────────────────────── Targets ────────────────────────────

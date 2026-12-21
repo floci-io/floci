@@ -1,6 +1,7 @@
 """Tests for request_shapes, the generator behind regen_dynamodb_shapes, regen_sesv2_shapes, regen_apigateway_shapes,
-regen_ecs_shapes, regen_eks_shapes, regen_organizations_shapes and regen_emr_serverless_shapes, and of the
-constraints regen_resource_groups_shapes, regen_ecr_shapes, regen_iam_shapes and regen_sts_shapes vendor.
+regen_ecs_shapes, regen_eks_shapes, regen_codebuild_shapes, regen_ssm_shapes, regen_secretsmanager_shapes,
+regen_memorydb_shapes, regen_organizations_shapes and regen_emr_serverless_shapes, and of the constraints
+regen_resource_groups_shapes, regen_ecr_shapes, regen_iam_shapes and regen_sts_shapes vendor.
 
 Each generator names a model, an output and, for the constraints flavour, its operations, and hands
 the rest here, so what any one of them does differently is a constant and what they all do is
@@ -19,14 +20,23 @@ from pathlib import Path
 import pytest
 
 import regen_account_shapes
+import regen_amp_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
+import regen_apigateway_stage_shapes
 import regen_athena_shapes
+import regen_bedrock_runtime_shapes
+import regen_bedrock_shapes
+import regen_codeartifact_shapes
 import regen_cur_shapes
 import regen_dynamodb_shapes
 import regen_ecr_shapes
 import regen_ecs_shapes
 import regen_eks_shapes
+import regen_codebuild_shapes
+import regen_memorydb_shapes
+import regen_secretsmanager_shapes
+import regen_ssm_shapes
 import regen_sqs_shapes
 import regen_emr_containers_shapes
 import regen_eventbridgev2_shapes
@@ -257,6 +267,10 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_apigateway_shapes, "apigateway/2015-07-09", "apigateway-request-shapes.json", {}),
     (regen_ecs_shapes, "ecs/2014-11-13", "ecs-request-shapes.json", {}),
     (regen_eks_shapes, "eks/2017-11-01", "eks-request-shapes.json", {}),
+    (regen_codebuild_shapes, "codebuild/2016-10-06", "codebuild-request-shapes.json", {}),
+    (regen_ssm_shapes, "ssm/2014-11-06", "ssm-request-shapes.json", {}),
+    (regen_secretsmanager_shapes, "secretsmanager/2017-10-17", "secretsmanager-request-shapes.json", {}),
+    (regen_memorydb_shapes, "memorydb/2021-01-01", "memorydb-request-shapes.json", {}),
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
     (regen_kms_shapes, "kms/2014-11-01", "kms-request-shapes.json",
@@ -301,6 +315,7 @@ CONSTRAINED_MODEL = {
 
 @pytest.mark.parametrize("script, model_path", [
     (regen_athena_shapes, "athena/2017-05-18"),
+    (regen_amp_shapes, "amp/2020-08-01"),
     (regen_config_shapes, "config/2014-11-12"),
     (regen_kinesis_shapes, "kinesis/2013-12-02"),
     (regen_rekognition_shapes, "rekognition/2016-06-27"),
@@ -359,6 +374,18 @@ def test_build_constraints_keeps_the_sensitive_mark_only_when_asked():
     assert asked["shapes"]["Name"] == {"type": "string", "min": 1, "max": 5, "pattern": "[a-z]+", "sensitive": True}
     assert "sensitive" not in default["shapes"]["Name"]
     assert "sensitive" not in asked["shapes"]["Kind"]
+
+
+def test_build_constraints_keeps_the_union_mark_only_when_asked():
+    model = deepcopy(CONSTRAINED_MODEL)
+    model["shapes"]["PutRequest"]["union"] = True
+
+    asked = r.build_constraints(model, ("Put",), "botocore test", "tools/aws/regen_x_shapes.py", union=True)
+    default = r.build_constraints(model, ("Put",), "botocore test", "tools/aws/regen_x_shapes.py")
+
+    assert asked["shapes"]["PutRequest"]["union"] is True
+    assert "union" not in default["shapes"]["PutRequest"]
+    assert "union" not in asked["shapes"]["Name"]
 
 
 def test_build_constraints_names_the_query_string_members_only_when_asked():
@@ -454,12 +481,13 @@ def test_build_constraints_output_is_stable():
 @pytest.mark.parametrize("script, model, output, extra", [
     (regen_apigateway_documentation_shapes, "apigateway/2015-07-09",
      "apigateway-documentation-request-shapes.json", {}),
+    (regen_apigateway_stage_shapes, "apigateway/2015-07-09", "apigateway-stage-request-shapes.json", {}),
     # IAM vendors some operations in part, so it hands the driver its reductions as well as the
     # list: the required members an operation answers for itself and the members it answers in a
     # wording of its own.
     (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
      {"prepare": regen_iam_shapes.prepare}),
-    (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {}),
+    (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
@@ -468,6 +496,8 @@ def test_build_constraints_output_is_stable():
     (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),
     (regen_resource_groups_shapes, "resource-groups/2017-11-27", "resource-groups-request-shapes.json", {}),
     (regen_logs_delivery_shapes, "logs/2014-03-28", "logs-delivery-request-shapes.json", {}),
+    (regen_codeartifact_shapes, "codeartifact/2018-09-22", "codeartifact-request-shapes.json",
+     {"extend": regen_codeartifact_shapes.readings}),
 ])
 def test_each_constraints_script_runs_the_shared_main_with_its_operations(script, model, output, extra,
                                                                          monkeypatch):
@@ -519,14 +549,18 @@ def vendored(script) -> tuple[str, ...]:
 @pytest.mark.parametrize("script", [
     regen_apigateway_documentation_shapes, regen_ecr_shapes, regen_iam_shapes, regen_logs_delivery_shapes,
     regen_resource_groups_shapes, regen_sts_shapes,
+    regen_apigateway_stage_shapes,
     regen_securityhub_shapes,
     regen_kinesis_shapes,
     regen_config_shapes,
     regen_rekognition_shapes,
     regen_athena_shapes,
+    regen_amp_shapes,
     regen_cur_shapes,
     regen_pricing_shapes,
     regen_emr_containers_shapes,
+    regen_bedrock_shapes,
+    regen_bedrock_runtime_shapes,
     regen_lambda_microvm_shapes,
     regen_account_shapes,
     regen_kinesisvideo_shapes,
@@ -762,6 +796,14 @@ def test_apigateway_documentation_shapes_keep_path_query_and_body_constraints():
     assert "API" in shapes["DocumentationPartType"]["enum"]
     assert shapes["GetDocumentationPartsRequest"]["members"]["locationStatus"] == "LocationStatusType"
     assert shapes["LocationStatusType"]["enum"] == ["DOCUMENTED", "UNDOCUMENTED"]
+
+
+def test_apigateway_stage_shapes_keep_the_cache_sizes_aws_offers():
+    doc = json.loads(regen_apigateway_stage_shapes.OUTPUT.read_text(encoding="utf-8"))
+    shapes = doc["shapes"]
+
+    assert shapes["CreateStageRequest"]["members"]["cacheClusterSize"] == "CacheClusterSize"
+    assert "0.5" in shapes["CacheClusterSize"]["enum"]
 
 
 def test_ecr_shapes_name_the_ecr_model_and_its_registry_setting_actions():

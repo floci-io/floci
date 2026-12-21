@@ -5,14 +5,18 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.CallerIdentityArn;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
 import io.floci.aws.services.ssm.model.InstanceInformation;
@@ -44,15 +48,27 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.ssm.SsmJsonDeserialization.serializationException;
 
 @ApplicationScoped
 public class SsmJsonHandler {
+
+    /**
+     * Systems Manager's request bodies, from the vendored {@code aws/ssm-request-shapes.json}, generated from
+     * botocore's Systems Manager model by {@code tools/aws/regen_ssm_shapes.py}. Systems Manager's own wording for a
+     * boolean has not been measured, so a body is answered with {@link RequestShapeCheck#UNMEASURED_WORDING}: only a
+     * boolean member's scalar is checked, and a structure, list or map of the wrong kind is refused too.
+     */
+    private static final RequestShapeCheck.Operations SHAPES = new RequestShapeCheck.Operations(
+            "aws/ssm-request-shapes.json", "Systems Manager request shapes",
+            RequestShapeCheck.UNMEASURED_WORDING);
 
     private final SsmService ssmService;
     private final SsmCommandService commandService;
@@ -63,12 +79,13 @@ public class SsmJsonHandler {
     private final RegionResolver regionResolver;
     private final RequestContext requestContext;
     private final SsmSecureStringReads secureStrings;
+    private final RoleResourceAccessAuthorizer roleAccess;
 
     @Inject
     public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService, ObjectMapper objectMapper,
                           IamEnforcementFilter iamEnforcementFilter, SsmSessionJsonHandler sessionHandler,
                           IamService iamService, RegionResolver regionResolver, RequestContext requestContext,
-                          SsmSecureStringReads secureStrings) {
+                          SsmSecureStringReads secureStrings, RoleResourceAccessAuthorizer roleAccess) {
         this.ssmService = ssmService;
         this.commandService = commandService;
         this.sessionHandler = sessionHandler;
@@ -78,67 +95,91 @@ public class SsmJsonHandler {
         this.regionResolver = regionResolver;
         this.requestContext = requestContext;
         this.secureStrings = secureStrings;
+        this.roleAccess = roleAccess;
     }
 
+    /**
+     * Serves {@code action}'s request for the caller signing it, whose {@code Authorization} header is
+     * {@code authorization}; null where the request is made for no caller, who is checked for nothing.
+     */
     public Response handle(String action, JsonNode request, String region, String authorization, URI baseUri) {
-        return switch (action) {
+        return handle(action, request, region, SsmCaller.signer(authorization), baseUri);
+    }
+
+    /**
+     * Serves {@code action}'s request for the role {@code roleArn}, which an integration calls Parameter Store as: the
+     * requests a read has Parameter Store make for its caller, AWS KMS's to decrypt a SecureString value and Secrets
+     * Manager's to read a secret a reference names, are checked for the role.
+     */
+    public Response handleAsRole(String action, JsonNode request, String region, String roleArn) {
+        return handle(action, request, region, SsmCaller.role(roleArn), null);
+    }
+
+    private Response handle(String action, JsonNode request, String region, SsmCaller caller, URI baseUri) {
+        Supplier<Response> served = switch (action) {
             // Parameter Store
-            case "PutParameter" -> handlePutParameter(request, region);
-            case "GetParameter" -> handleGetParameter(request, region, authorization);
-            case "GetParameters" -> handleGetParameters(request, region, authorization);
-            case "GetParametersByPath" -> handleGetParametersByPath(request, region, authorization);
-            case "DeleteParameter" -> handleDeleteParameter(request, region);
-            case "DeleteParameters" -> handleDeleteParameters(request, region);
-            case "GetParameterHistory" -> handleGetParameterHistory(request, region, authorization);
-            case "DescribeParameters" -> handleDescribeParameters(request, region);
-            case "LabelParameterVersion" -> handleLabelParameterVersion(request, region);
-            case "UnlabelParameterVersion" -> handleUnlabelParameterVersion(request, region);
-            case "AddTagsToResource" -> handleAddTagsToResource(request, region);
-            case "ListTagsForResource" -> handleListTagsForResource(request, region);
-            case "RemoveTagsFromResource" -> handleRemoveTagsFromResource(request, region);
-            case "PutResourcePolicy" -> handlePutResourcePolicy(request, region);
-            case "GetResourcePolicies" -> handleGetResourcePolicies(request, region);
-            case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
+            case "PutParameter" -> () -> handlePutParameter(request, region);
+            case "GetParameter" -> () -> handleGetParameter(request, region, caller);
+            case "GetParameters" -> () -> handleGetParameters(request, region, caller);
+            case "GetParametersByPath" -> () -> handleGetParametersByPath(request, region, caller);
+            case "DeleteParameter" -> () -> handleDeleteParameter(request, region);
+            case "DeleteParameters" -> () -> handleDeleteParameters(request, region);
+            case "GetParameterHistory" -> () -> handleGetParameterHistory(request, region, caller);
+            case "DescribeParameters" -> () -> handleDescribeParameters(request, region);
+            case "LabelParameterVersion" -> () -> handleLabelParameterVersion(request, region);
+            case "UnlabelParameterVersion" -> () -> handleUnlabelParameterVersion(request, region);
+            case "AddTagsToResource" -> () -> handleAddTagsToResource(request, region);
+            case "ListTagsForResource" -> () -> handleListTagsForResource(request, region);
+            case "RemoveTagsFromResource" -> () -> handleRemoveTagsFromResource(request, region);
+            case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
+            case "GetResourcePolicies" -> () -> handleGetResourcePolicies(request, region);
+            case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             // Run Command (public API)
-            case "SendCommand" -> handleSendCommand(request, region);
-            case "GetCommandInvocation" -> handleGetCommandInvocation(request, region);
-            case "ListCommands" -> handleListCommands(request, region);
-            case "ListCommandInvocations" -> handleListCommandInvocations(request, region);
-            case "CancelCommand" -> handleCancelCommand(request, region);
-            case "DescribeInstanceInformation" -> handleDescribeInstanceInformation(request, region);
+            case "SendCommand" -> () -> handleSendCommand(request, region);
+            case "GetCommandInvocation" -> () -> handleGetCommandInvocation(request, region);
+            case "ListCommands" -> () -> handleListCommands(request, region);
+            case "ListCommandInvocations" -> () -> handleListCommandInvocations(request, region);
+            case "CancelCommand" -> () -> handleCancelCommand(request, region);
+            case "DescribeInstanceInformation" -> () -> handleDescribeInstanceInformation(request, region);
             case "StartSession", "ResumeSession", "TerminateSession", "DescribeSessions", "GetConnectionStatus" ->
-                    sessionHandler.handle(action, request, region, baseUri);
+                    () -> sessionHandler.handle(action, request, region, baseUri);
             // Service settings (LZA ssm-block-public-document-sharing)
-            case "GetServiceSetting" -> handleGetServiceSetting(request, region);
-            case "UpdateServiceSetting" -> handleUpdateServiceSetting(request, region);
-            case "ResetServiceSetting" -> handleResetServiceSetting(request, region);
+            case "GetServiceSetting" -> () -> handleGetServiceSetting(request, region);
+            case "UpdateServiceSetting" -> () -> handleUpdateServiceSetting(request, region);
+            case "ResetServiceSetting" -> () -> handleResetServiceSetting(request, region);
             // Patch Manager (read-only: AWS-owned predefined baselines)
-            case "DescribePatchBaselines" -> handleDescribePatchBaselines(request, region);
-            case "GetDefaultPatchBaseline" -> handleGetDefaultPatchBaseline(request, region);
+            case "DescribePatchBaselines" -> () -> handleDescribePatchBaselines(request, region);
+            case "GetDefaultPatchBaseline" -> () -> handleGetDefaultPatchBaseline(request, region);
             // Documents
-            case "GetDocument" -> handleGetDocument(request, region);
-            case "DescribeDocument" -> handleDescribeDocument(request, region);
-            case "DeleteDocument" -> handleDeleteDocument(request, region);
-            case "CreateDocument" -> handleCreateDocument(request, region);
-            case "UpdateDocument" -> handleUpdateDocument(request, region);
+            case "GetDocument" -> () -> handleGetDocument(request, region);
+            case "DescribeDocument" -> () -> handleDescribeDocument(request, region);
+            case "DeleteDocument" -> () -> handleDeleteDocument(request, region);
+            case "CreateDocument" -> () -> handleCreateDocument(request, region);
+            case "UpdateDocument" -> () -> handleUpdateDocument(request, region);
             // Document share permissions
-            case "ModifyDocumentPermission" -> handleModifyDocumentPermission(request, region);
-            case "DescribeDocumentPermission" -> handleDescribeDocumentPermission(request, region);
-            case "ListDocuments" -> handleListDocuments(request, region);
+            case "ModifyDocumentPermission" -> () -> handleModifyDocumentPermission(request, region);
+            case "DescribeDocumentPermission" -> () -> handleDescribeDocumentPermission(request, region);
+            case "ListDocuments" -> () -> handleListDocuments(request, region);
             // Associations
-            case "CreateAssociation" -> handleCreateAssociation(request, region);
-            case "UpdateAssociation" -> handleUpdateAssociation(request, region);
-            case "DescribeAssociation" -> handleDescribeAssociation(request, region);
-            case "DeleteAssociation" -> handleDeleteAssociation(request, region);
-            case "ListAssociations" -> handleListAssociations(request, region);
+            case "CreateAssociation" -> () -> handleCreateAssociation(request, region);
+            case "UpdateAssociation" -> () -> handleUpdateAssociation(request, region);
+            case "DescribeAssociation" -> () -> handleDescribeAssociation(request, region);
+            case "DeleteAssociation" -> () -> handleDeleteAssociation(request, region);
+            case "ListAssociations" -> () -> handleListAssociations(request, region);
             // Read-only list operations (resources not modeled: empty results)
-            case "DescribeMaintenanceWindows" -> handleDescribeMaintenanceWindows(request, region);
+            case "DescribeMaintenanceWindows" -> () -> handleDescribeMaintenanceWindows(request, region);
             // Agent registration (internal, not in public SDK)
-            case "UpdateInstanceInformation" -> handleUpdateInstanceInformation(request, region);
-            default -> Response.status(400)
+            case "UpdateInstanceInformation" -> () -> handleUpdateInstanceInformation(request, region);
+            default -> null;
+        };
+        if (served == null) {
+            return Response.status(400)
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                     .build();
-        };
+        }
+        // A number for a boolean, which IAM gives no condition key, is refused before anything reads it.
+        SHAPES.checkKnown(action, request);
+        return served.get();
     }
 
     @RegisterForReflection
@@ -151,7 +192,7 @@ public class SsmJsonHandler {
         // Null when the request has no Type, so an overwrite keeps the stored one.
         String type = optionalText(request, "Type");
         String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
-        boolean overwrite = JsonNodes.asBoolean(request.path("Overwrite"), false);
+        boolean overwrite = JsonBooleanCoercion.checked(request.path("Overwrite"));
 
         Map<String, String> tags = null;
         if (request.has("Tags") && request.path("Tags").isArray()) {
@@ -188,13 +229,13 @@ public class SsmJsonHandler {
         return Response.ok(new PutParameterResponse(version)).build();
     }
 
-    private Response handleGetParameter(JsonNode request, String region, String authorization) {
+    private Response handleGetParameter(JsonNode request, String region, SsmCaller caller) {
         String name = normalizeParameterName(JsonNodes.asText(request.path("Name")), region);
-        boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
-        authorizeSecretReads(List.of(name), withDecryption, region, authorization);
+        boolean withDecryption = JsonBooleanCoercion.checked(request.path("WithDecryption"));
+        authorizeSecretReads("ssm:GetParameter", List.of(name), withDecryption, region, caller);
         Parameter param = ssmService.getParameter(name, withDecryption, region);
-        authorizeSecretValues(List.of(param), authorization);
-        String value = answeredValue("GetParameter", request, authorization, param, region);
+        authorizeSecretValues("ssm:GetParameter", List.of(param), caller, region);
+        String value = answeredValue("GetParameter", request, caller, param, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Parameter", parameterToNode(param, value));
@@ -222,18 +263,18 @@ public class SsmJsonHandler {
                 "Parameter names cannot contain spaces between characters.", 400);
     }
 
-    private Response handleGetParameters(JsonNode request, String region, String authorization) {
+    private Response handleGetParameters(JsonNode request, String region, SsmCaller caller) {
         List<String> names = parameterNames(request).stream()
                 .map(name -> normalizeParameterName(name, region)).toList();
-        boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
-        authorizeSecretReads(names, withDecryption, region, authorization);
+        boolean withDecryption = JsonBooleanCoercion.checked(request.path("WithDecryption"));
+        authorizeSecretReads("ssm:GetParameters", names, withDecryption, region, caller);
 
         List<Parameter> found = ssmService.getParameters(names, withDecryption, region);
-        authorizeSecretValues(found, authorization);
+        authorizeSecretValues("ssm:GetParameters", found, caller, region);
         Map<Parameter, String> values = new LinkedHashMap<>();
         for (Parameter p : found) {
             try {
-                values.put(p, answeredValue("GetParameters", request, authorization, p, region));
+                values.put(p, answeredValue("GetParameters", request, caller, p, region));
             } catch (AwsException e) {
                 // The Systems Manager user guide: "A SecureString whose KMS key is disabled or deleted is listed in
                 // InvalidParameters instead". Left out, it is listed among the invalid parameters.
@@ -276,20 +317,21 @@ public class SsmJsonHandler {
     }
 
     /**
-     * AWS reads a reference with the caller's own {@code secretsmanager:GetSecretValue}, checked
-     * before the secret is looked up, and reports a refusal as a failed dependency call that fails
-     * the whole request.
+     * AWS reads a reference with the caller's own permission on the secret, the one the table gives
+     * {@code operation} ({@link IamAuthorizedActions#reference}), checked before the secret is
+     * looked up, and reports a refusal as a failed dependency call that fails the whole request.
      */
-    private void authorizeSecretReads(List<String> names, boolean withDecryption, String region,
-                                      String authorization) {
-        if (!withDecryption) {
+    private void authorizeSecretReads(String operation, List<String> names, boolean withDecryption, String region,
+                                      SsmCaller caller) {
+        Optional<IamAuthorizedActions.Reference> reference = IamAuthorizedActions.reference(operation);
+        if (!withDecryption || reference.isEmpty()) {
             return;
         }
         for (String name : names) {
-            String secretArn = name.startsWith(SsmService.SECRET_REFERENCE_PREFIX)
+            String secretArn = name.startsWith(reference.get().path())
                     ? ssmService.secretReferenceArn(name, region) : null;
             if (secretArn != null) {
-                authorizeSecretRead(authorization, secretArn);
+                authorizeSecretRead(caller, reference.get().action(), secretArn, region);
             }
         }
     }
@@ -298,30 +340,48 @@ public class SsmJsonHandler {
      * Checks the secret each value came from, which differs from the one checked before the read
      * when the secret was replaced in between.
      */
-    private void authorizeSecretValues(List<Parameter> params, String authorization) {
+    private void authorizeSecretValues(String operation, List<Parameter> params, SsmCaller caller, String region) {
+        Optional<IamAuthorizedActions.Reference> reference = IamAuthorizedActions.reference(operation);
+        if (reference.isEmpty()) {
+            return;
+        }
         for (Parameter param : params) {
-            if (param.getName().startsWith(SsmService.SECRET_REFERENCE_PREFIX)) {
-                authorizeSecretRead(authorization, param.getArn());
+            if (param.getName().startsWith(reference.get().path())) {
+                authorizeSecretRead(caller, reference.get().action(), param.getArn(), region);
             }
         }
     }
 
-    private void authorizeSecretRead(String authorization, String secretArn) {
-        try {
-            iamEnforcementFilter.authorizeAdditionalResource(authorization, "secretsmanager:GetSecretValue", secretArn);
-        } catch (AwsException denied) {
+    /**
+     * Checks {@code action} on the secret {@code secretArn} for {@code caller}: the signer of the request, or the role
+     * it calls as.
+     */
+    private void authorizeSecretRead(SsmCaller caller, String action, String secretArn, String region) {
+        boolean refused;
+        if (caller.roleArn() == null) {
+            try {
+                iamEnforcementFilter.authorizeAdditionalResource(caller.authorization(), action, secretArn);
+                refused = false;
+            } catch (AwsException denied) {
+                refused = true;
+            }
+        } else {
+            refused = iamEnforcementFilter.enforces()
+                    && roleAccess.resourceRefusal(caller.roleArn(), action, secretArn, region).isPresent();
+        }
+        if (refused) {
             throw new AwsException("ValidationException",
                     "An error occurred while calling one AWS dependency service.", 400);
         }
     }
 
-    private Response handleGetParametersByPath(JsonNode request, String region, String authorization) {
+    private Response handleGetParametersByPath(JsonNode request, String region, SsmCaller caller) {
         if (!request.path("Path").isString()) {
             throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("path"));
         }
         PageRequest pageRequest = pageRequest(request, GET_PARAMETERS_BY_PATH_MAX_RESULTS);
         String path = normalizeParameterPath(JsonNodes.asText(request.path("Path")), region);
-        boolean recursive = JsonNodes.asBoolean(request.path("Recursive"), false);
+        boolean recursive = JsonBooleanCoercion.checked(request.path("Recursive"));
 
         List<ParameterStringFilter> filters = parameterFilters(request);
         List<Parameter> params = ssmService.getParametersByPath(path, recursive, filters, region);
@@ -338,7 +398,7 @@ public class SsmJsonHandler {
                         + (path.endsWith("/") ? path : path + "/") + (labeledVersions ? ":labels" : ""));
         for (Parameter p : page.items()) {
             parametersArray.add(parameterToNode(p,
-                    answeredValue("GetParametersByPath", request, authorization, p, region)));
+                    answeredValue("GetParametersByPath", request, caller, p, region)));
         }
         response.set("Parameters", parametersArray);
         putNextToken(response, page);
@@ -377,7 +437,7 @@ public class SsmJsonHandler {
         return invalidNames;
     }
 
-    private Response handleGetParameterHistory(JsonNode request, String region, String authorization) {
+    private Response handleGetParameterHistory(JsonNode request, String region, SsmCaller caller) {
         PageRequest pageRequest = pageRequest(request, GET_PARAMETER_HISTORY_MAX_RESULTS);
         String name = normalizeParameterName(JsonNodes.asText(request.path("Name")), region);
         List<ParameterHistory> history = ssmService.getParameterHistory(name, region);
@@ -392,7 +452,7 @@ public class SsmJsonHandler {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("Name", h.getName());
             node.put("Version", h.getVersion());
-            node.put("Value", answeredValue("GetParameterHistory", request, authorization,
+            node.put("Value", answeredValue("GetParameterHistory", request, caller,
                     SsmSecureStringReads.Stored.of(h, ssmService.parameterArn(h.getName(), region)).orElse(null),
                     h.getValue(), h.getEncryptedValue(), region));
             node.put("Type", h.getType());
@@ -489,7 +549,7 @@ public class SsmJsonHandler {
         for (JsonNode f : request.path("Filters")) {
             String key = JsonNodes.asText(f.path("Key"), null);
             if (!"Name".equals(key) && !"Type".equals(key) && !"KeyId".equals(key)) {
-                throw new AwsException("InvalidFilterKey", "The specified key isn't valid.", 400);
+                throw SsmService.invalidFilterKey();
             }
             filters.add(new ParameterStringFilter(key, "Equals", textValues(f.path("Values"))));
         }
@@ -1229,14 +1289,7 @@ public class SsmJsonHandler {
     }
 
     private static String optionalString(JsonNode request, String field) {
-        JsonNode node = request.path(field);
-        if (node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        if (!node.isString()) {
-            throw serializationException(node, "a String");
-        }
-        return node.stringValue(null);
+        return SsmJsonDeserialization.optionalString(request.path(field));
     }
 
     /** AWS truncates a fractional number and clamps one outside the range of a long. */
@@ -1451,9 +1504,9 @@ public class SsmJsonHandler {
     }
 
     /** {@code p}'s value as {@code operation}'s request answers it ({@link #answeredValue}). */
-    private String answeredValue(String operation, JsonNode request, String authorization, Parameter p,
+    private String answeredValue(String operation, JsonNode request, SsmCaller caller, Parameter p,
                                  String region) {
-        return answeredValue(operation, request, authorization, SsmSecureStringReads.Stored.of(p).orElse(null),
+        return answeredValue(operation, request, caller, SsmSecureStringReads.Stored.of(p).orElse(null),
                 p.getValue(), p.getEncryptedValue(), region);
     }
 
@@ -1463,13 +1516,13 @@ public class SsmJsonHandler {
      * where the request does not decrypt ({@link #undecryptedValue}), else its plaintext, a SecureString's as Parameter
      * Store gets it from KMS ({@link SsmSecureStringReads#plaintext}).
      */
-    private String answeredValue(String operation, JsonNode request, String authorization,
+    private String answeredValue(String operation, JsonNode request, SsmCaller caller,
                                  SsmSecureStringReads.Stored stored, String value, String encryptedValue,
                                  String region) {
-        if (!JsonNodes.asBoolean(request.path("WithDecryption"), false)) {
+        if (!JsonBooleanCoercion.checked(request.path("WithDecryption"))) {
             return undecryptedValue(value, encryptedValue);
         }
-        return stored == null ? value : secureStrings.plaintext(operation, request, authorization, stored, region);
+        return stored == null ? value : secureStrings.plaintext(operation, request, caller, stored, region);
     }
 
     /** {@code p} as a read answers it, with {@code value}, its plaintext or its ciphertext, where it has one. */
@@ -1599,7 +1652,8 @@ public class SsmJsonHandler {
     private Response handleListCommands(JsonNode request, String region) {
         String commandId = request.has("CommandId") ? JsonNodes.asText(request.path("CommandId")) : null;
         String instanceId = request.has("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
-        List<Command> commands = commandService.listCommands(commandId, instanceId, region);
+        List<Command> commands = commandService.listCommands(commandId, instanceId,
+                SsmCommandFilters.parse(request, true), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode commandsArray = objectMapper.createArrayNode();
@@ -1613,7 +1667,8 @@ public class SsmJsonHandler {
     private Response handleListCommandInvocations(JsonNode request, String region) {
         String commandId = request.has("CommandId") ? JsonNodes.asText(request.path("CommandId")) : null;
         String instanceId = request.has("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
-        List<CommandInvocation> invocations = commandService.listCommandInvocations(commandId, instanceId, region);
+        List<CommandInvocation> invocations = commandService.listCommandInvocations(commandId, instanceId,
+                SsmCommandFilters.parse(request, false), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode invArray = objectMapper.createArrayNode();

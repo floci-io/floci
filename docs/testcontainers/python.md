@@ -224,6 +224,69 @@ def test_something(aws_clients):
     # ...
 ```
 
+## Typed configuration across clouds
+
+!!! note "Upcoming module release"
+
+    The expanded service configurations below target the next module release. Check the package's release notes before using a new config class or field with an older installed version.
+
+Each cloud exports typed config dataclasses. Use keyword arguments for the fields you want to configure; existing positional arguments retain their meaning. `disable_all_services()` disables registered configs, after which typed setters enable selected services. Apply `with_env` after the final typed setter for an explicit environment override.
+
+```python
+from floci.az import FlociAzContainer
+from floci.az.config import (
+    ArmConfig,
+    AuthorizationConfig,
+    DeploymentsConfig,
+    FunctionsConfig,
+    ManagementGroupsConfig,
+    ResourceGraphConfig,
+)
+from floci.gcp import FlociGcpContainer
+from floci.gcp.config import CloudBillingConfig
+from floci.oci import FlociOciContainer
+from floci.oci.config import PsqlConfig
+
+azure = (
+    FlociAzContainer()
+    .disable_all_services()
+    .with_arm_config(ArmConfig())
+    .with_authorization_config(AuthorizationConfig())
+    .with_deployments_config(DeploymentsConfig())
+    .with_management_groups_config(ManagementGroupsConfig(enabled=False))
+    .with_resource_graph_config(ResourceGraphConfig())
+    .with_functions_config(
+        FunctionsConfig(mocked=True, container_idle_timeout_seconds=45)
+    )
+    .with_env("FLOCI_AZ_SERVICES_FUNCTIONS_CONTAINER_IDLE_TIMEOUT_SECONDS", "60")
+)
+
+google = (
+    FlociGcpContainer()
+    .disable_all_services()
+    .with_cloudbilling_config(CloudBillingConfig())
+)
+
+oracle = (
+    FlociOciContainer()
+    .disable_all_services()
+    .with_psql_config(
+        PsqlConfig(mock=True, base_port=18432, ports_count=3, ready_timeout_seconds=90)
+    )
+)
+```
+
+Enter the container as a context manager to start it and arrange cleanup:
+
+```python
+with oracle as running:
+    endpoint = running.get_endpoint()
+```
+
+`PsqlConfig(mock=True)` selects mock mode. With `mock=False`, creating a DB system provisions a real PostgreSQL sibling container and requires Docker access. Delete it through the OCI SDK during teardown; use its returned connection endpoint and CA certificate for a verified TLS connection.
+
+The [Azure](https://github.com/floci-io/testcontainers-floci-python/tree/main/floci/az/config), [GCP](https://github.com/floci-io/testcontainers-floci-python/tree/main/floci/gcp/config) and [OCI](https://github.com/floci-io/testcontainers-floci-python/tree/main/floci/oci/config) source directories contain config fields and defaults. See the [module configuration guide](https://github.com/floci-io/testcontainers-floci-python#service-configuration) for shared settings.
+
 ## Source and changelog
 
 [github.com/floci-io/testcontainers-floci-python](https://github.com/floci-io/testcontainers-floci-python)
