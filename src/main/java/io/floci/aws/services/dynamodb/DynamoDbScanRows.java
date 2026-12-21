@@ -6,13 +6,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
-import java.util.TreeMap;
-import java.util.concurrent.ConcurrentSkipListMap;
 
 /** The items of a table or index in the order a Scan reads them: by the hash of the partition key, then by key order. */
 final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
@@ -36,7 +33,7 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
         this.startHash = startHash;
     }
 
-    static Iterator<Row> of(ConcurrentSkipListMap<String, JsonNode> items, DynamoDbAccessPath accessPath,
+    static Iterator<Row> of(DynamoDbTableItems items, DynamoDbAccessPath accessPath,
                             Comparator<JsonNode> order, String firstHash, String lastHash,
                             JsonNode exclusiveStartKey, String startItemKey) {
         if (!accessPath.isIndex()) {
@@ -45,9 +42,18 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
         String startHash = exclusiveStartKey == null
                 ? null : DynamoDbKeyHash.hex(exclusiveStartKey, accessPath.partitionKeyNames());
         String from = startHash == null ? firstHash : startHash;
-        return new DynamoDbScanRows(accessPath.isGlobalSecondaryIndex()
-                ? groupedByHash(items, accessPath, from, lastHash) : walkedInKeyOrder(items, from, lastHash),
+        return new DynamoDbScanRows(walkedInKeyOrder(items, from, lastHash),
                 accessPath, order, exclusiveStartKey, startHash);
+    }
+
+    /** The rows of a page of a global secondary index, and the one after them. */
+    static Iterator<Row> of(DynamoDbGsiRows.Page page) {
+        List<Row> rows = new ArrayList<>(page.rows().size() + 1);
+        page.rows().forEach(row -> rows.add(new Row(row.hash(), row.item())));
+        if (page.next() != null) {
+            rows.add(new Row(page.next().hash(), page.next().item()));
+        }
+        return rows.iterator();
     }
 
     @Override
@@ -80,7 +86,7 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
         return ready.poll();
     }
 
-    private static Iterator<Row> walkedInItemKeyOrder(ConcurrentSkipListMap<String, JsonNode> items,
+    private static Iterator<Row> walkedInItemKeyOrder(DynamoDbTableItems items,
                                                       String after, String lastHash) {
         Iterator<Map.Entry<String, JsonNode>> entries = items.tailMap(after, false).entrySet().iterator();
         return new Iterator<>() {
@@ -105,7 +111,7 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
 
     // The item map keys start with the hash, so one partition after the other is read as the walk goes on.
     private static Iterator<Map.Entry<String, List<JsonNode>>> walkedInKeyOrder(
-            ConcurrentSkipListMap<String, JsonNode> items, String firstHash, String lastHash) {
+            DynamoDbTableItems items, String firstHash, String lastHash) {
         Iterator<Map.Entry<String, JsonNode>> entries = items.tailMap(firstHash, true).entrySet().iterator();
         return new Iterator<>() {
             private Map.Entry<String, JsonNode> pending = entries.hasNext() ? entries.next() : null;
@@ -133,32 +139,5 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
 
     private static String hashOf(Map.Entry<String, JsonNode> entry) {
         return entry.getKey().substring(0, DynamoDbKeyHash.HEX_LENGTH);
-    }
-
-    private static Iterator<Map.Entry<String, List<JsonNode>>> groupedByHash(
-            ConcurrentSkipListMap<String, JsonNode> items, DynamoDbAccessPath accessPath,
-            String firstHash, String lastHash) {
-        List<String> keyNames = accessPath.partitionKeyNames();
-        Map<List<JsonNode>, List<JsonNode>> byPartitionKey = new HashMap<>();
-        for (JsonNode item : items.values()) {
-            List<JsonNode> partitionKey = new ArrayList<>(keyNames.size());
-            for (String name : keyNames) {
-                JsonNode value = item.get(name);
-                if (value != null) {
-                    partitionKey.add(value);
-                }
-            }
-            if (partitionKey.size() == keyNames.size()) {
-                byPartitionKey.computeIfAbsent(partitionKey, ignored -> new ArrayList<>()).add(item);
-            }
-        }
-        TreeMap<String, List<JsonNode>> byHash = new TreeMap<>();
-        for (List<JsonNode> group : byPartitionKey.values()) {
-            String hash = DynamoDbKeyHash.hex(group.getFirst(), keyNames);
-            if (0 <= hash.compareTo(firstHash) && hash.compareTo(lastHash) <= 0) {
-                byHash.computeIfAbsent(hash, ignored -> new ArrayList<>()).addAll(group);
-            }
-        }
-        return byHash.entrySet().iterator();
     }
 }

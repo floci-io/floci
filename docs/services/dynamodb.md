@@ -502,8 +502,8 @@ aws dynamodb create-table \
 
 Deviations from AWS:
 
-- **No index is stored.** A `Query` or `Scan` on an index reads the base table and applies the
-  index's key schema and projection on the way out.
+- **An index holds no copy of the items.** A GSI keeps its keys in memory in read order, built when it
+  is first read. An LSI reads the base table. Both apply the projection on the way out.
 - **Index reads are immediately consistent.** A GSI on AWS is eventually consistent, so code that
   tolerates replication lag never exercises that wait here.
 - **A new index is `ACTIVE` at once.** AWS copies the table's items into a new index first, which
@@ -562,7 +562,7 @@ Deviations from AWS:
 
 - **The search is exact, not approximate.** AWS may return a slightly different set or order on a
   large index. Scoring every item makes a result here repeatable.
-- **No index is stored, as above.** Every search reads the vectors from the base table and converts
+- **No index is stored.** Every search reads the vectors from the base table and converts
   them, so the work grows with items times dimensions. A large index is slower than AWS.
 - **A written vector is searchable at once.** AWS copies it into the index in the background, so
   code that polls for a new vector never waits here.
