@@ -39,6 +39,18 @@ public class ApplyGuardrailService {
         this.bedrockService = bedrockService;
     }
 
+    /**
+     * Refuses what ApplyGuardrail would refuse by its path alone, a misshapen guardrail or a version that does not
+     * exist, and, when the guardrail checks grounding, an evaluation that will carry no grounding source.
+     */
+    public void requireGuardrail(String region, String identifier, String version, boolean groundingSource) {
+        ApplyGuardrailRequestShapes.checkPath(region, identifier, version);
+        Guardrail guardrail = guardrail(region, identifier, version);
+        if (!groundingSource && configured(guardrail.getContextualGroundingPolicy(), "filters")) {
+            throw new AwsException(VALIDATION, NO_GROUNDING_SOURCE, 400);
+        }
+    }
+
     /** Answers {@code request}, an {@code ApplyGuardrail} body, with the {@code ApplyGuardrail} response body. */
     public ObjectNode apply(String region, String identifier, String version, JsonNode request) {
         long started = System.nanoTime();
@@ -135,7 +147,7 @@ public class ApplyGuardrailService {
     }
 
     /** A block with no qualifier, or qualified {@code guard_content}, is guarded; grounding sources and queries are not. */
-    private static boolean guardedBlock(JsonNode qualifiers) {
+    static boolean guardedBlock(JsonNode qualifiers) {
         if (!qualifiers.isArray() || qualifiers.isEmpty()) {
             return true;
         }
@@ -145,6 +157,17 @@ public class ApplyGuardrailService {
             }
         }
         return false;
+    }
+
+    /** The {@code grounding_source} and {@code query} qualifiers among {@code qualifiers}. */
+    static ArrayNode groundingQualifiers(JsonNode qualifiers) {
+        ArrayNode grounding = JSON.arrayNode();
+        for (JsonNode qualifier : qualifiers) {
+            if (NOT_GUARDED.contains(qualifier.stringValue(""))) {
+                grounding.add(qualifier.stringValue());
+            }
+        }
+        return grounding;
     }
 
     /** Whether a text block is qualified {@code grounding_source}, the text a grounding check scores against. */

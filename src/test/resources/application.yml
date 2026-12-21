@@ -435,6 +435,8 @@ floci:
       enabled: true
     bedrock-runtime:
       enabled: true
+      guardrails:
+        enabled: false
     eks:
       enabled: true
       mock: true
