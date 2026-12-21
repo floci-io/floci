@@ -5940,10 +5940,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
                             inst.setRootDeviceName(rootDeviceName);
                             for (LaunchVolume planned : launchVolumes) {
-                                Volume volume = newVolume(region, az, planned.volumeType(), planned.size(),
-                                        planned.encrypted(), planned.kmsKeyId(), planned.iops(), planned.throughput(),
-                                        planned.snapshotId(), ebsDefaults.encryptedByDefault(),
-                                        ebsDefaults::kmsKeyId);
+                                Volume volume = withGp3Baseline(newVolume(region, az, planned.volumeType(),
+                                        planned.size(), planned.encrypted(), planned.kmsKeyId(), planned.iops(),
+                                        planned.throughput(), planned.snapshotId(), ebsDefaults.encryptedByDefault(),
+                                        ebsDefaults::kmsKeyId));
                                 volume.setState("in-use");
                                 VolumeAttachment attachment = new VolumeAttachment();
                                 attachment.setVolumeId(volume.getVolumeId());
@@ -19470,8 +19470,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Held from the replay scan to the save, so two creates with one token see each other.
         return withClientTokenLock(volumeClientTokenLocks, region, token, () -> {
             ensureDefaultResources(region);
-            Volume vol = newVolume(region, availabilityZone, volumeType, size, encrypted, kmsKeyId, iops,
-                    throughput, snapshotId);
+            Volume vol = withGp3Baseline(newVolume(region, availabilityZone, volumeType, size, encrypted, kmsKeyId,
+                    iops, throughput, snapshotId));
             List<String> parameters = Arrays.asList(volumeType, String.valueOf(size), String.valueOf(encrypted),
                     kmsKeyId, String.valueOf(iops), String.valueOf(throughput), snapshotId);
             Map<String, String> requestTags = tagMap(volumeTags);
@@ -19538,7 +19538,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         vol.setIops(iops > 0 ? iops : (volumeType != null && volumeType.startsWith("io") ? iops : 0));
         // Throughput is a gp3-only attribute; AWS reports 125 MiB/s by default for gp3.
         if ("gp3".equals(effectiveType)) {
-            vol.setThroughput(throughput != null && throughput > 0 ? throughput : 125);
+            vol.setThroughput(throughput != null && throughput > 0 ? throughput : GP3_BASELINE_THROUGHPUT);
         } else {
             vol.setThroughput(throughput);
         }
@@ -19547,6 +19547,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         vol.setState("available");
         vol.setRegion(region);
         return vol;
+    }
+
+    /** The IOPS and throughput (MiB/s) AWS gives a {@code gp3} volume that names none (measured). */
+    static final int GP3_BASELINE_IOPS = 3000;
+    static final int GP3_BASELINE_THROUGHPUT = 125;
+
+    /**
+     * Gives {@code volume}, made to be stored, AWS's 3000 IOPS baseline when it is {@code gp3} and names none (measured),
+     * as ModifyVolume gives a volume changed to gp3. The volumes a launch's IAM check plans are left without it, so
+     * their {@code ec2:VolumeIops} stays the request's, as CreateVolume's does.
+     */
+    private static Volume withGp3Baseline(Volume volume) {
+        if ("gp3".equals(volume.getVolumeType()) && volume.getIops() <= 0) {
+            volume.setIops(GP3_BASELINE_IOPS);
+        }
+        return volume;
     }
 
     private static final Set<String> DESCRIBE_VOLUMES_FILTER_NAMES = Set.of(
@@ -19802,10 +19818,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
             if ("gp3".equals(targetVolumeType)) {
                 if (targetIops == null) {
-                    targetIops = 3000;
+                    targetIops = GP3_BASELINE_IOPS;
                 }
                 if (targetThroughput == null) {
-                    targetThroughput = 125;
+                    targetThroughput = GP3_BASELINE_THROUGHPUT;
                 }
             } else if ("io1".equals(targetVolumeType) || "io2".equals(targetVolumeType)) {
                 if (targetIops == null) {
