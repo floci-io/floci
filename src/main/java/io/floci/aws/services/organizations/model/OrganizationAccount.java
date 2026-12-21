@@ -23,6 +23,8 @@ public class OrganizationAccount {
     private String status;
     private String joinedMethod;
     private Instant joinedTimestamp;
+    /** When CloseAccount closed the account, which starts its post-closure period. Null while the account is open. */
+    private Instant closedTimestamp;
     private String organizationId;
     private String parentId;
     private Map<String, String> tags = new LinkedHashMap<>();
@@ -84,6 +86,14 @@ public class OrganizationAccount {
 
     public void setJoinedTimestamp(Instant joinedTimestamp) {
         this.joinedTimestamp = joinedTimestamp;
+    }
+
+    public Instant getClosedTimestamp() {
+        return closedTimestamp;
+    }
+
+    public void setClosedTimestamp(Instant closedTimestamp) {
+        this.closedTimestamp = closedTimestamp;
     }
 
     public String getOrganizationId() {

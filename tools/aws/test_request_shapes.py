@@ -1,6 +1,7 @@
 """Tests for request_shapes, the generator behind regen_dynamodb_shapes, regen_sesv2_shapes, regen_apigateway_shapes,
-regen_ecs_shapes, regen_eks_shapes, regen_organizations_shapes and regen_emr_serverless_shapes, and of the
-constraints regen_resource_groups_shapes, regen_ecr_shapes, regen_iam_shapes and regen_sts_shapes vendor.
+regen_ecs_shapes, regen_eks_shapes, regen_codebuild_shapes, regen_organizations_shapes and
+regen_emr_serverless_shapes, and of the constraints regen_resource_groups_shapes, regen_ecr_shapes, regen_iam_shapes
+and regen_sts_shapes vendor.
 
 Each generator names a model, an output and, for the constraints flavour, its operations, and hands
 the rest here, so what any one of them does differently is a constant and what they all do is
@@ -32,6 +33,7 @@ import regen_dynamodb_shapes
 import regen_ecr_shapes
 import regen_ecs_shapes
 import regen_eks_shapes
+import regen_codebuild_shapes
 import regen_sqs_shapes
 import regen_emr_containers_shapes
 import regen_eventbridgev2_shapes
@@ -262,6 +264,7 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_apigateway_shapes, "apigateway/2015-07-09", "apigateway-request-shapes.json", {}),
     (regen_ecs_shapes, "ecs/2014-11-13", "ecs-request-shapes.json", {}),
     (regen_eks_shapes, "eks/2017-11-01", "eks-request-shapes.json", {}),
+    (regen_codebuild_shapes, "codebuild/2016-10-06", "codebuild-request-shapes.json", {}),
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
     (regen_kms_shapes, "kms/2014-11-01", "kms-request-shapes.json",

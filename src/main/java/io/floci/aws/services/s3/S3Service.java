@@ -24,6 +24,7 @@ import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestEndpoint;
 import io.floci.aws.core.common.RequestEndpoints;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
 import io.floci.aws.core.common.XmlBuilder;
@@ -38,6 +39,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -448,6 +450,7 @@ public class S3Service implements Resettable, ResourceProvider {
     private final IamService iamService;
     private final boolean globalBucketNamespace;
     private final IamPolicyEvaluator policyEvaluator;
+    private final ServiceCallAuthorizer serviceCalls;
     private final Clock clock;
     private final long restoreCompletionDelaySeconds;
     /** Routes a request through the VPC endpoint its client's route sends it through; null routes none. */
@@ -461,7 +464,8 @@ public class S3Service implements Resettable, ResourceProvider {
                      Event<S3ObjectUpdatedEvent> s3UpdatedEvent,
                      RegionResolver regionResolver,
                      ObjectMapper objectMapper,
-                     IamService iamService, Clock clock, RequestEndpoints requestEndpoints) {
+                     IamService iamService, Clock clock, RequestEndpoints requestEndpoints,
+                     ServiceCallAuthorizer serviceCalls) {
         this(
                 storageFactory.create("s3", "s3-buckets.json",
                         new TypeReference<Map<String, Bucket>>() {
@@ -483,7 +487,7 @@ public class S3Service implements Resettable, ResourceProvider {
                 config.effectiveBaseUrl(), objectMapper,
                 config.services().s3().enforceAuth(), config.services().iam().enforcementEnabled(), iamService,
                 config.services().s3().globalBucketNamespace(), clock,
-                config.services().s3().restoreCompletionDelaySeconds(), requestEndpoints
+                config.services().s3().restoreCompletionDelaySeconds(), requestEndpoints, serviceCalls
         );
     }
 
@@ -496,7 +500,7 @@ public class S3Service implements Resettable, ResourceProvider {
                      ObjectMapper objectMapper,
                      IamService iamService, Clock clock) {
         this(storageFactory, config, sqsService, snsService, lambdaServiceProvider, eventBridgeService,
-                s3UpdatedEvent, regionResolver, objectMapper, iamService, clock, null);
+                s3UpdatedEvent, regionResolver, objectMapper, iamService, clock, null, null);
     }
 
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -625,7 +629,7 @@ public class S3Service implements Resettable, ResourceProvider {
         this(bucketStore, objectStore, annotationStore, accountPublicAccessBlockStore, dataRoot, inMemory, sqsService,
                 snsService, lambdaService, lambdaServiceProvider, lambdaInvoker, eventBridgeService, s3UpdatedEvent,
                 regionResolver, baseUrl, objectMapper, enforceAuth, enforceIam, iamService, globalBucketNamespace,
-                clock, restoreCompletionDelaySeconds, null);
+                clock, restoreCompletionDelaySeconds, null, null);
     }
 
     private S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -641,7 +645,7 @@ public class S3Service implements Resettable, ResourceProvider {
                       RegionResolver regionResolver, String baseUrl, ObjectMapper objectMapper,
                       boolean enforceAuth, boolean enforceIam, IamService iamService,
                       boolean globalBucketNamespace, Clock clock, long restoreCompletionDelaySeconds,
-                      RequestEndpoints requestEndpoints) {
+                      RequestEndpoints requestEndpoints, ServiceCallAuthorizer serviceCalls) {
         this.bucketStore = bucketStore;
         this.objectStore = objectStore;
         this.annotationStore = annotationStore;
@@ -666,6 +670,7 @@ public class S3Service implements Resettable, ResourceProvider {
         this.clock = clock;
         this.restoreCompletionDelaySeconds = Math.max(0, restoreCompletionDelaySeconds);
         this.requestEndpoints = requestEndpoints;
+        this.serviceCalls = serviceCalls;
         if (!inMemory) {
             try {
                 Files.createDirectories(dataRoot);
@@ -8695,6 +8700,15 @@ public class S3Service implements Resettable, ResourceProvider {
                 .build();
     }
 
+    private boolean mayDeliverNotification(String namespace, String destinationArn, String bucketArn, String owner) {
+        if (!enforceIam) {
+            return true;
+        }
+        List<String> actions = IamAuthorizedActions.grantedTo("s3", namespace);
+        return !actions.isEmpty() && actions.stream().allMatch(action ->
+                serviceCalls.authorize("s3", action, destinationArn, bucketArn, owner) == Decision.ALLOW);
+    }
+
     private void fireNotifications(String bucketName, String key, String eventName, S3Object obj) {
         fireNotifications(bucketName, key, eventName, obj, eventSequencer(eventName, obj));
     }
@@ -8722,15 +8736,19 @@ public class S3Service implements Resettable, ResourceProvider {
             return;
         }
 
-        String region = bucket.getRegion();
+        String region = listedBucketRegion(bucket);
         String eventTime = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
         String requestId = UUID.randomUUID().toString();
-        ObjectNode event = buildS3Event(bucketName, key, eventName, obj, region,
+        String bucketArn = S3ResourceArns.bucket(AwsRegions.partitionFor(region), bucketName);
+        ObjectNode event = buildS3Event(bucketName, key, eventName, obj, region, bucketArn, ownedBucket.account(),
                 bucket.isVersioningEnabled(), sequencer, eventTime, requestId);
 
         for (QueueNotification qn : config.getQueueConfigurations()) {
             if (qn.events().stream().anyMatch(p -> matchesEvent(p, eventName)) && qn.matchesKey(key)) {
                 try {
+                    if (!mayDeliverNotification("sqs", qn.queueArn(), bucketArn, ownedBucket.account())) {
+                        continue;
+                    }
                     String eventJson = notificationEventJson(event, qn.id());
                     sqsService.sendMessage(sqsUrlFromArn(qn.queueArn()), eventJson, null,
                             extractRegionFromArn(qn.queueArn()));
@@ -8744,6 +8762,9 @@ public class S3Service implements Resettable, ResourceProvider {
         for (TopicNotification tn : config.getTopicConfigurations()) {
             if (tn.events().stream().anyMatch(p -> matchesEvent(p, eventName)) && tn.matchesKey(key)) {
                 try {
+                    if (!mayDeliverNotification("sns", tn.topicArn(), bucketArn, ownedBucket.account())) {
+                        continue;
+                    }
                     String eventJson = notificationEventJson(event, tn.id());
                     snsService.publish(tn.topicArn(), null, eventJson, "Amazon S3 Notification",
                             extractRegionFromArn(tn.topicArn()));
@@ -8763,6 +8784,9 @@ public class S3Service implements Resettable, ResourceProvider {
                         if (lambdaRegion == null || functionName == null) {
                             throw new AwsException("InvalidParameterValueException",
                                     "Invalid Lambda function ARN: " + ln.functionArn(), 400);
+                        }
+                        if (!mayDeliverNotification("lambda", ln.functionArn(), bucketArn, ownedBucket.account())) {
+                            continue;
                         }
                         String eventJson = notificationEventJson(event, ln.id());
                         invokeLambda(lambdaRegion, ln.functionArn(), eventJson.getBytes(StandardCharsets.UTF_8));
@@ -8785,7 +8809,7 @@ public class S3Service implements Resettable, ResourceProvider {
                 };
                 Map<String, Object> entry = EventBridgeService.serviceEventEntry("aws.s3", detailType,
                         buildS3EventBridgeDetail(bucketName, key, eventName, obj, region),
-                        S3ResourceArns.bucket(bucketPartition(bucketName), bucketName));
+                        bucketArn);
                 String busAccount = ownedBucket.account().equals(ownerId()) ? null : ownedBucket.account();
                 eventBridgeService.putEvents(List.of(entry), region, busAccount);
                 LOG.debugv("Fired S3 event {0} to EventBridge default bus", eventName);
@@ -8917,17 +8941,16 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     private ObjectNode buildS3Event(String bucketName, String key, String eventName,
-                                    S3Object obj, String region, boolean isVersionEnabled, String sequencer,
+                                    S3Object obj, String region, String bucketArn, String bucketOwner,
+                                    boolean isVersionEnabled, String sequencer,
                                     String eventTime, String requestId) {
         try {
             long size = obj != null ? obj.getSize() : 0;
             String eTag = obj != null && obj.getETag() != null ? obj.getETag().replace("\"", "") : "";
             ObjectNode bucketNode = objectMapper.createObjectNode();
             bucketNode.put("name", bucketName);
-            String bucketOwner = resolveBucketEntry(bucketName)
-                    .map(AccountAwareStorageBackend.OwnedEntry::account).orElseGet(this::ownerId);
             bucketNode.putObject("ownerIdentity").put("principalId", bucketOwner);
-            bucketNode.put("arn", AwsArnUtils.Arn.global(bucketPartition(bucketName), "s3", "", bucketName).toString());
+            bucketNode.put("arn", bucketArn);
 
             ObjectNode objectNode = objectMapper.createObjectNode();
             objectNode.put("key", eventRecordKey(key));

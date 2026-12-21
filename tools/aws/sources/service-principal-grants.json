@@ -7,10 +7,11 @@
       "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
       "https://docs.aws.amazon.com/sns/latest/dg/subscribe-sqs-queue-to-sns-topic.html",
       "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
       "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html"
     ],
     "fetcher": "tools/aws/fetch_service_principal_grants.py",
-    "retrieved": "2026-12-20",
+    "retrieved": "2026-12-21",
     "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them."
   },
   "grants": [
@@ -141,6 +142,37 @@
       ],
       "resources": [
         "arn:aws:sqs:us-east-2:123456789012:MyDeadLetterQueue"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
+      "service": "s3",
+      "actions": [
+        "SNS:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:example-sns-topic"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
+      "service": "s3",
+      "actions": [
+        "SQS:SendMessage"
+      ],
+      "resources": [
+        "arn:aws:sqs:us-east-1:111122223333:queue-name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
+      "service": "s3",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
       ]
     },
     {

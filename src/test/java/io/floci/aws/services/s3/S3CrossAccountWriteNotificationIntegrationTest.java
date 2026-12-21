@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.PartitionCleanup;
@@ -12,8 +13,12 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.net.URI;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -72,6 +77,13 @@ class S3CrossAccountWriteNotificationIntegrationTest {
         routeS3EventsTo(ruleName, queueArn(busQueueName));
 
         String bucket = "xacct-notify-" + suffix;
+        String queuePolicy = S3NotificationPolicies.allowBucket("sqs:SendMessage", queueArn(queueName),
+                bucket, OWNER_ACCOUNT);
+        try (SqsClient client = AwsTestClients.create(SqsClient.builder(), OWNER_ACCOUNT, Region.US_EAST_1)) {
+            client.setQueueAttributes(r -> r.queueUrl(queueUrl).attributes(Map.of(QueueAttributeName.POLICY, queuePolicy)));
+        }
+        EnforcementFixtures.setTopicPolicy(port, auth(OWNER_ACCOUNT, "sns"), topicArn,
+                S3NotificationPolicies.allowBucket("sns:Publish", topicArn, bucket, OWNER_ACCOUNT));
         cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner, bucket));
         given().filter(owner).put("/" + bucket).then().statusCode(200);
         given().filter(owner).body("""
