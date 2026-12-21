@@ -202,9 +202,9 @@ public final class TableTransformations {
             claim(claimants, schema, table, rule.value(), "the column rule " + rule.label() + " adds");
             result.add(new TargetColumn(null, rule.value(), rule.dataType(), true, 0, rule.expression()));
         }
-        Optional<Rule> defined = first(DEFINE_PRIMARY_KEY, rule -> rule.matchesTable(schema, table));
+        Rule defined = first(DEFINE_PRIMARY_KEY, rule -> rule.matchesTable(schema, table)).orElse(null);
         return new TargetTable(targetSchema, targetTable, withPrimaryKey(schema, table, columns, result, defined),
-                defined.map(Rule::keyName).orElse(null));
+                defined == null ? null : defined.keyName());
     }
 
     /**
@@ -215,10 +215,9 @@ public final class TableTransformations {
      * @throws IllegalArgumentException when the rule names a column the target table does not have
      */
     private List<TargetColumn> withPrimaryKey(String schema, String table, List<TargetColumn> source,
-                                              List<TargetColumn> result, Optional<Rule> defined) {
+                                              List<TargetColumn> result, Rule rule) {
         List<TargetColumn> keyed = new ArrayList<>(result.size());
-        if (defined.isPresent()) {
-            Rule rule = defined.get();
+        if (rule != null) {
             Map<TargetColumn, Integer> positions = new HashMap<>();
             for (String name : rule.keyColumns()) {
                 TargetColumn column = keyColumn(result, name).orElseThrow(() -> new IllegalArgumentException(

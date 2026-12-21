@@ -11,6 +11,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -29,6 +30,8 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class RedshiftTableLoader {
 
+    private static final Logger LOG = Logger.getLogger(RedshiftTableLoader.class);
+    private static final String INSUFFICIENT_PRIVILEGE = "42501";
     private static final int CONNECT_TIMEOUT_SECONDS = 10;
     private static final int SOCKET_TIMEOUT_SECONDS = 150;
     private static final Duration LOAD_CREDENTIALS_TTL = Duration.ofMinutes(15);
@@ -74,17 +77,20 @@ public class RedshiftTableLoader {
             case TaskSettings.DROP_AND_CREATE -> {
                 execute(conn, "DROP TABLE IF EXISTS " + qualifiedTable);
                 execute(conn, createTableSql(qualifiedTable, false, table, settings, options));
+                recordDefinedKey(conn, qualifiedTable, table, true);
             }
             case TaskSettings.TRUNCATE_BEFORE_LOAD -> {
                 execute(conn, createTableSql(qualifiedTable, true, table, settings, options));
+                recordDefinedKey(conn, qualifiedTable, table, false);
                 execute(conn, "TRUNCATE TABLE " + qualifiedTable);
             }
-            case TaskSettings.DO_NOTHING ->
-                    execute(conn, createTableSql(qualifiedTable, true, table, settings, options));
+            case TaskSettings.DO_NOTHING -> {
+                execute(conn, createTableSql(qualifiedTable, true, table, settings, options));
+                recordDefinedKey(conn, qualifiedTable, table, false);
+            }
             default -> throw new IllegalArgumentException(
                     "Unsupported TargetTablePrepMode: " + settings.targetTablePrepMode());
         }
-        recordDefinedKey(conn, qualifiedTable, table);
     }
 
     /**
@@ -207,16 +213,27 @@ public class RedshiftTableLoader {
     /**
      * Records a key a {@code define-primary-key} rule gave the table. Redshift does not enforce a key, which a
      * PostgreSQL-backed table cannot say, so it is kept as the table's comment and rows that repeat a key still load.
+     *
+     * <p>Only the owner may comment on a table. A table this run created is the endpoint user's own, but one it keeps may
+     * belong to another user who let it load and truncate, so a refusal there is logged and the load goes on.
      */
-    private static void recordDefinedKey(Connection conn, String qualifiedTable, TargetTable table)
+    private static void recordDefinedKey(Connection conn, String qualifiedTable, TargetTable table, boolean created)
             throws SQLException {
         if (table.definedKeyName() == null) {
             return;
         }
         String columns = keyColumns(table).stream().map(TargetColumn::name).collect(Collectors.joining(", "));
-        execute(conn, "COMMENT ON TABLE " + qualifiedTable + " IS "
-                + PostgresWire.quoteLiteral("primary key " + table.definedKeyName() + " (" + columns
-                + "), informational as in Redshift"));
+        try {
+            execute(conn, "COMMENT ON TABLE " + qualifiedTable + " IS "
+                    + PostgresWire.quoteLiteral("primary key " + table.definedKeyName() + " (" + columns
+                    + "), informational as in Redshift"));
+        } catch (SQLException e) {
+            if (created || !INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
+                throw e;
+            }
+            LOG.warnv(e, "Could not record the primary key {0} on {1}, which another user owns",
+                    table.definedKeyName(), qualifiedTable);
+        }
     }
 
     /** PostgreSQL-backed Redshift containers do not define the {@code NVARCHAR} alias for {@code VARCHAR}. */

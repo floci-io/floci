@@ -14,6 +14,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -21,7 +22,9 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Prepares tables on a real database connection, to see what a key does to the rows the load writes after it. */
 class RedshiftTableLoaderTest {
@@ -77,6 +80,46 @@ class RedshiftTableLoaderTest {
 
         assertEquals(1, count());
         assertTrue(comment().contains("orders_pk_2"), comment());
+    }
+
+    @Test
+    void keptTableOwnedByAnotherUserStillLoadsWhenTheKeyCannotBeRecorded() throws SQLException {
+        for (String prepMode : List.of(TaskSettings.TRUNCATE_BEFORE_LOAD, TaskSettings.DO_NOTHING)) {
+            List<String> executed = new ArrayList<>();
+            Connection refusing = mock(Connection.class);
+            Statement statement = mock(Statement.class);
+            when(refusing.createStatement()).thenReturn(statement);
+            when(statement.execute(anyString())).thenAnswer(invocation -> {
+                String sql = invocation.getArgument(0);
+                if (sql.startsWith("COMMENT ON TABLE")) {
+                    throw new SQLException("must be owner of table orders", "42501");
+                }
+                executed.add(sql);
+                return false;
+            });
+
+            loader.prepareTable(refusing, table("orders_pk"),
+                    TaskSettings.parse("{\"FullLoadSettings\":{\"TargetTablePrepMode\":\"" + prepMode + "\"}}"), options);
+
+            assertEquals(TaskSettings.TRUNCATE_BEFORE_LOAD.equals(prepMode),
+                    executed.contains("TRUNCATE TABLE " + QUALIFIED), prepMode);
+        }
+    }
+
+    @Test
+    void otherFailuresToRecordTheKeyAreNotHidden() throws SQLException {
+        Connection broken = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        when(broken.createStatement()).thenReturn(statement);
+        when(statement.execute(anyString())).thenAnswer(invocation -> {
+            if (((String) invocation.getArgument(0)).startsWith("COMMENT ON TABLE")) {
+                throw new SQLException("connection reset", "08006");
+            }
+            return false;
+        });
+
+        assertThrows(SQLException.class, () -> loader.prepareTable(broken, table("orders_pk"),
+                TaskSettings.parse("{\"FullLoadSettings\":{\"TargetTablePrepMode\":\"DO_NOTHING\"}}"), options));
     }
 
     private static TargetTable table(String definedKeyName) {
