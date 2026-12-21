@@ -21,10 +21,13 @@ import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -84,6 +87,7 @@ public class BackupAuditService {
                     + " (0-9), and underscores (_). Type a valid framework name.");
         }
         List<FrameworkControl> stored = BackupControls.validate(controls);
+        checkTags("framework", name, tags);
         synchronized (lock) {
             if (idempotencyToken != null) {
                 Optional<Framework> replay = frameworks(region).stream()
@@ -202,6 +206,7 @@ public class BackupAuditService {
         }
         ReportDeliveryChannel storedChannel = validChannel(channel);
         ReportSetting storedSetting = validSetting(setting);
+        checkTags("report plan", name, tags);
         synchronized (lock) {
             if (idempotencyToken != null) {
                 Optional<ReportPlan> replay = reportPlans(region).stream()
@@ -299,7 +304,7 @@ public class BackupAuditService {
         List<String> formats = channel.formats() == null || channel.formats().isEmpty()
                 ? DEFAULT_FORMATS : channel.formats();
         for (String format : formats) {
-            if (!FORMATS.contains(format)) {
+            if (format == null || !FORMATS.contains(format)) {
                 throw BackupAuditException.invalid("Invalid delivery format " + format
                         + ". Choose one or both of the valid formats, JSON and/or CSV.");
             }
@@ -341,12 +346,31 @@ public class BackupAuditService {
             throw BackupAuditException.invalid("Invalid report coverage " + frameworkArns
                     + " for selected template " + template + ". Remove it and try again.");
         }
-        return new ReportSetting(template, frameworkArns, orEmpty(setting.accounts()),
-                orEmpty(setting.organizationUnits()), regions);
+        List<String> accounts = orEmpty(setting.accounts());
+        List<String> organizationUnits = orEmpty(setting.organizationUnits());
+        // AWS answered AccessDenied for any Accounts or OrganizationUnits outside an organization, so how it
+        // answers a null in them is inferred from its answer for a null Region.
+        if (accounts.stream().anyMatch(Objects::isNull)) {
+            throw BackupAuditException.invalid("Invalid parameter Accounts in this request.");
+        }
+        if (organizationUnits.stream().anyMatch(Objects::isNull)) {
+            throw BackupAuditException.invalid("Invalid parameter OrganizationUnits in this request.");
+        }
+        return new ReportSetting(template, frameworkArns, accounts, organizationUnits, regions);
     }
 
+    /** A list member as sent, or empty when not sent; a JSON null in it stays null until a check refuses it. */
     private static List<String> orEmpty(List<String> values) {
-        return values == null ? List.of() : List.copyOf(values);
+        return values == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(values));
+    }
+
+    /** AWS refuses a tag sent with a null value, naming the resource and the account. */
+    private void checkTags(String kind, String name, Map<String, String> tags) {
+        if (tags.values().stream().anyMatch(Objects::isNull)) {
+            throw BackupAuditException.invalid("Invalid tags for " + kind + " " + name + " on account "
+                    + regionResolver.getAccountId()
+                    + ". Learn more (https://docs.aws.amazon.com/general/latest/gr/aws_tagging.html).");
+        }
     }
 
     private List<ReportPlan> reportPlans(String region) {

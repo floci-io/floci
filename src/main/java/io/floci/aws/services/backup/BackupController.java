@@ -559,7 +559,7 @@ public class BackupController {
         BackupRequestShapes.check("CreateFramework", req);
         Framework framework = audit.createFramework(textOrNull(req, "FrameworkName"),
                 textOrNull(req, "FrameworkDescription"), readControls(req.path("FrameworkControls")),
-                readStringMap(req, "FrameworkTags"), textOrNull(req, "IdempotencyToken"), region);
+                auditTags(req, "FrameworkTags"), textOrNull(req, "IdempotencyToken"), region);
         ObjectNode out = objectMapper.createObjectNode();
         out.put("FrameworkArn", framework.getFrameworkArn());
         out.put("FrameworkName", framework.getFrameworkName());
@@ -638,7 +638,7 @@ public class BackupController {
         BackupRequestShapes.check("CreateReportPlan", req);
         ReportPlan plan = audit.createReportPlan(textOrNull(req, "ReportPlanName"),
                 textOrNull(req, "ReportPlanDescription"), readChannel(req.path("ReportDeliveryChannel")),
-                readSetting(req.path("ReportSetting")), readStringMap(req, "ReportPlanTags"),
+                readSetting(req.path("ReportSetting")), auditTags(req, "ReportPlanTags"),
                 textOrNull(req, "IdempotencyToken"), region);
         return Response.ok(reportPlanSummary(plan)).build();
     }
@@ -782,6 +782,12 @@ public class BackupController {
         List<String> result = new ArrayList<>();
         node.forEach(element -> result.add(element.isNull() ? null : JsonNodes.asText(element)));
         return result;
+    }
+
+    /** The tags of a framework or report plan as sent, a null value kept for the service to refuse as AWS does. */
+    private static Map<String, String> auditTags(JsonNode req, String field) {
+        Map<String, String> tags = mapOrNull(req.path(field));
+        return tags == null ? new HashMap<>() : tags;
     }
 
     private static Map<String, String> mapOrNull(JsonNode node) {

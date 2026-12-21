@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -79,6 +80,7 @@ final class BackupControls {
                 checkValue(name, parameterName, parameter.parameterValue());
             }
             checkTypes(name, control.controlScope());
+            checkNulls(control.controlScope());
             stored.add(new FrameworkControl(List.copyOf(control.controlInputParameters()), name,
                     storedScope(name, rules, control.controlScope())));
         }
@@ -133,10 +135,28 @@ final class BackupControls {
             return;
         }
         for (String type : scope.complianceResourceTypes()) {
-            if (!ALL_TYPES.contains(type)) {
+            if (type == null || !ALL_TYPES.contains(type)) {
                 throw BackupAuditException.invalid("Invalid compliance resource type " + type + " in control "
                         + control + ".");
             }
+        }
+    }
+
+    /**
+     * AWS refuses a null resource id with this message (probed). It failed with an internal error on a tag with a
+     * null value, which Floci refuses the same way.
+     */
+    private static void checkNulls(ControlScope scope) {
+        if (scope == null) {
+            return;
+        }
+        boolean nullId = scope.complianceResourceIds() != null
+                && scope.complianceResourceIds().stream().anyMatch(Objects::isNull);
+        boolean nullTag = scope.tags() != null && scope.tags().values().stream().anyMatch(Objects::isNull);
+        if (nullId || nullTag) {
+            throw BackupAuditException.invalid("Invalid control scope " + describe(scope) + ". The control scope can"
+                    + " include one or more resource types, a single tag key/value pair, or a combination of one"
+                    + " resource type and one resource ID. Choose a valid control scope.");
         }
     }
 

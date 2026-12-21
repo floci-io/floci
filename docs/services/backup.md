@@ -384,8 +384,27 @@ deserializer refuses it, with `SerializationException`: a number or a boolean wh
 answers `NUMBER_VALUE can not be converted to a String` (`TRUE_VALUE`, `FALSE_VALUE`), a scalar
 where a list goes `Expected list or null`, an object there `Start of structure or map found where
 not expected.`, and a scalar where a structure goes `Expected null`. Floci sends these in its
-`{"__type":...,"message":...}` body; AWS's has `Message` alone. A JSON `null` inside a list or a
-scope's tags is kept as null (inferred).
+`{"__type":...,"message":...}` body; AWS's has `Message` alone.
+
+A JSON `null` inside a list or a tag map gets past that check, as on AWS, and is refused like a
+bad value, on create and on update:
+
+| Where the null is | Refusal (`InvalidParameterValueException`) |
+|-------------------|---------------------------------------------|
+| `Regions` | `Invalid parameter Regions in this request.` |
+| `Formats` | `Invalid delivery format null. Choose one or both of the valid formats, JSON and/or CSV.` |
+| `ComplianceResourceTypes` | `Invalid compliance resource type null in control {control}.` |
+| `ComplianceResourceIds` | `Invalid control scope ControlScope(complianceResourceIds=[null], ...). The control scope can include one or more resource types, a single tag key/value pair, or a combination of one resource type and one resource ID. Choose a valid control scope.` |
+| A `FrameworkTags` or `ReportPlanTags` value | `Invalid tags for framework {name} on account {account}. Learn more (https://docs.aws.amazon.com/general/latest/gr/aws_tagging.html).` (`report plan` for a report plan) |
+
+For a null in `FrameworkArns`, `FrameworkControls`, `ControlInputParameters` or a scope's `Tags`,
+AWS answered `500` `InternalFailure` with `{"message":null}`. Floci refuses these with the client
+error it gives a bad value there instead: `Invalid framework ARN null. ...`, `You can't create the
+framework control null because it is unsupported.`, `Parameter name-value pair must be either
+both empty or both non-empty in control {control}.`, and the `ComplianceResourceIds` message
+above. For a null in `Accounts` or `OrganizationUnits`, AWS answered `AccessDeniedException` to an
+account outside an organization, as it does for any value there. Floci refuses it with `Invalid
+parameter Accounts in this request.` (`OrganizationUnits`), by analogy with `Regions` (inferred).
 
 Where Floci differs or does not check:
 

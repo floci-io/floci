@@ -487,17 +487,104 @@ class BackupAuditIntegrationTest {
                         "Expected list or null"));
     }
 
-    /** A JSON null in a scope's tags or resource ids is kept as null, never stored as the text "null". */
-    @Test
-    void aJsonNullInAScopeIsNotStoredAsText() {
-        String name = framework("null_scope");
-        createFramework(name, "{\"ControlName\":\"BACKUP_RECOVERY_POINT_ENCRYPTED\",\"ControlScope\":{"
-                + "\"ComplianceResourceIds\":[null],\"Tags\":{\"k\":null,\"test\":\"" + name + "\"}}}");
+    /**
+     * A JSON null in a list or a tag map passes the shape check, as AWS's deserializer lets it through, and is then
+     * refused with a client error, never stored and never a server error. AWS answered each refusal here as worded,
+     * except where the docs say it answered an internal error or an organization check hid the answer.
+     */
+    @ParameterizedTest
+    @MethodSource("nullElementsOnCreate")
+    void aNullElementInACreateIsRefused(String path, String body, String message) {
+        request().body(body).post(path)
+                .then().statusCode(400)
+                .header("X-Amzn-Errortype", "InvalidParameterValueException")
+                .body("Message", equalTo(message));
+    }
 
-        request().get("/audit/frameworks/" + name).then().statusCode(200)
-                .body("FrameworkControls[0].ControlScope.Tags.k", nullValue())
-                .body("FrameworkControls[0].ControlScope.Tags", hasKey("k"))
-                .body("FrameworkControls[0].ControlScope.ComplianceResourceIds[0]", nullValue());
+    static Stream<Arguments> nullElementsOnCreate() {
+        String plan = "{\"ControlName\":\"BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN\",\"ControlScope\":";
+        return Stream.concat(Stream.concat(nullSettings().map(row -> Arguments.of("/audit/report-plans",
+                        reportPlanBody("p", (String) row.get()[0]), row.get()[1])),
+                nullScopes().map(row -> Arguments.of("/audit/frameworks",
+                        "{\"FrameworkName\":\"x\",\"FrameworkControls\":[" + row.get()[0] + "]}", row.get()[1]))),
+                Stream.of(
+                        Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\",\"ReportDeliveryChannel\":{\"S3BucketName\":\""
+                                        + BUCKET + "\",\"Formats\":[null]}," + JOB + "}",
+                                "Invalid delivery format null. Choose one or both of the valid formats, JSON and/or CSV."),
+                        Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\"," + CHANNEL + "," + JOB
+                                        + ",\"ReportPlanTags\":{\"k\":null}}",
+                                "Invalid tags for report plan p on account " + ACCOUNT
+                                        + ". Learn more (https://docs.aws.amazon.com/general/latest/gr/aws_tagging.html)."),
+                        Arguments.of("/audit/frameworks", "{\"FrameworkName\":\"x\",\"FrameworkControls\":[" + plan
+                                        + "{\"ComplianceResourceTypes\":[\"EFS\"]}}],\"FrameworkTags\":{\"k\":null}}",
+                                "Invalid tags for framework x on account " + ACCOUNT
+                                        + ". Learn more (https://docs.aws.amazon.com/general/latest/gr/aws_tagging.html)."),
+                        Arguments.of("/audit/frameworks", "{\"FrameworkName\":\"x\",\"FrameworkControls\":[null]}",
+                                "You can't create the framework control null because it is unsupported."),
+                        Arguments.of("/audit/frameworks", "{\"FrameworkName\":\"x\",\"FrameworkControls\":[{\"ControlName\":"
+                                        + "\"BACKUP_RECOVERY_POINT_MINIMUM_RETENTION_CHECK\",\"ControlInputParameters\":[null]}]}",
+                                "Parameter name-value pair must be either both empty or both non-empty in control"
+                                        + " BACKUP_RECOVERY_POINT_MINIMUM_RETENTION_CHECK.")));
+    }
+
+    /** The same nulls in an update of a report plan or a framework that exists are refused the same way. */
+    @ParameterizedTest
+    @MethodSource("nullElementsOnUpdate")
+    void aNullElementInAnUpdateIsRefused(boolean reportPlan, String member, String message) {
+        String name;
+        String body;
+        if (reportPlan) {
+            name = reportPlan("null_update");
+            request().body(reportPlanBody(name, JOB)).post("/audit/report-plans").then().statusCode(200);
+            body = "{" + CHANNEL + "," + member + "}";
+        } else {
+            name = framework("null_update");
+            createFramework(name, "{\"ControlName\":\"BACKUP_RECOVERY_POINT_ENCRYPTED\",\"ControlScope\":{\"Tags\":{\"test\":\""
+                    + name + "\"}}}");
+            body = "{\"FrameworkControls\":[" + member + "]}";
+        }
+        String path = (reportPlan ? "/audit/report-plans/" : "/audit/frameworks/") + name;
+
+        request().body(body).put(path)
+                .then().statusCode(400)
+                .header("X-Amzn-Errortype", "InvalidParameterValueException")
+                .body("Message", equalTo(message));
+        request().get(path).then().statusCode(200);
+    }
+
+    static Stream<Arguments> nullElementsOnUpdate() {
+        return Stream.concat(nullSettings().map(row -> Arguments.of(true, row.get()[0], row.get()[1])),
+                nullScopes().map(row -> Arguments.of(false, row.get()[0], row.get()[1])));
+    }
+
+    /** A report setting with a null in one of its lists, and the refusal. */
+    private static Stream<Arguments> nullSettings() {
+        String job = "\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\",";
+        return Stream.of(
+                Arguments.of(job + "\"Accounts\":[null]}", "Invalid parameter Accounts in this request."),
+                Arguments.of(job + "\"OrganizationUnits\":[null]}", "Invalid parameter OrganizationUnits in this request."),
+                Arguments.of(job + "\"Regions\":[null]}", "Invalid parameter Regions in this request."),
+                Arguments.of(job + "\"Regions\":[\"" + REGION + "\",null]}", "Invalid parameter Regions in this request."),
+                Arguments.of("\"ReportSetting\":{\"ReportTemplate\":\"CONTROL_COMPLIANCE_REPORT\",\"FrameworkArns\":[null]}",
+                        "Invalid framework ARN null. Make sure framework ARN is valid and try again."));
+    }
+
+    /** A control whose scope holds a null, and the refusal. */
+    private static Stream<Arguments> nullScopes() {
+        String plan = "{\"ControlName\":\"BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN\",\"ControlScope\":";
+        String canInclude = ". The control scope can include one or more resource types, a single tag key/value pair, or a"
+                + " combination of one resource type and one resource ID. Choose a valid control scope.";
+        return Stream.of(
+                Arguments.of(plan + "{\"ComplianceResourceTypes\":[null]}}",
+                        "Invalid compliance resource type null in control BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN."),
+                Arguments.of(plan + "{\"ComplianceResourceTypes\":[\"RDS\",null]}}",
+                        "Invalid compliance resource type null in control BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN."),
+                Arguments.of(plan + "{\"ComplianceResourceTypes\":[\"RDS\"],\"ComplianceResourceIds\":[null]}}",
+                        "Invalid control scope ControlScope(complianceResourceIds=[null], complianceResourceTypes=[RDS],"
+                                + " tags=null)" + canInclude),
+                Arguments.of(plan + "{\"Tags\":{\"k\":null}}}",
+                        "Invalid control scope ControlScope(complianceResourceIds=null, complianceResourceTypes=null,"
+                                + " tags={k=null})" + canInclude));
     }
 
     /** {@code Regions: ["*"]} covers every Region; AWS accepts it and answers it back. */
