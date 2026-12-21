@@ -982,8 +982,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         if (!isBlank(dbClusterIdentifier)) {
             // The DB cluster manages a member's engine version; EngineVersion does not apply to it.
-            DbCluster memberCluster = findClusterForScope(currentAccountId(), effectiveRegion, dbClusterIdentifier);
-            if (memberCluster != null && !isBlank(memberCluster.getEngineVersion())) {
+            DbCluster memberCluster = Optional.ofNullable(
+                            findClusterForScope(currentAccountId(), effectiveRegion, dbClusterIdentifier))
+                    .orElseThrow(() -> new AwsException("DBClusterNotFoundFault",
+                            "DB cluster " + dbClusterIdentifier + " not found.", 404));
+            boolean sameEngine = isBlank(engineParam)
+                    || engineParam.equalsIgnoreCase(memberCluster.getEngineIdentifier());
+            if (sameEngine && !isBlank(memberCluster.getEngineVersion())) {
                 engineVersion = memberCluster.getEngineVersion();
             }
         }

@@ -4,6 +4,7 @@ import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -13,6 +14,8 @@ import software.amazon.awssdk.services.rds.model.DbInstanceNotFoundException;
 
 import static io.floci.aws.testing.RdsRequests.rdsClient;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * An Aurora member takes its cluster's engine version: the {@code CreateDBInstance} reference says
@@ -59,6 +62,28 @@ class RdsClusterMemberEngineVersionIntegrationTest {
 
             assertEquals(VERSION, rds.describeDBInstances(request -> request.dbInstanceIdentifier(MEMBER))
                     .dbInstances().getFirst().engineVersion());
+        }
+    }
+
+    @Test
+    void memberOfAnotherEngineDoesNotTakeTheClusterVersion() {
+        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
+            cluster(rds);
+            rds.createDBInstance(request -> request.dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
+                    .engine("aurora-mysql").dbInstanceClass("db.t3.medium"));
+
+            assertNotEquals(VERSION, rds.describeDBInstances(request -> request.dbInstanceIdentifier(MEMBER))
+                    .dbInstances().getFirst().engineVersion());
+        }
+    }
+
+    @Test
+    void unknownClusterIsReportedBeforeGroupChecks() {
+        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
+            assertThrows(DbClusterNotFoundException.class, () -> rds.createDBInstance(request -> request
+                    .dbInstanceIdentifier(MEMBER).dbClusterIdentifier("no-such-cluster")
+                    .engine("aurora-postgresql").dbInstanceClass("db.t3.medium")
+                    .dbParameterGroupName("no-such-group")));
         }
     }
 
