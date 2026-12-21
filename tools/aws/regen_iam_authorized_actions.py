@@ -361,6 +361,7 @@ REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-pe
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The notes of the DynamoDB API reference naming the IAM actions a request member needs.
 DYNAMODB_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-required-permissions.json"
+STEPFUNCTIONS_VERSION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json"
 # The ACL permission the Amazon S3 POST Object page says a browser upload needs, and the access policy permissions
 # each ACL permission maps to, as tools/aws/fetch_s3_post_object_permissions.py copies them.
 S3_POST_OBJECT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3-post-object-permissions.json"
@@ -3725,17 +3726,27 @@ def _extra_requests(documents: list[dict], models: dict[str, dict] | None):
             name = operation.get("Name")
             listed = sorted({each for service, each in _authorized_actions(namespace, operation)
                              if service == namespace and each != name})
-            requests = []
-            for client in sorted(_sdk_clients(namespace, operation) if listed else set()):
-                if client not in loaded:
-                    loaded[client] = (models or {}).get(client) if data is None \
-                        else _client_model(client, None) if (data / client).is_dir() \
-                        and latest_version(data / client) is not None else None
-                spec = (loaded[client] or {}).get("operations", {}).get(name)
-                if spec is not None and "input" in spec:
-                    requests.append((loaded[client]["shapes"], spec))
+            requests = _client_requests(namespace, operation, models, loaded, data) if listed else []
             if requests:
                 yield namespace, actions, name, listed, requests
+
+
+def _client_requests(namespace: str, operation: dict, models: dict[str, dict] | None, loaded: dict[str, dict | None],
+                     data: Path | None) -> list[tuple[dict, dict]]:
+    """For each SDK client the reference lists the operation for, botocore's model of the client's shapes and of the
+    operation: `models` by client where given, else botocore's own (`data`), each client's loaded once into `loaded`.
+    A client the pinned botocore does not model, or whose model has no request for the operation, has none."""
+    requests = []
+    name = operation.get("Name")
+    for client in sorted(_sdk_clients(namespace, operation)):
+        if client not in loaded:
+            loaded[client] = (models or {}).get(client) if data is None \
+                else _client_model(client, None) if (data / client).is_dir() \
+                and latest_version(data / client) is not None else None
+        spec = (loaded[client] or {}).get("operations", {}).get(name)
+        if spec is not None and "input" in spec:
+            requests.append((loaded[client]["shapes"], spec))
+    return requests
 
 
 def _own_types(actions: dict[str, dict], action: str, operation: str) -> tuple[list[str], list[str]]:
@@ -4032,7 +4043,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
     return companions(documents, source_identity, requests, session_tags, merged_sources(
         "required", load_required_permissions(), load_s3_api_permissions(),
         load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS),
-        load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS)), load_endpoint_permissions(), page,
+        load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS),
+        load_required_permissions(STEPFUNCTIONS_VERSION_PERMISSIONS)), load_endpoint_permissions(), page,
         load_required_together_permissions(),
         reranking=load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS),
         scopes=load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS),
@@ -4045,29 +4057,33 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
                                     requests: dict[str, dict[str, set[str] | dict[str, str | None]]] | None = None,
-                                    page: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+                                    page: dict | None = None, models: dict[str, dict] | None = None
+                                    ) -> dict[str, dict[str, list[dict]]]:
     """The companions an API reference's required permissions give (`source`): for each clause saying an action is
-    needed when the request does something ("If you use filters, you must also have secretsmanager:ListSecrets", "To
-    add replica Regions, you must also have secretsmanager:ReplicateSecretToRegions"), the action, where the reference
-    lists it among the operation's actions and does not mark it as tagging, which the tag-on-create table checks, with
-    the member of the operation's request in botocore (`requests` by namespace, `request_members` unless given) the
-    clause's words name as the generators' names go (`stem`: filters is `Filters`, add replica Regions
-    `AddReplicaRegions`). Words naming no member, or more than one, give none ("To create a cross-account replica
-    secret"). A clause may name the member itself (`member`) or the header botocore sends it in (`header`: an S3
-    CreateBucket including x-amz-object-ownership sets `ObjectOwnership`) rather than words; with `values`, only a
-    request setting the member to one of them needs the action ("if you set x-amz-bucket-object-lock-enabled to
-    true"), with `default` a request not sending the member is taken to set it to that ("If this header isn't
-    specified, COPY is the default behavior."), and with `source`, the action is needed on the source object a copy
-    reads rather than on its target. Each companion names the header botocore sends its member in, where it does. A
-    clause naming the member itself or its header, rather than words, gives its action where the reference lists the
-    action at all, whether or not it lists it among the operation's: the API reference's page of the operation says
-    the operation needs it. An action outside the operation's AuthorizedActions takes its own Service Reference
-    resource types, where given. A listed action stays on the operation's resources. ("When set to COPY, you must
-    have s3:GetObjectAnnotation permission on the source object
-    and s3:PutObjectAnnotation permission on the destination." for a CopyObject, among whose actions the reference
-    lists neither). Each action of a clause needing one on the source object is needed for what the copy carries
-    over from its source (`copied`), which only the source holds: the operation's handler checks it where it reads
-    the source.
+    needed when the request does something ("If you use filters, you must also have secretsmanager:ListSecrets", "To add
+    replica Regions, you must also have secretsmanager:ReplicateSecretToRegions"), the action, where the reference lists
+    it among the operation's actions and does not mark it as tagging, which the tag-on-create table checks, with the
+    member of the operation's request in botocore (`requests` by namespace, unless given the members of its request in
+    botocore's model of each SDK client the reference lists it for, `models` by client unless botocore's own: Step
+    Functions' `states` is botocore's `stepfunctions`) the clause's words name as the generators' names go (`stem`:
+    filters is `Filters`, add replica Regions `AddReplicaRegions`). Words naming no member, or more than one, give none
+    ("To create a cross-account replica secret"). A clause may name the member itself (`member`) or the header botocore
+    sends it in (`header`: an S3 CreateBucket including x-amz-object-ownership sets `ObjectOwnership`) rather than
+    words; with `values`, only a request setting the member to one of them needs the action ("if you set
+    x-amz-bucket-object-lock-enabled to true"), with `default` a request not sending the member is taken to set it to
+    that ("If this header isn't specified, COPY is the default behavior."); a member a clause names with neither, a
+    boolean in each of those models, asks for the action by being set to true, as a flag does (`member_flag_companions`:
+    "If you use the publish parameter of the CreateStateMachine and UpdateStateMachine API actions to publish a new
+    state machine version, you also need the ALLOW permission on the PublishStateMachineVersion API action"); and with
+    `source`, the action is needed on the source object a copy reads rather than on its target. Each companion names the
+    header botocore sends its member in, where it does. A clause naming the member itself or its header, rather than
+    words, gives its action where the reference lists the action at all, whether or not it lists it among the
+    operation's: the API reference's page of the operation says the operation needs it. An action outside the
+    operation's AuthorizedActions takes its own Service Reference resource types, where given. A listed action stays on
+    the operation's resources. ("When set to COPY, you must have s3:GetObjectAnnotation permission on the source object
+    and s3:PutObjectAnnotation permission on the destination." for a CopyObject, among whose actions the reference lists
+    neither). Each action of a clause needing one on the source object is needed for what the copy carries over from its
+    source (`copied`), which only the source holds: the operation's handler checks it where it reads the source.
 
     And from the S3 user guide's conditionally required rows (`page`, `load_s3_required`), each row whose words name
     one member of the operation's request likewise ("the object access control list (ACL)" is `ACL`), with each of its
@@ -4078,6 +4094,14 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
         return {}
     from regen_iam_request_resources import stem
     found: dict[str, dict[str, list[dict]]] = {}
+    loaded: dict[str, dict | None] = {}
+    botocore: list[Path] = []
+
+    def client_requests(namespace: str, operation: dict) -> list[tuple[dict, dict]]:
+        if models is None and not botocore:
+            botocore.append(resolve_botocore_data(None)[0])
+        return _client_requests(namespace, operation, models, loaded, None if models is not None else botocore[0])
+
     for document in documents:
         namespace = document.get("Name")
         operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
@@ -4092,8 +4116,6 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
         if not clauses and not rows:
             continue
         members = (requests or {}).get(namespace)
-        if members is None:
-            members = request_members(namespace)
         given: set[tuple[str, str]] = set()
         for index, (name, permission, copied) in enumerate(clauses + rows):
             operation = operations.get(name)
@@ -4102,7 +4124,10 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
             authorized = {f"{service}:{each}" for service, each in _authorized_actions(namespace, operation)}
             reference = actions.get(permission["action"].split(":", 1)[1]) or {}
             tagging = (reference.get("Annotations") or {}).get("Properties", {}).get("IsTaggingOnly") is True
-            requested = members.get(name, set())
+            requested = members.get(name, set()) if members is not None else {
+                member: held.get("locationName") if held.get("location") == "header" else None
+                for shapes, spec in client_requests(namespace, operation)
+                for member, held in shapes[spec["input"]["shape"]].get("members", {}).items()}
             if "member" in permission:
                 named = [permission["member"]] if permission["member"] in requested else []
             elif "header" in permission:
@@ -4115,11 +4140,16 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
                 continue
             types = [] if permission["action"] in authorized else sorted(
                 {resource["Name"] for resource in reference.get("Resources") or []})
+            held = [shapes.get((shapes[spec["input"]["shape"]].get("members", {}).get(named[0]) or {}).get("shape"), {})
+                    for shapes, spec in client_requests(namespace, operation)] \
+                if "member" in permission and not {"values", "default"} & set(permission) else []
+            flag = bool(held) and all(shape.get("type") == "boolean" for shape in held)
             given.add((name, permission["action"]))
             found.setdefault(namespace, {}).setdefault(name, []).append(
                 {"action": permission["action"], "member": named[0], **_header(requested, named[0]),
                  **({"types": types} if types else {}),
-                 **({"values": permission["values"]} if "values" in permission else {}),
+                 **({"values": permission["values"]} if "values" in permission
+                    else {"values": ["true"]} if flag else {}),
                  **({"default": permission["default"]} if "default" in permission else {}),
                  **({"source": True} if permission.get("source") else {}),
                  **({"copied": True} if copied else {}), "callerPolicyWhenChained": False})
@@ -5244,6 +5274,7 @@ def main(argv: list[str] | None = None) -> int:
             s3_api_permissions = load_s3_api_permissions()
             s3tables_required_permissions = load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS)
             dynamodb_required_permissions = load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS)
+            stepfunctions_version_permissions = load_required_permissions(STEPFUNCTIONS_VERSION_PERMISSIONS)
             encryption_context = load_s3_encryption_context()
             post_object_permissions = load_s3_post_object_permissions()
             principal_grants = load_service_principal_grants()
@@ -5255,6 +5286,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_s3_post_object_permissions
                 import fetch_s3tables_required_permissions
                 import fetch_service_principal_grants
+                import fetch_stepfunctions_version_permissions
 
                 permission_sources = (
                     (APIGATEWAY_AUTHORIZATION, load_apigateway_source(APIGATEWAY_AUTHORIZATION),
@@ -5267,6 +5299,9 @@ def main(argv: list[str] | None = None) -> int:
                      "S3 Tables API reference"),
                     (DYNAMODB_REQUIRED_PERMISSIONS, dynamodb_required_permissions, fetch_dynamodb_required_permissions,
                      lambda: (fetch_dynamodb_required_permissions.fetch_all(),), "Amazon DynamoDB API reference"),
+                    (STEPFUNCTIONS_VERSION_PERMISSIONS, stepfunctions_version_permissions,
+                     fetch_stepfunctions_version_permissions, fetch_stepfunctions_version_permissions.fetch_all,
+                     "Step Functions developer guide and the AWS evaluation suite"),
                     (S3_ENCRYPTION_CONTEXT, encryption_context, fetch_s3_encryption_context,
                      fetch_s3_encryption_context.fetch_all, "Amazon S3 user guide and API reference"),
                     (S3_POST_OBJECT_PERMISSIONS, post_object_permissions, fetch_s3_post_object_permissions,

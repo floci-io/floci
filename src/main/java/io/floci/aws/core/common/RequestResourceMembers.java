@@ -199,15 +199,38 @@ final class RequestResourceMembers {
             if (!unqualified) {
                 return arn;
             }
+            int end = formatEnd(arn);
+            return end < 0 ? arn : arn.substring(0, end);
+        }
+
+        /**
+         * What an ARN of an unqualified type gives past the type's format, its qualifier: a state machine's version
+         * number or alias name. Null for a type checked with its qualifier, an ARN with none, or one of no ARN of the
+         * type before it.
+         */
+        String qualifier(String arn) {
+            if (!unqualified) {
+                return null;
+            }
+            int end = formatEnd(arn);
+            return end >= 0 && end + 1 < arn.length() && pattern.matcher(arn.substring(0, end)).matches()
+                    ? arn.substring(end + 1) : null;
+        }
+
+        /**
+         * Where the format's own parts end in {@code arn}: the colon a qualifier follows, the one past as many as the
+         * format has. -1 for an ARN with no colon there.
+         */
+        private int formatEnd(String arn) {
             long colons = format.chars().filter(c -> c == ':').count();
             int at = -1;
             for (long found = 0; found <= colons; found++) {
                 at = arn.indexOf(':', at + 1);
                 if (at < 0) {
-                    return arn;
+                    return -1;
                 }
             }
-            return arn.substring(0, at);
+            return at;
         }
 
         private String normalizeIntegers(String arn) {

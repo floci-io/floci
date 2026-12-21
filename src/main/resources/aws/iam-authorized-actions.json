@@ -3582,6 +3582,16 @@
       ]
     },
     "states": {
+      "CreateStateMachine": [
+        {
+          "action": "states:PublishStateMachineVersion",
+          "member": "publish",
+          "values": [
+            "true"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
       "TestState": [
         {
           "action": "states:RevealSecrets",
@@ -3591,6 +3601,16 @@
           ],
           "anyResource": true,
           "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateStateMachine": [
+        {
+          "action": "states:PublishStateMachineVersion",
+          "member": "publish",
+          "values": [
+            "true"
+          ],
           "callerPolicyWhenChained": false
         }
       ]
