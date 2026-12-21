@@ -332,6 +332,54 @@ class Ec2ServiceConcurrencyTest {
         }
     }
 
+    /**
+     * DescribeNetworkInterfaces reconciles an attachment whose instance it can't find
+     * (releaseIfHostIsGone). Unlocked, it cleared a launch's attachment written before the
+     * instance was stored, freeing the interface for a second claim while the launch succeeded.
+     */
+    @Test
+    void describeNeverClearsAnInterfaceAnInFlightLaunchHolds() throws Exception {
+        for (int trial = 0; trial < TRIALS; trial++) {
+            String region = "race-eni-describe-" + trial;
+            Ec2Service service = newService();
+            String subnetId = service.describeSubnets(region, List.of(), Map.of()).getFirst().getSubnetId();
+            String eniId = service.createNetworkInterface(region, subnetId, null,
+                    null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
+
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            CountDownLatch start = new CountDownLatch(1);
+            AtomicInteger launched = new AtomicInteger();
+            Future<?> launch = pool.submit(() -> {
+                start.await();
+                service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                        List.of(), null, null, List.of(), null, null, null, eniId, 0);
+                launched.incrementAndGet();
+                return null;
+            });
+            Future<?> describes = pool.submit(() -> {
+                start.await();
+                for (int i = 0; i < 200 && launched.get() == 0; i++) {
+                    service.describeNetworkInterfaces(region, List.of(eniId), Map.of(), 0, null);
+                }
+                return null;
+            });
+            try {
+                start.countDown();
+                launch.get(30, TimeUnit.SECONDS);
+                describes.get(30, TimeUnit.SECONDS);
+            } finally {
+                pool.shutdownNow();
+                assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+            }
+
+            NetworkInterface after = service.describeNetworkInterfaces(region, List.of(eniId), Map.of(), 0, null)
+                    .networkInterfaces().getFirst();
+            assertNotNull(after.getAttachment(),
+                    "trial " + trial + ": a describe during the launch must not clear its attachment");
+            assertEquals("in-use", after.getStatus());
+        }
+    }
+
     @Test
     void concurrentCreateTagsNeverPassTheFiftyTagLimit() throws Exception {
         for (int trial = 0; trial < TRIALS; trial++) {

@@ -5703,11 +5703,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     // holdNetworkInterfaceForService could have landed on this interface in between.
                     NetworkInterface current = networkInterfaces
                             .get(key(region, suppliedEni.getNetworkInterfaceId())).orElse(suppliedEni);
-                    if (isTaken(current)) {
-                        throw new AwsException("InvalidNetworkInterface.InUse",
-                                "Interface: '" + suppliedEni.getNetworkInterfaceId()
-                                        + "' is currently in use.", 400);
-                    }
+                    requireNotTaken(current);
                 }
                 if (finalSubnetId != null) {
                     requireSubnet(region, finalSubnetId);
@@ -20739,10 +20735,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private NetworkInterfaceAttachment attachNetworkInterfaceLocked(String region, String networkInterfaceId,
                                                                     String instanceId, int deviceIndex) {
         NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-        if (isTaken(ni)) {
-            throw new AwsException("InvalidNetworkInterface.InUse",
-                    "Interface: '" + networkInterfaceId + "' is currently in use.", 400);
-        }
+        requireNotTaken(ni);
         Instance inst = getRequiredInstance(region, instanceId);
         if (!List.of("running", "stopped").contains(inst.getState().getName())) {
             throw new AwsException("IncorrectInstanceState",
@@ -21203,19 +21196,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private NetworkInterface releaseIfHostIsGone(String accountId, String region, NetworkInterface ni) {
+        if (!hostIsGone(accountId, region, ni)) {
+            return ni;
+        }
+        // Cleared under the topology lock, after a second look: runInstances writes the attachment
+        // and stores the instance inside that lock, so an unlocked clear could see the attachment
+        // with no instance yet and wipe a launch that is about to succeed.
+        synchronized (attachmentTopologyLock(region)) {
+            NetworkInterface fresh = networkInterfaces.get(key(region, ni.getNetworkInterfaceId())).orElse(ni);
+            if (!hostIsGone(accountId, region, fresh)) {
+                return fresh;
+            }
+            return clearGoneHost(accountId, region, fresh);
+        }
+    }
+
+    private boolean hostIsGone(String accountId, String region, NetworkInterface ni) {
         NetworkInterfaceAttachment attachment = ni.getAttachment();
         if (attachment == null || attachment.getInstanceId() == null) {
-            return ni;
+            return false;
         }
         String safeAccount = accountId != null ? accountId : (ni.getOwnerId() != null ? ni.getOwnerId() : callerAccountId());
         Instance host = instances instanceof AccountAwareStorageBackend<Instance> aware
                 ? aware.getForAccount(safeAccount, key(region, attachment.getInstanceId())).orElse(null)
                 : instances.get(key(region, attachment.getInstanceId())).orElse(null);
-        boolean hostIsGone = host == null || host.getState() == null
-                || "terminated".equals(host.getState().getName());
-        if (!hostIsGone) {
-            return ni;
-        }
+        return host == null || host.getState() == null || "terminated".equals(host.getState().getName());
+    }
+
+    private NetworkInterface clearGoneHost(String accountId, String region, NetworkInterface ni) {
+        NetworkInterfaceAttachment attachment = ni.getAttachment();
+        String safeAccount = accountId != null ? accountId : (ni.getOwnerId() != null ? ni.getOwnerId() : callerAccountId());
         ni.setAttachment(null);
         ni.setStatus("available");
         if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
@@ -21243,10 +21253,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // has stored its instance.
         synchronized (attachmentTopologyLock(region)) {
             NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-            if (isTaken(ni)) {
-                throw new AwsException("InvalidNetworkInterface.InUse",
-                        "Interface: '" + networkInterfaceId + "' is currently in use.", 400);
-            }
+            requireNotTaken(ni);
             return ni;
         }
     }
@@ -21257,6 +21264,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * requester-managed interface nor launch an instance with it, but documents no error code for
      * either; callers answer with Floci's existing {@code InvalidNetworkInterface.InUse}.
      */
+    private static void requireNotTaken(NetworkInterface ni) {
+        if (isTaken(ni)) {
+            throw new AwsException("InvalidNetworkInterface.InUse",
+                    "Interface: '" + ni.getNetworkInterfaceId() + "' is currently in use.", 400);
+        }
+    }
+
     private static boolean isTaken(NetworkInterface ni) {
         return ni.getAttachment() != null || "in-use".equals(ni.getStatus());
     }
