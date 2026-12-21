@@ -1102,6 +1102,11 @@ class IamAuthorizedActionsTest {
     private static final String API_INVOCATION = "\"executeApiInvocation\": {\"action\": \"execute-api:Invoke\", "
             + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", \"authorizerPolicy\": \"execute-api:Invoke\"}";
 
+    /** What a mapping's execution role needs on its queue as the file gives it, for a fixture that needs it. */
+    private static final String MAPPING_ROLE = """
+            "eventSourceMappingRoleActions": {"sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage",
+                                                      "sqs:GetQueueAttributes"]}""";
+
     /** The action an IAM authentication token needs as the file gives it, for a fixture that has to carry one. */
     private static final String AUTH_TOKENS = """
             "authTokens": {"elasticache": {"action": "elasticache:Connect",
@@ -1132,7 +1137,7 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + API_INVOCATION
-                + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -1145,8 +1150,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + AUTH_TOKENS + "," + BEARER_TOKENS
-                + "," + PACKAGE_ENDPOINTS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS
+                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -1163,8 +1168,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
-                + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + MAPPING_ROLE + ","
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
@@ -1222,12 +1227,50 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void theVendoredFileMustGiveWhatAMappingsExecutionRoleNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"eventSourceMappingRoleActions\": {}}")));
+        assertEquals(Map.of("sqs", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
+                IamAuthorizedActions.vendored(json(actions + "," + MAPPING_ROLE + "}"))
+                        .eventSourceMappingRoleActions());
+    }
+
+    @Test
+    void aMappingsExecutionRoleNeedsActionsOfItsOwnNamespaceEachOnce() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "eventSourceMappingRoleActions": %s}""";
+        for (String malformed : List.of("[\"sqs:ReceiveMessage\"]", "{\"sqs\": []}",
+                "{\"sqs\": \"sqs:ReceiveMessage\"}", "{\"sqs\": [\"sns:Publish\"]}", "{\"sqs\": [\"sqs:\"]}",
+                "{\"sqs\": [\"sqs:ReceiveMessage\", \"sqs:ReceiveMessage\"]}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of(),
+                IamAuthorizedActions.parse(json(actions.formatted("{}"))).eventSourceMappingRoleActions());
+    }
+
+    /** The reads of a queue Lambda checks a mapping's execution role for, in the order it names the first missing. */
+    @Test
+    void theShippedFileChecksASqsMappingsRoleForItsQueueReadsInLambdasOrder() {
+        assertEquals(List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"),
+                IamAuthorizedActions.eventSourceMappingRoleActions("sqs"));
+        assertEquals(List.of(), IamAuthorizedActions.eventSourceMappingRoleActions("kinesis"));
+    }
+
+    @Test
     void theVendoredFileMustGiveWhatAnAuthTokenNeeds() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
@@ -1242,7 +1285,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
@@ -1257,7 +1300,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + AUTH_TOKENS + "," + BEARER_TOKENS;
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
@@ -1278,7 +1321,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + AUTH_TOKENS + "," + BEARER_TOKENS
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS
                 + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
         assertEquals(1, IamAuthorizedActions.vendored(json(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH,
                 PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE))).packageEndpoints().size());

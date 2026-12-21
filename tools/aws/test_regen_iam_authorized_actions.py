@@ -154,12 +154,26 @@ def with_resource(document: dict, action: str, kind: str, arn_format: str) -> di
     return document
 
 
+def acting_on(document: dict, actions: list[str], kind: str) -> dict:
+    """`document` with each of `actions` acting on the resource type `kind`, which it already lists."""
+    for each in document["Actions"]:
+        if each["Name"] in actions:
+            each["Resources"] = [{"Name": kind}]
+    return document
+
+
+# The reads of a queue an SQS event source mapping's execution role needs, as the reference lists them on a queue.
+QUEUE_READS = ["ReceiveMessage", "DeleteMessage", "GetQueueAttributes"]
+
+
 ANCHOR_SERVICES = [
-    with_resource(service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
-                                  "DeleteMessageBatch": ["sqs:DeleteMessage"],
-                                  "ChangeMessageVisibilityBatch": ["sqs:ChangeMessageVisibility"]},
-                          ["SendMessage", "DeleteMessage", "ChangeMessageVisibility"]),
-                  "SendMessage", "queue", "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"),
+    acting_on(with_resource(service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
+                                            "DeleteMessageBatch": ["sqs:DeleteMessage"],
+                                            "ChangeMessageVisibilityBatch": ["sqs:ChangeMessageVisibility"]},
+                                    ["SendMessage", "DeleteMessage", "ChangeMessageVisibility", "ReceiveMessage",
+                                     "GetQueueAttributes"]),
+                            "SendMessage", "queue", "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"),
+              QUEUE_READS, "queue"),
     with_resource(service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish"]),
                   "Publish", "topic", "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"),
     service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem"]),
@@ -1972,6 +1986,88 @@ def test_a_malformed_api_invocation_is_rejected(invocation):
     document = anchored()
     document["executeApiInvocation"] = invocation
     assert any(problem.startswith("executeApiInvocation") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# event_source_mapping_role_actions: what an event source mapping's execution role needs on the queue it reads
+# --------------------------------------------------------------------------- #
+SQS_ANCHOR = ANCHOR_SERVICES[0]
+LOGS = with_resource(service("logs", {}, ["CreateLogGroup", "PutLogEvents"]), "CreateLogGroup", "log-group",
+                     "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}")
+
+
+def sqs_mapping_permissions(policy: str = "AWSLambdaSQSQueueExecutionRole", resource: str = "queue") -> dict:
+    return {"executionRole": {"sentence": f"The {policy} AWS managed policy includes the permissions that Lambda needs "
+                                          f"to read from your Amazon SQS {resource}.",
+                              "policy": policy, "service": "Amazon SQS", "resource": resource}}
+
+
+def execution_policy(*actions: str, effect: str = "Allow") -> dict:
+    return {"AWSLambdaSQSQueueExecutionRole": {"Version": "2012-10-17", "Statement": [
+        {"Effect": effect, "Action": list(actions), "Resource": "*"}]}}
+
+
+def test_a_mapping_role_needs_the_named_policys_actions_on_the_queue_in_its_order():
+    policies = execution_policy("sqs:GetQueueAttributes", "logs:CreateLogGroup", "sqs:ReceiveMessage",
+                                "sqs:DeleteMessage", "logs:PutLogEvents")
+    assert r.event_source_mapping_role_actions([SQS_ANCHOR, LOGS], sqs_mapping_permissions(), policies) == {
+        "sqs": ["sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:DeleteMessage"]}
+
+
+def test_a_statement_given_as_one_action_counts_and_a_denying_one_does_not():
+    policies = {"AWSLambdaSQSQueueExecutionRole": {"Statement": [
+        {"Effect": "Allow", "Action": "sqs:ReceiveMessage", "Resource": "*"},
+        {"Effect": "Deny", "Action": ["sqs:DeleteMessage"], "Resource": "*"}]}}
+    assert r.event_source_mapping_role_actions([SQS_ANCHOR], sqs_mapping_permissions(), policies) == {
+        "sqs": ["sqs:ReceiveMessage"]}
+
+
+def test_no_guide_gives_no_mapping_role_actions():
+    assert r.event_source_mapping_role_actions([SQS_ANCHOR], None, execution_policy("sqs:ReceiveMessage")) == {}
+
+
+@pytest.mark.parametrize(("permissions", "policies", "message"), [
+    # The page names a policy the catalog does not hold.
+    (sqs_mapping_permissions(policy="AWSLambdaSQSExecutionRole"), execution_policy("sqs:ReceiveMessage"),
+     "names AWSLambdaSQSExecutionRole, which the managed policy catalog does not hold"),
+    # A wildcard names no one action to check.
+    (sqs_mapping_permissions(), execution_policy("sqs:*"), "allows \\['sqs:\\*'\\], which name no one action"),
+    # The policy allows nothing on the resource the sentence reads, or the sentence names a resource no action is on.
+    (sqs_mapping_permissions(), execution_policy("logs:CreateLogGroup"), "on a queue of \\[\\], not of one"),
+    (sqs_mapping_permissions(resource="stream"), execution_policy("sqs:ReceiveMessage"), "on a stream of \\[\\]"),
+])
+def test_mapping_role_sources_that_no_longer_say_one_thing_fail_the_generation(permissions, policies, message):
+    with pytest.raises(ValueError, match=message):
+        r.event_source_mapping_role_actions([SQS_ANCHOR, LOGS], permissions, policies)
+
+
+def test_actions_on_the_resource_of_several_namespaces_fail_the_generation():
+    elsewhere = acting_on(service("sns", {}, ["ReceiveMessage"]), ["ReceiveMessage"], "queue")
+    with pytest.raises(ValueError, match="of \\['sns', 'sqs'\\], not of one namespace"):
+        r.event_source_mapping_role_actions([SQS_ANCHOR, elsewhere], sqs_mapping_permissions(),
+                                            execution_policy("sqs:ReceiveMessage", "sns:ReceiveMessage"))
+
+
+def test_the_vendored_sources_give_what_was_measured():
+    assert r.event_source_mapping_role_actions(ANCHOR_SERVICES, r.load_sqs_mapping_permissions(),
+                                               r.load_managed_policy_documents()) == {
+        "sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]}
+
+
+@pytest.mark.parametrize("roles", [
+    None,
+    # The server refuses a table without the actions, so a missing guide is no table.
+    {},
+    {"sqs": []},
+    {"sqs": "sqs:ReceiveMessage"},
+    {"sqs": ["ReceiveMessage"]},
+    {"sqs": ["sns:Publish"]},
+    {"sqs": ["sqs:ReceiveMessage", "sqs:ReceiveMessage"]},
+])
+def test_malformed_mapping_role_actions_are_rejected(roles):
+    document = anchored()
+    document["eventSourceMappingRoleActions"] = roles
+    assert any(problem.startswith("eventSourceMappingRoleActions") for problem in r.validate(document, []))
 
 
 # --------------------------------------------------------------------------- #

@@ -851,7 +851,7 @@ IAM_NAMESPACES_PATHS := src/main/resources/aws/iam-service-namespaces.json \
 IAM_ACTION_RESOURCES_PATHS := src/main/resources/aws/iam-action-resources.json \
 	tools/aws/regen_iam_action_resources.py tools/aws/test_regen_iam_action_resources.py
 # The generator reads botocore's models, those of the pinned botocore, through the modules it imports, so they and the
-# pin are its sources too.
+# pin are its sources too, and the managed policy catalog's documents, which hold the policy a guide names.
 IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.json \
 	tools/aws/regen_iam_authorized_actions.py tools/aws/test_regen_iam_authorized_actions.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py \
@@ -906,6 +906,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_lambda_function_url_permissions.py \
 	tools/aws/sources/apigateway-invoke-permissions.json tools/aws/fetch_apigateway_invoke_permissions.py \
 	tools/aws/test_fetch_apigateway_invoke_permissions.py \
+	tools/aws/sources/lambda-sqs-mapping-permissions.json tools/aws/fetch_lambda_sqs_mapping_permissions.py \
+	tools/aws/test_fetch_lambda_sqs_mapping_permissions.py src/main/resources/iam/managed-policy-documents.json \
 	tools/aws/sources/iam-auth-token-permissions.json tools/aws/fetch_iam_auth_token_permissions.py \
 	tools/aws/test_fetch_iam_auth_token_permissions.py \
 	tools/aws/sources/iam-bearer-token-permissions.json tools/aws/fetch_iam_bearer_token_permissions.py \

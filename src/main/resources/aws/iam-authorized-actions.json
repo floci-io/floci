@@ -4530,6 +4530,13 @@
     "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}",
     "authorizerPolicy": "execute-api:Invoke"
   },
+  "eventSourceMappingRoleActions": {
+    "sqs": [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes"
+    ]
+  },
   "authTokens": {
     "dsql": {
       "action": "dsql:DbConnect",

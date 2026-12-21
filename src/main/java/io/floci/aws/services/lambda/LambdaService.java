@@ -27,6 +27,8 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
 import io.floci.aws.services.lambda.durable.DurableWire;
 import io.floci.aws.services.lambda.durable.model.DurableErrorObject;
@@ -242,6 +244,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final ObjectMapper objectMapper;
     // Floci's ECR, which an image function's tag is resolved to a digest through; null in a test without it.
     private final EcrService ecrService;
+    // null in unit tests, which check no execution role
+    private final RoleResourceAccessAuthorizer roleAccess;
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Object> policyMutationLocks = new ConcurrentHashMap<>();
@@ -311,6 +315,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                   Ec2Service ec2Service,
                   EcrService ecrService) {
         this.ecrService = ecrService;
+        this.roleAccess = null;
         this.functionStore = functionStore;
         this.executorService = null;
         this.concurrencyLimiter = new LambdaConcurrencyLimiter();
@@ -394,7 +399,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, null);
     }
 
-    @Inject
     public LambdaService(LambdaFunctionStore functionStore,
                          LambdaExecutorService executorService,
                          LambdaConcurrencyLimiter concurrencyLimiter,
@@ -419,6 +423,40 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          ObjectMapper objectMapper,
                          LambdaCodeSigningConfigService codeSigningConfigService,
                          EcrService ecrService) {
+        this(functionStore, executorService, concurrencyLimiter, warmPool, codeStore, zipExtractor, config,
+                regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
+                kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
+                customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
+                null);
+    }
+
+    @Inject
+    public LambdaService(LambdaFunctionStore functionStore,
+                         LambdaExecutorService executorService,
+                         LambdaConcurrencyLimiter concurrencyLimiter,
+                         WarmPool warmPool,
+                         CodeStore codeStore,
+                         ZipExtractor zipExtractor,
+                         EmulatorConfig config,
+                         RegionResolver regionResolver,
+                         EsmStore esmStore,
+                         LambdaAliasStore aliasStore,
+                         LambdaTargetResolver targetResolver,
+                         S3Service s3Service,
+                         SqsService sqsService,
+                         SqsEventSourcePoller poller,
+                         KinesisEventSourcePoller kinesisPoller,
+                         DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller,
+                         StorageFactory storageFactory,
+                         LambdaLayerService layerService,
+                         Ec2Service ec2Service,
+                         CustomResourceLiveness customResourceLiveness,
+                         DurableExecutionService durableExecutionService,
+                         ObjectMapper objectMapper,
+                         LambdaCodeSigningConfigService codeSigningConfigService,
+                         EcrService ecrService,
+                         RoleResourceAccessAuthorizer roleAccess) {
+        this.roleAccess = roleAccess;
         this.ecrService = ecrService;
         this.customResourceLiveness = customResourceLiveness;
         this.durableExecutionService = durableExecutionService;
@@ -986,26 +1024,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return LambdaArnUtils.resolveWithRegion(region, functionName, queryQualifier);
     }
 
-    private record ResolvedFunctionTarget(String functionArn, String functionName) {}
+    private record ResolvedFunctionTarget(String functionArn, String functionName, String role) {}
 
     private ResolvedFunctionTarget resolveFunctionTarget(String region, LambdaArnUtils.ResolvedFunctionRef fnRef) {
         String name = fnRef.name();
         LambdaFunction fn = getFunction(region, name);
         String qualifier = fnRef.qualifier();
         if (qualifier == null) {
-            return new ResolvedFunctionTarget(fn.getFunctionArn(), name);
+            return new ResolvedFunctionTarget(fn.getFunctionArn(), name, fn.getRole());
         }
         if ("$LATEST".equals(qualifier)) {
-            return new ResolvedFunctionTarget(fn.getFunctionArn() + ":$LATEST", name);
+            return new ResolvedFunctionTarget(fn.getFunctionArn() + ":$LATEST", name, fn.getRole());
         }
         if (qualifier.chars().allMatch(Character::isDigit)) {
             LambdaFunction versionFn = functionStore.get(region, name, qualifier)
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                             "Function version not found: " + name + ":" + qualifier, 404));
-            return new ResolvedFunctionTarget(versionFn.getFunctionArn(), name);
+            return new ResolvedFunctionTarget(versionFn.getFunctionArn(), name, versionFn.getRole());
         }
         LambdaAlias alias = getAlias(region, name, qualifier);
-        return new ResolvedFunctionTarget(alias.getAliasArn(), name);
+        String role = functionStore.get(region, name, alias.getFunctionVersion())
+                .map(LambdaFunction::getRole).orElse(fn.getRole());
+        return new ResolvedFunctionTarget(alias.getAliasArn(), name, role);
     }
 
     public List<LambdaFunction> listFunctions(String region) {
@@ -2006,6 +2046,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String queueUrl = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? AwsArnUtils.arnToQueueUrl(eventSourceArn, config != null ? config.effectiveBaseUrl() : null)
                 : null;
+        if (queueUrl != null) {
+            requireQueueAccess(target.role(), eventSourceArn, resolvedRegion);
+        }
 
         EventSourceMapping esm = new EventSourceMapping();
         esm.setUuid(UUID.randomUUID().toString());
@@ -2044,6 +2087,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         LOG.infov("Created ESM {0}: {1} → {2}", esm.getUuid(), eventSourceArn, resolvedName);
         return esm;
+    }
+
+    /**
+     * With IAM enforcement on, refuses to map a queue to a function whose execution role may not read it, as Lambda
+     * refuses CreateEventSourceMapping, whether the mapping is enabled or not: the role is checked for each action the
+     * managed policy the Lambda developer guide names allows on a queue
+     * ({@link IamAuthorizedActions#eventSourceMappingRoleActions}). Measured in us-east-1 on 2026-12-20: Lambda asks
+     * for ReceiveMessage, then DeleteMessage, then GetQueueAttributes, the policy's order, and names the first one the
+     * role lacks.
+     */
+    private void requireQueueAccess(String roleArn, String queueArn, String region) {
+        if (roleAccess == null || !config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        String namespace = AwsArnUtils.parse(queueArn).service();
+        for (String action : IamAuthorizedActions.eventSourceMappingRoleActions(namespace)) {
+            if (roleAccess.resourceRefusal(roleArn, action, queueArn, region).isPresent()) {
+                throw new AwsException("InvalidParameterValueException",
+                        "The function execution role does not have permissions to call "
+                                + action.substring(namespace.length() + 1) + " on SQS", 400);
+            }
+        }
     }
 
     private EventSourceMapping.DestinationConfig parseDestinationConfig(Map<String, Object> request) {

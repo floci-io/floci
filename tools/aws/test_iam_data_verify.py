@@ -171,6 +171,16 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assert_covers_every_source_vendored("regen_iam_authorized_actions", "iam-authorized-actions",
                                                  "fetch_s3_conditional_requests")
 
+    def test_the_authorized_actions_check_covers_the_managed_policy_documents_its_generator_reads(self):
+        """The generator reads the actions of the managed policy a guide names from the catalog's documents."""
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        path = "src/main/resources/iam/managed-policy-documents.json"
+        result, calls = self.run_gate(self.changed_file(path + "\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("iam-authorized-actions-verify", calls)
+        self.assertIn(f"      - '{path}'\n", workflow)
+
     def test_the_authorized_actions_check_covers_the_botocore_its_generator_reads(self):
         """Each module the generator reads botocore's models through, and the pin naming that botocore, selects its
         check."""

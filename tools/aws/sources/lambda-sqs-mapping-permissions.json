@@ -1,0 +1,17 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html"
+    ],
+    "fetcher": "tools/aws/fetch_lambda_sqs_mapping_permissions.py",
+    "retrieved": "2026-12-20",
+    "note": "The sentence naming the AWS managed policy that holds what Lambda needs to read from an Amazon SQS queue, with the policy, the service and the resource it names, copied as the page gives it."
+  },
+  "executionRole": {
+    "page": "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html",
+    "sentence": "The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda needs to read from your Amazon SQS queue.",
+    "policy": "AWSLambdaSQSQueueExecutionRole",
+    "service": "Amazon SQS",
+    "resource": "queue"
+  }
+}
