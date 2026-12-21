@@ -157,9 +157,9 @@ public class NativeDynamoDbStreamsJsonHandler {
 
     private Response handleGetShardIterator(JsonNode request, String region) {
         String streamArn = JsonNodes.asText(request.path("StreamArn"));
-        String shardId = textOrNull(request, "ShardId");
-        String iteratorType = textOrNull(request, "ShardIteratorType");
-        String sequenceNumber = textOrNull(request, "SequenceNumber");
+        String shardId = JsonNodes.asText(request.path("ShardId"), null);
+        String iteratorType = JsonNodes.asText(request.path("ShardIteratorType"), null);
+        String sequenceNumber = JsonNodes.asText(request.path("SequenceNumber"), null);
         Instant timestamp = request.hasNonNull("Timestamp")
                 ? Instant.ofEpochMilli(Math.round(JsonNodes.doubleValue(request.get("Timestamp")) * 1000)) : null;
 
@@ -172,10 +172,6 @@ public class NativeDynamoDbStreamsJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ShardIterator", iterator);
         return Response.ok(response).build();
-    }
-
-    private static String textOrNull(JsonNode request, String member) {
-        return request.hasNonNull(member) ? JsonNodes.asText(request.get(member)) : null;
     }
 
     private Response handleGetRecords(JsonNode request, String region) {

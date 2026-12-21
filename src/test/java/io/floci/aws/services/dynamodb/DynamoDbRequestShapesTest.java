@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -313,16 +314,17 @@ class DynamoDbRequestShapesTest {
     }
 
     private static void assertRejected(String action, String body, String message) {
-        AwsException error = assertThrows(AwsException.class, () -> DynamoDbRequestShapes.check(action, json(body)));
-        assertEquals("SerializationException", error.getErrorCode());
-        assertEquals(400, error.getHttpStatus());
-        assertEquals(message, error.getMessage());
+        assertSerializationRefused(() -> DynamoDbRequestShapes.check(action, json(body)), message);
     }
 
     private static void assertStreamsRejected(String action, String body, String message) {
-        AwsException error = assertThrows(AwsException.class,
-                () -> DynamoDbRequestShapes.checkStreams(action, json(body)));
+        assertSerializationRefused(() -> DynamoDbRequestShapes.checkStreams(action, json(body)), message);
+    }
+
+    private static void assertSerializationRefused(Executable check, String message) {
+        AwsException error = assertThrows(AwsException.class, check);
         assertEquals("SerializationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
         assertEquals(message, error.getMessage());
     }
 
