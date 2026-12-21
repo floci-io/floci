@@ -208,6 +208,14 @@ This applies to a `Qualifier` parameter and aliases embedded in a name, full ARN
 or partial ARN. Reading an alias does not change the stored version or the
 identities returned by subsequent unqualified and numeric-version reads.
 
+### Invoke payload
+
+`Invoke` and `InvokeWithResponseStream` refuse a payload that is not JSON with
+`InvalidRequestContentException`, after the `Qualifier` and size checks and before the function is
+looked up. The message is the one AWS returns from its Jackson 2 parser, location included. An
+empty payload is accepted, a payload of only white space is not, and text after the first JSON
+value is ignored. A field name may be up to 131072 bytes long.
+
 ### Reserved Concurrency
 
 Unqualified `GetFunction` reads include `Concurrency.ReservedConcurrentExecutions` when a reservation
