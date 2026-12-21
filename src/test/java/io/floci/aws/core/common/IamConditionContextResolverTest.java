@@ -3006,6 +3006,18 @@ class IamConditionContextResolverTest {
     }
 
     @Test
+    void aServicePublishingToATopicCarriesTheKeysTheSnsGuideGrantsItUnderInAnyPartition() {
+        Map<String, List<String>> china = IamConditionContextResolver.serviceCallContext(
+                "ses.amazonaws.com.cn", "arn:aws-cn:sns:cn-north-1:111122223333:events", "111122223333",
+                null, "444455556666");
+        Map<String, List<String>> noSource = IamConditionContextResolver.serviceCallContext(
+                "ses.amazonaws.com", "arn:aws:sns:eu-west-2:111122223333:events", "111122223333", null, null);
+
+        assertEquals(List.of("444455556666"), china.get("aws:SourceOwner"));
+        assertFalse(noSource.containsKey("aws:SourceOwner"));
+    }
+
+    @Test
     void aServiceCallWithNoSourceLeavesTheSourceKeysOut() {
         Map<String, List<String>> conditions = IamConditionContextResolver.serviceCallContext(
                 "ses.amazonaws.com", "arn:aws:s3:::bucket", "111122223333", null, null, "s3:PutObject");

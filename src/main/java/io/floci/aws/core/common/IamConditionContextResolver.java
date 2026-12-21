@@ -132,13 +132,6 @@ public class IamConditionContextResolver {
     private static final String ROUTED = "floci.routed.";
     private static final String REQUEST_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.REQUEST_TAG);
     private static final String RESOURCE_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG);
-    /**
-     * The services that set {@code aws:SourceOwner} when they publish to an SNS topic, a deprecated key
-     * SNS keeps for the integrations that had it (SNS Developer Guide, "aws:SourceAccount versus
-     * aws:SourceOwner"). The guide lists more; these are the ones that call through
-     * {@link ServiceCallAuthorizer}.
-     */
-    private static final Set<String> SNS_SOURCE_OWNER_SERVICES = Set.of("ses");
     public static final String EXISTING_OBJECT_TAG_PREFIX = "s3:ExistingObjectTag/";
     public static final String REQUEST_OBJECT_TAG_PREFIX = "s3:RequestObjectTag/";
     public static final String REQUEST_OBJECT_TAG_KEYS = "s3:RequestObjectTagKeys";
@@ -1807,9 +1800,9 @@ public class IamConditionContextResolver {
      * {@code aws:RequestedRegion} describe the target; {@code aws:CurrentTime} and
      * {@code aws:EpochTime} carry the time of the request, as on every request. The keys that describe an IAM principal,
      * {@code aws:PrincipalArn} and {@code aws:PrincipalAccount} among them, are left out: no IAM
-     * principal makes the call. A call to an SNS topic from a service SNS lists as setting it also
-     * carries {@code aws:SourceOwner}, the source account, which is what the default topic policy
-     * checks.
+     * principal makes the call. A call to an SNS topic also carries each key the Amazon SNS developer guide
+     * grants the service under, from {@link SnsPublisherKeys}: {@code aws:SourceOwner}, the source account, for
+     * SES.
      */
     public static Map<String, List<String>> serviceCallContext(String servicePrincipal, String resourceArn,
                                                                String resourceOwnerAccountId,
@@ -1827,10 +1820,7 @@ public class IamConditionContextResolver {
         IamGlobalConditionKeys.put(conditions, ValueSource.SERVICE_PRINCIPAL_NAMES, List.of(servicePrincipal));
         putIfPresent(conditions, ValueSource.SOURCE_ARN, sourceArn);
         putIfPresent(conditions, ValueSource.SOURCE_ACCOUNT, sourceAccount);
-        if (SNS_SOURCE_OWNER_SERVICES.contains(ServicePrincipals.serviceName(servicePrincipal))
-                && AwsArnUtils.isArnFor(resourceArn, "sns")) {
-            putIfPresent(conditions, "aws:SourceOwner", sourceAccount);
-        }
+        SnsPublisherKeys.put(conditions, servicePrincipal, resourceArn);
         putResourceAccount(conditions, resourceArn, resourceOwnerAccountId, action);
         putRegionCalled(conditions, AwsArnUtils.regionOrDefault(resourceArn, null));
         putRequestTime(conditions);
