@@ -3428,6 +3428,23 @@ class LambdaServiceTest {
     }
 
     @Test
+    void addPermission_refusesASourceConditionThatIsNoString() {
+        // Catches: a SourceAccount or SourceArn of another JSON type is dropped, saving a broader statement
+        service.createFunction(REGION, baseRequest("perm-typed-fn"));
+
+        for (Map.Entry<String, Object> member : List.<Map.Entry<String, Object>>of(
+                Map.entry("SourceAccount", 111111111111L), Map.entry("SourceArn", Map.of("arn", "x")))) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.addPermission(REGION, "perm-typed-fn", null, Map.of(
+                            "StatementId", "typed", "Action", "lambda:InvokeFunction",
+                            "Principal", "s3.amazonaws.com", member.getKey(), member.getValue())));
+            assertEquals("InvalidParameterValueException", error.getErrorCode());
+            assertEquals(member.getKey() + " must be a string", error.getMessage());
+        }
+        assertTrue(service.getFunction(REGION, "perm-typed-fn").getPolicies().isEmpty());
+    }
+
+    @Test
     void addPermission_storesAnAccountIdPrincipalAsItsRootArn() {
         // Catches: a bare 12-digit account ID principal is stored raw instead of as an AWS root ARN
         service.createFunction(REGION, baseRequest("perm-principal-fn"));

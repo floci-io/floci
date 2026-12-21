@@ -132,6 +132,13 @@ shared deployment bucket for subsequent functions.
 With [IAM enforcement](iam.md#resource-based-policies) on, the statements `AddPermission` adds take
 part in authorizing calls to the function:
 
+- A statement's condition is written as Lambda writes it: `SourceArn` under `ArnLike` as
+  `AWS:SourceArn`, and `SourceAccount` under `StringEquals` as `AWS:SourceAccount`, as the developer
+  guide's `add-permission` examples print the statement Lambda added (the
+  [AWS IoT page](https://docs.aws.amazon.com/lambda/latest/dg/services-iot.html) gives both).
+  `lambda-permission-conditions.json` gives each member's operator and key, generated from those
+  examples.
+
 - An invoke of a function named by a full or partial ARN runs the function in the account in the
   ARN. An invoke of another account's function needs its function policy to allow the caller as
   well as the caller's own identity policy.
