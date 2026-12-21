@@ -25,6 +25,7 @@ import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.fis.FisService;
+import io.floci.aws.services.lambda.LambdaPayloads;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -615,6 +616,7 @@ public class ScheduleInvoker {
                 String qualifier = text(params, "Qualifier");
                 String payload = text(params, "Payload");
                 byte[] payloadBytes = payload == null ? new byte[0] : payload.getBytes(StandardCharsets.UTF_8);
+                LambdaPayloads.requireJson(payloadBytes);
                 RequestScopes.callAs(scheduleAccountId, region, () -> lambdaService.invoke(
                         region, functionName, qualifier, payloadBytes, InvocationType.Event));
                 LOG.debugv("Scheduler invoked Lambda (universal target): {0}", functionName);
