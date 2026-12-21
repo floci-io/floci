@@ -54,12 +54,16 @@ public final class LambdaArnUtils {
     /**
      * What Invoke takes as {@code FunctionName} out of a function reference: {@code name[:qualifier]} of a full or
      * partial function ARN ({@code arn:aws:lambda:region:account:function:name[:qualifier]},
-     * {@code account:function:name}), and a bare name or {@code name:qualifier} as it is. The qualifier stays, so
-     * the version or alias it names is the one invoked. Null for null.
+     * {@code account:function:name}) or {@code function:name}, and a bare name or {@code name:qualifier} as it is.
+     * The qualifier stays, so the version or alias it names is the one invoked. Null for null.
      */
     public static String invokeReference(String reference) {
         if (reference == null) {
             return null;
+        }
+        // In function:$LATEST, $LATEST is a qualifier and cannot be the name.
+        if (reference.startsWith("function:")) {
+            return reference.equals("function:$LATEST") ? reference : reference.substring("function:".length());
         }
         int at = reference.indexOf(":function:"); // partition-literal[arn-contains]: a partial function ARN has no arn: prefix to parse
         return at >= 0 ? reference.substring(at + ":function:".length()) : reference;
@@ -194,9 +198,8 @@ public final class LambdaArnUtils {
         if (AwsArnUtils.looksLikeArn(input)) {
             return parseFullArn(input);
         }
-        // In function:$LATEST, $LATEST is a qualifier and cannot be the name.
-        if (input.startsWith("function:") && !input.equals("function:$LATEST")) {
-            return parseNameWithOptionalQualifier(input.substring("function:".length()));
+        if (input.startsWith("function:")) {
+            return parseNameWithOptionalQualifier(invokeReference(input));
         }
         if (input.contains(":function:")) { // partition-literal[arn-contains]: a partial function ARN has no arn: prefix to parse
             return parsePartialArn(input);
