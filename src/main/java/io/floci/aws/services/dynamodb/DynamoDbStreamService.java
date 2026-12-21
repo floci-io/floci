@@ -328,16 +328,17 @@ public class DynamoDbStreamService {
         }
         int slot = slotOf(keys, table);
         synchronized (state) {
-            // Read under the monitor, so a shard's records are in time order too.
             Instant now = clock.instant();
             maintain(state, now);
             record.setApproximateCreationDateTime(now.getEpochSecond());
-            record.setCreatedAtMillis(now.toEpochMilli());
             Shard shard = state.openShard(slot);
             if (shard == null) {
                 // Disabled since the status check above, which closed every shard.
                 return;
             }
+            // Kept in order when the clock steps back, as AT_TIMESTAMP binary-searches them.
+            shard.lastCreatedAtMillis = Math.max(shard.lastCreatedAtMillis, now.toEpochMilli());
+            record.setCreatedAtMillis(shard.lastCreatedAtMillis);
             record.setSequenceNumber(sequence(state.counter.incrementAndGet()));
             shard.records.addLast(record);
             shard.lastSequence = record.getSequenceNumber();
@@ -901,6 +902,7 @@ public class DynamoDbStreamService {
         final RingBuffer<DynamoDbStreamRecord> records = new RingBuffer<>();
         /** The sequence number of the newest record ever added, or null. */
         String lastSequence;
+        long lastCreatedAtMillis;
         /** The sequence number of the newest record trimmed away, or null: a cursor at or before it lost records. */
         String trimmedThrough;
         String endingSequenceNumber;

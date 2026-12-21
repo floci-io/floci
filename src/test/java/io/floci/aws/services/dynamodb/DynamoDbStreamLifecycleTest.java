@@ -523,6 +523,22 @@ class DynamoDbStreamLifecycleTest {
     }
 
     @Test
+    void anIteratorAtATimeStillStartsAtTheFirstRecordWrittenAtOrAfterItWhenTheClockStepsBack() {
+        DynamoDbStreamService streams = streams(Settings.DEFAULTS);
+        String streamArn = enable(streams);
+        clock.advance(Duration.ofSeconds(1));
+        Instant first = clock.instant();
+        put(streams, "first");
+        clock.advance(Duration.ofMillis(-100));
+        put(streams, "second");
+        clock.advance(Duration.ofMillis(200));
+        put(streams, "third");
+
+        assertEquals(List.of("first", "second", "third"), keysAt(streams, streamArn, first.minusMillis(50)));
+        assertEquals(List.of("third"), keysAt(streams, streamArn, first.plusMillis(1)));
+    }
+
+    @Test
     void anIteratorAtATimeBeforeEveryRecordStartsAtTheOldestOne() {
         DynamoDbStreamService streams = streams(Settings.DEFAULTS);
         String streamArn = enable(streams);
