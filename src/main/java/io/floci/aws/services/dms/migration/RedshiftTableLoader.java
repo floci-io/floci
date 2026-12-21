@@ -20,6 +20,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Properties;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
 
 /**
  * Prepares target tables on a Redshift cluster or Serverless workgroup and loads staged S3 CSV objects through
@@ -83,6 +84,7 @@ public class RedshiftTableLoader {
             default -> throw new IllegalArgumentException(
                     "Unsupported TargetTablePrepMode: " + settings.targetTablePrepMode());
         }
+        recordDefinedKey(conn, qualifiedTable, table);
     }
 
     /**
@@ -180,11 +182,8 @@ public class RedshiftTableLoader {
                 sql.append(" NOT NULL");
             }
         }
-        List<TargetColumn> primaryKey = columns.stream()
-                .filter(column -> column.primaryKeyPosition() > 0)
-                .sorted(Comparator.comparingInt(TargetColumn::primaryKeyPosition))
-                .toList();
-        if (!primaryKey.isEmpty()) {
+        List<TargetColumn> primaryKey = keyColumns(table);
+        if (!primaryKey.isEmpty() && table.definedKeyName() == null) {
             sql.append(", PRIMARY KEY (");
             for (int i = 0; i < primaryKey.size(); i++) {
                 if (i > 0) {
@@ -196,6 +195,28 @@ public class RedshiftTableLoader {
         }
         sql.append(')');
         return sql.toString();
+    }
+
+    private static List<TargetColumn> keyColumns(TargetTable table) {
+        return table.columns().stream()
+                .filter(column -> column.primaryKeyPosition() > 0)
+                .sorted(Comparator.comparingInt(TargetColumn::primaryKeyPosition))
+                .toList();
+    }
+
+    /**
+     * Records a key a {@code define-primary-key} rule gave the table. Redshift does not enforce a key, which a
+     * PostgreSQL-backed table cannot say, so it is kept as the table's comment and rows that repeat a key still load.
+     */
+    private static void recordDefinedKey(Connection conn, String qualifiedTable, TargetTable table)
+            throws SQLException {
+        if (table.definedKeyName() == null) {
+            return;
+        }
+        String columns = keyColumns(table).stream().map(TargetColumn::name).collect(Collectors.joining(", "));
+        execute(conn, "COMMENT ON TABLE " + qualifiedTable + " IS "
+                + PostgresWire.quoteLiteral("primary key " + table.definedKeyName() + " (" + columns
+                + "), informational as in Redshift"));
     }
 
     /** PostgreSQL-backed Redshift containers do not define the {@code NVARCHAR} alias for {@code VARCHAR}. */

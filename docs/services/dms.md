@@ -350,8 +350,11 @@ both the PostgreSQL and the MySQL and MariaDB sources:
 - `define-primary-key` sets the primary key of the target table, in the order its `columns`
   gives, naming each column by its source name or its name on the target. Of several rules for
   one table the higher `rule-id` wins, and a column the target table does not have fails the
-  task. Without such a rule, a table that loses a primary key column to `remove-column` is
-  created without a primary key, since the remaining columns need not identify a row.
+  task. Redshift does not enforce a key and a PostgreSQL-backed table cannot say so, so the key
+  is recorded as the table's comment and no constraint is created: rows that repeat a key still
+  load. A key taken from the source stays a `PRIMARY KEY`. Without such a rule, a table that
+  loses a primary key column to `remove-column` is created without a primary key, since the
+  remaining columns need not identify a row.
 - A table the rules leave with no column to read fails the task before anything is written.
 - `add-before-image-columns`, the data-masking actions and tablespace rules are accepted and
   change nothing a full load writes.

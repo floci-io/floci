@@ -364,6 +364,6 @@ class TableTransformationsTest {
 
     private static TableTransformations.Rule rule(String action, String value, String oldValue) {
         return new TableTransformations.Rule(1, "\"1\"", "table", action, "%", "%", null, null, value, oldValue,
-                null, null, List.of());
+                null, null, List.of(), null);
     }
 }

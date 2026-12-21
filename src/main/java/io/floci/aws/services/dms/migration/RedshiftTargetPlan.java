@@ -69,6 +69,6 @@ record RedshiftTargetPlan(SourceTable read, TargetTable target) {
         String schema = targetSchema != null && !schemaRenamed ? targetSchema : transformed.schema();
         return new RedshiftTargetPlan(
                 new SourceTable(table.name(), table.view(), table.loadOrder(), readColumns),
-                new TargetTable(schema, transformed.table(), transformed.columns()));
+                new TargetTable(schema, transformed.table(), transformed.columns(), transformed.definedKeyName()));
     }
 }

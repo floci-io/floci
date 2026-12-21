@@ -54,14 +54,24 @@ public final class TableTransformations {
         }
     }
 
-    /** A table as the target receives it, its columns in order: the source's kept columns, then added ones. */
-    public record TargetTable(String schema, String table, List<TargetColumn> columns) {
+    /**
+     * A table as the target receives it, its columns in order: the source's kept columns, then added ones.
+     *
+     * @param definedKeyName the name a {@code define-primary-key} rule gave the key, or {@code null} when the key is
+     *                       the source's. Redshift does not enforce a key, so the target records a defined one without
+     *                       a uniqueness check.
+     */
+    public record TargetTable(String schema, String table, List<TargetColumn> columns, String definedKeyName) {
+
+        public TargetTable(String schema, String table, List<TargetColumn> columns) {
+            this(schema, table, columns, null);
+        }
     }
 
     /** One transformation rule. {@code value} and {@code oldValue} are {@code null} when the rule has none. */
     record Rule(long id, String label, String target, String action, String schemaName, String tableName,
                 String columnName, String dataTypeName, String value, String oldValue, DmsDataType dataType,
-                String expression, List<String> keyColumns) {
+                String expression, List<String> keyColumns, String keyName) {
 
         boolean matchesSchema(String schema) {
             return locates(schemaName, schema);
@@ -192,7 +202,9 @@ public final class TableTransformations {
             claim(claimants, schema, table, rule.value(), "the column rule " + rule.label() + " adds");
             result.add(new TargetColumn(null, rule.value(), rule.dataType(), true, 0, rule.expression()));
         }
-        return new TargetTable(targetSchema, targetTable, withPrimaryKey(schema, table, columns, result));
+        Optional<Rule> defined = first(DEFINE_PRIMARY_KEY, rule -> rule.matchesTable(schema, table));
+        return new TargetTable(targetSchema, targetTable, withPrimaryKey(schema, table, columns, result, defined),
+                defined.map(Rule::keyName).orElse(null));
     }
 
     /**
@@ -203,8 +215,7 @@ public final class TableTransformations {
      * @throws IllegalArgumentException when the rule names a column the target table does not have
      */
     private List<TargetColumn> withPrimaryKey(String schema, String table, List<TargetColumn> source,
-                                              List<TargetColumn> result) {
-        Optional<Rule> defined = first(DEFINE_PRIMARY_KEY, rule -> rule.matchesTable(schema, table));
+                                              List<TargetColumn> result, Optional<Rule> defined) {
         List<TargetColumn> keyed = new ArrayList<>(result.size());
         if (defined.isPresent()) {
             Rule rule = defined.get();
@@ -367,8 +378,10 @@ public final class TableTransformations {
                     + "\", which is not a DMS data type.");
         }
         List<String> keyColumns = List.of();
+        String keyName = null;
         if (DEFINE_PRIMARY_KEY.equals(action)) {
             keyColumns = requirePrimaryKeyDef(node, owner);
+            keyName = JsonMembers.requiredText(node.get("primary-key-def"), "name", owner + " primary-key-def");
         }
         if ("add-before-image-columns".equals(action)
                 && JsonMembers.optionalObject(node, "before-image-def", owner) == null) {
@@ -394,7 +407,7 @@ public final class TableTransformations {
         }
         String expression = JsonMembers.optionalText(node, "expression", owner);
         return new Rule(id, label, target, action, schemaName, tableName, columnName, dataTypeName, value, oldValue,
-                dataType, expression, keyColumns);
+                dataType, expression, keyColumns, keyName);
     }
 
     /** The only rule-target {@code action} applies to, or {@code null} when it applies to several. */

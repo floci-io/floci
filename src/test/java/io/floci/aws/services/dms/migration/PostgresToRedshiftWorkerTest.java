@@ -343,7 +343,9 @@ class PostgresToRedshiftWorkerTest {
 
         assertEquals(Set.of(ORDERS, CUSTOMERS), Set.copyOf(run.completed));
         assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"customers\" (")
-                && sql.endsWith(", PRIMARY KEY (\"name\"))") && !sql.contains("\"id\"")));
+                && !sql.contains("PRIMARY KEY") && !sql.contains("\"id\"")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COMMENT ON TABLE \"public\".\"customers\" IS ")
+                && sql.contains("primary key pk (name)")));
         assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"orders\" (")
                 && sql.endsWith(", PRIMARY KEY (\"id\"))")));
     }
