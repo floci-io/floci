@@ -127,6 +127,12 @@ public class RolesAnywhereService implements Resettable {
         boolean enabled = request.has("enabled") && !request.get("enabled").isNull()
                 && request.get("enabled").asBoolean();
         Map<String, String> tags = parseAndValidateTags(request.get("tags"));
+        String aliasName = hasNonNull(request, "aliasName")
+                ? validateAliasName(request.get("aliasName").asString())
+                : null;
+        Boolean crlDpRevocationEnabled = hasNonNull(request, "crlDpRevocationEnabled")
+                ? request.get("crlDpRevocationEnabled").asBoolean()
+                : null;
         List<NotificationSettingDetail> settings = defaultNotificationSettings();
         if (request.has("notificationSettings") && !request.get("notificationSettings").isNull()) {
             applyNotificationSettings(settings, request.get("notificationSettings"), regionResolver.getAccountId());
@@ -146,6 +152,9 @@ public class RolesAnywhereService implements Resettable {
         anchor.setUpdatedAt(now);
         anchor.setNotificationSettings(settings);
         anchor.setTags(tags);
+        anchor.setAliasName(aliasName);
+        anchor.setAliasArn(aliasArn(region, "trust-anchor", aliasName));
+        anchor.setCrlDpRevocationEnabled(crlDpRevocationEnabled);
 
         trustAnchors.put(key(region, id), anchor);
         return anchor;
@@ -160,9 +169,23 @@ public class RolesAnywhereService implements Resettable {
         requireObject(request, "Request body");
         String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
         Source newSource = hasNonNull(request, "source") ? parseAndValidateSource(request.get("source")) : null;
+        boolean hasAliasName = hasNonNull(request, "aliasName");
+        String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
+        Boolean newCrlDpRevocationEnabled = hasNonNull(request, "crlDpRevocationEnabled")
+                ? request.get("crlDpRevocationEnabled").asBoolean()
+                : null;
 
         if (newName != null) {
             anchor.setName(newName);
+        }
+        if (hasAliasName) {
+            anchor.setPreviousAliasName(previousAlias(anchor.getAliasName(), newAliasName,
+                    anchor.getPreviousAliasName()));
+            anchor.setAliasName(newAliasName);
+            anchor.setAliasArn(aliasArn(region, "trust-anchor", newAliasName));
+        }
+        if (newCrlDpRevocationEnabled != null) {
+            anchor.setCrlDpRevocationEnabled(newCrlDpRevocationEnabled);
         }
         if (newSource != null) {
             anchor.setSource(newSource);
@@ -397,8 +420,7 @@ public class RolesAnywhereService implements Resettable {
         }
         List<MappingRule> rules = new ArrayList<>();
         for (JsonNode ruleNode : request.get("mappingRules")) {
-            String specifier = requiredText(ruleNode, "specifier");
-            validateMappingSpecifier(certificateField, specifier);
+            String specifier = mappingSpecifier(certificateField, requiredText(ruleNode, "specifier"));
             rules.add(new MappingRule(specifier));
         }
 
@@ -419,7 +441,10 @@ public class RolesAnywhereService implements Resettable {
         if (specifiers == null || specifiers.isEmpty()) {
             mappings.removeIf(m -> field.equals(m.getCertificateField()));
         } else {
-            Set<String> toRemove = new LinkedHashSet<>(specifiers);
+            Set<String> toRemove = new LinkedHashSet<>();
+            for (String specifier : specifiers) {
+                toRemove.add(normalizedSpecifier(field, specifier));
+            }
             List<AttributeMapping> updated = new ArrayList<>();
             for (AttributeMapping mapping : mappings) {
                 if (!field.equals(mapping.getCertificateField())) {
@@ -454,6 +479,9 @@ public class RolesAnywhereService implements Resettable {
         requireTrustAnchorByArn(trustAnchorArn, region);
         boolean enabled = hasNonNull(request, "enabled") && request.get("enabled").asBoolean();
         Map<String, String> tags = parseAndValidateTags(request.get("tags"));
+        String aliasName = hasNonNull(request, "aliasName")
+                ? validateAliasName(request.get("aliasName").asString())
+                : null;
 
         String id = UUID.randomUUID().toString();
         String arn = regionResolver.buildArn(SERVICE, region, "crl/" + id);
@@ -469,6 +497,8 @@ public class RolesAnywhereService implements Resettable {
         crl.setCreatedAt(now);
         crl.setUpdatedAt(now);
         crl.setTags(tags);
+        crl.setAliasName(aliasName);
+        crl.setAliasArn(aliasArn(region, "crl", aliasName));
 
         crls.put(key(region, id), crl);
         return crl;
@@ -485,9 +515,16 @@ public class RolesAnywhereService implements Resettable {
         String newCrlData = hasNonNull(request, "crlData")
                 ? validateBase64(request.get("crlData").asString(), "crlData")
                 : null;
+        boolean hasAliasName = hasNonNull(request, "aliasName");
+        String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
 
         if (newName != null) {
             crl.setName(newName);
+        }
+        if (hasAliasName) {
+            crl.setPreviousAliasName(previousAlias(crl.getAliasName(), newAliasName, crl.getPreviousAliasName()));
+            crl.setAliasName(newAliasName);
+            crl.setAliasArn(aliasArn(region, "crl", newAliasName));
         }
         if (newCrlData != null) {
             crl.setCrlData(newCrlData);
@@ -888,7 +925,12 @@ public class RolesAnywhereService implements Resettable {
         if (!node.isArray()) {
             throw validation(field + " must be an array");
         }
-        String sizeViolation = SmithyValidationErrors.sizeOutOfRange(field, node.size(), 0, maxSize);
+        List<String> quoted = new ArrayList<>(node.size());
+        for (JsonNode item : node) {
+            quoted.add(item == null || item.isNull() ? "null" : item.asString());
+        }
+        String sizeViolation = SmithyValidationErrors.Violations.QUOTED.sizeOutOfRange(
+                field, "[" + String.join(", ", quoted) + "]", node.size(), 0, maxSize);
         if (sizeViolation != null) {
             throw SmithyValidationErrors.validationException(sizeViolation);
         }
@@ -911,6 +953,17 @@ public class RolesAnywhereService implements Resettable {
             throw validation("Invalid name: " + name);
         }
         return name;
+    }
+
+    private String aliasArn(String region, String resourceType, String aliasName) {
+        return aliasName == null || aliasName.isEmpty()
+                ? null
+                : regionResolver.buildArn(SERVICE, region, "alias/" + resourceType + "/" + aliasName);
+    }
+
+    /** The alias a resource had before this change, which an update to a different name keeps. */
+    private static String previousAlias(String current, String updated, String previous) {
+        return current != null && !current.isEmpty() && !current.equals(updated) ? current : previous;
     }
 
     private String validateAliasName(String aliasName) {
@@ -950,18 +1003,28 @@ public class RolesAnywhereService implements Resettable {
         return certificateField;
     }
 
-    private void validateMappingSpecifier(String certificateField, String specifier) {
-        if ("x509SAN".equals(certificateField) && !isValidSanSpecifier(specifier)) {
-            throw validation("Invalid mapping rule specifier '" + specifier + "' for certificateField x509SAN");
+    /**
+     * The specifier as a profile reports it. A SAN {@code Name} and {@code Name/} both mean every name, which
+     * is reported as {@code Name/*}.
+     */
+    private static String normalizedSpecifier(String certificateField, String specifier) {
+        if ("x509SAN".equals(certificateField) && ("Name".equals(specifier) || "Name/".equals(specifier))) {
+            return "Name/*";
         }
+        return specifier;
+    }
+
+    private String mappingSpecifier(String certificateField, String specifier) {
+        if ("x509SAN".equals(certificateField) && !isValidSanSpecifier(specifier)) {
+            throw validation("Unable to validate specifier (" + specifier
+                    + ") on the target (SUBJECT_ALTERNATIVE_NAME)");
+        }
+        return normalizedSpecifier(certificateField, specifier);
     }
 
     private static boolean isValidSanSpecifier(String specifier) {
-        if ("DNS".equals(specifier) || "URI".equals(specifier) || "Name".equals(specifier)) {
-            return true;
-        }
-        return specifier.startsWith("Name/") && specifier.length() > "Name/".length()
-                && !specifier.substring("Name/".length()).isBlank();
+        return "DNS".equals(specifier) || "URI".equals(specifier) || "Name".equals(specifier)
+                || specifier.startsWith("Name/");
     }
 
     private void validateX509CertificateBundle(String certData) {

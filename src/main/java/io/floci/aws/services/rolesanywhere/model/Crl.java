@@ -19,6 +19,9 @@ public class Crl {
     private String createdAt;
     private String updatedAt;
     private Map<String, String> tags = new LinkedHashMap<>();
+    private String aliasName;
+    private String aliasArn;
+    private String previousAliasName;
 
     public Crl() {
     }
@@ -93,5 +96,29 @@ public class Crl {
 
     public void setTags(Map<String, String> tags) {
         this.tags = tags;
+    }
+
+    public String getAliasName() {
+        return aliasName;
+    }
+
+    public void setAliasName(String aliasName) {
+        this.aliasName = aliasName;
+    }
+
+    public String getAliasArn() {
+        return aliasArn;
+    }
+
+    public void setAliasArn(String aliasArn) {
+        this.aliasArn = aliasArn;
+    }
+
+    public String getPreviousAliasName() {
+        return previousAliasName;
+    }
+
+    public void setPreviousAliasName(String previousAliasName) {
+        this.previousAliasName = previousAliasName;
     }
 }

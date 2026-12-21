@@ -1,6 +1,7 @@
 package io.floci.aws.services.dms;
 
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.DmsTestCertificate;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;

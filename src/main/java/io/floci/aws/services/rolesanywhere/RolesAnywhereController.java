@@ -431,6 +431,18 @@ public class RolesAnywhereController {
         node.put("enabled", anchor.isEnabled());
         node.put("createdAt", anchor.getCreatedAt());
         node.put("updatedAt", anchor.getUpdatedAt());
+        if (anchor.getAliasName() != null) {
+            node.put("aliasName", anchor.getAliasName());
+        }
+        if (anchor.getAliasArn() != null) {
+            node.put("aliasArn", anchor.getAliasArn());
+        }
+        if (anchor.getPreviousAliasName() != null) {
+            node.put("previousAliasName", anchor.getPreviousAliasName());
+        }
+        if (anchor.getCrlDpRevocationEnabled() != null) {
+            node.put("crlDpRevocationEnabled", anchor.getCrlDpRevocationEnabled());
+        }
         if (anchor.getSource() != null) {
             Source source = anchor.getSource();
             ObjectNode sourceNode = node.putObject("source");
@@ -529,6 +541,15 @@ public class RolesAnywhereController {
         node.put("trustAnchorArn", crl.getTrustAnchorArn());
         node.put("createdAt", crl.getCreatedAt());
         node.put("updatedAt", crl.getUpdatedAt());
+        if (crl.getAliasName() != null) {
+            node.put("aliasName", crl.getAliasName());
+        }
+        if (crl.getAliasArn() != null) {
+            node.put("aliasArn", crl.getAliasArn());
+        }
+        if (crl.getPreviousAliasName() != null) {
+            node.put("previousAliasName", crl.getPreviousAliasName());
+        }
         return node;
     }
 

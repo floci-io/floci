@@ -10,6 +10,7 @@ import io.floci.aws.services.rolesanywhere.model.NotificationSettingDetail;
 import io.floci.aws.services.rolesanywhere.model.Profile;
 import io.floci.aws.services.rolesanywhere.model.Subject;
 import io.floci.aws.services.rolesanywhere.model.TrustAnchor;
+import io.floci.aws.testing.DmsTestCertificate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -17,6 +18,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -37,25 +39,7 @@ class RolesAnywhereServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final String TEST_CERTIFICATE_PEM = String.join("\n",
-            "-----BEGIN CERTIFICATE-----",
-            "MIIC9DCCAdygAwIBAgIUfzabzD8tJ09yniczWJ44kUZYWkAwDQYJKoZIhvcNAQEL",
-            "BQAwGTEXMBUGA1UEAwwOZmxvY2ktZG1zLXRlc3QwIBcNMjYxMjA0MDk1MjQ4WhgP",
-            "MjEyNjExMTAwOTUyNDhaMBkxFzAVBgNVBAMMDmZsb2NpLWRtcy10ZXN0MIIBIjAN",
-            "BgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwEHVZstYNZkxX7NTJlTVtN2nW+zH",
-            "JVBBatmvj1zTABrltJze1Ue1qSkWQt1Tr2+YAxM74cGj4x+f8DVjCjv1apWylaZw",
-            "rVrTSly7SNC0LUXcj1GBmyblNHlQADrgMN8gG0hvjcr3cTlBgofNVAcMjWozCr0B",
-            "DCH5mS0lYK+Ue8F96xgkhuIIMD23G/eK9iFi6Iglq9y7kmLx/51Qq8dX0v7KmSWe",
-            "fUjfvZYUfTe+1wheE0w7DqxOx7NxmtwbpdMV8MauHD8mJpOBTIb/Se684POwm2n+",
-            "bKUe0fFtolePb84p5E5ygFokpavBJvFYZkNGwST9GQjBmTHuhh1jXG2pUQIDAQAB",
-            "ozIwMDAdBgNVHQ4EFgQUxsp1n5i+NT4QZYrTjvM/i97p+qswDwYDVR0TAQH/BAUw",
-            "AwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAG9zQOyfzKTQe8JhySyrVleUdtiIcwwfL",
-            "92DVu0HPciz5stlULtPuc40Y2kpIwWjCkFA+gP26W/h9tEYL0nMoKEYoD8Rnxuw+",
-            "8GXZrMI2cGYTXuberP5vTnRmcUUuyjVx4Ewd0FhZKFl9tlkdDUWAfyG0nN1b8yGC",
-            "TDohLdOgEQBkpvwwhi/liTJZgGd2IDums1E2wkgvOnYWxAZwVzECFbLJPrRvhCfu",
-            "eJEDR/wl9qt+TI8+F3R+6WOqdlG1gy8gEtxH/q2Gpii/6oM1sig8Q/XUlKIdEQ9T",
-            "WjMC6tpZFTPj5/7onCJQx/lu6aM5rGd8w+5yDDXlRJok3kXIHzBLMw==",
-            "-----END CERTIFICATE-----") + "\n";
+    private static final String TEST_CERTIFICATE_PEM = DmsTestCertificate.PEM;
 
     private RolesAnywhereService service;
 
@@ -419,6 +403,7 @@ class RolesAnywhereServiceTest {
                 () -> service.putAttributeMapping(profile.getProfileId(), badMapping, REGION));
         assertEquals("ValidationException", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
+        assertEquals("Unable to validate specifier (CN) on the target (SUBJECT_ALTERNATIVE_NAME)", ex.getMessage());
 
         ObjectNode validMapping = MAPPER.createObjectNode().put("certificateField", "x509SAN");
         ArrayNode rules = validMapping.putArray("mappingRules");
@@ -427,6 +412,55 @@ class RolesAnywhereServiceTest {
         rules.addObject().put("specifier", "Name/*");
         Profile mapped = service.putAttributeMapping(profile.getProfileId(), validMapping, REGION);
         assertEquals(3, mapped.getAttributeMappings().getFirst().getMappingRules().size());
+    }
+
+    @Test
+    void x509SanNameWithoutAKeyIsReportedAsNameWildcard() {
+        ObjectNode profileReq = MAPPER.createObjectNode().put("name", "san-name-profile");
+        profileReq.putArray("roleArns").add("arn:aws:iam::000000000000:role/Demo");
+        Profile profile = service.createProfile(profileReq, REGION);
+
+        for (String specifier : List.of("Name", "Name/")) {
+            ObjectNode mapping = MAPPER.createObjectNode().put("certificateField", "x509SAN");
+            mapping.putArray("mappingRules").addObject().put("specifier", specifier);
+            Profile mapped = service.putAttributeMapping(profile.getProfileId(), mapping, REGION);
+            assertEquals("Name/*", mapped.getAttributeMappings().getFirst().getMappingRules().getFirst()
+                    .getSpecifier(), specifier);
+        }
+
+        Profile cleared = service.deleteAttributeMapping(profile.getProfileId(), "x509SAN", List.of("Name"), REGION);
+        assertTrue(cleared.getAttributeMappings().isEmpty());
+    }
+
+    @Test
+    void trustAnchorAndCrlKeepAliasNamesAndCrlDpRevocation() {
+        ObjectNode anchorReq = trustAnchorRequest("alias-anchor");
+        anchorReq.put("aliasName", "team/anchor-v1").put("crlDpRevocationEnabled", true);
+        TrustAnchor anchor = service.createTrustAnchor(anchorReq, REGION);
+        assertEquals("team/anchor-v1", anchor.getAliasName());
+        assertTrue(anchor.getAliasArn().endsWith(":alias/trust-anchor/team/anchor-v1"));
+        assertEquals(Boolean.TRUE, anchor.getCrlDpRevocationEnabled());
+
+        TrustAnchor updated = service.updateTrustAnchor(anchor.getTrustAnchorId(),
+                MAPPER.createObjectNode().put("aliasName", "team/anchor-v2").put("crlDpRevocationEnabled", false),
+                REGION);
+        assertEquals("team/anchor-v2", updated.getAliasName());
+        assertEquals("team/anchor-v1", updated.getPreviousAliasName());
+        assertEquals(Boolean.FALSE, updated.getCrlDpRevocationEnabled());
+        TrustAnchor untouched = service.updateTrustAnchor(anchor.getTrustAnchorId(),
+                MAPPER.createObjectNode().put("name", "renamed-anchor"), REGION);
+        assertEquals("team/anchor-v2", untouched.getAliasName());
+        assertEquals(Boolean.FALSE, untouched.getCrlDpRevocationEnabled());
+
+        ObjectNode crlReq = MAPPER.createObjectNode().put("name", "alias-crl")
+                .put("crlData", "AAAA").put("trustAnchorArn", anchor.getTrustAnchorArn())
+                .put("aliasName", "team/crl-v1");
+        Crl crl = service.importCrl(crlReq, REGION);
+        assertEquals("team/crl-v1", crl.getAliasName());
+        assertTrue(crl.getAliasArn().endsWith(":alias/crl/team/crl-v1"));
+        Crl renamed = service.updateCrl(crl.getCrlId(), MAPPER.createObjectNode().put("aliasName", "team/crl-v2"), REGION);
+        assertEquals("team/crl-v2", renamed.getAliasName());
+        assertEquals("team/crl-v1", renamed.getPreviousAliasName());
     }
 
     @Test
@@ -439,9 +473,13 @@ class RolesAnywhereServiceTest {
         AwsException ex = assertThrows(AwsException.class, () -> service.createProfile(req, REGION));
         assertEquals("ValidationException", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
+        List<String> listed = new ArrayList<>();
+        for (int i = 0; i < 251; i++) {
+            listed.add("arn:aws:iam::000000000000:role/Role" + i);
+        }
         assertEquals(
-                "1 validation error detected: Value at 'roleArns' failed to satisfy constraint: "
-                        + "Member must have length less than or equal to 250",
+                "1 validation error detected: Value '[" + String.join(", ", listed) + "]' at 'roleArns' failed to "
+                        + "satisfy constraint: Member must have length less than or equal to 250",
                 ex.getMessage());
     }
 

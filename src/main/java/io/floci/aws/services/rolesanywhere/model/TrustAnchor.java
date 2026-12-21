@@ -21,6 +21,10 @@ public class TrustAnchor {
     private String updatedAt;
     private List<NotificationSettingDetail> notificationSettings = new ArrayList<>();
     private Map<String, String> tags = new LinkedHashMap<>();
+    private String aliasName;
+    private String aliasArn;
+    private String previousAliasName;
+    private Boolean crlDpRevocationEnabled;
 
     public TrustAnchor() {
     }
@@ -95,5 +99,37 @@ public class TrustAnchor {
 
     public void setTags(Map<String, String> tags) {
         this.tags = tags;
+    }
+
+    public String getAliasName() {
+        return aliasName;
+    }
+
+    public void setAliasName(String aliasName) {
+        this.aliasName = aliasName;
+    }
+
+    public String getAliasArn() {
+        return aliasArn;
+    }
+
+    public void setAliasArn(String aliasArn) {
+        this.aliasArn = aliasArn;
+    }
+
+    public String getPreviousAliasName() {
+        return previousAliasName;
+    }
+
+    public void setPreviousAliasName(String previousAliasName) {
+        this.previousAliasName = previousAliasName;
+    }
+
+    public Boolean getCrlDpRevocationEnabled() {
+        return crlDpRevocationEnabled;
+    }
+
+    public void setCrlDpRevocationEnabled(Boolean crlDpRevocationEnabled) {
+        this.crlDpRevocationEnabled = crlDpRevocationEnabled;
     }
 }

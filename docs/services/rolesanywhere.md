@@ -52,6 +52,12 @@ settings, and tagging. Resources are persisted and isolated by account and regio
 - X.509 certificate bundles are parsed for valid PEM certificate syntax and CRL payloads are
   validated for base64 encoding; certificate chains and revocation signatures are not verified
   against a CA.
+- A `trustAnchorId` is checked against the UUID part of the model's pattern only. AWS checks and quotes the
+  whole pattern, which also allows an ARN or an alias around the UUID. Reading those forms needs the IAM tables,
+  so an ARN or alias in `trustAnchorId` is refused as an invalid ID for now.
+- Aliases of trust anchors and CRLs are reported as `alias/trust-anchor/<name>` and `alias/crl/<name>`, as the
+  profile alias is `alias/profile/<name>`. `crlDpRevocationEnabled` is stored and reported on trust anchors but does
+  not change how a CRL is read.
 - Default notification settings (`CA_CERTIFICATE_EXPIRY` and `END_ENTITY_CERTIFICATE_EXPIRY`,
   threshold `45`, channel `ALL`) are initialized on each trust anchor with `configuredBy` set to
   the `rolesanywhere` service principal. Custom settings record the caller's account ID.
