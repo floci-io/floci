@@ -1837,6 +1837,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         long gsiBackfillMs();
 
         /**
+         * Milliseconds after an UpdateTimeToLive change before the table takes another. AWS waits one hour.
+         * 0 takes changes at once.
+         * Env: FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS
+         */
+        @WithDefault("0")
+        long ttlChangeIntervalMs();
+
+        /**
          * Seconds LatestRestorableDateTime of point-in-time recovery trails the current time. AWS
          * keeps it about five minutes behind.
          * Env: FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS

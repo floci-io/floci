@@ -551,6 +551,7 @@ floci:
       table-updating-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_UPDATING_MS. Milliseconds UpdateTable keeps a table UPDATING.
       gsi-allocation-ms: 0                 # FLOCI_SERVICES_DYNAMODB_GSI_ALLOCATION_MS. Milliseconds a new index stays in resource allocation.
       gsi-backfill-ms: 0                   # FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS. Milliseconds a new index stays backfilling.
+      ttl-change-interval-ms: 0            # FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS. Milliseconds after a TTL change before the table takes another.
       latest-restorable-lag-seconds: 300   # FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS. How far LatestRestorableDateTime trails now.
       stream-shard-count: 1                # FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT. Open shards per stream (native engine).
       stream-shard-rollover-seconds: 0     # FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS. 0: shards stay open.

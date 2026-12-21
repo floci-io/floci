@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -30,17 +31,25 @@ class DynamoDbTimeToLiveTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String NO_TABLE_NAME = "The parameter 'TableName' is required but was not present in the request";
     private static final String NOT_FOUND = "Requested resource not found: Table: Absent not found";
+    private static final String INTERVAL = "Time to live has been modified multiple times within a fixed interval";
     private static final String GRIN = new String(Character.toChars(0x1F600));
 
     private NativeDynamoDbJsonHandler handler;
+    private MutableClock clock;
 
     @BeforeEach
     void setUp() {
+        start(Duration.ZERO);
+    }
+
+    private void start(Duration changeInterval) {
+        clock = new MutableClock();
         InMemoryStorage<String, TableDefinition> tableStore = new InMemoryStorage<>();
         DynamoDbStreamService streams = new DynamoDbStreamService(MAPPER, tableStore,
-                DynamoDbStreamService.Settings.DEFAULTS, new MutableClock());
-        DynamoDbService service = new DynamoDbService(tableStore, null, new RegionResolver(REGION, ACCOUNT),
-                streams, null);
+                DynamoDbStreamService.Settings.DEFAULTS, clock);
+        DynamoDbService service = new DynamoDbService(tableStore, null, null, null, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT), streams, null, null, MAPPER, 0, 0, 0, clock,
+                Runnable::run, DynamoDbService.TableStateWindows.NONE, changeInterval.toMillis());
         handler = new NativeDynamoDbJsonHandler(service, streams, null, MAPPER);
         service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, REGION);
@@ -173,6 +182,37 @@ class DynamoDbTimeToLiveTest {
         assertDescribes("DISABLED", null);
         setTtl(true, "expiresAt");
         assertDescribes("ENABLED", "expiresAt");
+    }
+
+    @Test
+    void updateTimeToLive_withinChangeInterval_refusesTheNextChange() throws Exception {
+        start(Duration.ofHours(1));
+        setTtl(true, "ttl");
+        assertRefused(update("Users", spec(false, "ttl")), INTERVAL);
+        assertDescribes("ENABLED", "ttl");
+        clock.advance(Duration.ofMinutes(59));
+        assertRefused(update("Users", spec(false, "ttl")), INTERVAL);
+        clock.advance(Duration.ofMinutes(1));
+        setTtl(false, "ttl");
+        assertDescribes("DISABLED", null);
+        assertRefused(update("Users", spec(true, "ttl")), INTERVAL);
+        clock.advance(Duration.ofHours(1));
+        setTtl(true, "expiresAt");
+        assertDescribes("ENABLED", "expiresAt");
+    }
+
+    @Test
+    void updateTimeToLive_withinChangeInterval_stateRefusalsComeFirst() throws Exception {
+        start(Duration.ofHours(1));
+        setTtl(true, "ttl");
+        clock.advance(Duration.ofMinutes(30));
+        String different = "TimeToLive is active on a different AttributeName: current AttributeName is ttl";
+        assertRefused(update("Users", spec(true, "ttl")), "TimeToLive is already enabled");
+        assertRefused(update("Users", spec(true, "expiresAt")), different);
+        assertRefused(update("Users", spec(false, "expiresAt")), different);
+        clock.advance(Duration.ofMinutes(30));
+        setTtl(false, "ttl");
+        assertRefused(update("Users", spec(false, "ttl")), "TimeToLive is already disabled");
     }
 
     @Test

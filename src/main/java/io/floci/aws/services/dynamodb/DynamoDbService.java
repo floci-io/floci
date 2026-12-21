@@ -180,6 +180,7 @@ public class DynamoDbService {
     private S3Service s3Service;
     private DynamoDbTransactionConflicts transactionConflicts = DynamoDbTransactionConflicts.OFF;
     private boolean unknownRegionsAllowed;
+    private final long ttlChangeIntervalMs;
     private final int vectorIndexAllocationSeconds;
     private final int vectorIndexBackfillSeconds;
     private final Map<String, PendingWindow> pendingWindows = new ConcurrentHashMap<>();
@@ -245,7 +246,8 @@ public class DynamoDbService {
                 config.services().dynamodb().tableUpdatingMs(),
                 config.services().dynamodb().gsiAllocationMs(),
                 config.services().dynamodb().gsiBackfillMs(),
-                WindowTimer.DELAYED));
+                WindowTimer.DELAYED),
+             config.services().dynamodb().ttlChangeIntervalMs());
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
         this.unknownRegionsAllowed = config.partitions().allowUnknownRegions();
@@ -305,7 +307,7 @@ public class DynamoDbService {
                     TableStateWindows tableStateWindows) {
         this(tableStore, itemStore, null, null, new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver,
              streamService, kinesisForwarder, null, null, 0, 0, 0, Clock.systemUTC(),
-             command -> Thread.ofVirtual().start(command), tableStateWindows);
+             command -> Thread.ofVirtual().start(command), tableStateWindows, 0);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -372,7 +374,7 @@ public class DynamoDbService {
         this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
              streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
              vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, command -> Thread.ofVirtual().start(command),
-             TableStateWindows.NONE);
+             TableStateWindows.NONE, 0);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -393,7 +395,7 @@ public class DynamoDbService {
                     Executor exportExecutor) {
         this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
              streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
-             vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, exportExecutor, TableStateWindows.NONE);
+             vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, exportExecutor, TableStateWindows.NONE, 0);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -412,8 +414,10 @@ public class DynamoDbService {
                     int latestRestorableLagSeconds,
                     Clock clock,
                     Executor exportExecutor,
-                    TableStateWindows tableStateWindows) {
+                    TableStateWindows tableStateWindows,
+                    long ttlChangeIntervalMs) {
         this.tableStateWindows = tableStateWindows;
+        this.ttlChangeIntervalMs = ttlChangeIntervalMs;
         this.tableStore = tableStore;
         this.itemStore = itemStore;
         this.exportStore = exportStore;
@@ -3891,8 +3895,15 @@ public class DynamoDbService {
             if (ttlOn && enabled) {
                 throw new AwsException("ValidationException", "TimeToLive is already enabled", 400);
             }
+            Instant now = clock.instant();
+            Instant lastChange = table.getTtlChangedAt();
+            if (ttlChangeIntervalMs > 0 && lastChange != null && now.isBefore(lastChange.plusMillis(ttlChangeIntervalMs))) {
+                throw new AwsException("ValidationException",
+                        "Time to live has been modified multiple times within a fixed interval", 400);
+            }
             table.setTtlAttributeName(ttlAttributeName);
             table.setTtlEnabled(enabled);
+            table.setTtlChangedAt(now);
             tableStore.put(storageKey, table);
         }
         LOG.infov("Updated TTL for table {0}: enabled={1}, attr={2}", canonicalTableName, enabled, ttlAttributeName);
