@@ -175,15 +175,19 @@ are registered in Floci's own `SchemaRegistry` (now just a raw-SDL cache; nothin
 in-process) and persisted to the schema store.
 
 After `StartSchemaCreation` reaches `SUCCESS`, `GetType` and `ListTypes` return types from that schema.
-AppSync reprints SDL with line breaks around the type body. For `format=JSON`, Floci returns a compact
+Floci prints descriptions above their types, fields and enum values in SDL. For `format=JSON`, Floci returns a compact
 type definition with directive names and nested type references. It omits null members and reports a
 named type reference by name alone. Directive arguments are not included.
 An unknown format such as `YAML` returns HTTP 200 with the requested format and an SDL definition.
 Floci also accepts an omitted format and defaults to SDL. A missing type returns HTTP 404 with
 `NotFoundException` and the message `Type not found.`
 A failed update keeps the previous schema. A successful update replaces its types.
-Types created with `CreateType` take precedence by name and keep their stored format. Deleting an explicit
-type makes the schema declaration visible again.
+
+Before the first successful upload, you can create individual types with `CreateType`. A successful upload
+replaces these definitions. After that, `CreateType`, `UpdateType` and `DeleteType` change the active SDL
+schema. A duplicate name returns HTTP 400 with `BadRequestException`. Floci validates the full schema
+before saving it for introspection and query execution. For example, deleting a type still referenced
+by a field fails and leaves the schema unchanged.
 
 At execution time, Floci calls the sidecar's `/v1/plan` to learn which `(type, field)` coordinates
 a query will visit and what directives are on each, computes `@aws_auth`/IAM/Cognito/Lambda

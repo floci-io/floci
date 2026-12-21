@@ -633,19 +633,18 @@ public class AppSyncService {
     public synchronized AppSyncType createType(String apiId, Map<String, Object> request) {
         assertSchemaNotBusy(apiId);
         getGraphqlApi(apiId);
-        String definition = (String) request.get("definition");
-        if (definition == null) {
-            throw new AwsException("BadRequestException", "A type definition is required", 400);
-        }
+        String definition = typeDefinition(request);
+        String sdl = schemaStore.get(apiId).orElse(null);
         String name = (String) request.get("name");
         if (name == null || name.isBlank()) {
-            name = extractTypeNameFromDefinition(definition);
+            name = schemaCompiler.typeDefinitions(definition).keySet().stream().findFirst()
+                    .orElseGet(() -> extractTypeNameFromDefinition(definition));
         }
         if (name == null || name.isBlank()) {
             throw new AwsException("BadRequestException", "A type name is required", 400);
         }
         String typeKey = apiKey(apiId, name);
-        if (typeStore.get(typeKey).isPresent()) {
+        if (sdl == null ? typeStore.get(typeKey).isPresent() : schemaCompiler.typeDefinitions(sdl).containsKey(name)) {
             throw new AwsException("BadRequestException", "Type with name %s already exists.".formatted(name), 400);
         }
         Object formatValue = request.get("format");
@@ -660,7 +659,11 @@ public class AppSyncService {
         type.setDescription((String) request.get("description"));
         type.setFormat(format.name());
 
-        typeStore.put(typeKey, type);
+        if (sdl == null) {
+            typeStore.put(typeKey, type);
+        } else {
+            saveSchema(apiId, sdl + "\n" + definition);
+        }
         return type;
     }
 
@@ -670,9 +673,13 @@ public class AppSyncService {
 
     public AppSyncType getType(String apiId, String typeName, String format) {
         assertSchemaNotBusy(apiId);
-        return typeStore.get(apiKey(apiId, typeName))
-                .or(() -> regionalApi(apiId).map(api -> schemaTypes(apiId, format).get(typeName)))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Type not found.", 404));
+        String sdl = regionalApi(apiId).flatMap(api -> schemaStore.get(apiId)).orElse(null);
+        AppSyncType type = sdl == null ? typeStore.get(apiKey(apiId, typeName)).orElse(null)
+                : schemaTypes(apiId, sdl, format).get(typeName);
+        if (type == null) {
+            throw new AwsException("NotFoundException", "Type not found.", 404);
+        }
+        return type;
     }
 
     public Page<AppSyncType> listTypes(String apiId, Integer maxResults, String nextToken) {
@@ -682,19 +689,15 @@ public class AppSyncService {
     public Page<AppSyncType> listTypes(String apiId, Integer maxResults, String nextToken, String format) {
         getGraphqlApi(apiId);
         assertSchemaNotBusy(apiId);
-        Map<String, AppSyncType> types = schemaTypes(apiId, format);
-        for (AppSyncType explicit : typeStore.scan(k -> k.startsWith(apiId + "::"))) {
-            types.put(explicit.getName(), explicit);
-        }
-        return paginate(new ArrayList<>(types.values()), nextToken, maxResults);
+        String sdl = schemaStore.get(apiId).orElse(null);
+        // Before the first successful upload, CreateType can build an incomplete schema one type at a time.
+        List<AppSyncType> types = sdl == null ? typeStore.scan(k -> k.startsWith(apiId + "::"))
+                : new ArrayList<>(schemaTypes(apiId, sdl, format).values());
+        return paginate(types, nextToken, maxResults);
     }
 
-    private Map<String, AppSyncType> schemaTypes(String apiId, String format) {
+    private Map<String, AppSyncType> schemaTypes(String apiId, String sdl, String format) {
         Map<String, AppSyncType> types = new LinkedHashMap<>();
-        String sdl = schemaStore.get(apiId).orElse(null);
-        if (sdl == null) {
-            return types;
-        }
         boolean json = "JSON".equals(format);
         Map<String, String> definitions = json ? jsonTypeDefinitions(sdl) : schemaCompiler.typeDefinitions(sdl);
         definitions.forEach((name, definition) -> {
@@ -731,34 +734,51 @@ public class AppSyncService {
         return definitions;
     }
 
-    private AppSyncType explicitType(String apiId, String typeName) {
-        return typeStore.get(apiKey(apiId, typeName))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Type not found: " + typeName, 404));
+    private String typeDefinition(Map<String, Object> request) {
+        String definition = (String) request.get("definition");
+        if (definition == null || definition.isBlank()) {
+            throw new AwsException("BadRequestException", "A type definition is required", 400);
+        }
+        return definition;
+    }
+
+    private void saveSchema(String apiId, String sdl) {
+        schemaCompiler.validate(sdl);
+        schemaStore.put(apiId, sdl);
+        schemaRegistry.register(apiId, sdl);
     }
 
     public synchronized AppSyncType updateType(String apiId, String typeName, Map<String, Object> request) {
-        assertSchemaNotBusy(apiId);
-        AppSyncType existing = explicitType(apiId, typeName);
+        AppSyncType existing = getType(apiId, typeName);
         Object formatValue = request.get("format");
         if (formatValue == null) {
             throw new AwsException("BadRequestException", "A type format is required", 400);
         }
         TypeFormat format = parseEnum(TypeFormat.class, formatValue);
         if (request.containsKey("definition")) {
-            existing.setDefinition((String) request.get("definition"));
+            existing.setDefinition(typeDefinition(request));
         }
         if (request.containsKey("description")) {
             existing.setDescription((String) request.get("description"));
         }
         existing.setFormat(format.name());
-        typeStore.put(apiKey(apiId, typeName), existing);
+        String sdl = schemaStore.get(apiId).orElse(null);
+        if (sdl == null) {
+            typeStore.put(apiKey(apiId, typeName), existing);
+        } else if (request.containsKey("definition")) {
+            saveSchema(apiId, schemaCompiler.replaceType(sdl, typeName, existing.getDefinition()));
+        }
         return existing;
     }
 
     public synchronized void deleteType(String apiId, String typeName) {
-        assertSchemaNotBusy(apiId);
-        explicitType(apiId, typeName);
-        typeStore.delete(apiKey(apiId, typeName));
+        getType(apiId, typeName);
+        String sdl = schemaStore.get(apiId).orElse(null);
+        if (sdl == null) {
+            typeStore.delete(apiKey(apiId, typeName));
+        } else {
+            saveSchema(apiId, schemaCompiler.replaceType(sdl, typeName, ""));
+        }
     }
 
     // ──────────────────────────── API Keys ────────────────────────────

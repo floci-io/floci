@@ -173,12 +173,28 @@ public class SidecarSchemaCompiler {
     public Map<String, String> typeDefinitions(String sdl) {
         Map<String, String> types = new LinkedHashMap<>();
         for (Declaration declaration : declarations(sdl)) {
-            if (!declaration.kind().equals("schema") && !declaration.kind().equals("directive")) {
+            if (declaration.isType()) {
                 types.merge(declaration.name(), sdl.substring(declaration.start(), declaration.end()),
                         (base, extension) -> base + "\n" + extension);
             }
         }
         return types;
+    }
+
+    public String replaceType(String sdl, String name, String replacement) {
+        StringBuilder edited = new StringBuilder();
+        int offset = 0;
+        for (Declaration declaration : declarations(sdl)) {
+            if (declaration.isType() && declaration.name().equals(name)) {
+                edited.append(sdl, offset, declaration.start());
+                // The replacement covers the base declaration and all of its extensions.
+                if (offset == 0) {
+                    edited.append(replacement);
+                }
+                offset = declaration.end();
+            }
+        }
+        return edited.append(sdl, offset, sdl.length()).toString();
     }
 
     // AppSync prints the declaration header and each member with a blank line after it.
@@ -207,9 +223,16 @@ public class SidecarSchemaCompiler {
                 appendMember(printed, definition.substring(start, tokens.start()));
                 printed.append("}\n");
                 start = tokens.end();
+            } else if (depth == 1 && token.equals("\"") && !previous.equals("=")) {
+                appendMember(printed, definition.substring(start, tokens.start()));
+                start = tokens.start();
             } else if (depth == 1 && !previous.equals("@")
                     && isMember(tokens, fieldSuffix, enumeration)) {
-                appendMember(printed, definition.substring(start, tokens.start()));
+                if (previous.equals("\"") && definition.charAt(start) == '"') {
+                    printed.append(definition.substring(start, tokens.start()).strip()).append('\n');
+                } else {
+                    appendMember(printed, definition.substring(start, tokens.start()));
+                }
                 start = tokens.start();
             }
             depth += depthChange(token);
@@ -301,7 +324,11 @@ public class SidecarSchemaCompiler {
         };
     }
 
-    private record Declaration(String kind, String name, int start, int end) {}
+    private record Declaration(String kind, String name, int start, int end) {
+        boolean isType() {
+            return !kind.equals("schema") && !kind.equals("directive");
+        }
+    }
 
     // Mask strings and comments without shifting offsets, then slice the original SDL at top-level declarations.
     private List<Declaration> declarations(String sdl) {
