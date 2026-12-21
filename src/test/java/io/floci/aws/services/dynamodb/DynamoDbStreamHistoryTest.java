@@ -161,14 +161,18 @@ class DynamoDbStreamHistoryTest {
     }
 
     @Test
-    void aTimestampIsRoundedToTheMillisecondAndAnInfiniteOneIsAheadOfTheClock() {
+    void aTimestampIsRoundedToTheMillisecondAndMayBePastTheRangeOfADouble() {
         String stream = createTableWithStream("Orders", "KEYS_ONLY");
         String shard = shardIds(stream).getFirst();
 
         assertTimestampRefused(stream, shard, "0.0004",
                 "Valid timestamp must be provided when the iterator type is AT_TIMESTAMP");
-        assertTimestampRefused(stream, shard, "1e400",
-                "Timestamp parameter cannot be greater than the current timestamp");
+        for (String far : List.of("1e400", "9".repeat(400))) {
+            assertTimestampRefused(stream, shard, far,
+                    "Timestamp parameter cannot be greater than the current timestamp");
+            assertTimestampRefused(stream, shard, "-" + far,
+                    "Valid timestamp must be provided when the iterator type is AT_TIMESTAMP");
+        }
         JsonNode taken = call(streams.handle("GetShardIterator", atTimestamp(stream, shard, "0.0005"), REGION));
         assertTrue(taken.has("ShardIterator"));
     }
