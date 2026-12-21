@@ -4433,6 +4433,7 @@
   "postObject": [
     "s3:PutObject"
   ],
+  "postObjectFields": "s3:PutObject",
   "serviceGrants": {
     "iam": {
       "sns": [

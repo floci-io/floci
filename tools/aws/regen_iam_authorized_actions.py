@@ -1146,6 +1146,24 @@ def post_object(documents: list[dict], source: dict | None) -> list[str]:
     return sorted(actions)
 
 
+def post_object_fields(documents: list[dict], source: dict | None) -> str | None:
+    """The operation a browser POST upload is served as, `s3:<operation>`: the one whose request headers the POST Object
+    page says the form's fields are ("Parameters that are passed to PUT through HTTP headers are instead passed as form
+    fields to POST", each field described by the API reference page of PutObject), so the requests S3 makes for that
+    operation as its caller are made for the POST's too. None where the reference gives no S3 document; an operation
+    the reference does not list for S3 fails the generation."""
+    if not source:
+        return None
+    s3 = next((document for document in documents if document.get("Name") == "s3"), None)
+    if s3 is None:
+        return None
+    operation = source["postObject"].get("fields")
+    if operation not in {listed.get("Name") for listed in s3.get("Operations") or []}:
+        raise ValueError(f"the S3 POST Object page says its form fields are the request headers of {operation}, an "
+                         f"operation the Service Reference does not list for S3")
+    return f"s3:{operation}"
+
+
 def load_service_principal_grants(source: Path = SERVICE_PRINCIPAL_GRANTS) -> dict | None:
     """The vendored statements letting a service act on a resource, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
@@ -4579,7 +4597,9 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     renamed = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
                                        load_endpoint_permissions())
     sections = vendored_sections(documents, page, models, query, renamed, load_s3_api_permissions())
-    post = post_object(documents, load_s3_post_object_permissions())
+    post_object_permissions = load_s3_post_object_permissions()
+    post = post_object(documents, post_object_permissions)
+    post_fields = post_object_fields(documents, post_object_permissions)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
@@ -4609,6 +4629,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
         **({"postObject": post} if post else {}),
+        **({"postObjectFields": post_fields} if post_fields else {}),
         "serviceGrants": service_grants(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
                                                               load_partitions()),
@@ -4874,6 +4895,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if post is not None and (not isinstance(post, list) or not post
                              or not all(ACTION_RE.match(str(action)) for action in post)):
         problems.append("postObject is not the actions a browser POST upload is checked as")
+    post_fields = document.get("postObjectFields")
+    if post_fields is not None and not (isinstance(post_fields, str) and ACTION_RE.match(post_fields)
+                                        and post_fields.startswith("s3:")):
+        problems.append("postObjectFields is not the S3 operation a browser POST upload is served as")
     for namespace, operations in (document.get("neededOn") or {}).items():
         for name, members in (operations.items() if isinstance(operations, dict) else [(None, None)]):
             if not NAMESPACE_RE.match(namespace) or not isinstance(members, dict) or not members \
@@ -5729,6 +5754,12 @@ def main(argv: list[str] | None = None) -> int:
         untrue, added = verify_against(vendored, upstream)
         named = vendored_sections(documents, page, models, query, upstream, s3_api_permissions)
         post = post_object(documents, post_object_permissions)
+        try:
+            post_fields = post_object_fields(documents, post_object_permissions)
+        except ValueError as e:
+            # The reference no longer lists the operation the vendored POST page names: the file's claim is untrue.
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         sections = {**named,
                     "companions": vendored_companions(documents, source_identity, None, session_tags, page,
                                                       upstream),
@@ -5749,6 +5780,7 @@ def main(argv: list[str] | None = None) -> int:
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),
                     **({"postObject": post} if post else {}),
+                    **({"postObjectFields": post_fields} if post_fields else {}),
                     "serviceGrants": service_grants(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(
                         documents, load_elbv2_access_log_delivery(), load_partitions()),

@@ -130,8 +130,8 @@ public final class IamAuthorizedActions {
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
                  Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
-                 List<String> postObject, Map<String, Map<String, List<String>>> serviceGrants,
-                 StepFunctionsTasks stepFunctionsTasks) {
+                 List<String> postObject, String postObjectFields,
+                 Map<String, Map<String, List<String>>> serviceGrants, StepFunctionsTasks stepFunctionsTasks) {
     }
 
     /**
@@ -867,6 +867,21 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The operation a browser POST upload is served as, {@code s3:<operation>}: the one whose request headers the POST
+     * Object page says the form's fields are ("Parameters that are passed to PUT through HTTP headers are instead
+     * passed as form fields to POST", each field described by the API reference page of PutObject), so what S3 asks
+     * another service for that operation as its caller ({@link #forwarded}) it asks for the POST's too.
+     */
+    public static String postObjectFields() {
+        String operation = Holder.TABLE.postObjectFields();
+        if (operation == null) {
+            // No upload goes unchecked: a file the generator wrote without the S3 reference gives none.
+            throw new IllegalStateException(RESOURCE_NAME + " gives no operation a browser POST upload is served as");
+        }
+        return operation;
+    }
+
+    /**
      * The actions a resource of {@code namespace} must allow the service {@code service} in its policy for the service
      * to act on it, as the delivering service's guide gives the statement to add: SES's topic policy allowing
      * {@code ses.amazonaws.com} "sns:Publish", IAM's delegation notifications' allowing {@code iam.amazonaws.com}
@@ -1305,7 +1320,8 @@ public final class IamAuthorizedActions {
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
                 subscriberDelivery(document.path("subscriberDelivery")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
-                postObject(document.path("postObject")), serviceGrants(document.path("serviceGrants")),
+                postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
+                serviceGrants(document.path("serviceGrants")),
                 stepFunctionsTasks(document.path("stepFunctionsTasks")));
     }
 
@@ -1335,6 +1351,18 @@ public final class IamAuthorizedActions {
         if (found.isEmpty() || found.stream().anyMatch(action -> action.indexOf(':') <= 0)) {
             throw new IllegalStateException(RESOURCE_NAME + " gives no action a browser POST upload is checked as, "
                     + "or one that is none");
+        }
+        return found;
+    }
+
+    private static String postObjectFields(JsonNode operation) {
+        if (operation.isMissingNode()) {
+            return null;
+        }
+        String found = JsonNodes.asText(operation, "");
+        if (!found.startsWith("s3:") || found.length() == "s3:".length()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives '" + found + "' as the operation a browser POST "
+                    + "upload is served as, which is no S3 operation");
         }
         return found;
     }
