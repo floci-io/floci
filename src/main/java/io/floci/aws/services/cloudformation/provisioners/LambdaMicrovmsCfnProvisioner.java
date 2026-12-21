@@ -179,11 +179,10 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         if (vpc != null && vpc.has("NetworkProtocol")) {
             networkProtocol = ctx.engine().resolve(vpc.get("NetworkProtocol"));
         }
-        List<String> subnetIds = resolveList(vpc == null ? null : vpc.get("SubnetIds"), ctx);
-        List<String> securityGroupIds = resolveList(vpc == null ? null : vpc.get("SecurityGroupIds"), ctx);
+        List<String> subnetIds = vpcList(vpc, "SubnetIds", ctx);
+        List<String> securityGroupIds = vpcList(vpc, "SecurityGroupIds", ctx);
         String operatorRole = ctx.resolveOptional(props, "OperatorRole");
-        List<String> computeResourceTypes =
-                resolveList(vpc == null ? null : vpc.get("AssociatedComputeResourceTypes"), ctx);
+        List<String> computeResourceTypes = vpcList(vpc, "AssociatedComputeResourceTypes", ctx);
         // The schema's update handler is UpdateNetworkConnector, so an update that keeps the name
         // reconciles the connector it already has instead of creating a second one.
         boolean reused = ctx.isUpdate() && name.equals(priorName);
@@ -276,11 +275,9 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
-    private static List<String> resolveList(JsonNode node, ProvisionContext ctx) {
-        if (node != null && node.isArray()) {
-            return ctx.engine().resolveLiteralList(node);
-        }
-        JsonNode resolved = ctx.engine().resolveNode(node);
-        return resolved != null && resolved.isArray() ? textList(resolved) : null;
+    private static List<String> vpcList(JsonNode vpc, String property, ProvisionContext ctx) {
+        return vpc != null && vpc.has(property)
+                ? CfnPropertyTypes.readStringList(property, vpc.get(property), ctx.engine())
+                : null;
     }
 }
