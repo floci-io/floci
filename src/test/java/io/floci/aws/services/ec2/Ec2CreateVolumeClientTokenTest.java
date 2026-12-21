@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.REGION;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
@@ -45,7 +46,8 @@ class Ec2CreateVolumeClientTokenTest {
     private static final String TOKEN = "4f9a8d0c2b7e41f3a6c5d8e9b0a1c2d3";
     private static final String MISMATCH = "Parameters differ from the previous request with this ClientToken.";
 
-    private final Ec2QueryHandler handler = queryHandler(mockModeService());
+    private final Ec2Service service = mockModeService();
+    private final Ec2QueryHandler handler = queryHandler(service);
 
     @Test
     void aRetryWithTheSameTokenAndParametersReturnsTheFirstVolume() {
@@ -85,6 +87,20 @@ class Ec2CreateVolumeClientTokenTest {
         assertEquals(first, volumeId(send(handler, "CreateVolume", fromSnapshot)));
         assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot),
                 "InvalidSnapshot.NotFound", "Snapshot does not exist");
+    }
+
+    /**
+     * A volume stored before an omitted Size took a snapshot's size, which the handler then sent as 8, still answers a
+     * retry that leaves Size out.
+     */
+    @Test
+    void aRetryWithoutASizeMatchesAVolumeStoredWhenItsSizeWasSentAs8() {
+        String stored = service.createVolume(REGION, "us-east-1a", "gp3", 8, false, null, 0, null, null, List.of(),
+                TOKEN).getVolumeId();
+
+        assertEquals(stored, volumeId(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a",
+                "VolumeType", "gp3", "ClientToken", TOKEN)));
+        assertEquals(List.of(stored), describedVolumeIds());
     }
 
     /** The guide exempts the Availability Zone from the mismatch check: the token is zonal. */
