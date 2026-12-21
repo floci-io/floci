@@ -434,6 +434,9 @@ class IamAuthorizedActionsTest {
      */
     @Test
     void theFileGivesTheActionsAResourcePolicyAllowsADeliveringService() {
+        assertEquals(List.of("sqs:SendMessage"), IamAuthorizedActions.grantedTo("s3", "sqs"));
+        assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("s3", "sns"));
+        assertEquals(List.of("lambda:InvokeFunction"), IamAuthorizedActions.grantedTo("s3", "lambda"));
         assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("ses", "sns"));
         assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("iam", "sns"));
         assertEquals(List.of(), IamAuthorizedActions.grantedTo("iam", "sqs"));

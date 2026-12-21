@@ -68,6 +68,17 @@ def test_reads_a_policy_whose_statement_is_one_object_as_its_only_statement():
                                                 "resources": ["arn:aws:sns:us-east-1:111122223333:my-topic"]}]
 
 
+def test_skips_lambda_cli_examples_and_reads_the_policy_statement():
+    command = """<pre><code>aws lambda add-permission --principal other.amazonaws.com
+                 --action lambda:InvokeFunction</code></pre>"""
+    policy = """<pre>{"Statement": [{"Effect": "Allow", "Principal": {"Service": "s3.amazonaws.com"},
+                "Action": "lambda:InvokeFunction", "Resource": "*"}]}</pre>"""
+    assert f.read_grants("lambda-guide", command + policy) == [
+        {"page": "lambda-guide", "service": "s3", "actions": ["lambda:InvokeFunction"], "resources": ["*"]}]
+    with pytest.raises(ValueError, match="no policy statement"):
+        f.read_grants("lambda-guide", command)
+
+
 def test_refuses_a_page_with_no_statement_allowing_a_service_principal():
     with pytest.raises(ValueError, match="no policy statement"):
         f.read_grants(f.PAGES[1], "<p>No policies here.</p>")
@@ -78,8 +89,8 @@ def test_refuses_a_block_naming_a_service_principal_that_is_no_json():
         f.read_grants(f.PAGES[1], '<pre>{"Principal": {"Service": "ses.amazonaws.com"}, ...}</pre>')
 
 
-def test_the_vendored_file_lets_ses_and_iam_publish_to_a_topic():
+def test_the_vendored_file_lets_ses_iam_and_s3_publish_to_a_topic():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     published = {grant["service"] for grant in vendored["grants"]
                  if any(action.lower() == "sns:publish" for action in grant["actions"])}
-    assert published == {"iam", "ses"}
+    assert published == {"iam", "ses", "s3"}
