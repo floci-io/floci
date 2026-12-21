@@ -27,6 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * What EKS Auto Mode decides for a node, without Kubernetes or EC2: the labels a node of an instance type carries,
@@ -132,19 +133,20 @@ final class EksAutoModeNodes {
 
         /**
          * The node affinity terms of each volume bound to a claim of the pod {@code podName} in {@code namespace}
-         * with {@code spec} that has a required node affinity; an empty entry is a volume no new node could take. A
-         * claim not bound yet asks nothing. A generic ephemeral volume's claim is {@code <pod>-<volume>}, as
+         * with {@code spec} that has a required node affinity, each volume once; an empty entry is a volume no new
+         * node could take. A claim not bound yet asks nothing. A generic ephemeral volume's claim is {@code <pod>-<volume>}, as
          * Kubernetes names it.
          */
         List<List<List<Requirement>>> termsOf(String namespace, String podName, JsonNode spec) {
-            List<List<List<Requirement>>> terms = new ArrayList<>();
+            // Each volume once, however many of the pod's volume entries name it.
+            Set<String> volumes = new LinkedHashSet<>();
             for (String claim : claimNames(podName, spec)) {
                 String volume = volumeByClaim.get(namespace + "/" + claim);
                 if (volume != null && termsByVolume.containsKey(volume)) {
-                    terms.add(termsByVolume.get(volume));
+                    volumes.add(volume);
                 }
             }
-            return terms;
+            return volumes.stream().map(termsByVolume::get).toList();
         }
     }
 
@@ -160,22 +162,6 @@ final class EksAutoModeNodes {
             }
         }
         return claims;
-    }
-
-    /** {@code terms} and {@code more} both required: each term of one with each of the other. */
-    private static List<List<Requirement>> bothRequired(List<List<Requirement>> terms, List<List<Requirement>> more) {
-        if (terms.isEmpty()) {
-            return more;
-        }
-        List<List<Requirement>> both = new ArrayList<>();
-        for (List<Requirement> term : terms) {
-            for (List<Requirement> other : more) {
-                List<Requirement> joined = new ArrayList<>(term);
-                joined.addAll(other);
-                both.add(List.copyOf(joined));
-            }
-        }
-        return List.copyOf(both);
     }
 
     /** A requirement of a pool or a pod's node affinity: a label key, an operator and its values. */
@@ -309,11 +295,24 @@ final class EksAutoModeNodes {
         }
     }
 
-    /** A pod the scheduler couldn't place, with what it asks of a node and the resources it requests. */
+    /**
+     * A pod the scheduler couldn't place, with what it asks of a node and the resources it requests. Its own required
+     * node affinity ({@code affinityTerms}) and that of each volume bound to its claims ({@code volumeTerms}, one
+     * entry a volume) are kept apart and each checked against a node, as the scheduler checks them, so no combination
+     * of their terms is built.
+     */
     record PendingPod(String namespace, String name, long cpuMillis, long memoryBytes,
                       Map<String, String> nodeSelector, List<List<Requirement>> affinityTerms,
                       List<Toleration> tolerations, Map<String, String> labels, List<PodTerm> antiAffinity,
-                      List<ZoneSpread> zoneSpread) {
+                      List<ZoneSpread> zoneSpread, List<List<List<Requirement>>> volumeTerms) {
+
+        /** A pod with no bound volume that asks anything of its node. */
+        PendingPod(String namespace, String name, long cpuMillis, long memoryBytes, Map<String, String> nodeSelector,
+                   List<List<Requirement>> affinityTerms, List<Toleration> tolerations, Map<String, String> labels,
+                   List<PodTerm> antiAffinity, List<ZoneSpread> zoneSpread) {
+            this(namespace, name, cpuMillis, memoryBytes, nodeSelector, affinityTerms, tolerations, labels,
+                    antiAffinity, zoneSpread, List.of());
+        }
 
         /** A pod with no zone spread constraint. */
         PendingPod(String namespace, String name, long cpuMillis, long memoryBytes, Map<String, String> nodeSelector,
@@ -329,6 +328,25 @@ final class EksAutoModeNodes {
             this(namespace, name, cpuMillis, memoryBytes, nodeSelector, affinityTerms, tolerations, Map.of(), List.of());
         }
 
+        /**
+         * Whether a node with {@code labels} meets the alternatives {@code terms} of a required node affinity: no
+         * term, or one whose every requirement it meets.
+         */
+        private static boolean meets(List<List<Requirement>> terms, Map<String, String> labels) {
+            return terms.isEmpty() || terms.stream().anyMatch(term -> term.stream().allMatch(r -> r.matches(labels)));
+        }
+
+        /**
+         * Whether a node in {@code zone} could meet the pod's own required node affinity and each bound volume's, by
+         * their requirements on {@link #ZONE_LABEL} alone.
+         */
+        boolean zoneMeets(String zone) {
+            Map<String, String> zoneLabels = Map.of(ZONE_LABEL, zone);
+            return Stream.concat(Stream.of(affinityTerms), volumeTerms.stream()).allMatch(terms -> terms.isEmpty()
+                    || terms.stream().anyMatch(term -> term.stream().filter(r -> ZONE_LABEL.equals(r.key()))
+                            .allMatch(r -> r.matches(zoneLabels))));
+        }
+
         /** The pod as one placed on a node, for the anti-affinity of the pods after it. */
         BoundPod bound() {
             return new BoundPod(namespace, labels, antiAffinity);
@@ -341,8 +359,7 @@ final class EksAutoModeNodes {
                     return false;
                 }
             }
-            if (!affinityTerms.isEmpty()
-                    && affinityTerms.stream().noneMatch(term -> term.stream().allMatch(r -> r.matches(labels)))) {
+            if (!meets(affinityTerms, labels) || !volumeTerms.stream().allMatch(terms -> meets(terms, labels))) {
                 return false;
             }
             for (Taint taint : taints) {
@@ -500,9 +517,7 @@ final class EksAutoModeNodes {
             if (wanted != null && !wanted.equals(zone)) {
                 return false;
             }
-            Map<String, String> zoneLabels = Map.of(ZONE_LABEL, zone);
-            return pod.affinityTerms().isEmpty() || pod.affinityTerms().stream().anyMatch(term -> term.stream()
-                    .filter(r -> ZONE_LABEL.equals(r.key())).allMatch(r -> r.matches(zoneLabels)));
+            return pod.zoneMeets(zone);
         }
 
         /**
@@ -1094,16 +1109,14 @@ final class EksAutoModeNodes {
         }
         String namespace = JsonNodes.asText(item.path("metadata").path("namespace"));
         String name = JsonNodes.asText(item.path("metadata").path("name"));
-        List<List<Requirement>> terms = ask.get().affinityTerms();
-        for (List<List<Requirement>> volume : volumes.termsOf(namespace, name, spec)) {
-            if (volume.isEmpty()) {
-                return Optional.empty();
-            }
-            terms = bothRequired(terms, volume);
+        List<List<List<Requirement>>> volumeTerms = volumes.termsOf(namespace, name, spec);
+        if (volumeTerms.stream().anyMatch(List::isEmpty)) {
+            return Optional.empty();
         }
         long[] requests = requests(spec);
         return Optional.of(new PendingPod(namespace, name, requests[0], requests[1], ask.get().nodeSelector(),
-                terms, ask.get().tolerations(), podLabels(item), antiAffinity(item), zoneSpread(item)));
+                ask.get().affinityTerms(), ask.get().tolerations(), podLabels(item), antiAffinity(item),
+                zoneSpread(item), volumeTerms));
     }
 
     /**
