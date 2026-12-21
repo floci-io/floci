@@ -184,6 +184,7 @@ class Ec2SystemdGuestDockerIntegrationTest {
 
     @Test
     void consoleGuardProbeWaitsForStartAndRejectsExitedContainers() throws Exception {
+        imageCacheService.ensureImageExists(TestImages.PYTHON_ALPINE);
         String containerId = docker.createContainerCmd(TestImages.PYTHON_ALPINE)
                 .withCmd("sh", "-c", "touch /run/floci-console-guard-passed; exec tail -f /dev/null")
                 .exec().getId();
