@@ -5,11 +5,13 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -50,12 +52,23 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.ssm.SsmJsonDeserialization.serializationException;
 
 @ApplicationScoped
 public class SsmJsonHandler {
+
+    /**
+     * Systems Manager's request bodies, from the vendored {@code aws/ssm-request-shapes.json}, generated from
+     * botocore's Systems Manager model by {@code tools/aws/regen_ssm_shapes.py}. Systems Manager's own wording for a
+     * boolean has not been measured, so a body is answered with {@link RequestShapeCheck#UNMEASURED_WORDING}: only a
+     * boolean member's scalar is checked, and a structure, list or map of the wrong kind is refused too.
+     */
+    private static final RequestShapeCheck.Operations SHAPES = new RequestShapeCheck.Operations(
+            "aws/ssm-request-shapes.json", "Systems Manager request shapes",
+            RequestShapeCheck.UNMEASURED_WORDING);
 
     private final SsmService ssmService;
     private final SsmCommandService commandService;
@@ -103,64 +116,70 @@ public class SsmJsonHandler {
     }
 
     private Response handle(String action, JsonNode request, String region, SsmCaller caller, URI baseUri) {
-        return switch (action) {
+        Supplier<Response> served = switch (action) {
             // Parameter Store
-            case "PutParameter" -> handlePutParameter(request, region);
-            case "GetParameter" -> handleGetParameter(request, region, caller);
-            case "GetParameters" -> handleGetParameters(request, region, caller);
-            case "GetParametersByPath" -> handleGetParametersByPath(request, region, caller);
-            case "DeleteParameter" -> handleDeleteParameter(request, region);
-            case "DeleteParameters" -> handleDeleteParameters(request, region);
-            case "GetParameterHistory" -> handleGetParameterHistory(request, region, caller);
-            case "DescribeParameters" -> handleDescribeParameters(request, region);
-            case "LabelParameterVersion" -> handleLabelParameterVersion(request, region);
-            case "UnlabelParameterVersion" -> handleUnlabelParameterVersion(request, region);
-            case "AddTagsToResource" -> handleAddTagsToResource(request, region);
-            case "ListTagsForResource" -> handleListTagsForResource(request, region);
-            case "RemoveTagsFromResource" -> handleRemoveTagsFromResource(request, region);
-            case "PutResourcePolicy" -> handlePutResourcePolicy(request, region);
-            case "GetResourcePolicies" -> handleGetResourcePolicies(request, region);
-            case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
+            case "PutParameter" -> () -> handlePutParameter(request, region);
+            case "GetParameter" -> () -> handleGetParameter(request, region, caller);
+            case "GetParameters" -> () -> handleGetParameters(request, region, caller);
+            case "GetParametersByPath" -> () -> handleGetParametersByPath(request, region, caller);
+            case "DeleteParameter" -> () -> handleDeleteParameter(request, region);
+            case "DeleteParameters" -> () -> handleDeleteParameters(request, region);
+            case "GetParameterHistory" -> () -> handleGetParameterHistory(request, region, caller);
+            case "DescribeParameters" -> () -> handleDescribeParameters(request, region);
+            case "LabelParameterVersion" -> () -> handleLabelParameterVersion(request, region);
+            case "UnlabelParameterVersion" -> () -> handleUnlabelParameterVersion(request, region);
+            case "AddTagsToResource" -> () -> handleAddTagsToResource(request, region);
+            case "ListTagsForResource" -> () -> handleListTagsForResource(request, region);
+            case "RemoveTagsFromResource" -> () -> handleRemoveTagsFromResource(request, region);
+            case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
+            case "GetResourcePolicies" -> () -> handleGetResourcePolicies(request, region);
+            case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             // Run Command (public API)
-            case "SendCommand" -> handleSendCommand(request, region);
-            case "GetCommandInvocation" -> handleGetCommandInvocation(request, region);
-            case "ListCommands" -> handleListCommands(request, region);
-            case "ListCommandInvocations" -> handleListCommandInvocations(request, region);
-            case "CancelCommand" -> handleCancelCommand(request, region);
-            case "DescribeInstanceInformation" -> handleDescribeInstanceInformation(request, region);
+            case "SendCommand" -> () -> handleSendCommand(request, region);
+            case "GetCommandInvocation" -> () -> handleGetCommandInvocation(request, region);
+            case "ListCommands" -> () -> handleListCommands(request, region);
+            case "ListCommandInvocations" -> () -> handleListCommandInvocations(request, region);
+            case "CancelCommand" -> () -> handleCancelCommand(request, region);
+            case "DescribeInstanceInformation" -> () -> handleDescribeInstanceInformation(request, region);
             case "StartSession", "ResumeSession", "TerminateSession", "DescribeSessions", "GetConnectionStatus" ->
-                    sessionHandler.handle(action, request, region, baseUri);
+                    () -> sessionHandler.handle(action, request, region, baseUri);
             // Service settings (LZA ssm-block-public-document-sharing)
-            case "GetServiceSetting" -> handleGetServiceSetting(request, region);
-            case "UpdateServiceSetting" -> handleUpdateServiceSetting(request, region);
-            case "ResetServiceSetting" -> handleResetServiceSetting(request, region);
+            case "GetServiceSetting" -> () -> handleGetServiceSetting(request, region);
+            case "UpdateServiceSetting" -> () -> handleUpdateServiceSetting(request, region);
+            case "ResetServiceSetting" -> () -> handleResetServiceSetting(request, region);
             // Patch Manager (read-only: AWS-owned predefined baselines)
-            case "DescribePatchBaselines" -> handleDescribePatchBaselines(request, region);
-            case "GetDefaultPatchBaseline" -> handleGetDefaultPatchBaseline(request, region);
+            case "DescribePatchBaselines" -> () -> handleDescribePatchBaselines(request, region);
+            case "GetDefaultPatchBaseline" -> () -> handleGetDefaultPatchBaseline(request, region);
             // Documents
-            case "GetDocument" -> handleGetDocument(request, region);
-            case "DescribeDocument" -> handleDescribeDocument(request, region);
-            case "DeleteDocument" -> handleDeleteDocument(request, region);
-            case "CreateDocument" -> handleCreateDocument(request, region);
-            case "UpdateDocument" -> handleUpdateDocument(request, region);
+            case "GetDocument" -> () -> handleGetDocument(request, region);
+            case "DescribeDocument" -> () -> handleDescribeDocument(request, region);
+            case "DeleteDocument" -> () -> handleDeleteDocument(request, region);
+            case "CreateDocument" -> () -> handleCreateDocument(request, region);
+            case "UpdateDocument" -> () -> handleUpdateDocument(request, region);
             // Document share permissions
-            case "ModifyDocumentPermission" -> handleModifyDocumentPermission(request, region);
-            case "DescribeDocumentPermission" -> handleDescribeDocumentPermission(request, region);
-            case "ListDocuments" -> handleListDocuments(request, region);
+            case "ModifyDocumentPermission" -> () -> handleModifyDocumentPermission(request, region);
+            case "DescribeDocumentPermission" -> () -> handleDescribeDocumentPermission(request, region);
+            case "ListDocuments" -> () -> handleListDocuments(request, region);
             // Associations
-            case "CreateAssociation" -> handleCreateAssociation(request, region);
-            case "UpdateAssociation" -> handleUpdateAssociation(request, region);
-            case "DescribeAssociation" -> handleDescribeAssociation(request, region);
-            case "DeleteAssociation" -> handleDeleteAssociation(request, region);
-            case "ListAssociations" -> handleListAssociations(request, region);
+            case "CreateAssociation" -> () -> handleCreateAssociation(request, region);
+            case "UpdateAssociation" -> () -> handleUpdateAssociation(request, region);
+            case "DescribeAssociation" -> () -> handleDescribeAssociation(request, region);
+            case "DeleteAssociation" -> () -> handleDeleteAssociation(request, region);
+            case "ListAssociations" -> () -> handleListAssociations(request, region);
             // Read-only list operations (resources not modeled: empty results)
-            case "DescribeMaintenanceWindows" -> handleDescribeMaintenanceWindows(request, region);
+            case "DescribeMaintenanceWindows" -> () -> handleDescribeMaintenanceWindows(request, region);
             // Agent registration (internal, not in public SDK)
-            case "UpdateInstanceInformation" -> handleUpdateInstanceInformation(request, region);
-            default -> Response.status(400)
+            case "UpdateInstanceInformation" -> () -> handleUpdateInstanceInformation(request, region);
+            default -> null;
+        };
+        if (served == null) {
+            return Response.status(400)
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                     .build();
-        };
+        }
+        // A number for a boolean, which IAM gives no condition key, is refused before anything reads it.
+        SHAPES.checkKnown(action, request);
+        return served.get();
     }
 
     @RegisterForReflection
@@ -173,7 +192,7 @@ public class SsmJsonHandler {
         // Null when the request has no Type, so an overwrite keeps the stored one.
         String type = optionalText(request, "Type");
         String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
-        boolean overwrite = JsonNodes.asBoolean(request.path("Overwrite"), false);
+        boolean overwrite = JsonBooleanCoercion.checked(request.path("Overwrite"));
 
         Map<String, String> tags = null;
         if (request.has("Tags") && request.path("Tags").isArray()) {
@@ -212,7 +231,7 @@ public class SsmJsonHandler {
 
     private Response handleGetParameter(JsonNode request, String region, SsmCaller caller) {
         String name = normalizeParameterName(JsonNodes.asText(request.path("Name")), region);
-        boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
+        boolean withDecryption = JsonBooleanCoercion.checked(request.path("WithDecryption"));
         authorizeSecretReads("ssm:GetParameter", List.of(name), withDecryption, region, caller);
         Parameter param = ssmService.getParameter(name, withDecryption, region);
         authorizeSecretValues("ssm:GetParameter", List.of(param), caller, region);
@@ -247,7 +266,7 @@ public class SsmJsonHandler {
     private Response handleGetParameters(JsonNode request, String region, SsmCaller caller) {
         List<String> names = parameterNames(request).stream()
                 .map(name -> normalizeParameterName(name, region)).toList();
-        boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
+        boolean withDecryption = JsonBooleanCoercion.checked(request.path("WithDecryption"));
         authorizeSecretReads("ssm:GetParameters", names, withDecryption, region, caller);
 
         List<Parameter> found = ssmService.getParameters(names, withDecryption, region);
@@ -362,7 +381,7 @@ public class SsmJsonHandler {
         }
         PageRequest pageRequest = pageRequest(request, GET_PARAMETERS_BY_PATH_MAX_RESULTS);
         String path = normalizeParameterPath(JsonNodes.asText(request.path("Path")), region);
-        boolean recursive = JsonNodes.asBoolean(request.path("Recursive"), false);
+        boolean recursive = JsonBooleanCoercion.checked(request.path("Recursive"));
 
         List<ParameterStringFilter> filters = parameterFilters(request);
         List<Parameter> params = ssmService.getParametersByPath(path, recursive, filters, region);
@@ -1500,7 +1519,7 @@ public class SsmJsonHandler {
     private String answeredValue(String operation, JsonNode request, SsmCaller caller,
                                  SsmSecureStringReads.Stored stored, String value, String encryptedValue,
                                  String region) {
-        if (!JsonNodes.asBoolean(request.path("WithDecryption"), false)) {
+        if (!JsonBooleanCoercion.checked(request.path("WithDecryption"))) {
             return undecryptedValue(value, encryptedValue);
         }
         return stored == null ? value : secureStrings.plaintext(operation, request, caller, stored, region);

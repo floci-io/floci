@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.VendoredResources;
@@ -222,13 +223,14 @@ public final class IamAuthorizedActions {
 
     /**
      * What a forwarded request is made for alone: the operation's own request giving its boolean {@code member} the
-     * value {@code value}, read as a handler reads a boolean member ({@link JsonNodes#asBoolean}), an absent one as
-     * false. Parameter Store asks KMS to decrypt only "When you use WithDecryption".
+     * value {@code value}, read as the handler reads the boolean member its request check passed
+     * ({@link JsonBooleanCoercion#checked}), an absent one as false. Parameter Store asks KMS to decrypt only "When you
+     * use WithDecryption".
      */
     public record ForwardedWhen(String member, boolean value) {
 
         boolean holds(JsonNode request) {
-            return JsonNodes.asBoolean(request.path(member), false) == value;
+            return JsonBooleanCoercion.checked(request.path(member)) == value;
         }
     }
 

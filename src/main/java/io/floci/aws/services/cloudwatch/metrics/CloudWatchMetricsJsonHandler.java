@@ -43,6 +43,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -274,7 +276,15 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handlePutMetricData(JsonNode request, String region) {
-        String namespace = JsonNodes.asText(request.path("Namespace"));
+        SortedMap<Integer, Integer> entityDatums = new TreeMap<>();
+        int position = 0;
+        for (JsonNode entityMetricData : request.path("EntityMetricData")) {
+            position++;
+            entityDatums.put(position, datumCount(entityMetricData.path("MetricData")));
+        }
+        String namespace = JsonNodes.asText(request.path("Namespace"), null);
+        PutMetricDataChecks.check(datumCount(request.path("MetricData")), entityDatums,
+                request.hasNonNull("StrictEntityValidation"), namespace);
         List<MetricDatum> datums = parseMetricDataJson(request.path("MetricData"), "MetricData");
         int entityIndex = 0;
         for (JsonNode entityMetricData : request.path("EntityMetricData")) {
@@ -1183,6 +1193,10 @@ public class CloudWatchMetricsJsonHandler {
         return configurations;
     }
 
+    private static int datumCount(JsonNode node) {
+        return node.isArray() ? node.size() : 0;
+    }
+
     private List<MetricDatum> parseMetricDataJson(JsonNode node, String listPath) {
         List<MetricDatum> datums = new ArrayList<>();
         if (!node.isArray()) return datums;
@@ -1214,8 +1228,7 @@ public class CloudWatchMetricsJsonHandler {
                     throw CloudWatchMetricsException.invalidParameterValue(statsPath + " must be an object.");
                 }
                 if (item.hasNonNull("Value")) {
-                    throw CloudWatchMetricsException.invalidParameterCombination(
-                            statsPath + " cannot be combined with Value.");
+                    throw CloudWatchMetricsException.valueWithStatisticValues(memberPath);
                 }
                 datum.setSampleCount(MetricNumberValidation.parse(statsValues.path("SampleCount"), statsPath + ".SampleCount"));
                 datum.setSum(MetricNumberValidation.parse(statsValues.path("Sum"), statsPath + ".Sum"));

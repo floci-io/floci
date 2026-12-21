@@ -514,6 +514,13 @@ decompressed body is limited to 5 MiB: a larger one returns HTTP 413
 `InvalidRequestException`, and an empty body reads as no input. Other JSON operations do not
 decompress their body.
 
+`PutMetricData` checks the request before any datum, in this order. Each `EntityMetricData` entry
+needs a non-empty `MetricData`. `EntityMetricData` with entries needs `StrictEntityValidation`. The
+request needs at least one datum. Then a non-empty `Namespace` is required. In a Query request, a
+`MetricData` or `EntityMetricData` index missing below the highest one is an empty member, so the
+request fails there. Before all of these, such an index of 0, one above 214748369, or one that skips
+more than 10 members fails the request with `MalformedInput`.
+
 JSON and Query metric publication require finite numeric values in the inclusive range -2^360
 through 2^360. They reject incomplete `StatisticValues` sets and datums combining `Value` with
 `StatisticValues` before storing any part of the batch. Missing statistics return `MissingParameter`;
