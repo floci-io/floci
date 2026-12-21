@@ -7,7 +7,6 @@ import io.floci.aws.config.FlociVersion;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.ServiceRegistry;
-import io.floci.aws.services.pricing.PricingService;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.lifecycle.InitializationHook;
@@ -27,14 +26,10 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.TreeMap;
-import java.util.stream.Stream;
 
 @Path("{prefix:(_floci|_localstack)}")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
@@ -55,6 +50,7 @@ public class EmulatorInfoController {
     private final FlociCertificateAuthority certificateAuthority;
     private final EmulatorConfig config;
     private final Instance<InfoContributor> infoContributors;
+    private final ResetPreservedPaths resetPreservedPaths;
 
     @Inject
     public EmulatorInfoController(ServiceRegistry serviceRegistry,
@@ -64,7 +60,8 @@ public class EmulatorInfoController {
                                   Instance<ContainerTeardown> containerTeardowns,
                                   FlociCertificateAuthority certificateAuthority,
                                   EmulatorConfig config,
-                                  Instance<InfoContributor> infoContributors) {
+                                  Instance<InfoContributor> infoContributors,
+                                  ResetPreservedPaths resetPreservedPaths) {
         this.serviceRegistry = serviceRegistry;
         this.initLifecycleState = initLifecycleState;
         this.storageFactory = storageFactory;
@@ -73,6 +70,7 @@ public class EmulatorInfoController {
         this.certificateAuthority = certificateAuthority;
         this.config = config;
         this.infoContributors = infoContributors;
+        this.resetPreservedPaths = resetPreservedPaths;
         this.version = FlociVersion.current();
     }
 
@@ -271,7 +269,7 @@ public class EmulatorInfoController {
                 service.beforeReset();
             }
             // Storage still precedes clear(): services recreate their bootstrap state there.
-            storageFactory.clearAll(keptPaths());
+            storageFactory.clearAll(resetPreservedPaths.paths());
             for (Resettable service : services) {
                 service.clear();
             }
@@ -296,21 +294,5 @@ public class EmulatorInfoController {
         if (failure != null) {
             throw failure;
         }
-    }
-
-    /**
-     * Paths in the data directory that reset keeps. Core deletes every unopened JSON file there, and these are
-     * downloaded AWS price lists, which take long to fetch again, or fixtures the user configured.
-     */
-    // Qualify the filesystem Path because jakarta.ws.rs.Path names the endpoint annotation.
-    private Set<java.nio.file.Path> keptPaths() {
-        Set<java.nio.file.Path> kept = new HashSet<>();
-        kept.add(java.nio.file.Path.of(config.storage().persistentPath(), PricingService.AWS_PRICE_LIST_DIRECTORY));
-        Stream.of(config.aiMockConfigFile(), config.services().stepfunctions().mockConfigFile(),
-                        config.services().pricing().snapshotPath())
-                .flatMap(Optional::stream)
-                .map(java.nio.file.Path::of)
-                .forEach(kept::add);
-        return kept;
     }
 }

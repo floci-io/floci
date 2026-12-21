@@ -1,6 +1,5 @@
 package io.floci.aws.services.secretsmanager;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.lifecycle.EmulatorInfoController;
@@ -20,6 +19,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -225,8 +225,6 @@ class SecretsManagerEventPublisherResetTest {
                 ? List.of(Resettable.class.cast(publisher)).iterator() : List.<Resettable>of().iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.storage().persistentPath()).thenReturn("data");
-        return new EmulatorInfoController(null, null, storage, services, teardowns, null, config, null);
+        return new EmulatorInfoController(null, null, storage, services, teardowns, null, null, null, Set::of);
     }
 }

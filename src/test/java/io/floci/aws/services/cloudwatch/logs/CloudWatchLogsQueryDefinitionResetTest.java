@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.lifecycle.EmulatorInfoController;
@@ -17,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -155,9 +155,7 @@ class CloudWatchLogsQueryDefinitionResetTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.storage().persistentPath()).thenReturn("data");
-        return new EmulatorInfoController(null, null, factory, resettables, teardowns, null, config, null);
+        return new EmulatorInfoController(null, null, factory, resettables, teardowns, null, null, null, Set::of);
     }
 
     private static void await(CountDownLatch latch) {

@@ -1,5 +1,6 @@
 package io.floci.aws.lifecycle;
 
+import io.floci.aws.config.AwsResetPreservedPaths;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.FlociVersion;
@@ -19,7 +20,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.Answers;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockMakers;
@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -60,7 +61,7 @@ class EmulatorInfoControllerTest {
     @Mock private Instance<Resettable> resettables;
     @Mock private Instance<ContainerTeardown> containerTeardowns;
     @Mock(mockMaker = MockMakers.INLINE) private FlociCertificateAuthority certificateAuthority;
-    @Mock(answer = Answers.RETURNS_DEEP_STUBS) private EmulatorConfig config;
+    @Mock private EmulatorConfig config;
     @Mock private Instance<InfoContributor> infoContributors;
     @Mock private DynamoDbBackendSelector dynamoDbBackendSelector;
     @Mock private ContainerTeardown sageMakerTeardown;
@@ -74,9 +75,8 @@ class EmulatorInfoControllerTest {
 
     @BeforeEach
     void setUp() {
-        lenient().when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         controller = new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
-                resettables, containerTeardowns, certificateAuthority, config, infoContributors);
+                resettables, containerTeardowns, certificateAuthority, config, infoContributors, Set::of);
     }
 
     @Test
@@ -102,7 +102,8 @@ class EmulatorInfoControllerTest {
 
         Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
                 resettables, containerTeardowns, certificateAuthority, manifestConfig,
-                contributors(new UiInfoContributor(manifestConfig), new DynamoDbInfoContributor(dynamoDbBackendSelector)))
+                contributors(new UiInfoContributor(manifestConfig), new DynamoDbInfoContributor(dynamoDbBackendSelector)),
+                Set::of)
                 .info().getEntity();
 
         assertEquals(1, info.get("manifest_version"));
@@ -133,7 +134,8 @@ class EmulatorInfoControllerTest {
 
         Object info = new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
                 resettables, containerTeardowns, certificateAuthority, manifestConfig,
-                contributors(new UiInfoContributor(manifestConfig), new DynamoDbInfoContributor(dynamoDbBackendSelector)))
+                contributors(new UiInfoContributor(manifestConfig), new DynamoDbInfoContributor(dynamoDbBackendSelector)),
+                Set::of)
                 .info().getEntity();
 
         assertEquals("{\"manifest_version\":1,\"console_contract\":2,\"cloud\":\"aws\",\"emulator\":\"floci\","
@@ -154,7 +156,7 @@ class EmulatorInfoControllerTest {
 
         Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
                 resettables, containerTeardowns, certificateAuthority, manifestConfig,
-                contributors(new BetaTrailingContributor(), new AlphaTrailingContributor()))
+                contributors(new BetaTrailingContributor(), new AlphaTrailingContributor()), Set::of)
                 .info().getEntity();
 
         List<?> keys = new ArrayList<>(info.keySet());
@@ -189,7 +191,8 @@ class EmulatorInfoControllerTest {
         EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         return new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
                 resettables, containerTeardowns, certificateAuthority, manifestConfig,
-                contributors(new DynamoDbInfoContributor(dynamoDbBackendSelector), new UiInfoContributor(manifestConfig)));
+                contributors(new DynamoDbInfoContributor(dynamoDbBackendSelector), new UiInfoContributor(manifestConfig)),
+                Set::of);
     }
 
     @SuppressWarnings("unchecked")
@@ -307,7 +310,7 @@ class EmulatorInfoControllerTest {
         StorageFactory second = new StorageFactory(settings);
         try {
             EmulatorInfoController restarted = new EmulatorInfoController(serviceRegistry, initLifecycleState, second,
-                    resettables, containerTeardowns, certificateAuthority, config, infoContributors);
+                    resettables, containerTeardowns, certificateAuthority, config, infoContributors, Set::of);
             assertEquals(Map.of("status", "OK"), restarted.reset().getEntity());
             assertEquals(Optional.empty(), second.create("ssm", "ssm-parameters.json", type).get("parameter"));
             assertEquals("keep-key", Files.readString(tls.resolve("floci-root-ca.key")));
@@ -323,22 +326,31 @@ class EmulatorInfoControllerTest {
                 .resolve("ssm-parameters.json"), "{}");
         Path priceList = Files.writeString(Files.createDirectories(tempDir.resolve("pricing/AmazonEC2"))
                 .resolve("us-east-1.json"), "{}");
-        Path fixture = Files.writeString(tempDir.resolve("ai-mock-config.json"), "{}");
-        when(config.aiMockConfigFile()).thenReturn(Optional.of(fixture.toString()));
+        Path aiFixture = Files.writeString(tempDir.resolve("ai-mock-config.json"), "{}");
+        Path sfnFixture = Files.writeString(tempDir.resolve("sfn-mock-config.json"), "{}");
+        Path pricingSnapshot = Files.writeString(tempDir.resolve("pricing-snapshot.json"), "{}");
+        EmulatorConfig resetConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(resetConfig.storage().persistentPath()).thenReturn(tempDir.toString());
+        when(resetConfig.aiMockConfigFile()).thenReturn(Optional.of(aiFixture.toString()));
+        when(resetConfig.services().stepfunctions().mockConfigFile()).thenReturn(Optional.of(sfnFixture.toString()));
+        when(resetConfig.services().pricing().snapshotPath()).thenReturn(Optional.of(pricingSnapshot.toString()));
         when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
         when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
 
         StorageFactory factory = new StorageFactory(persistentSettings());
         try {
             new EmulatorInfoController(serviceRegistry, initLifecycleState, factory,
-                    resettables, containerTeardowns, certificateAuthority, config, infoContributors).reset();
+                    resettables, containerTeardowns, certificateAuthority, config, infoContributors,
+                    new AwsResetPreservedPaths(resetConfig)).reset();
         } finally {
             factory.shutdownAll();
         }
 
         assertFalse(Files.exists(unopenedStore));
         assertTrue(Files.exists(priceList));
-        assertTrue(Files.exists(fixture));
+        assertTrue(Files.exists(aiFixture));
+        assertTrue(Files.exists(sfnFixture));
+        assertTrue(Files.exists(pricingSnapshot));
     }
 
     private StorageSettings persistentSettings() {
