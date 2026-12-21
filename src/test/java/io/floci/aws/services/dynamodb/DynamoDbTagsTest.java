@@ -79,6 +79,23 @@ class DynamoDbTagsTest {
         return list(IntStream.range(0, count).mapToObj(i -> tag("k" + i)).toArray(String[]::new));
     }
 
+    private static String sizedKey(int index, int length) {
+        return String.format("%03d", index) + "a".repeat(length - 3);
+    }
+
+    private static String sized(int count, int keyLength, String value) {
+        return list(IntStream.range(0, count).mapToObj(i -> tag(sizedKey(i, keyLength), value))
+                .toArray(String[]::new));
+    }
+
+    private static String bulky(int count) {
+        return sized(count, 128, "v".repeat(256));
+    }
+
+    private static String tooLarge(long size) {
+        return "Tag set size " + size + " bytes is above max size limit of 10240 bytes";
+    }
+
     private static String keys(String... keys) {
         return list(Stream.of(keys).map(DynamoDbTagsTest::quote).toArray(String[]::new));
     }
@@ -268,6 +285,66 @@ class DynamoDbTagsTest {
         assertTagRefused(ABSENT_ARN, "[]", NO_TAGS);
     }
 
+    @Test
+    void tagResource_tagSetSize_isCheckedAtTenKilobytes() throws Exception {
+        assertTagRefused(ARN, bulky(27), tooLarge(10368));
+        assertEquals(Map.of(), held());
+
+        assertTagRefused(ARN, plus(bulky(26), tag("z".repeat(128), "v".repeat(129))), tooLarge(10241));
+        assertEquals(Map.of(), held());
+
+        tagResource(plus(bulky(26), tag("z".repeat(128), "v".repeat(128))));
+        assertEquals(27, held().size());
+    }
+
+    @Test
+    void tagResource_tagSetSize_countsUtf8Bytes() throws Exception {
+        assertTagRefused(ARN, sized(26, 128, "\u00e9".repeat(256)), tooLarge(16640));
+        assertTagRefused(ARN, sized(20, 128, SUPPLEMENTARY_LETTER.repeat(128)), tooLarge(12800));
+        assertEquals(Map.of(), held());
+    }
+
+    @Test
+    void tagResource_tagSetSize_isCheckedAfterTheOtherTagChecks() throws Exception {
+        assertTagRefused(ARN, bulky(51), COUNT);
+        assertTagRefused(ARN, plus(bulky(50), tag(sizedKey(0, 128), "v")), duplicate(sizedKey(0, 128)));
+        assertTagRefused(ARN, plus(bulky(50), tag("aws:r")), reserved("aws:r"));
+        assertEquals(Map.of(), held());
+    }
+
+    @Test
+    void tagResource_tagSetSize_isCheckedBeforeTheTable() {
+        assertTagRefused(ABSENT_ARN, bulky(27), tooLarge(10368));
+    }
+
+    @Test
+    void tagResource_tagSetSize_countsTheMergedTagsOnTheTable() throws Exception {
+        tagResource(bulky(26));
+        tagResource(list(tag(sizedKey(0, 128), "")));
+        Map<String, String> before = held();
+        assertEquals(26, before.size());
+
+        String added = tag("z".repeat(128), "v".repeat(256));
+        assertTagRefused(ARN, list(added, tag("m2", "v".repeat(127))), tooLarge(10241));
+        assertEquals(before, held());
+
+        tagResource(list(added, tag("m2", "v".repeat(126))));
+        assertEquals(28, held().size());
+
+        String[] tiny = IntStream.range(0, 23).mapToObj(i -> tag(String.format("n%02d", i), ""))
+                .toArray(String[]::new);
+        assertTagRefused(ARN, list(tiny), COUNT);
+        assertTagRefused(ARN, list(tiny[0]), tooLarge(10243));
+        assertEquals(28, held().size());
+    }
+
+    @Test
+    void untagResource_tagSetSize_isNotChecked() throws Exception {
+        tagResource(plus(bulky(26), tag("z".repeat(128), "v".repeat(128))));
+        call("UntagResource", request(ARN, "TagKeys", keys(sizedKey(0, 128), "never")));
+        assertEquals(26, held().size());
+    }
+
     @ParameterizedTest
     @MethodSource("refusedKeys")
     void untagResource_refusedKeys_removeNothing(String keysJson, String message) throws Exception {
@@ -365,6 +442,16 @@ class DynamoDbTagsTest {
     void createTable_tags_areCheckedBeforeTheOtherMembers() {
         assertRefused("CreateTable", createRequest("Fresh", tags(51)).put("BillingMode", "X"), COUNT);
         assertRefused("CreateTable", createRequest("Users", tags(51)), COUNT);
+    }
+
+    @Test
+    void createTable_tagSetSize_isCheckedWithTheCount() throws Exception {
+        assertRefused("CreateTable", createRequest("Fresh", bulky(27)), tooLarge(10368));
+        assertRefused("CreateTable", createRequest("Fresh", bulky(27)).put("BillingMode", "X"), tooLarge(10368));
+        assertRefused("CreateTable", createRequest("Fresh", bulky(51)), COUNT);
+        assertRefused("CreateTable", createRequest("Fresh", bulky(27)).put("ResourcePolicy", "{"),
+                "One or more parameter values were invalid: Invalid policy document: This policy contains invalid Json");
+        assertEquals(List.of("Users"), tableNames());
     }
 
     @Test

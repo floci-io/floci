@@ -16,8 +16,9 @@ import java.util.regex.Pattern;
 /** The checks DynamoDB makes on the tags a TagResource, an UntagResource or a CreateTable names. */
 final class DynamoDbTags {
 
-    static final int MAX_TAGS = 50;
-    static final String TOO_MANY_TAGS = "Number of Tags exceed the current limit for the provided ResourceArn";
+    private static final int MAX_TAGS = 50;
+    private static final int MAX_TAG_SET_BYTES = 10240;
+    private static final String TOO_MANY_TAGS = "Number of Tags exceed the current limit for the provided ResourceArn";
     private static final int MAX_KEY_LENGTH = 128;
     private static final int MAX_VALUE_LENGTH = 256;
     private static final Pattern ALLOWED = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
@@ -77,10 +78,21 @@ final class DynamoDbTags {
             }
             valid.put(key, value);
         }
-        if (valid.size() > MAX_TAGS) {
+        requireWithinLimits(valid);
+        return valid;
+    }
+
+    static void requireWithinLimits(Map<String, String> tags) {
+        if (tags.size() > MAX_TAGS) {
             throw invalid(TOO_MANY_TAGS);
         }
-        return valid;
+        long size = 0;
+        for (Map.Entry<String, String> tag : tags.entrySet()) {
+            size += DynamoDbItemSize.utf8Length(tag.getKey()) + DynamoDbItemSize.utf8Length(tag.getValue());
+        }
+        if (size > MAX_TAG_SET_BYTES) {
+            throw invalid("Tag set size " + size + " bytes is above max size limit of " + MAX_TAG_SET_BYTES + " bytes");
+        }
     }
 
     private static void requireValidKey(String key) {
