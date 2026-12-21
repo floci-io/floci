@@ -1058,6 +1058,47 @@ authorizes as an action of its own, a portal's, a routing rule's or
 `RejectDomainNameAccessAssociation`'s, is checked as that action on the resources the Service
 Reference gives it.
 
+API Gateway's own keys on what a call carries, `apigateway:Request/<Name>`, are read from the
+member the call's request names as the key, in the operations the
+[Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html)
+says each key is available during (v2's [page](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html)
+for v2's operations), where the Service Reference lists the key on the action or a resource type it
+acts on:
+
+| Key | Read from |
+|-----|-----------|
+| `apigateway:Request/DisableExecuteApiEndpoint` | `CreateRestApi`, and v2's `CreateApi` and `UpdateApi`: `disableExecuteApiEndpoint` |
+| `apigateway:Request/ApiKeyRequired` | `PutMethod`, and v2's `CreateRoute` and `UpdateRoute`: `apiKeyRequired` |
+| `apigateway:Request/StageName` | `CreateDeployment`, v1 or v2: `stageName` |
+| `apigateway:Request/AuthorizerType` | v2's `CreateAuthorizer` and `UpdateAuthorizer`: `authorizerType` |
+| `apigateway:Request/AuthorizerUri` | v2's `CreateAuthorizer` and `UpdateAuthorizer`: `authorizerUri` |
+| `apigateway:Request/EndpointType` | v2's `CreateDomainName` and `UpdateDomainName`: each `domainNameConfigurations` entry's `endpointType` |
+
+On an operation both APIs have, a key only one API's page names, or only one API's request
+carries a member of, is read in a call of that API alone, as the call's route tells it: a v1
+`CreateAuthorizer` gives `AuthorizerType` no value, even with an `authorizerType` member added to
+its body.
+
+The tables also give `DomainNameArn` and `AccessAssociationSource` on
+`CreateDomainNameAccessAssociation` and `Priority` on `CreateRoutingRule`, for operations Floci does
+not serve yet.
+
+Not evaluated:
+
+- A key no member of an operation's request is named as: `ApiName` (`name`),
+  `AuthorizerType` in v1 (`type`), `EndpointType` in v1 (`endpointConfiguration.types`),
+  `RouteAuthorizationType` (`authorizationType`), `AccessLoggingDestination` and
+  `AccessLoggingFormat` (`accessLogSettings`), `MtlsTrustStoreUri` and `MtlsTrustStoreVersion`
+  (`mutualTlsAuthentication`), `ConditionBasePaths`, and the portal keys. A v1 update, which
+  sends its changes as patch operations, and an import or reimport, which sends them in its
+  OpenAPI definition, give none of them.
+- A key the Service Reference lists on no type the operation's action acts on: `RoutingMode`
+  on `CreateDomainName`.
+- A v2 call sent as JSON 1.1 (`X-Amz-Target: AmazonApiGatewayV2.<Operation>`), whose members
+  are spelled as botocore's names (`ApiKeyRequired`), not as the REST call sends them, and
+  whose API no route tells.
+- `apigateway:Resource/<Name>`, which holds what the resource is before the call.
+
 ## Partitions
 
 Edge-optimized APIs and custom domains (`EDGE`) exist only in the commercial partition: China

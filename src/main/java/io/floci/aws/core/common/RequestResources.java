@@ -1669,8 +1669,11 @@ public final class RequestResources {
                 || resource.apis().stream().anyMatch(api::reads)).toList();
     }
 
-    /** A request's API: its protocol's family and the API version it names. */
-    private record Api(String family, String version) {
+    /**
+     * A request's API: its protocol's family and the API version it names. The request condition keys reader reads a
+     * member the table gives for some APIs alone in a request of one of them ({@link RequestConditionKeys#memberApis}).
+     */
+    record Api(String family, String version) {
 
         /** Whether a resource read for {@code api}, a protocol and its API version, is read for this one. */
         boolean reads(String api) {
@@ -1690,7 +1693,7 @@ public final class RequestResources {
     }
 
     /** The API a request of the operation reached its service by, null where its wire protocol does not give one. */
-    private static Api requestApi(String operation, ContainerRequestContext ctx) {
+    static Api requestApi(String operation, ContainerRequestContext ctx) {
         if (!(ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim)
                 || claim.protocol() == null) {
             return null;

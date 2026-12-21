@@ -1023,7 +1023,9 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/ec2-attribute-condition-key.json tools/aws/fetch_ec2_attribute_key.py \
 	tools/aws/test_fetch_ec2_attribute_key.py \
 	tools/aws/sources/lambda-condition-keys.json tools/aws/fetch_lambda_conditions.py \
-	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \
+	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/apigateway-condition-keys.json \
+	tools/aws/fetch_apigateway_conditions.py tools/aws/test_fetch_apigateway_conditions.py \
+	tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \
 	tools/aws/fetch_eic_tunnel_parameters.py tools/aws/test_fetch_eic_tunnel_parameters.py \
 	tools/aws/sources/s3tables-condition-keys.json tools/aws/fetch_s3tables_conditions.py \
 	tools/aws/test_fetch_s3tables_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \

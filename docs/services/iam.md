@@ -5402,8 +5402,10 @@ floci populates:
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
   says: "Pay close attention to whether the key is in the same row as a specific resource type".
   `ModifyInstanceAttribute`'s `ec2:Attribute` keys, in its `instance` row, are in no check of a security group or a
-  volume it names. The table's `keyResourceTypes` section gives each such key with its types; a resource of no type
-  the request resources table knows, or `*`, keeps every key.
+  volume it names. The table's `keyResourceTypes` section gives each such key with its types, and
+  `actionResourceTypes` the action's rows; a resource of no type the request resources table knows, of a type the
+  action has no row for, or `*`, keeps every key, the reference telling none of them there (`apigateway:PUT`'s rows
+  name no `Method`, though `PutMethod` puts one).
 - `lambda:Request/WebFunctionAuthType`: the `authType` a `CreateWebFunction`,
   `CreateWebFunctionEndpoint` or `UpdateWebFunctionEndpoint` request names, absent from an update
   that names none. `lambda:Resource/WebFunctionAuthType`: the endpoint's `authType` before the
@@ -5416,6 +5418,19 @@ floci populates:
   gives each: "the auth type specified in the request", the request's `authType`, and "the auth type configured on
   the web function endpoint resource". The actions and request members come from the same
   `request-condition-keys.json`.
+- `apigateway:Request/<Name>`: API Gateway's own keys on what a management call carries, which the Service Reference
+  lists on the resource types its HTTP-method actions act on, not on the actions. Each is read from the member a
+  request names as the key after `Request/`, as it sends it (`disableExecuteApiEndpoint`, v2's `apiKeyRequired`), in
+  the operations the Service Authorization Reference's
+  [v1](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html) and
+  [v2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html) pages say the key is
+  available during, where the Service Reference lists it on the action the operation is authorized as or a type that
+  action acts on. On an operation both APIs have, a member only one API's request carries, or only one API's page
+  names the operation for, is read in a request of that API alone, as the route the request matched tells it
+  (`memberApis`). A vendored source, `tools/aws/sources/apigateway-condition-keys.json`, written by
+  `tools/aws/fetch_apigateway_conditions.py`, gives every `Request/` and `Resource/` key of both pages with those
+  operations. The keys read and those that are not are listed under
+  [API Gateway](api-gateway.md#iam-enforcement-of-management-calls).
 - `ec2:Attribute` and `ec2:Attribute/<name>`: for each EC2 action whose resources the Service Reference lists
   `ec2:Attribute/${AttributeName}` on (`ModifyFleet`, `ModifyImageAttribute`, `ModifyInstanceAttribute`,
   `ModifyInstanceMetadataOptions` and `ModifyVpcAttribute` among them), the value of each property its request sets,
