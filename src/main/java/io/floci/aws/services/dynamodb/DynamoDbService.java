@@ -3879,6 +3879,18 @@ public class DynamoDbService {
                         RESOURCE_IN_USE + "Table " + table.getTableName()
                         + " is being deleted", 400);
             }
+            boolean ttlOn = table.isTtlEnabled() && table.getTtlAttributeName() != null;
+            if (!ttlOn && !enabled) {
+                throw new AwsException("ValidationException", "TimeToLive is already disabled", 400);
+            }
+            if (ttlOn && !table.getTtlAttributeName().equals(ttlAttributeName)) {
+                throw new AwsException("ValidationException",
+                        "TimeToLive is active on a different AttributeName: current AttributeName is "
+                        + table.getTtlAttributeName(), 400);
+            }
+            if (ttlOn && enabled) {
+                throw new AwsException("ValidationException", "TimeToLive is already enabled", 400);
+            }
             table.setTtlAttributeName(ttlAttributeName);
             table.setTtlEnabled(enabled);
             tableStore.put(storageKey, table);
