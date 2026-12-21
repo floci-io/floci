@@ -48,6 +48,9 @@ class LambdaPayloadsTest {
                         + "(start marker at " + location(1, 11) + ")" + at(1, 12)),
                 Arguments.of(utf8("\n\n  x"), "Unrecognized token 'x" + UNRECOGNIZED + at(3, 3)),
                 Arguments.of(new byte[]{(byte) 0xff}, "Invalid UTF-8 start byte 0xff" + at(1, 2)),
+                Arguments.of(new byte[]{'"', (byte) 0xc3, 0x28, '"'}, "Invalid UTF-8 middle byte 0x28" + at(1, 4)),
+                Arguments.of(utf8("\"\\x\""), "Unrecognized character escape 'x' (code 120)" + at(1, 3)),
+                Arguments.of(utf8("{\"a\":\"b"), "Unexpected end-of-input in VALUE_STRING" + at(1, 8)),
                 Arguments.of(utf8("{\"\\udc00\":1}"), "Unexpected low surrogate in field name: 0xdc00" + at(1, 9)),
                 Arguments.of(utf8("x".repeat(300)), "Unrecognized token '" + "x".repeat(256) + "..." + UNRECOGNIZED
                         + at(1, 1)),
@@ -75,7 +78,7 @@ class LambdaPayloadsTest {
         return Stream.of(new byte[0], utf8("{} x"), utf8("{\"a\":1}{\"b\":2}"), utf8("\ufeff{}"),
                 utf8("{\"a\":1,\"a\":2}"), utf8("\"str\""), utf8("1e999"), utf8("1".repeat(1000)),
                 utf8("[".repeat(1000) + "]".repeat(1000)), utf8("{\"" + "k".repeat(131_072) + "\":1}"),
-                utf8("\"\\ud800\""));
+                utf8("\"\\ud800\""), utf8("[" + "{},".repeat(2_000_000) + "{}]"));
     }
 
     @ParameterizedTest
