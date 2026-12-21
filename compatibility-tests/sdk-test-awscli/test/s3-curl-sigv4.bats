@@ -86,12 +86,14 @@ body() { cat "$BATS_TEST_TMPDIR/body"; }
 
     # Floci currently percent-encodes these Key values RFC-3986-style (%2F, %20); real AWS
     # form-encodes them instead ('/' left literal, space -> '+'), a known, separately
-    # tracked gap. Not asserting the exact Key text here keeps this test correct under
-    # either encoding; KeyCount and EncodingType are uncontested.
+    # tracked gap. Each key is accepted in either encoding, so this stays correct when that
+    # gap closes, while a missing, unencoded or wrong key still fails.
     run s3curl "$URL?list-type=2&encoding-type=url&max-keys=128&prefix=runs%2F"
     assert_output "200"
     [[ "$(body)" == *"<KeyCount>2</KeyCount>"* ]]
     [[ "$(body)" == *"<EncodingType>url</EncodingType>"* ]]
+    [[ "$(body)" == *"<Key>runs%2Fone</Key>"* || "$(body)" == *"<Key>runs/one</Key>"* ]]
+    [[ "$(body)" == *"<Key>runs%2Fa%20b</Key>"* || "$(body)" == *"<Key>runs/a+b</Key>"* ]]
 
     run s3curl "$URL?list-type=2&max-keys=0"
     assert_output "200"
