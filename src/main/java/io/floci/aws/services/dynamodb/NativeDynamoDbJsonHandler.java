@@ -2439,7 +2439,7 @@ public class NativeDynamoDbJsonHandler {
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode ttlDesc = objectMapper.createObjectNode();
-        if (table.isTtlEnabled() && table.getTtlAttributeName() != null) {
+        if (table.isTtlActive()) {
             ttlDesc.put("TimeToLiveStatus", "ENABLED");
             ttlDesc.put("AttributeName", table.getTtlAttributeName());
         } else {

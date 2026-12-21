@@ -3879,7 +3879,7 @@ public class DynamoDbService {
                         RESOURCE_IN_USE + "Table " + table.getTableName()
                         + " is being deleted", 400);
             }
-            boolean ttlOn = table.isTtlEnabled() && table.getTtlAttributeName() != null;
+            boolean ttlOn = table.isTtlActive();
             if (!ttlOn && !enabled) {
                 throw new AwsException("ValidationException", "TimeToLive is already disabled", 400);
             }
@@ -4190,7 +4190,7 @@ public class DynamoDbService {
     }
 
     static boolean isExpired(JsonNode item, TableDefinition table) {
-        if (!table.isTtlEnabled() || table.getTtlAttributeName() == null) return false;
+        if (!table.isTtlActive()) return false;
         JsonNode attr = item.get(table.getTtlAttributeName());
         if (attr == null || !attr.has("N")) return false;
         try {
@@ -4224,7 +4224,7 @@ public class DynamoDbService {
         for (Map.Entry<String, TableDefinition> entry : allTables.entrySet()) {
             String rawKey = entry.getKey();
             TableDefinition table = entry.getValue();
-            if (!table.isTtlEnabled() || table.getTtlAttributeName() == null) {
+            if (!table.isTtlActive()) {
                 continue;
             }
             ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(rawKey);

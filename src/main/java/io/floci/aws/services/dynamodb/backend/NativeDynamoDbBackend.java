@@ -278,7 +278,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     @Override
     public TimeToLive timeToLive(Scope scope, String tableName) {
         TableDefinition table = describeTable(scope, tableName);
-        boolean enabled = table.isTtlEnabled() && table.getTtlAttributeName() != null;
+        boolean enabled = table.isTtlActive();
         return new TimeToLive(enabled, enabled ? table.getTtlAttributeName() : null);
     }
 
