@@ -25,6 +25,8 @@
 # by tools/aws/regen_ecs_shapes.py.
 # src/main/resources/aws/eks-request-shapes.json is generated from botocore's EKS model
 # by tools/aws/regen_eks_shapes.py.
+# src/main/resources/aws/backup-request-shapes.json is generated from botocore's Backup model
+# by tools/aws/regen_backup_shapes.py.
 # src/main/resources/aws/codebuild-request-shapes.json is generated from botocore's CodeBuild model
 # by tools/aws/regen_codebuild_shapes.py.
 # src/main/resources/aws/ssm-request-shapes.json, secretsmanager-request-shapes.json and
@@ -464,6 +466,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_apigateway_stage_shapes.py
 	$(PYTHON) tools/aws/regen_ecs_shapes.py
 	$(PYTHON) tools/aws/regen_eks_shapes.py
+	$(PYTHON) tools/aws/regen_backup_shapes.py
 	$(PYTHON) tools/aws/regen_codebuild_shapes.py
 	$(PYTHON) tools/aws/regen_ssm_shapes.py
 	$(PYTHON) tools/aws/regen_secretsmanager_shapes.py
@@ -693,6 +696,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(PYTHON) tools/aws/regen_eks_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/eks-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_backup_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/backup-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}

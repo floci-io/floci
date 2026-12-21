@@ -1,6 +1,7 @@
 package io.floci.aws.services.backup;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -12,8 +13,15 @@ import io.floci.aws.services.backup.model.BackupRule;
 import io.floci.aws.services.backup.model.BackupSelection;
 import io.floci.aws.services.backup.model.BackupVault;
 import io.floci.aws.services.backup.model.BackupVaultNotifications;
+import io.floci.aws.services.backup.model.ControlInputParameter;
+import io.floci.aws.services.backup.model.ControlScope;
+import io.floci.aws.services.backup.model.Framework;
+import io.floci.aws.services.backup.model.FrameworkControl;
 import io.floci.aws.services.backup.model.Lifecycle;
 import io.floci.aws.services.backup.model.RecoveryPoint;
+import io.floci.aws.services.backup.model.ReportDeliveryChannel;
+import io.floci.aws.services.backup.model.ReportPlan;
+import io.floci.aws.services.backup.model.ReportSetting;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -38,6 +46,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -49,12 +58,15 @@ public class BackupController {
     private static final Logger LOG = Logger.getLogger(BackupController.class);
 
     private final BackupService service;
+    private final BackupAuditService audit;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public BackupController(BackupService service, RegionResolver regionResolver, ObjectMapper objectMapper) {
+    public BackupController(BackupService service, BackupAuditService audit, RegionResolver regionResolver,
+                            ObjectMapper objectMapper) {
         this.service = service;
+        this.audit = audit;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -537,6 +549,257 @@ public class BackupController {
         return Response.noContent().build();
     }
 
+    // ── Audit Manager: frameworks ──────────────────────────────────────────────
+
+    @POST
+    @Path("/audit/frameworks")
+    public Response createFramework(@Context HttpHeaders headers, String body) throws IOException {
+        String region = regionResolver.resolveRegion(headers);
+        JsonNode req = readBody(body);
+        BackupRequestShapes.check("CreateFramework", req);
+        Framework framework = audit.createFramework(textOrNull(req, "FrameworkName"),
+                textOrNull(req, "FrameworkDescription"), readControls(req.path("FrameworkControls")),
+                auditTags(req, "FrameworkTags"), textOrNull(req, "IdempotencyToken"), region);
+        ObjectNode out = objectMapper.createObjectNode();
+        out.put("FrameworkArn", framework.getFrameworkArn());
+        out.put("FrameworkName", framework.getFrameworkName());
+        return Response.ok(out).build();
+    }
+
+    @GET
+    @Path("/audit/frameworks/{frameworkName}")
+    public Response describeFramework(@Context HttpHeaders headers, @PathParam("frameworkName") String name) {
+        Framework framework = audit.describeFramework(name, regionResolver.resolveRegion(headers));
+        ObjectNode out = objectMapper.createObjectNode();
+        out.put("CreationTime", EpochSeconds.fromMillis(framework.getCreationTimeMillis()));
+        out.put("DeploymentStatus", "COMPLETED");
+        out.put("FrameworkArn", framework.getFrameworkArn());
+        out.set("FrameworkControls", objectMapper.valueToTree(framework.getFrameworkControls()));
+        out.put("FrameworkDescription", framework.getFrameworkDescription());
+        out.put("FrameworkName", framework.getFrameworkName());
+        out.put("FrameworkStatus", "ACTIVE");
+        // AWS answers null even for a framework created with a token.
+        out.putNull("IdempotencyToken");
+        return Response.ok(out).build();
+    }
+
+    @PUT
+    @Path("/audit/frameworks/{frameworkName}")
+    public Response updateFramework(@Context HttpHeaders headers, @PathParam("frameworkName") String name,
+                                    String body) throws IOException {
+        JsonNode req = readBody(body);
+        BackupRequestShapes.check("UpdateFramework", req);
+        Framework framework = audit.updateFramework(name, textOrNull(req, "FrameworkDescription"),
+                readControls(req.path("FrameworkControls")), regionResolver.resolveRegion(headers));
+        ObjectNode out = objectMapper.createObjectNode();
+        out.put("CreationTime", EpochSeconds.fromMillis(framework.getCreationTimeMillis()));
+        out.put("FrameworkArn", framework.getFrameworkArn());
+        out.put("FrameworkName", framework.getFrameworkName());
+        return Response.ok(out).build();
+    }
+
+    @DELETE
+    @Path("/audit/frameworks/{frameworkName}")
+    public Response deleteFramework(@Context HttpHeaders headers, @PathParam("frameworkName") String name) {
+        audit.deleteFramework(name, regionResolver.resolveRegion(headers));
+        return Response.ok().build();
+    }
+
+    @GET
+    @Path("/audit/frameworks")
+    public Response listFrameworks(@Context HttpHeaders headers,
+                                   @QueryParam("MaxResults") String maxResults,
+                                   @QueryParam("NextToken") String nextToken) {
+        PaginatedResult<Framework> page = audit.listFrameworks(
+                Pagination.parseMaxResults(maxResults, "MaxResults", "ValidationException"), nextToken,
+                regionResolver.resolveRegion(headers));
+        ObjectNode out = objectMapper.createObjectNode();
+        ArrayNode list = out.putArray("Frameworks");
+        for (Framework framework : page.items()) {
+            ObjectNode item = list.addObject();
+            item.put("CreationTime", EpochSeconds.fromMillis(framework.getCreationTimeMillis()));
+            item.put("DeploymentStatus", "COMPLETED");
+            item.put("FrameworkArn", framework.getFrameworkArn());
+            item.put("FrameworkDescription", framework.getFrameworkDescription());
+            item.put("FrameworkName", framework.getFrameworkName());
+            item.put("NumberOfControls", framework.getFrameworkControls().size());
+        }
+        out.put("NextToken", page.nextToken());
+        return Response.ok(out).build();
+    }
+
+    // ── Audit Manager: report plans ────────────────────────────────────────────
+
+    @POST
+    @Path("/audit/report-plans")
+    public Response createReportPlan(@Context HttpHeaders headers, String body) throws IOException {
+        String region = regionResolver.resolveRegion(headers);
+        JsonNode req = readBody(body);
+        BackupRequestShapes.check("CreateReportPlan", req);
+        ReportPlan plan = audit.createReportPlan(textOrNull(req, "ReportPlanName"),
+                textOrNull(req, "ReportPlanDescription"), readChannel(req.path("ReportDeliveryChannel")),
+                readSetting(req.path("ReportSetting")), auditTags(req, "ReportPlanTags"),
+                textOrNull(req, "IdempotencyToken"), region);
+        return Response.ok(reportPlanSummary(plan)).build();
+    }
+
+    @GET
+    @Path("/audit/report-plans/{reportPlanName}")
+    public Response describeReportPlan(@Context HttpHeaders headers, @PathParam("reportPlanName") String name) {
+        ObjectNode out = objectMapper.createObjectNode();
+        out.set("ReportPlan", reportPlanJson(audit.describeReportPlan(name, regionResolver.resolveRegion(headers)),
+                false));
+        return Response.ok(out).build();
+    }
+
+    @PUT
+    @Path("/audit/report-plans/{reportPlanName}")
+    public Response updateReportPlan(@Context HttpHeaders headers, @PathParam("reportPlanName") String name,
+                                     String body) throws IOException {
+        JsonNode req = readBody(body);
+        BackupRequestShapes.check("UpdateReportPlan", req);
+        ReportPlan plan = audit.updateReportPlan(name, textOrNull(req, "ReportPlanDescription"),
+                readChannel(req.path("ReportDeliveryChannel")), readSetting(req.path("ReportSetting")),
+                regionResolver.resolveRegion(headers));
+        return Response.ok(reportPlanSummary(plan)).build();
+    }
+
+    @DELETE
+    @Path("/audit/report-plans/{reportPlanName}")
+    public Response deleteReportPlan(@Context HttpHeaders headers, @PathParam("reportPlanName") String name) {
+        audit.deleteReportPlan(name, regionResolver.resolveRegion(headers));
+        return Response.ok().build();
+    }
+
+    @GET
+    @Path("/audit/report-plans")
+    public Response listReportPlans(@Context HttpHeaders headers,
+                                    @QueryParam("MaxResults") String maxResults,
+                                    @QueryParam("NextToken") String nextToken) {
+        PaginatedResult<ReportPlan> page = audit.listReportPlans(
+                Pagination.parseMaxResults(maxResults, "MaxResults", "InvalidParameterValueException"), nextToken,
+                regionResolver.resolveRegion(headers));
+        ObjectNode out = objectMapper.createObjectNode();
+        out.put("NextToken", page.nextToken());
+        ArrayNode list = out.putArray("ReportPlans");
+        page.items().forEach(plan -> list.add(reportPlanJson(plan, true)));
+        return Response.ok(out).build();
+    }
+
+    private ObjectNode reportPlanSummary(ReportPlan plan) {
+        ObjectNode out = objectMapper.createObjectNode();
+        out.put("CreationTime", EpochSeconds.fromMillis(plan.getCreationTimeMillis()));
+        out.put("ReportPlanArn", plan.getReportPlanArn());
+        out.put("ReportPlanName", plan.getReportPlanName());
+        return out;
+    }
+
+    /**
+     * A report plan as Describe answers it, or as List does when {@code listed}: List answers the setting's four lists
+     * null, whatever they hold, and keeps {@code NumberOfFrameworks}.
+     */
+    private ObjectNode reportPlanJson(ReportPlan plan, boolean listed) {
+        ObjectNode out = objectMapper.createObjectNode();
+        out.put("CreationTime", EpochSeconds.fromMillis(plan.getCreationTimeMillis()));
+        out.put("DeploymentStatus", "COMPLETED");
+        out.putNull("LastAttemptedExecutionTime");
+        out.putNull("LastSuccessfulExecutionTime");
+        out.set("ReportDeliveryChannel", objectMapper.valueToTree(plan.getReportDeliveryChannel()));
+        out.put("ReportPlanArn", plan.getReportPlanArn());
+        out.put("ReportPlanDescription", plan.getReportPlanDescription());
+        out.put("ReportPlanName", plan.getReportPlanName());
+        ReportSetting setting = plan.getReportSetting();
+        ObjectNode settingNode = out.putObject("ReportSetting");
+        putList(settingNode, "Accounts", listed ? null : setting.accounts());
+        putList(settingNode, "FrameworkArns", listed ? null : setting.frameworkArns());
+        settingNode.put("NumberOfFrameworks", setting.frameworkArns().size());
+        putList(settingNode, "OrganizationUnits", listed ? null : setting.organizationUnits());
+        putList(settingNode, "Regions", listed ? null : setting.regions());
+        settingNode.put("ReportTemplate", setting.reportTemplate());
+        ObjectNode timing = out.putObject("ReportTiming");
+        timing.put("ReportFrequencyHours", 24);
+        timing.put("ReportStartHour", 0);
+        return out;
+    }
+
+    private static void putList(ObjectNode node, String field, List<String> values) {
+        if (values == null) {
+            node.putNull(field);
+        } else {
+            ArrayNode array = node.putArray(field);
+            values.forEach(array::add);
+        }
+    }
+
+    private JsonNode readBody(String body) throws IOException {
+        return objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
+    }
+
+    /** The controls sent, or null when the member is absent: Update keeps the stored controls then. */
+    private static List<FrameworkControl> readControls(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        List<FrameworkControl> controls = new ArrayList<>();
+        for (JsonNode control : node) {
+            List<ControlInputParameter> parameters = new ArrayList<>();
+            for (JsonNode parameter : control.path("ControlInputParameters")) {
+                parameters.add(new ControlInputParameter(textOrNull(parameter, "ParameterName"),
+                        textOrNull(parameter, "ParameterValue")));
+            }
+            JsonNode scope = control.path("ControlScope");
+            controls.add(new FrameworkControl(parameters, textOrNull(control, "ControlName"),
+                    scope.isMissingNode() || scope.isNull() ? null
+                            : new ControlScope(listOrNull(scope.path("ComplianceResourceIds")),
+                                    listOrNull(scope.path("ComplianceResourceTypes")),
+                                    mapOrNull(scope.path("Tags")))));
+        }
+        return controls;
+    }
+
+    private static ReportDeliveryChannel readChannel(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        return new ReportDeliveryChannel(listOrNull(node.path("Formats")), textOrNull(node, "S3BucketName"),
+                textOrNull(node, "S3KeyPrefix"));
+    }
+
+    private static ReportSetting readSetting(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        return new ReportSetting(textOrNull(node, "ReportTemplate"), listOrNull(node.path("FrameworkArns")),
+                listOrNull(node.path("Accounts")), listOrNull(node.path("OrganizationUnits")),
+                listOrNull(node.path("Regions")));
+    }
+
+    /** A list member as sent, a JSON null element kept as null; its shape was checked by {@link BackupRequestShapes}. */
+    private static List<String> listOrNull(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        List<String> result = new ArrayList<>();
+        node.forEach(element -> result.add(element.isNull() ? null : JsonNodes.asText(element)));
+        return result;
+    }
+
+    /** The tags of a framework or report plan as sent, a null value kept for the service to refuse as AWS does. */
+    private static Map<String, String> auditTags(JsonNode req, String field) {
+        Map<String, String> tags = mapOrNull(req.path(field));
+        return tags == null ? new HashMap<>() : tags;
+    }
+
+    private static Map<String, String> mapOrNull(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        Map<String, String> result = new LinkedHashMap<>();
+        node.properties().forEach(entry -> result.put(entry.getKey(),
+                entry.getValue().isNull() ? null : JsonNodes.asText(entry.getValue())));
+        return result;
+    }
+
     // ── Untag (POST /untag/{arn} with body — distinct from shared DELETE /tags pattern) ──
 
     @POST
@@ -544,9 +807,32 @@ public class BackupController {
     public Response untagResource(@PathParam("resourceArn") String resourceArn,
                                    String body) throws IOException {
         JsonNode req = objectMapper.readTree(body);
+        if (BackupAuditService.isAuditArn(resourceArn)) {
+            checkAuditUntag(req);
+        }
         List<String> tagKeys = readStringList(req.path("TagKeyList"));
+        if (BackupAuditService.isAuditArn(resourceArn)) {
+            // AWS answers 200 with an empty body here, where the vault and plan untag answers 204.
+            audit.untagResource(resourceArn, tagKeys);
+            return Response.ok().build();
+        }
         service.untagResource(resourceArn, tagKeys);
         return Response.noContent().build();
+    }
+
+    /** A framework or report plan untag, checked as AWS checked it (probed). Vault and plan untags are not. */
+    private static void checkAuditUntag(JsonNode req) {
+        BackupRequestShapes.check("UntagResource", req);
+        JsonNode keys = req.path("TagKeyList");
+        if (keys.isMissingNode() || keys.isNull()) {
+            throw BackupAuditException.tagging("MissingParameterValueException", "Tags is null", "ERROR_4905");
+        }
+        for (JsonNode key : keys) {
+            if (key.isNull()) {
+                throw BackupAuditException.tagging("InvalidParameterValueException",
+                        "Invalid tag key, tag keys must be non-null", "ERROR_3027");
+            }
+        }
     }
 
     // ── Supported resource types ───────────────────────────────────────────────

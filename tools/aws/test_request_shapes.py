@@ -33,6 +33,7 @@ import regen_dynamodb_shapes
 import regen_ecr_shapes
 import regen_ecs_shapes
 import regen_eks_shapes
+import regen_backup_shapes
 import regen_codebuild_shapes
 import regen_memorydb_shapes
 import regen_secretsmanager_shapes
@@ -267,6 +268,7 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_apigateway_shapes, "apigateway/2015-07-09", "apigateway-request-shapes.json", {}),
     (regen_ecs_shapes, "ecs/2014-11-13", "ecs-request-shapes.json", {}),
     (regen_eks_shapes, "eks/2017-11-01", "eks-request-shapes.json", {}),
+    (regen_backup_shapes, "backup/2018-11-15", "backup-request-shapes.json", {}),
     (regen_codebuild_shapes, "codebuild/2016-10-06", "codebuild-request-shapes.json", {}),
     (regen_ssm_shapes, "ssm/2014-11-06", "ssm-request-shapes.json", {}),
     (regen_secretsmanager_shapes, "secretsmanager/2017-10-17", "secretsmanager-request-shapes.json", {}),

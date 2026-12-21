@@ -3,6 +3,7 @@ package io.floci.aws.services.backup;
 import io.floci.aws.core.common.TagHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -11,10 +12,12 @@ import java.util.Map;
 public class BackupTagHandler implements TagHandler {
 
     private final BackupService service;
+    private final BackupAuditService audit;
 
     @Inject
-    public BackupTagHandler(BackupService service) {
+    public BackupTagHandler(BackupService service, BackupAuditService audit) {
         this.service = service;
+        this.audit = audit;
     }
 
     @Override
@@ -27,18 +30,47 @@ public class BackupTagHandler implements TagHandler {
         return "Tags";
     }
 
+    /**
+     * A framework or report plan's tags are checked as AWS checked them (probed): a member of the wrong JSON type
+     * first, as its deserializer refuses it, then a missing {@code Tags} or a null value. Vault and plan tags are
+     * not checked here.
+     */
+    @Override
+    public void checkTagRequest(String arn, JsonNode request) {
+        if (!BackupAuditService.isAuditArn(arn)) {
+            return;
+        }
+        BackupRequestShapes.check("TagResource", request);
+        JsonNode tags = request.path("Tags");
+        if (tags.isMissingNode() || tags.isNull()) {
+            throw BackupAuditException.tagging("MissingParameterValueException", "Tags is null", "ERROR_4903");
+        }
+        if (tags.properties().stream().anyMatch(entry -> entry.getValue().isNull())) {
+            throw BackupAuditException.tagging("InvalidParameterValueException",
+                    "Invalid tag value, tag values must be non-null", "ERROR_3028");
+        }
+    }
+
     @Override
     public Map<String, String> listTags(String region, String arn) {
-        return service.listTags(arn);
+        return BackupAuditService.isAuditArn(arn) ? audit.listTags(arn) : service.listTags(arn);
     }
 
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
-        service.tagResource(arn, tags);
+        if (BackupAuditService.isAuditArn(arn)) {
+            audit.tagResource(arn, tags);
+        } else {
+            service.tagResource(arn, tags);
+        }
     }
 
     @Override
     public void untagResource(String region, String arn, List<String> tagKeys) {
-        service.untagResource(arn, tagKeys);
+        if (BackupAuditService.isAuditArn(arn)) {
+            audit.untagResource(arn, tagKeys);
+        } else {
+            service.untagResource(arn, tagKeys);
+        }
     }
 }
