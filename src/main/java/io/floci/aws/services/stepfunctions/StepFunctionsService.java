@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -939,12 +940,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Executions ────────────────────────────
 
     public Execution startExecution(String stateMachineArn, String name, String input, String region) {
+        validateExecutionNameLength(name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
+        if (hasInvalidExecutionNameCharacter(name) || hasNonXmlCharacter(name)) {
+            describeStateMachine(unqualifiedStateMachineArn(selection.stateMachineArn()));
+            throw invalidExecutionName(name);
+        }
         ResolvedStateMachine resolved = resolveStateMachineForExecution(selection.stateMachineArn());
         StateMachine sm = resolved.stateMachine();
         MockedTestCase mockedTestCase = resolveMockedTestCase(sm, selection);
         validateExecutionInput(input);
-        String execName = (name != null && !name.isBlank()) ? name : UUID.randomUUID().toString();
+        String execName = name != null ? name : UUID.randomUUID().toString();
         boolean express = "EXPRESS".equals(sm.getType());
         // An EXPRESS name is not unique on AWS: every start is its own execution that runs alongside
         // the others, so the ARN (which is also the execution-store key) carries a per-start id after
@@ -1055,12 +1061,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      */
     Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
                                  Consumer<EncryptionKey> keyCheck) {
+        validateExecutionNameLength(name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         if (selection.testCaseName() != null) {
             // Matches Step Functions Local, which rejects a test case suffix here.
             throw new AwsException("UnsupportedOperation",
                     "Service integration mocking is not supported for the StartSyncExecution operation.",
                     400);
+        }
+        if (hasInvalidExecutionNameCharacter(name)) {
+            validateStateMachineArn(unqualifiedStateMachineArn(stateMachineArn));
+            throw invalidExecutionName(name);
         }
         // A bare trailing '#' is not stripped on this operation: Step Functions Local looks up
         // the raw ARN and fails with StateMachineDoesNotExist, so Floci does the same.
@@ -1075,7 +1086,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         encryptionKey(sm).ifPresent(keyCheck);
         dataKey.request().run();
 
-        String execName = (name != null && !name.isBlank()) ? name : UUID.randomUUID().toString();
+        String execName = name != null ? name : UUID.randomUUID().toString();
         // Real AWS express execution ARN format: express:<smName>:<startDate>:<execName>
         // where startDate is ISO-8601 UTC, e.g. 2024-01-15T10:30:00.123Z
         String startDate = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
@@ -2519,6 +2530,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 arn.substring(0, arn.length() - segments[2].length() - 1), segments[2]);
     }
 
+    private static String unqualifiedStateMachineArn(String arn) {
+        QualifiedStateMachineArn qualifiedArn = parseQualifiedStateMachineArn(arn);
+        return qualifiedArn != null ? qualifiedArn.baseArn() : arn;
+    }
+
     /**
      * Splits a state machine <em>version</em> ARN into its base ARN and version number, or returns
      * {@code null} when {@code arn} is not one.
@@ -2570,6 +2586,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     private static final int MAX_DEFINITION_LENGTH = 1_048_576;
     private static final int MAX_ARN_LENGTH = 256;
+    private static final int MAX_EXECUTION_NAME_LENGTH = 80;
     private static final int MAX_VERSION_DESCRIPTION_LENGTH = 256;
     private static final int MAX_VERSIONS_PER_STATE_MACHINE = 1000;
     private static final int MAX_ALIASES_PER_STATE_MACHINE = 100;
@@ -2735,6 +2752,37 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         } catch (JacksonException e) {
             throw new AwsException("InvalidExecutionInput", "The provided JSON input data is not valid.", 400);
         }
+    }
+
+    private static void validateExecutionNameLength(String name) {
+        if (name == null) {
+            return;
+        }
+        String violation = SmithyValidationErrors.lengthOutOfRange("name", name, 1, MAX_EXECUTION_NAME_LENGTH);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
+        }
+    }
+
+    private static boolean hasInvalidExecutionNameCharacter(String name) {
+        return name != null && name.codePoints().anyMatch(codePoint ->
+                codePoint == ' '
+                        || Character.isISOControl(codePoint)
+                        || INVALID_STATE_MACHINE_NAME_CHARACTERS.indexOf(codePoint) >= 0);
+    }
+
+    /** On AWS only StartExecution refuses these. StartSyncExecution accepts them. */
+    private static boolean hasNonXmlCharacter(String name) {
+        return name != null && name.codePoints().anyMatch(codePoint ->
+                codePoint == 0xFFFE
+                        || codePoint == 0xFFFF
+                        || Character.getType(codePoint) == Character.SURROGATE);
+    }
+
+    private static AwsException invalidExecutionName(String name) {
+        // An unpaired surrogate has no UTF-8 form, and AWS answers "?" in its place.
+        String encodable = new String(name.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+        return new AwsException("InvalidName", "Invalid Name: '" + encodable + "'", 400);
     }
 
     private static void validateStateMachineName(String name) {

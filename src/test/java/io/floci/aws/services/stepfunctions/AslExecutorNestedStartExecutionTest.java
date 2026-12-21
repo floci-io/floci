@@ -38,7 +38,7 @@ import static org.mockito.Mockito.when;
  * {@code Name} reach the child {@code StartExecution} correctly. Verifies the fix: a
  * {@code States.JsonToString} Input is passed as JSON text (child {@code $} becomes an object), a plain
  * string stays a string, {@code Name}/{@code Name.$} are honored (previously ignored), and a supplied
- * {@code Name} that does not resolve to a non-empty string fails rather than silently generating one.
+ * {@code Name} that does not resolve to a string fails rather than silently generating one.
  *
  * <p>CI-only: constructing {@link AslExecutor} pulls in Vert.x, unavailable in the offline sandbox. The
  * encoding/provenance logic itself is covered locally by {@link NestedExecutionInputTest}.
@@ -187,7 +187,7 @@ class AslExecutorNestedStartExecutionTest {
 
     @Test
     void suppliedNonStringNameFailsExecutionAndDoesNotLaunch() {
-        // A supplied Name that does not resolve to a non-empty string is a runtime error, not a silent
+        // A supplied Name that does not resolve to a string is a runtime error, not a silent
         // fall-through to a generated name; the child must not be launched.
         Execution exec = runParent(
                 parent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":{},\"Name\":{}}"),
@@ -195,6 +195,24 @@ class AslExecutorNestedStartExecutionTest {
         assertEquals("FAILED", exec.getStatus());
         assertEquals("States.Runtime", exec.getError());
         verify(childSfn, never()).startExecution(any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "bad name"})
+    void aStringNameReachesTheChildStartAsItIs(String name) {
+        String[] captured = captureChildStart(
+                parent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":{},\"Name.$\":\"$.nm\"}"),
+                "{\"nm\":\"" + name + "\"}");
+        assertEquals(name, captured[0]);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"Name\":null", "\"Name.$\":\"$.nm\""})
+    void aNullNameIsLeftToTheChildStart(String nameParameter) {
+        String[] captured = captureChildStart(
+                parent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":{}," + nameParameter + "}"),
+                "{\"nm\":null}");
+        assertNull(captured[0]);
     }
 
     // ── Nested StartExecution refusal → typed, catchable error on the optimized states:startExecution
