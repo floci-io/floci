@@ -5940,10 +5940,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
                             inst.setRootDeviceName(rootDeviceName);
                             for (LaunchVolume planned : launchVolumes) {
-                                Volume volume = withGp3Baseline(newVolume(region, az, planned.volumeType(),
-                                        planned.size(), planned.encrypted(), planned.kmsKeyId(), planned.iops(),
-                                        planned.throughput(), planned.snapshotId(), ebsDefaults.encryptedByDefault(),
-                                        ebsDefaults::kmsKeyId));
+                                Volume volume = withKeyArn(withGp3Baseline(newVolume(region, az,
+                                        planned.volumeType(), planned.size(), planned.encrypted(), planned.kmsKeyId(),
+                                        planned.iops(), planned.throughput(), planned.snapshotId(),
+                                        ebsDefaults.encryptedByDefault(), ebsDefaults::kmsKeyId)), region);
                                 volume.setState("in-use");
                                 VolumeAttachment attachment = new VolumeAttachment();
                                 attachment.setVolumeId(volume.getVolumeId());
@@ -19470,8 +19470,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Held from the replay scan to the save, so two creates with one token see each other.
         return withClientTokenLock(volumeClientTokenLocks, region, token, () -> {
             ensureDefaultResources(region);
-            Volume vol = withGp3Baseline(newVolume(region, availabilityZone, volumeType, size, encrypted, kmsKeyId,
-                    iops, throughput, snapshotId));
+            Volume vol = withKeyArn(withGp3Baseline(newVolume(region, availabilityZone, volumeType, size, encrypted,
+                    kmsKeyId, iops, throughput, snapshotId)), region);
             List<String> parameters = Arrays.asList(volumeType, String.valueOf(size), String.valueOf(encrypted),
                     kmsKeyId, String.valueOf(iops), String.valueOf(throughput), snapshotId);
             Map<String, String> requestTags = tagMap(volumeTags);
@@ -19505,6 +19505,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * {@code volume}, which is being made, with its key named by the key's ARN, as AWS reports it whichever way it was
+     * named. Not in {@link #newVolume}: the volumes a launch's authorization checks are built there too, and a dry run
+     * must not make KMS's managed keys.
+     */
+    private Volume withKeyArn(Volume volume, String region) {
+        if (ebsEncryptionService != null && volume.getKmsKeyId() != null) {
+            volume.setKmsKeyId(ebsEncryptionService.volumeKeyArn(volume.getKmsKeyId(), region));
+        }
+        return volume;
+    }
+
+    /**
      * A new, unattached volume record, not yet stored, with the defaults CreateVolume and a
      * launch's block device mappings share. An encrypted volume keeps {@code kmsKeyId}, or gets
      * the region's default key when it names none; a volume that is not encrypted has no key.
@@ -19533,9 +19545,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // cannot opt out of it.
         vol.setEncrypted(encrypted || encryptedByDefault);
         if (vol.isEncrypted()) {
-            String named = kmsKeyId != null && !kmsKeyId.isBlank() ? kmsKeyId : defaultKmsKeyId.get();
-            // AWS reports the key's ARN, whichever way it was named.
-            vol.setKmsKeyId(ebsEncryptionService == null ? named : ebsEncryptionService.volumeKeyArn(named, region));
+            vol.setKmsKeyId(kmsKeyId != null && !kmsKeyId.isBlank() ? kmsKeyId : defaultKmsKeyId.get());
         }
         vol.setIops(iops > 0 ? iops : (volumeType != null && volumeType.startsWith("io") ? iops : 0));
         // Throughput is a gp3-only attribute; AWS reports 125 MiB/s by default for gp3.

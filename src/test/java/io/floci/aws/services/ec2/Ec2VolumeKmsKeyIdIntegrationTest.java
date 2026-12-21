@@ -1,9 +1,9 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
-import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -15,8 +15,8 @@ import software.amazon.awssdk.services.ec2.model.CreateVolumeResponse;
 import software.amazon.awssdk.services.ec2.model.Volume;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -39,6 +39,8 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
     private static final String AZ = REGION + "a";
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=test/20260205/" + REGION + "/ec2/aws4_request";
+    private static final String KMS_AUTH_HEADER =
+            "AWS4-HMAC-SHA256 Credential=test/20260205/" + REGION + "/kms/aws4_request";
     private static final String KEY_ARN =
             "arn:aws:kms:" + REGION + ":000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final String DEFAULT_KEY_ARN =
@@ -81,21 +83,9 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
         assertEquals(List.of(), XmlParser.extractAll(xml, "kmsKeyId"), xml);
     }
 
-    /** A call to KMS's JSON API in this test's Region, answering {@code field} of its response, or null for none. */
-    private static String kms(String target, String body, String field) {
-        String response = given()
-                .header("X-Amz-Target", "TrentService." + target)
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260205/" + REGION + "/kms/aws4_request")
-                .contentType("application/x-amz-json-1.1")
-                .body(body.getBytes(StandardCharsets.UTF_8))
-                .when().post("/").then().statusCode(200)
-                .extract().asString();
-        return field == null ? null : JsonPath.from(response).getString(field);
-    }
-
     /** The ARN of the AWS-managed EBS key, {@code alias/aws/ebs}, in this test's Region. */
     private static String awsManagedEbsKeyArn() {
-        return kms("DescribeKey", "{\"KeyId\": \"alias/aws/ebs\"}", "KeyMetadata.Arn");
+        return EnforcementFixtures.kmsKeyArn(RestAssured.port, KMS_AUTH_HEADER, "alias/aws/ebs");
     }
 
     private static void call(String action, String... params) {
@@ -124,10 +114,9 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
      */
     @Test
     void aVolumeReportsTheArnOfTheKeyItNamesByIdOrAlias() {
-        String keyArn = kms("CreateKey", "{}", "KeyMetadata.Arn");
+        String alias = "alias/ebs-volume-key-" + UUID.randomUUID();
+        String keyArn = EnforcementFixtures.createKmsKeyNamed(RestAssured.port, KMS_AUTH_HEADER, alias);
         String keyId = keyArn.substring(keyArn.indexOf("key/") + "key/".length());
-        String alias = "alias/ebs-volume-key-" + keyId.substring(0, 8);
-        kms("CreateAlias", "{\"AliasName\": \"" + alias + "\", \"TargetKeyId\": \"" + keyId + "\"}", null);
         String aliasArn = keyArn.substring(0, keyArn.indexOf("key/")) + alias;
 
         for (String named : List.of(keyId, keyArn, alias, aliasArn)) {
@@ -136,6 +125,8 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
                     .extract().path("CreateVolumeResponse.volumeId");
             assertEquals(keyArn, describedVolumeKey(volumeId), named);
         }
+        String unknown = "alias/no-such-key-" + UUID.randomUUID();
+        assertEquals(unknown, createdVolumeKey("Encrypted", "true", "KmsKeyId", unknown));
     }
 
     @Test

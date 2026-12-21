@@ -62,18 +62,15 @@ public class Ec2EbsEncryptionService {
 
     /**
      * The ARN of the key {@code kmsKeyId} names in {@code region} (a key ID, key ARN, alias name or alias ARN, the
-     * AWS-managed {@code alias/aws/ebs} included), as an encrypted volume reports its key on AWS (measured, 12-2026);
-     * {@code kmsKeyId} itself when KMS doesn't know the key.
+     * AWS-managed {@code alias/aws/ebs} included, which KMS makes on first use), as an encrypted volume reports its key
+     * on AWS (measured, 12-2026); {@code kmsKeyId} itself when KMS doesn't know the key. Read only for a volume being
+     * made, so a request that makes none leaves KMS as it was.
      */
     String volumeKeyArn(String kmsKeyId, String region) {
         if (kmsKeyId == null || kmsServices == null || !kmsServices.isResolvable()) {
             return kmsKeyId;
         }
-        try {
-            return kmsServices.get().describeKey(kmsKeyId, region).getArn();
-        } catch (AwsException unknown) {
-            return kmsKeyId;
-        }
+        return kmsServices.get().findKeyArn(kmsKeyId, region).orElse(kmsKeyId);
     }
 
     public boolean getEbsEncryptionByDefault(String region) {

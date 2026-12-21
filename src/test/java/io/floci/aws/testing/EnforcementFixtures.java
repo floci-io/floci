@@ -184,6 +184,16 @@ public final class EnforcementFixtures {
         return arn;
     }
 
+    /**
+     * The ARN of the KMS key {@code keyId} names (a key ID, key ARN, alias name or alias ARN), as DescribeKey answers.
+     *
+     * @param authorization a KMS-scoped header for the account and Region the key belongs to
+     */
+    public static String kmsKeyArn(int port, String authorization, String keyId) {
+        return kms(port, authorization, "DescribeKey", JsonNodeFactory.instance.objectNode().put("KeyId", keyId)
+                .toString()).extract().jsonPath().getString("KeyMetadata.Arn");
+    }
+
     private static ValidatableResponse kms(int port, String authorization, String action, String body) {
         return given().port(port)
                 .header("Authorization", authorization)
