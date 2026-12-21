@@ -1023,6 +1023,8 @@ IAM_CONDITION_KEYS_PATHS := src/main/resources/aws/iam-condition-keys.json \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 S3CONTROL_TAG_CONDITION_KEYS_PATHS := src/main/resources/aws/s3control-tag-condition-keys.json \
 	tools/aws/regen_s3control_tag_condition_keys.py tools/aws/test_regen_s3control_tag_condition_keys.py \
+	tools/aws/sources/s3-equated-condition-keys.json tools/aws/fetch_s3_equated_condition_keys.py \
+	tools/aws/test_fetch_s3_equated_condition_keys.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/regen_iam_tag_on_create.py $(IAM_PASSED_ROLES_GENERATOR)
 REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.json \
 	tools/aws/regen_request_condition_keys.py tools/aws/test_regen_request_condition_keys.py \

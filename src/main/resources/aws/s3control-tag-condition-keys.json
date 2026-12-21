@@ -2,7 +2,11 @@
   "_source": {
     "generator": "tools/aws/regen_s3control_tag_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json",
+    "sentences": "tools/aws/sources/s3-equated-condition-keys.json",
     "note": "make s3control-tag-condition-keys-verify checks actions against AWS."
+  },
+  "equatedKeys": {
+    "s3:ResourceAccount": "aws:ResourceAccount"
   },
   "actions": {
     "s3:AbortMultipartUpload": [

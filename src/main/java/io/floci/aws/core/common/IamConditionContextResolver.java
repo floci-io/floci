@@ -1722,15 +1722,28 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * {@code aws:ResourceAccount}, the account owning the resource, and the same account as {@code s3:ResourceAccount}
-     * for an action the Service Reference gives that key ({@link S3ControlTagConditionKeys}). Both are left out when
-     * the account is unknown.
+     * {@code aws:ResourceAccount}, the account owning the resource, and its value under each S3 key the S3 user guide
+     * equates with it, for an action the Service Reference gives that key ({@link #putEquatedKeys}). All are left out
+     * when the account is unknown.
      */
     public static void putResourceAccountKeys(Map<String, List<String>> conditions, String account, String action) {
         putIfPresent(conditions, ValueSource.RESOURCE_ACCOUNT, account);
-        if (S3ControlTagConditionKeys.takes(action, "s3:ResourceAccount")) {
-            putIfPresent(conditions, "s3:ResourceAccount", account);
-        }
+        putEquatedKeys(conditions, IamGlobalConditionKeys.keys(ValueSource.RESOURCE_ACCOUNT), account, action);
+    }
+
+    /**
+     * {@code value}, the value of {@code globalKeys}, under each S3 key the S3 user guide equates with one of them, for
+     * an action the Service Reference gives that key ({@link S3ControlTagConditionKeys#equatedKeys}): "You can use
+     * either the aws:ResourceAccount or s3:ResourceAccount condition key". None when the value is unknown.
+     */
+    private static void putEquatedKeys(Map<String, List<String>> conditions, Set<String> globalKeys, String value,
+                                       String action) {
+        S3ControlTagConditionKeys.equatedKeys().forEach((key, equals) -> {
+            if (globalKeys.stream().anyMatch(equals::equalsIgnoreCase)
+                    && S3ControlTagConditionKeys.takes(action, key)) {
+                putIfPresent(conditions, key, value);
+            }
+        });
     }
 
     /**

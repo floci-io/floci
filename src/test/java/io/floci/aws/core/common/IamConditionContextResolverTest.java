@@ -980,6 +980,26 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * The S3 key the S3 user guide equates with aws:ResourceAccount takes the owner given, for an action that takes
+     * the key, and none when the owner is unknown, whatever the context already held.
+     */
+    @Test
+    void anEquatedKeyTakesTheOwnerGivenAndNoneWhenItIsUnknown() {
+        Map<String, List<String>> known = new HashMap<>();
+        IamConditionContextResolver.putResourceAccountKeys(known, "111122223333", "s3:GetObject");
+        assertEquals(List.of("111122223333"), known.get("s3:ResourceAccount"));
+
+        Map<String, List<String>> unknown = new HashMap<>(Map.of("aws:resourceaccount", List.of("444455556666")));
+        IamConditionContextResolver.putResourceAccountKeys(unknown, null, "s3:GetObject");
+        assertFalse(unknown.containsKey("s3:ResourceAccount"));
+
+        Map<String, List<String>> notTaken = new HashMap<>();
+        IamConditionContextResolver.putResourceAccountKeys(notTaken, "111122223333",
+                "s3:PutAccessPointPublicAccessBlock");
+        assertFalse(notTaken.containsKey("s3:ResourceAccount"));
+    }
+
+    /**
      * A key the Service Reference lists in some of an action's resource rows is in the checks of those resources
      * alone: ModifyInstanceAttribute's ec2:Attribute keys, in its instance row, are in no check of a security group or
      * a volume it names, whatever their letter case. A resource of no type the table knows, or {@code *}, keeps them,
