@@ -302,6 +302,7 @@ public class EmulatorInfoController {
      * Paths in the data directory that reset keeps. Core deletes every unopened JSON file there, and these are
      * downloaded AWS price lists, which take long to fetch again, or fixtures the user configured.
      */
+    // Qualify the filesystem Path because jakarta.ws.rs.Path names the endpoint annotation.
     private Set<java.nio.file.Path> keptPaths() {
         Set<java.nio.file.Path> kept = new HashSet<>();
         kept.add(java.nio.file.Path.of(config.storage().persistentPath(), PricingService.AWS_PRICE_LIST_DIRECTORY));
