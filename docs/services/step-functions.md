@@ -670,7 +670,11 @@ tables of the developer guide's
 `tools/aws/fetch_stepfunctions_kms_permissions.py` vendors. Each is checked against the caller's policies and the key's,
 with `kms:ViaService` as `states.<region>.amazonaws.com` and, for `kms:GenerateDataKey` and `kms:Decrypt`, the
 encryption context Step Functions sends: `kms:EncryptionContext:aws:states:stateMachineArn` holding the state machine's
-unqualified ARN, or `kms:EncryptionContext:aws:states:activityArn` holding the activity's.
+unqualified ARN, or `kms:EncryptionContext:aws:states:activityArn` holding the activity's. The guide says Step Functions
+"provides an encryption context in AWS KMS cryptographic operations", so the context goes with the actions the Service
+Reference gives a `kms:EncryptionContext:` condition key, and `kms:DescribeKey` has none. The generator fails, rather
+than leave a check out, when the vendored page is missing or botocore gives such an action's request no
+`EncryptionContext`.
 
 A refused caller gets `KmsAccessDeniedException` with KMS's message. A refused create or update changes nothing, and a
 refused `GetActivityTask` leaves the task for the next worker. An update is checked on the key it leaves the state
