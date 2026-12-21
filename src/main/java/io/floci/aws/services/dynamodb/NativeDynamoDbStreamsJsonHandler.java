@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -156,18 +157,25 @@ public class NativeDynamoDbStreamsJsonHandler {
 
     private Response handleGetShardIterator(JsonNode request, String region) {
         String streamArn = JsonNodes.asText(request.path("StreamArn"));
-        String shardId = JsonNodes.asText(request.path("ShardId"));
-        String iteratorType = JsonNodes.asText(request.path("ShardIteratorType"));
-        String sequenceNumber = request.has("SequenceNumber")
-                ? JsonNodes.asText(request.get("SequenceNumber")) : null;
+        String shardId = textOrNull(request, "ShardId");
+        String iteratorType = textOrNull(request, "ShardIteratorType");
+        String sequenceNumber = textOrNull(request, "SequenceNumber");
+        Instant timestamp = request.hasNonNull("Timestamp")
+                ? Instant.ofEpochMilli(Math.round(request.get("Timestamp").doubleValue() * 1000)) : null;
 
-        String iterator = streamService.getShardIterator(
-                requireInScope(streamArn, region, DynamoDbStreamService::streamDoesNotExist), shardId, iteratorType,
-                sequenceNumber);
+        streamService.requireIteratorRequest(shardId, iteratorType, sequenceNumber, timestamp);
+        String scopedArn = requireInScope(streamArn, region, DynamoDbStreamService::streamDoesNotExist);
+        String iterator = "AT_TIMESTAMP".equals(iteratorType)
+                ? streamService.getShardIteratorAt(scopedArn, shardId, timestamp)
+                : streamService.getShardIterator(scopedArn, shardId, iteratorType, sequenceNumber);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ShardIterator", iterator);
         return Response.ok(response).build();
+    }
+
+    private static String textOrNull(JsonNode request, String member) {
+        return request.hasNonNull(member) ? JsonNodes.asText(request.get(member)) : null;
     }
 
     private Response handleGetRecords(JsonNode request, String region) {

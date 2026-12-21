@@ -51,6 +51,9 @@ public final class DynamoDbRequestShapes {
     private static final Set<String> PADDING_REQUIRED =
             Set.of("BatchWriteItem", "ExecuteStatement", "BatchExecuteStatement", "ExecuteTransaction");
 
+    private static final RequestShapeCheck.Operations STREAMS = new RequestShapeCheck.Operations(
+            "aws/dynamodbstreams-request-shapes.json", "DynamoDB Streams request shapes", MESSAGES);
+
     private static final class Holder {
         static final RequestShapeModel MODEL = RequestShapeModel.load(RESOURCE_NAME, "DynamoDB request shapes");
     }
@@ -80,6 +83,11 @@ public final class DynamoDbRequestShapes {
     /** Checks a DynamoDB request body against the input shape of {@code action}, if the model has one. */
     public static void check(String action, JsonNode request) {
         check(Holder.MODEL, action, request);
+    }
+
+    /** Checks a DynamoDB Streams request body against the input shape of {@code action}, if the model has one. */
+    public static void checkStreams(String action, JsonNode request) {
+        STREAMS.checkKnown(action, request);
     }
 
     static void check(RequestShapeModel model, String action, JsonNode request) {

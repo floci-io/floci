@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SmithyValidationErrors.Violations;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
@@ -36,6 +38,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiFunction;
 import java.util.function.LongPredicate;
 
 @ApplicationScoped
@@ -54,6 +57,13 @@ public class DynamoDbStreamService {
     /** The most shards one DescribeStream page lists, AWS's upper limit. */
     static final int MAX_SHARDS_PER_PAGE = 100;
     private static final String ZERO_SEQUENCE_NUMBER = "000000000000000000000";
+    private static final int SEQUENCE_NUMBER_MIN_LENGTH = 21;
+    private static final int SEQUENCE_NUMBER_MAX_LENGTH = 40;
+    private static final int SHARD_ID_MIN_LENGTH = 28;
+    private static final int SHARD_ID_MAX_LENGTH = 65;
+    private static final List<String> ITERATOR_TYPES = List.of("AFTER_SEQUENCE_NUMBER", "LATEST", "AT_TIMESTAMP",
+            "AT_SEQUENCE_NUMBER", "TRIM_HORIZON");
+    private static final Duration TIMESTAMP_FUTURE_TOLERANCE = Duration.ofSeconds(1);
 
     private static final DateTimeFormatter STREAM_LABEL_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS").withZone(ZoneOffset.UTC);
@@ -306,7 +316,6 @@ public class DynamoDbStreamService {
         record.setEventName(eventName);
         record.setEventSource("aws:dynamodb");
         record.setAwsRegion(region);
-        record.setApproximateCreationDateTime(clock.instant().getEpochSecond());
         record.setKeys(keys);
         record.setNewImage(newImage);
         record.setOldImage(oldImage);
@@ -319,7 +328,11 @@ public class DynamoDbStreamService {
         }
         int slot = slotOf(keys, table);
         synchronized (state) {
-            maintain(state, clock.instant());
+            // Read under the monitor, so a shard's records are in time order too.
+            Instant now = clock.instant();
+            maintain(state, now);
+            record.setApproximateCreationDateTime(now.getEpochSecond());
+            record.setCreatedAtMillis(now.toEpochMilli());
             Shard shard = state.openShard(slot);
             if (shard == null) {
                 // Disabled since the status check above, which closed every shard.
@@ -449,22 +462,104 @@ public class DynamoDbStreamService {
         return new ShardsPage(List.copyOf(page), more ? page.get(page.size() - 1).shardId() : null);
     }
 
+    /**
+     * Refuses a GetShardIterator request the way AWS does before it looks for the stream: the members' constraints,
+     * then the combinations of iterator type, sequence number and timestamp.
+     */
+    void requireIteratorRequest(String shardId, String iteratorType, String sequenceNumber, Instant timestamp) {
+        Violations violations = Violations.WITHOUT_VALUES;
+        List<String> found = new ArrayList<>();
+        if (sequenceNumber != null) {
+            addIfPresent(found, violations.lengthOutOfRange("sequenceNumber", sequenceNumber,
+                    SEQUENCE_NUMBER_MIN_LENGTH, SEQUENCE_NUMBER_MAX_LENGTH));
+        }
+        if (iteratorType == null) {
+            found.add(violations.notNull("shardIteratorType"));
+        } else if (!ITERATOR_TYPES.contains(iteratorType)) {
+            found.add(violations.notInEnum(iteratorType, "shardIteratorType", ITERATOR_TYPES));
+        }
+        if (shardId == null) {
+            found.add(violations.notNull("shardId"));
+        } else {
+            addIfPresent(found, violations.lengthOutOfRange("shardId", shardId, SHARD_ID_MIN_LENGTH,
+                    SHARD_ID_MAX_LENGTH));
+        }
+        if (!found.isEmpty()) {
+            throw SmithyValidationErrors.validationException(found);
+        }
+        switch (iteratorType) {
+            case "AT_SEQUENCE_NUMBER", "AFTER_SEQUENCE_NUMBER" -> {
+                if (sequenceNumber == null) {
+                    throw invalidParameter("SequenceNumber cannot be null");
+                }
+                if (timestamp != null) {
+                    throw invalidParameter("Timestamp should not be passed for this iterator type");
+                }
+            }
+            case "AT_TIMESTAMP" -> {
+                if (timestamp == null || timestamp.toEpochMilli() <= 0) {
+                    throw invalidParameter("Valid timestamp must be provided when the iterator type is AT_TIMESTAMP");
+                }
+                if (sequenceNumber != null) {
+                    throw invalidParameter("SequenceNumber should not be passed for this iterator type");
+                }
+                if (timestamp.isAfter(clock.instant().plus(TIMESTAMP_FUTURE_TOLERANCE))) {
+                    throw invalidParameter("Timestamp parameter cannot be greater than the current timestamp");
+                }
+            }
+            default -> {
+                if (timestamp != null) {
+                    throw invalidParameter("Timestamp should not be passed for this iterator type");
+                }
+            }
+        }
+    }
+
+    private static void addIfPresent(List<String> violations, String violation) {
+        if (violation != null) {
+            violations.add(violation);
+        }
+    }
+
+    private static AwsException invalidParameter(String detail) {
+        return new AwsException("ValidationException", "One or more parameter values were invalid: " + detail, 400);
+    }
+
     String getShardIterator(String streamArn, String shardId,
                             String iteratorType, String sequenceNumber) {
+        return issueIterator(streamArn, shardId, (state, shard) -> switch (iteratorType) {
+            case "TRIM_HORIZON", "LATEST" -> {
+                if (sequenceNumber != null) {
+                    throw invalidParameter("SequenceNumber should not be passed for this iterator type");
+                }
+                yield "LATEST".equals(iteratorType) ? latest(shard) : oldest(shard);
+            }
+            default -> {
+                if (settings.retention()) {
+                    requireHeld(state, shard, sequenceNumber);
+                }
+                yield new Cursor(sequenceNumber, "AT_SEQUENCE_NUMBER".equals(iteratorType));
+            }
+        });
+    }
+
+    /** An iterator at the first record written at or after {@code timestamp}, compared to the millisecond. */
+    String getShardIteratorAt(String streamArn, String shardId, Instant timestamp) {
+        long millis = timestamp.toEpochMilli();
+        return issueIterator(streamArn, shardId, (state, shard) -> {
+            int index = shard.records.firstIndexWhere(record -> record.getCreatedAtMillis() >= millis);
+            return index == shard.records.size()
+                    ? latest(shard) : new Cursor(shard.records.get(index).getSequenceNumber(), true);
+        });
+    }
+
+    /** An iterator where {@code start} puts it in the shard, called under the stream's monitor. */
+    private String issueIterator(String streamArn, String shardId, BiFunction<StreamState, Shard, Cursor> start) {
         dropExpiredStreams();
         StreamDescription sd = history.get(streamArn);
         if (sd == null || !"ENABLED".equals(sd.getStreamStatus()) && !"DISABLED".equals(sd.getStreamStatus())) {
             throw streamDoesNotExist();
         }
-        boolean bySequence = "AT_SEQUENCE_NUMBER".equals(iteratorType) || "AFTER_SEQUENCE_NUMBER".equals(iteratorType);
-        if (!bySequence && !"TRIM_HORIZON".equals(iteratorType) && !"LATEST".equals(iteratorType)) {
-            throw new AwsException("ValidationException", "Unknown iterator type: " + iteratorType, 400);
-        }
-        if (bySequence && (sequenceNumber == null || sequenceNumber.isBlank())) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: SequenceNumber cannot be null", 400);
-        }
-
         StreamState state = states.get(streamArn);
         if (state == null) {
             throw shardNotFound();
@@ -477,20 +572,19 @@ public class DynamoDbStreamService {
             if (shard == null) {
                 throw shardNotFound();
             }
-            cursor = switch (iteratorType) {
-                case "TRIM_HORIZON" -> shard.records.isEmpty()
-                        ? shard.afterTrimmed() : new Cursor(shard.records.getFirst().getSequenceNumber(), true);
-                case "LATEST" -> shard.records.isEmpty()
-                        ? shard.afterTrimmed() : new Cursor(shard.records.getLast().getSequenceNumber(), false);
-                default -> {
-                    if (settings.retention()) {
-                        requireHeld(state, shard, sequenceNumber);
-                    }
-                    yield new Cursor(sequenceNumber, "AT_SEQUENCE_NUMBER".equals(iteratorType));
-                }
-            };
+            cursor = start.apply(state, shard);
         }
         return encodeIterator(new IteratorToken(streamArn, shardId, cursor, now));
+    }
+
+    private static Cursor oldest(Shard shard) {
+        return shard.records.isEmpty()
+                ? shard.afterTrimmed() : new Cursor(shard.records.getFirst().getSequenceNumber(), true);
+    }
+
+    private static Cursor latest(Shard shard) {
+        return shard.records.isEmpty()
+                ? shard.afterTrimmed() : new Cursor(shard.records.getLast().getSequenceNumber(), false);
     }
 
     /**

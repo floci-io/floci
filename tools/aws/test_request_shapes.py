@@ -30,6 +30,7 @@ import regen_bedrock_shapes
 import regen_codeartifact_shapes
 import regen_cur_shapes
 import regen_dynamodb_shapes
+import regen_dynamodbstreams_shapes
 import regen_ecr_shapes
 import regen_ecs_shapes
 import regen_eks_shapes
@@ -264,6 +265,7 @@ def test_load_model_without_a_service_model_exits(tmp_path):
 
 @pytest.mark.parametrize("script, model, output, options", [
     (regen_dynamodb_shapes, "dynamodb/2012-08-10", "dynamodb-request-shapes.json", {"required": True}),
+    (regen_dynamodbstreams_shapes, "dynamodbstreams/2012-08-10", "dynamodbstreams-request-shapes.json", {}),
     (regen_sesv2_shapes, "sesv2/2019-09-27", "sesv2-request-shapes.json", {}),
     (regen_apigateway_shapes, "apigateway/2015-07-09", "apigateway-request-shapes.json", {}),
     (regen_ecs_shapes, "ecs/2014-11-13", "ecs-request-shapes.json", {}),

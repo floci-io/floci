@@ -250,6 +250,18 @@ class DynamoDbRequestShapesTest {
     }
 
     @Test
+    void streamsMembersOfTheWrongTypeAreRefused() {
+        assertStreamsRejected("GetShardIterator", "{\"Timestamp\":\"2026-12-18\"}",
+                "STRING_VALUE cannot be converted to Date");
+        assertStreamsRejected("GetShardIterator", "{\"Timestamp\":true}", "TRUE_VALUE cannot be converted to Date");
+        assertStreamsRejected("DescribeStream", "{\"Limit\":\"5\"}", "STRING_VALUE cannot be converted to Integer");
+        assertStreamsRejected("GetRecords", "{\"ShardIterator\":5}", "NUMBER_VALUE cannot be converted to String");
+        assertStreamsRejected("DescribeStream", "{\"StreamArn\":5}", "NUMBER_VALUE cannot be converted to String");
+        assertDoesNotThrow(() -> DynamoDbRequestShapes.checkStreams("GetShardIterator",
+                json("{\"Timestamp\":1.7e9,\"ShardId\":null}")));
+    }
+
+    @Test
     void nullAndUnknownMembersAreLeftToTheOperation() {
         assertAccepted("Scan", "{\"TableName\":\"t\",\"IndexName\":null,\"Limit\":null,\"Unknown\":5}");
         assertAccepted("Scan", "{\"TableName\":\"t\",\"AttributesToGet\":[null]}");
@@ -304,6 +316,13 @@ class DynamoDbRequestShapesTest {
         AwsException error = assertThrows(AwsException.class, () -> DynamoDbRequestShapes.check(action, json(body)));
         assertEquals("SerializationException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
+        assertEquals(message, error.getMessage());
+    }
+
+    private static void assertStreamsRejected(String action, String body, String message) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> DynamoDbRequestShapes.checkStreams(action, json(body)));
+        assertEquals("SerializationException", error.getErrorCode());
         assertEquals(message, error.getMessage());
     }
 

@@ -171,7 +171,7 @@ DynamoDB Streams are supported via a separate target (`DynamoDBStreams_20120810`
 |---|---|
 | `ListStreams` | List all streams |
 | `DescribeStream` | Get stream and shard info |
-| `GetShardIterator` | Get a shard iterator |
+| `GetShardIterator` | Get a shard iterator by position, sequence number or timestamp |
 | `GetRecords` | Read stream records from a shard |
 
 Redshift zero-ETL integrations can consume these stream records directly. See the

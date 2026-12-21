@@ -1,0 +1,82 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_dynamodbstreams_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "DescribeStream": "DescribeStreamInput",
+    "GetRecords": "GetRecordsInput",
+    "GetShardIterator": "GetShardIteratorInput",
+    "ListStreams": "ListStreamsInput"
+  },
+  "shapes": {
+    "DescribeStreamInput": {
+      "type": "structure",
+      "members": {
+        "StreamArn": "StreamArn",
+        "Limit": "PositiveIntegerObject",
+        "ExclusiveStartShardId": "ShardId",
+        "ShardFilter": "ShardFilter"
+      }
+    },
+    "GetRecordsInput": {
+      "type": "structure",
+      "members": {
+        "ShardIterator": "ShardIterator",
+        "Limit": "PositiveIntegerObject"
+      }
+    },
+    "GetShardIteratorInput": {
+      "type": "structure",
+      "members": {
+        "StreamArn": "StreamArn",
+        "ShardId": "ShardId",
+        "ShardIteratorType": "ShardIteratorType",
+        "SequenceNumber": "SequenceNumber",
+        "Timestamp": "Timestamp"
+      }
+    },
+    "ListStreamsInput": {
+      "type": "structure",
+      "members": {
+        "TableName": "TableName",
+        "Limit": "PositiveIntegerObject",
+        "ExclusiveStartStreamArn": "StreamArn"
+      }
+    },
+    "PositiveIntegerObject": {
+      "type": "integer"
+    },
+    "SequenceNumber": {
+      "type": "string"
+    },
+    "ShardFilter": {
+      "type": "structure",
+      "members": {
+        "Type": "ShardFilterType",
+        "ShardId": "ShardId"
+      }
+    },
+    "ShardFilterType": {
+      "type": "string"
+    },
+    "ShardId": {
+      "type": "string"
+    },
+    "ShardIterator": {
+      "type": "string"
+    },
+    "ShardIteratorType": {
+      "type": "string"
+    },
+    "StreamArn": {
+      "type": "string"
+    },
+    "TableName": {
+      "type": "string"
+    },
+    "Timestamp": {
+      "type": "timestamp"
+    }
+  }
+}

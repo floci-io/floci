@@ -423,17 +423,75 @@ class DynamoDbStreamServiceTest {
 
     @Test
     void requiresASequenceNumberForSequenceBasedIterators() {
-        TableDefinition table = createTestTableWithStream();
+        assertIteratorRequestRefused("One or more parameter values were invalid: SequenceNumber cannot be null",
+                "AT_SEQUENCE_NUMBER", null, null);
+        assertIteratorRequestRefused("One or more parameter values were invalid: SequenceNumber cannot be null",
+                "AFTER_SEQUENCE_NUMBER", null, null);
+        assertIteratorRequestRefused("1 validation error detected: Value at 'sequenceNumber' failed to satisfy "
+                + "constraint: Member must have length greater than or equal to 21", "AFTER_SEQUENCE_NUMBER", "  ",
+                null);
+    }
 
-        AwsException nullSequence = assertThrows(AwsException.class,
-                () -> service.getShardIterator(table.getStreamArn(), DynamoDbStreamService.SHARD_ID,
-                        "AT_SEQUENCE_NUMBER", null));
-        AwsException blankSequence = assertThrows(AwsException.class,
-                () -> service.getShardIterator(table.getStreamArn(), DynamoDbStreamService.SHARD_ID,
-                        "AFTER_SEQUENCE_NUMBER", "  "));
+    @Test
+    void requireIteratorRequestReportsEveryConstraintViolationInOrder() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.requireIteratorRequest("short", "SOON", "1", null));
 
-        assertEquals("ValidationException", nullSequence.getErrorCode());
-        assertEquals("ValidationException", blankSequence.getErrorCode());
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("3 validation errors detected: "
+                + "Value at 'sequenceNumber' failed to satisfy constraint: Member must have length greater than or "
+                + "equal to 21; "
+                + "Value at 'shardIteratorType' failed to satisfy constraint: Member must satisfy enum value set: "
+                + "[AFTER_SEQUENCE_NUMBER, LATEST, AT_TIMESTAMP, AT_SEQUENCE_NUMBER, TRIM_HORIZON]; "
+                + "Value at 'shardId' failed to satisfy constraint: Member must have length greater than or equal "
+                + "to 28", refused.getMessage());
+    }
+
+    @Test
+    void requireIteratorRequestRefusesANullTypeAndANullShard() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.requireIteratorRequest(null, null, null, null));
+
+        assertEquals("2 validation errors detected: "
+                + "Value at 'shardIteratorType' failed to satisfy constraint: Member must not be null; "
+                + "Value at 'shardId' failed to satisfy constraint: Member must not be null", refused.getMessage());
+    }
+
+    @Test
+    void requireIteratorRequestRefusesAShardIdLongerThanSixtyFiveCharacters() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.requireIteratorRequest("s".repeat(66), "LATEST", null, null));
+
+        assertEquals("1 validation error detected: Value at 'shardId' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 65", refused.getMessage());
+    }
+
+    @Test
+    void requireIteratorRequestAnswersEachTimestampCombination() {
+        String invalid = "One or more parameter values were invalid: ";
+        Instant now = Instant.parse("2026-12-18T00:00:00Z");
+        String sequence = "000000000000000000001";
+        assertIteratorRequestRefused(invalid + "Timestamp should not be passed for this iterator type",
+                "AT_SEQUENCE_NUMBER", sequence, now);
+        assertIteratorRequestRefused(invalid + "Timestamp should not be passed for this iterator type",
+                "TRIM_HORIZON", null, now);
+        assertIteratorRequestRefused(invalid + "Timestamp should not be passed for this iterator type",
+                "LATEST", null, now);
+        assertIteratorRequestRefused(invalid + "Valid timestamp must be provided when the iterator type is "
+                + "AT_TIMESTAMP", "AT_TIMESTAMP", null, null);
+        assertIteratorRequestRefused(invalid + "Valid timestamp must be provided when the iterator type is "
+                + "AT_TIMESTAMP", "AT_TIMESTAMP", null, Instant.ofEpochMilli(0));
+        assertIteratorRequestRefused(invalid + "SequenceNumber should not be passed for this iterator type",
+                "AT_TIMESTAMP", sequence, now);
+        assertIteratorRequestRefused(invalid + "SequenceNumber should not be passed for this iterator type",
+                "AT_TIMESTAMP", sequence, now.plusSeconds(3600));
+    }
+
+    private void assertIteratorRequestRefused(String message, String type, String sequence, Instant timestamp) {
+        AwsException refused = assertThrows(AwsException.class, () -> service.requireIteratorRequest(
+                DynamoDbStreamService.SHARD_ID, type, sequence, timestamp));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
     }
 
     /**
