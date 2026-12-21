@@ -2,6 +2,9 @@ package io.floci.aws.services.s3;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -15,6 +18,12 @@ class S3ControlTagConditionKeysTest {
         assertFalse(S3ControlTagConditionKeys.takes("s3:PutAccessPointPublicAccessBlock", "s3:ResourceAccount"));
         assertFalse(S3ControlTagConditionKeys.takes("s3:AllowVendedLogDeliveryForResource", "s3:ResourceAccount"));
         assertFalse(S3ControlTagConditionKeys.takes(null, "s3:ResourceAccount"));
+    }
+
+    /** The S3 user guide's "You can use either the aws:ResourceAccount or s3:ResourceAccount condition key". */
+    @Test
+    void theKeysTheGuideEquatesWithAGlobalKeyComeFromTheTable() {
+        assertEquals(Map.of("s3:ResourceAccount", "aws:ResourceAccount"), S3ControlTagConditionKeys.equatedKeys());
     }
 
     @Test
