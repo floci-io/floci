@@ -94,3 +94,10 @@ def test_the_vendored_file_lets_ses_iam_and_s3_publish_to_a_topic():
     published = {grant["service"] for grant in vendored["grants"]
                  if any(action.lower() == "sns:publish" for action in grant["actions"])}
     assert published == {"iam", "ses", "s3"}
+
+
+def test_the_vendored_file_lets_sns_deliver_to_a_queue_and_a_function():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    delivered = {action.lower() for grant in vendored["grants"] if grant["service"] == "sns"
+                 for action in grant["actions"]}
+    assert {"sqs:sendmessage", "lambda:invokefunction"} <= delivered

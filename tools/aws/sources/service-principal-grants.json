@@ -5,6 +5,8 @@
       "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
       "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html",
       "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "https://docs.aws.amazon.com/sns/latest/dg/subscribe-sqs-queue-to-sns-topic.html",
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
       "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html"
     ],
@@ -120,6 +122,26 @@
       ],
       "resources": [
         "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/subscribe-sqs-queue-to-sns-topic.html",
+      "service": "sns",
+      "actions": [
+        "sqs:SendMessage"
+      ],
+      "resources": [
+        "arn:aws:sqs:us-east-2:123456789012:MyQueue"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
+      "service": "sns",
+      "actions": [
+        "SQS:SendMessage"
+      ],
+      "resources": [
+        "arn:aws:sqs:us-east-2:123456789012:MyDeadLetterQueue"
       ]
     },
     {

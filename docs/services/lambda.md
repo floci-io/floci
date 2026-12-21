@@ -138,6 +138,9 @@ part in authorizing calls to the function:
 - A Step Functions Lambda task is authorized the same way, as the state machine's execution role or
   the role the task's `Credentials` name; see
   [Step Functions](step-functions.md#lambda-tasks-under-iam-enforcement).
+- An SNS topic invokes a subscribed function only when the function policy allows
+  `sns.amazonaws.com` for the topic, as `AddPermission --principal sns.amazonaws.com --source-arn
+  <topic-arn>` grants; see [SNS to SQS fan-out](sns.md#sns-sqs-fan-out).
 - `GetFunction`, `GetFunctionConfiguration` and `ListDurableExecutionsByFunction`, given a full ARN
   with a version or alias, read the function in the account in the ARN, and need its function
   policy to allow the caller in the same way.

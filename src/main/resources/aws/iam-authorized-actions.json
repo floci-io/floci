@@ -4351,6 +4351,9 @@
     "sns": {
       "lambda": [
         "lambda:InvokeFunction"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
       ]
     }
   },

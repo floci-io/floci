@@ -170,6 +170,21 @@ retries. If all attempts fail and the subscription has a `RedrivePolicy` contain
 `Publish` still returns its message ID after downstream delivery fails. This is a bounded local
 policy; it does not reproduce AWS delivery retry timing or scale.
 
+Under [IAM enforcement](iam.md#iam-enforcement-mode) SNS delivers to a queue or a Lambda function only
+when its resource policy lets SNS deliver the topic's notifications, as AWS requires of every subscribed
+queue and function, one in the topic's own account included. The policy decides alone, as for any
+[call a service makes on its own behalf](iam.md#resource-based-policies): a statement has to allow
+`sqs:SendMessage` on the queue, or `lambda:InvokeFunction` on the function (the permission
+`AddPermission --principal sns.amazonaws.com` adds), to `{"Service": "sns.amazonaws.com"}` or `"*"`, and its
+conditions see the topic's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`. A queue without a
+policy, a function without a permission, one whose statements name another topic as `aws:SourceArn` or
+grant only an account, and one a matching `Deny` covers, receive nothing (measured, us-east-1, 2026-12-20).
+A refused notification is not retried, since nothing changes until the policy does. It goes to the
+subscription's `RedrivePolicy` dead-letter queue when that queue's policy admits SNS the same way, as the
+SNS envelope for a function's subscription, and is dropped otherwise; a dead-letter queue is checked so
+whatever the subscription's protocol. With enforcement off every queue and function receives its
+notifications.
+
 ## HTTP and HTTPS delivery retries
 
 Floci retries an `http`/`https` notification the way AWS does: a `5xx` or `429` answer, or an

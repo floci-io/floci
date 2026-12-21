@@ -9,6 +9,7 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -565,6 +566,45 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Replaces a queue's access policy.
+     *
+     * @param authorization an SQS-scoped header for the queue's owner
+     */
+    public static void setQueuePolicy(int port, String authorization, String queueUrl, String policy) {
+        query(port, authorization, "SetQueueAttributes", "QueueUrl", queueUrl,
+                "Attribute.1.Name", "Policy", "Attribute.1.Value", policy).statusCode(200);
+    }
+
+    /**
+     * A queue policy that lets SNS send {@code topicArn}'s notifications, which AWS requires of every queue a topic
+     * delivers to, and IAM enforcement checks.
+     */
+    public static String snsDeliveryPolicy(String topicArn) {
+        return queueSendPolicy("{\"Service\":\"sns.amazonaws.com\"}",
+                condition("ArnEquals", "aws:SourceArn", topicArn));
+    }
+
+    /**
+     * A queue policy allowing {@code principal}, a statement's Principal as JSON, to send to the queue under
+     * {@code condition}, a Condition block as JSON, or unconditionally when it is null.
+     */
+    public static String queueSendPolicy(String principal, String condition) {
+        return policyOf("{\"Effect\":\"Allow\",\"Principal\":" + principal + ",\"Action\":\"sqs:SendMessage\","
+                + "\"Resource\":\"*\"" + (condition == null ? "" : ",\"Condition\":" + condition) + "}");
+    }
+
+    /** A policy Condition block in which {@code operator} tests {@code key} against {@code value}. */
+    public static String condition(String operator, String key, String value) {
+        return "{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}";
+    }
+
+    /** The ARN of the queue {@code queueUrl} names in {@code region}: its path ends with the account and the name. */
+    public static String queueArn(String region, String queueUrl) {
+        String[] path = URI.create(queueUrl).getPath().split("/");
+        return AwsArnUtils.Arn.of("sqs", region, path[path.length - 2], path[path.length - 1]).toString();
+    }
+
+    /**
      * Receives one message from a queue, waiting up to {@code waitSeconds} for it, and returns its
      * body, or an empty string when none arrives.
      *
@@ -594,7 +634,7 @@ public final class EnforcementFixtures {
     }
 
     /** A Query-protocol request: the action and its parameters as form fields. */
-    private static ValidatableResponse query(int port, String authorization, String action,
+    public static ValidatableResponse query(int port, String authorization, String action,
                                              String... params) {
         RequestSpecification request = given().port(port)
                 .contentType("application/x-www-form-urlencoded")

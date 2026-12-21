@@ -3,8 +3,9 @@
 tools/aws/sources/service-principal-grants.json, a source of the IAM tables.
 
 A service delivering to another's resource (SES publishing to an SNS topic, IAM publishing a delegation request's
-notifications) is let in by the resource's policy, as the service principal. Neither the Service Reference nor botocore
-says what that policy must allow; each delivering service's guide gives the statement to add:
+notifications, SNS sending a topic's notifications to an SQS queue or a Lambda function) is let in by the resource's
+policy, as the service principal. Neither the Service Reference nor botocore says what that policy must allow; each
+delivering service's guide gives the statement to add:
 
     To receive delegation request notifications, you must configure your SNS topic to grant IAM permissions to publish
     messages to it. Add the following policy statement to your SNS topic policy:
@@ -41,6 +42,8 @@ PAGES = (
     "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
     "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html",
     "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+    "https://docs.aws.amazon.com/sns/latest/dg/subscribe-sqs-queue-to-sns-topic.html",
+    "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
     "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
     "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
 )
@@ -120,7 +123,7 @@ def stale(vendored: dict, pages: dict[str, str]) -> bool:
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the IAM, SES, S3 and Lambda guides", "iam-authorized-actions-sync",
+                                "the IAM, SES, SNS, S3 and Lambda guides", "iam-authorized-actions-sync",
                                 lambda built: f"{len(built['grants'])} statements")
 
 

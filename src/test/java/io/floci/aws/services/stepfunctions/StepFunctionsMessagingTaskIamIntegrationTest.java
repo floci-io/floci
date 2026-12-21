@@ -707,6 +707,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
         String topicArn = EnforcementFixtures.createTopic(cleanup, baseUri.getPort(), auth(ACCOUNT, "sns"),
                 "sfn-iam-" + UUID.randomUUID());
         SqsTestQueue sink = queue();
+        sink.setPolicy(EnforcementFixtures.snsDeliveryPolicy(topicArn));
         given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "sns"))
                 .formParam("Action", "Subscribe").formParam("TopicArn", topicArn)
                 .formParam("Protocol", "sqs").formParam("Endpoint", sink.arn())
