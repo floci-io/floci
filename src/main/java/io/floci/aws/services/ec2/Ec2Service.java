@@ -19470,8 +19470,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Held from the replay scan to the save, so two creates with one token see each other.
         return withClientTokenLock(volumeClientTokenLocks, region, token, () -> {
             ensureDefaultResources(region);
-            Volume vol = withKeyArn(withGp3Baseline(newVolume(region, availabilityZone, volumeType, size, encrypted,
-                    kmsKeyId, iops, throughput, snapshotId)), region);
+            Volume vol = withGp3Baseline(newVolume(region, availabilityZone, volumeType, size, encrypted, kmsKeyId,
+                    iops, throughput, snapshotId));
             List<String> parameters = Arrays.asList(volumeType, String.valueOf(size), String.valueOf(encrypted),
                     kmsKeyId, String.valueOf(iops), String.valueOf(throughput), snapshotId);
             Map<String, String> requestTags = tagMap(volumeTags);
@@ -19487,6 +19487,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (replay.isPresent()) {
                 return replay.get();
             }
+            // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
+            withKeyArn(vol, region);
             vol.setClientToken(token);
             vol.setRequestParameters(parameters);
             vol.setRequestTags(requestTags);
@@ -19506,8 +19508,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * {@code volume}, which is being made, with its key named by the key's ARN, as AWS reports it whichever way it was
-     * named. Not in {@link #newVolume}: the volumes a launch's authorization checks are built there too, and a dry run
-     * must not make KMS's managed keys.
+     * named. Not in {@link #newVolume}: the volumes a launch's authorization checks are built there too, and a request
+     * that makes no volume (a dry run, a ClientToken retry) must not make KMS's managed keys.
      */
     private Volume withKeyArn(Volume volume, String region) {
         if (ebsEncryptionService != null && volume.getKmsKeyId() != null) {
