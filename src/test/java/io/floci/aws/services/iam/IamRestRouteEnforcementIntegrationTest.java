@@ -2856,11 +2856,51 @@ class IamRestRouteEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * A Marketplace change set is checked once for each change, with {@code catalog:ChangeType}, a key AWS types as one
+     * value, holding that change's type: an allow limited to {@code UpdateInformation} does not let a second change of
+     * another type through, and a deny on {@code ReleaseProduct} refuses it wherever it is listed.
+     */
+    @Test
+    void aMarketplaceChangeSetIsCheckedWithEachChangesType() {
+        String user = user("route-marketplace-change-type");
+        String update = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                + "\"Identifier\":\"prod-route-type\"},\"DetailsDocument\":{}}";
+        String release = update.replace("UpdateInformation", "ReleaseProduct");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"catalog:ChangeType\":\"UpdateInformation\"}}}");
+        as(user, "aws-marketplace").body(changes(update)).post("/StartChangeSet").then().statusCode(200);
+        refused(as(user, "aws-marketplace").body(changes(update, release)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+
+        policy(user, allow("aws-marketplace:StartChangeSet", "*") + ",{\"Effect\":\"Deny\",\"Action\":"
+                + "\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"catalog:ChangeType\":\"ReleaseProduct\"}}}");
+        refused(as(user, "aws-marketplace").body(changes(update, release)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        refused(as(user, "aws-marketplace").body(changes(release, update)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        as(user, "aws-marketplace").body(changes(update)).post("/StartChangeSet").then().statusCode(200);
+    }
+
+    /** A StartChangeSet body on the AWSMarketplace catalog making the {@code changes} given. */
+    private static String changes(String... changes) {
+        return changeSet("", changes);
+    }
+
+    /**
+     * A StartChangeSet body on the AWSMarketplace catalog making the {@code changes} given, followed by the
+     * {@code more} members, each led by its comma.
+     */
+    private static String changeSet(String more, String... changes) {
+        return "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + String.join(",", changes) + "]" + more + "}";
+    }
+
     /** Starts a change set creating a product as the account's admin, tagged with {@code team}, and returns its id. */
     private String marketplaceChangeSet(String team) {
-        return adminOf("aws-marketplace").body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":"
-                        + "\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"@1\"},"
-                        + "\"DetailsDocument\":{}}],\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team + "\"}]}")
+        return adminOf("aws-marketplace").body(changeSet(",\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team
+                        + "\"}]", "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                        + "\"Identifier\":\"@1\"},\"DetailsDocument\":{}}"))
                 .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
     }
 

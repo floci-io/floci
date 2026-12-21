@@ -675,7 +675,7 @@ def test_a_member_of_the_uri_s_path_is_read_from_its_label_where_its_namespace_i
     assert named_carried(model, "Input", "Mode") == ("/mode", "String")
 
 
-def test_a_key_of_another_prefix_its_namespace_defines_is_read_where_the_namespace_is_granted(monkeypatch):
+def test_a_key_of_another_prefix_its_namespace_defines_is_read_by_name(monkeypatch):
     # The IoT Jobs data plane defines iot:JobId, the jobId its DescribeJobExecution carries in its path.
     import regen_request_condition_keys as r
     reference = {"Name": "svc", "ConditionKeys": [{"Name": "other:JobId", "Types": ["String"]}],
@@ -683,8 +683,6 @@ def test_a_key_of_another_prefix_its_namespace_defines_is_read_where_the_namespa
     model = json_model({"jobId": {"shape": "String", "location": "uri", "locationName": "jobId"},
                         "Mode": {"shape": "String"}}, "rest-json")
     monkeypatch.setattr(r, "PATH_MEMBER_NAMESPACES", ("svc",))
-    assert action_keys("svc", reference, {"svc": model}) == {}
-    monkeypatch.setattr(r, "DEFINED_KEY_NAMESPACES", ("svc",))
     # other:Mode, which the namespace does not define, is the other service's to fill.
     assert action_keys("svc", reference, {"svc": model}) == {"svc:CreateThing": ["other:JobId"]}
     assert named_candidates("svc", reference["Actions"][0], frozenset({"other:jobid"})) == ["other:JobId"]
@@ -696,6 +694,12 @@ def test_the_vendored_table_reads_the_iot_jobs_data_planes_job_id_from_its_path(
     for action in ("iotjobsdata:DescribeJobExecution", "iotjobsdata:UpdateJobExecution"):
         assert document["actions"][action] == ["iot:JobId"]
         assert document["members"][action] == {"iot:JobId": ["/jobId"]}
+
+
+def test_the_vendored_table_reads_each_marketplace_changes_type():
+    document = json.loads(OUTPUT.read_text())
+    assert "catalog:ChangeType" in document["actions"]["aws-marketplace:StartChangeSet"]
+    assert document["members"]["aws-marketplace:StartChangeSet"]["catalog:ChangeType"] == ["ChangeSet.*.ChangeType"]
 
 
 def test_an_xml_member_the_body_does_not_nest_fails():
@@ -1660,14 +1664,43 @@ def test_a_list_whose_entries_are_refused_one_by_one_is_read_entry_by_entry(monk
     assert r.entry_lists({"svc:Publish": {"svc:source": ["Source"]}}, None) == {}
 
 
-def test_the_vendored_table_checks_each_put_events_entry_with_its_own_source_and_detail_type():
+def test_a_list_a_single_valued_key_is_read_from_is_read_entry_by_entry(monkeypatch):
+    # IAM User Guide: "Single-valued condition context keys have at most one value in the request context", and
+    # "Condition keys with the ArrayOf data type prefix are multivalued condition keys". A key the reference types as
+    # one value, read from a field of each entry, is checked once for each entry, whatever the response gives.
+    import regen_request_condition_keys as r
+    failing = _publishing_model("<p>InternalFailure</p> <p>The request processing has failed.</p>")
+    del failing["operations"]["Publish"]["output"]
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {"svc": failing})
+    single = {"svc:Publish": {"svc:source": ["Entries.*.Source"]}}
+    assert r.entry_lists(single, None, {"svc:source": ["String"]}) == {"svc:Publish": "Entries"}
+    # A key the reference types as a list of values alone is one key's several values, as is a key of no type.
+    assert r.entry_lists(single, None, {"svc:source": ["ArrayOfString"]}) == {}
+    assert r.entry_lists(single, None, {}) == {}
+    # The single-valued key's list is the entries, beside another list read for a list of values.
+    both = {"svc:Publish": {"svc:source": ["Entries.*.Source"], "svc:TagKeys": ["Tags.*.Key"]}}
+    assert r.entry_lists(both, None, {"svc:source": ["String"], "svc:TagKeys": ["ArrayOfString"]}) \
+        == {"svc:Publish": "Entries"}
+    # Single-valued keys read from the entries of two lists name no one list to check entry by entry.
+    with pytest.raises(ValueError, match="reads single-valued keys from the entries of Entries, Tags"):
+        r.entry_lists(both, None, {"svc:source": ["String"], "svc:TagKeys": ["Bool"]})
+
+
+def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
     document = json.loads(OUTPUT.read_text())
-    assert document["entryLists"] == {"events:PutEvents": "Entries"}
+    assert document["entryLists"] == {"aws-marketplace:StartChangeSet": "ChangeSet",
+                                      "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
+                                      "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
+                                      "ecs:RegisterTaskDefinition": "containerDefinitions",
+                                      "events:PutEvents": "Entries", "sagemaker:CreateTrainingJob": "InputDataConfig"}
     broken = json.loads(json.dumps(document))
-    broken["entryLists"] = {"events:PutEvents": "Tags"}
+    broken["entryLists"] = {**document["entryLists"], "events:PutEvents": "Tags"}
     assert "entryLists is not the list of each action's request whose entries' fields its keys read" in validate(broken)
-    broken["entryLists"] = {}
+    broken["entryLists"] = {key: value for key, value in document["entryLists"].items() if key != "events:PutEvents"}
     assert "events:PutEvents does not authorize each of its Entries on its own" in validate(broken)
+    broken["entryLists"] = {key: value for key, value in document["entryLists"].items()
+                            if key != "ecs:RegisterTaskDefinition"}
+    assert "ecs:RegisterTaskDefinition does not check each of its containerDefinitions on its own" in validate(broken)
 
 
 def _attribute_model() -> dict:

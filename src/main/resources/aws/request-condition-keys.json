@@ -82,7 +82,8 @@
       "aws-marketplace:Catalog"
     ],
     "aws-marketplace:StartChangeSet": [
-      "aws-marketplace:Intent"
+      "aws-marketplace:Intent",
+      "catalog:ChangeType"
     ],
     "backup:AssociateBackupVaultMpaApprovalTeam": [
       "backup:MpaApprovalTeamArn"
@@ -2471,6 +2472,9 @@
     "bedrock:TrustedAccessProgramOptIn": [
       "String"
     ],
+    "catalog:ChangeType": [
+      "String"
+    ],
     "cloudformation:ChangeSetName": [
       "String"
     ],
@@ -4633,6 +4637,9 @@
     "aws-marketplace:StartChangeSet": {
       "aws-marketplace:Intent": [
         "Intent"
+      ],
+      "catalog:ChangeType": [
+        "ChangeSet.*.ChangeType"
       ]
     },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
@@ -8933,6 +8940,7 @@
       "Catalog": "Catalog"
     },
     "aws-marketplace:StartChangeSet": {
+      "ChangeSet.*.ChangeType": "ChangeType",
       "Intent": "Intent"
     },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
@@ -11024,6 +11032,7 @@
       "Catalog": "string"
     },
     "aws-marketplace:StartChangeSet": {
+      "ChangeSet.*.ChangeType": "string",
       "Intent": "string"
     },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
@@ -13729,7 +13738,12 @@
     }
   },
   "entryLists": {
-    "events:PutEvents": "Entries"
+    "aws-marketplace:StartChangeSet": "ChangeSet",
+    "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
+    "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
+    "ecs:RegisterTaskDefinition": "containerDefinitions",
+    "events:PutEvents": "Entries",
+    "sagemaker:CreateTrainingJob": "InputDataConfig"
   },
   "arnKeyResources": {
     "bedrock:Converse": {

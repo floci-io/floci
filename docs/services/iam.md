@@ -3190,8 +3190,8 @@ the thing it names. AWS Marketplace's Catalog, Deployment,
 Discovery and Reporting routes are checked the same way, each resource by the ids its path or query string gives, and
 an `aws:ResourceTag` condition reads the tags Marketplace holds on a catalog entity, a change set or a deployment
 parameter, and an entity named by its id alone is checked under the ARN Marketplace minted it with; the entities a
-`BatchDescribeEntities` lists or a `StartChangeSet` acts on and `StartChangeSet`'s `catalog:ChangeType` are not checked
-yet, while the role an AMI change's details name is passed to Marketplace, as the passed roles below say. IAM Identity
+`BatchDescribeEntities` lists or a `StartChangeSet` acts on are not checked yet, a `StartChangeSet` is checked once for
+each change with that change's `catalog:ChangeType`, while the role an AMI change's details name is passed to Marketplace, as the passed roles below say. IAM Identity
 Center OIDC's and AWS
 Sign-In's routes are checked the same way, each as the action AWS checks for its operation; the ones AWS serves
 without credentials stay unsigned and unchecked. SageMaker Runtime's `InvokeEndpoint` is checked the same way, as
@@ -4711,6 +4711,18 @@ trust policy and the value it sits in matches nothing.
   equals **any** of them; a negated operator (`StringNotEquals`, `ArnNotLike`, `NotIpAddress`,
   …) matches only if the request value differs from **all** of them. This is what makes
   `ForAllValues:StringNotEquals` on `dynamodb:Attributes` a usable deny-list.
+- A key the Service Authorization Reference types as one value (no `ArrayOf` type), read from a field of each element
+  of a list in the request, holds one element's value at a time: the
+  [IAM User Guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-single-vs-multi-valued-context-keys.html)
+  says "Single-valued condition context keys have at most one value in the request context". The request is checked
+  once for each element, with the keys read from that element's fields, so every element must be allowed and a deny
+  met by any one refuses it: a deny on `ecs:privileged` refuses a task definition with any privileged container,
+  wherever it is listed. The same holds for `RegisterDaemonTaskDefinition`'s containers, a SageMaker
+  `CreateTrainingJob`'s input channels (`sagemaker:FileSystemId`, `sagemaker:FileSystemType` and
+  `sagemaker:FileSystemAccessMode`, read from one channel together), Bedrock AgentCore
+  `BatchDeleteMemoryRecords`'s records (`bedrock-agentcore:namespace`) and Marketplace `StartChangeSet`'s changes
+  (`catalog:ChangeType`). `entryLists` in `request-condition-keys.json` names those lists, generated from the key
+  types the Service Authorization Reference gives.
 - Condition key names match without regard to letter case, but a request can carry one key in
   two spellings with different values, as KMS keeps the encryption context pairs `Stage` and
   `stage` apart. The [IAM User Guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html)
@@ -5514,7 +5526,8 @@ floci populates:
   "NotAuthorizedForSourceException You do not have permissions to publish events with this source onto this event
   bus.", so a plain `StringEquals` on `events:source` holds for every entry, not only the first. `entryLists` in
   `request-condition-keys.json` gives the list a request's entries are, generated where an operation's keys are read
-  from the fields of a list's entries and its response documents a refusal in each entry's code. Floci refuses the
+  from the fields of a list's entries and its response documents a refusal in each entry's code, or where a key AWS
+  types as one value is read from them (above). Floci refuses the
   whole request where one entry is refused, while AWS fails that entry alone, and it checks every entry on each bus
   the request names, while AWS checks an entry on its own bus.
 - `bedrock:GuardrailIdentifier`: the guardrail an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or
