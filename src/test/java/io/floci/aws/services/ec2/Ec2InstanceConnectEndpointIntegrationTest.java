@@ -6,12 +6,12 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
-import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.testing.Ec2Ipv6Fixtures.subnetPrefix;
 import static io.floci.aws.testing.Ec2Requests.ec2;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
@@ -66,7 +66,7 @@ class Ec2InstanceConnectEndpointIntegrationTest {
                 .body(ITEM + ".preserveClientIp", equalTo("false"))
                 .body(ITEM + ".dnsName", equalTo(id + ".localhost.floci.io"))
                 .body(ITEM + ".publicDnsNames.ipv4.dnsName", equalTo(id + ".localhost.floci.io"))
-                .body(ITEM + ".publicDnsNames.dualstack.size()", equalTo(0))
+                .body(ITEM + ".publicDnsNames.dualstack.dnsName", equalTo(id + "-dualstack.localhost.floci.io"))
                 .body(ITEM + ".securityGroupIdSet.item", containsInAnyOrder(groupA, groupB))
                 .body(ITEM + ".tagSet.item.find { it.key == 'Name' }.value", equalTo(name));
 
@@ -159,9 +159,7 @@ class Ec2InstanceConnectEndpointIntegrationTest {
                 .formParam("AmazonProvidedIpv6CidrBlock", "true").post("/").then().statusCode(200).extract().response();
         String vpcId = vpc.path("CreateVpcResponse.vpc.vpcId");
         String vpcCidr = vpc.path("CreateVpcResponse.vpc.ipv6CidrBlockAssociationSet.item.ipv6CidrBlock");
-        byte[] address = InetAddress.ofLiteral(vpcCidr.split("/")[0]).getAddress();
-        address[7] = 1; // subnet 1 within the allocated /56
-        String subnetCidr = InetAddress.getByAddress(address).getHostAddress().replaceAll("(:0)+$", "::") + "/64";
+        String subnetCidr = subnetPrefix(vpcCidr) + "::/64";
         String subnetId = ec2("CreateSubnet", "test", "us-east-1").formParam("VpcId", vpcId)
                 .formParam("CidrBlock", "10.82.1.0/24").formParam("Ipv6CidrBlock", subnetCidr)
                 .post("/").then().statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");

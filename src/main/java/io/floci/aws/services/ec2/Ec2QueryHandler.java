@@ -4821,7 +4821,7 @@ public class Ec2QueryHandler {
         // "-dualstack" on the first label, so it stays under the single-label TLS wildcard. Only the
         // member's presence is modelled (InstanceConnectEndpointPublicDnsNames). Endpoints stored
         // before these names existed have none, and get no member.
-        if (!"ipv4".equals(endpoint.getIpAddressType()) && endpoint.getDualstackDnsName() != null) {
+        if (endpoint.getDualstackDnsName() != null) {
             xml.start("dualstack")
                     .elem("dnsName", endpoint.getDualstackDnsName())
                     .elem("fipsDnsName", endpoint.getDualstackFipsDnsName())
