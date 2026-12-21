@@ -3129,9 +3129,7 @@ class Ec2ServiceTest {
         // launching an instance (EC2 user guide, Requester-managed network interfaces).
         // The guide names no error code; InvalidNetworkInterface.InUse is Floci's existing one for an
         // interface in use.
-        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
-                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
-                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        Ec2Service service = mockModeService();
         String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of())
                 .getFirst().getSubnetId();
         String eniId = service.createNetworkInterface("us-east-1", subnetId, null,

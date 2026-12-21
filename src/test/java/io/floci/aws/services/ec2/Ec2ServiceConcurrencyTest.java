@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -246,10 +247,7 @@ class Ec2ServiceConcurrencyTest {
 
             AtomicInteger holdsWon = new AtomicInteger();
             AtomicInteger launchesWon = new AtomicInteger();
-            ExecutorService pool = Executors.newFixedThreadPool(2);
-            CountDownLatch start = new CountDownLatch(1);
-            Future<?> hold = pool.submit(() -> {
-                start.await();
+            raceTwo(() -> {
                 try {
                     service.holdNetworkInterfaceForService(region, eniId);
                     holdsWon.incrementAndGet();
@@ -257,9 +255,7 @@ class Ec2ServiceConcurrencyTest {
                     assertEquals("InvalidNetworkInterface.InUse", e.getErrorCode());
                 }
                 return null;
-            });
-            Future<?> launch = pool.submit(() -> {
-                start.await();
+            }, () -> {
                 try {
                     service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
                             List.of(), null, null, List.of(), null, null, null, eniId, 0);
@@ -269,14 +265,6 @@ class Ec2ServiceConcurrencyTest {
                 }
                 return null;
             });
-            try {
-                start.countDown();
-                hold.get(30, TimeUnit.SECONDS);
-                launch.get(30, TimeUnit.SECONDS);
-            } finally {
-                pool.shutdownNow();
-                assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
-            }
 
             assertEquals(1, holdsWon.get() + launchesWon.get(),
                     "trial " + trial + ": exactly one of the service hold and the launch may claim the interface");
@@ -299,10 +287,7 @@ class Ec2ServiceConcurrencyTest {
                     null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
 
             AtomicInteger launchesWon = new AtomicInteger();
-            ExecutorService pool = Executors.newFixedThreadPool(2);
-            CountDownLatch start = new CountDownLatch(1);
-            IntFunction<Future<?>> launch = ignored -> pool.submit(() -> {
-                start.await();
+            runRaceAllowing(i -> {
                 try {
                     service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
                             List.of(), null, null, List.of(), null, null, null, eniId, 0);
@@ -310,18 +295,7 @@ class Ec2ServiceConcurrencyTest {
                 } catch (AwsException e) {
                     assertEquals("InvalidNetworkInterface.InUse", e.getErrorCode());
                 }
-                return null;
             });
-            Future<?> first = launch.apply(0);
-            Future<?> second = launch.apply(1);
-            try {
-                start.countDown();
-                first.get(30, TimeUnit.SECONDS);
-                second.get(30, TimeUnit.SECONDS);
-            } finally {
-                pool.shutdownNow();
-                assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
-            }
 
             assertEquals(1, launchesWon.get(),
                     "trial " + trial + ": exactly one concurrent launch may claim the supplied interface");
@@ -347,31 +321,18 @@ class Ec2ServiceConcurrencyTest {
             String eniId = service.createNetworkInterface(region, subnetId, null,
                     null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
 
-            ExecutorService pool = Executors.newFixedThreadPool(2);
-            CountDownLatch start = new CountDownLatch(1);
             AtomicInteger launched = new AtomicInteger();
-            Future<?> launch = pool.submit(() -> {
-                start.await();
+            raceTwo(() -> {
                 service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
                         List.of(), null, null, List.of(), null, null, null, eniId, 0);
                 launched.incrementAndGet();
                 return null;
-            });
-            Future<?> describes = pool.submit(() -> {
-                start.await();
+            }, () -> {
                 for (int i = 0; i < 200 && launched.get() == 0; i++) {
                     service.describeNetworkInterfaces(region, List.of(eniId), Map.of(), 0, null);
                 }
                 return null;
             });
-            try {
-                start.countDown();
-                launch.get(30, TimeUnit.SECONDS);
-                describes.get(30, TimeUnit.SECONDS);
-            } finally {
-                pool.shutdownNow();
-                assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
-            }
 
             NetworkInterface after = service.describeNetworkInterfaces(region, List.of(eniId), Map.of(), 0, null)
                     .networkInterfaces().getFirst();
@@ -391,11 +352,8 @@ class Ec2ServiceConcurrencyTest {
         String region = "race-eni-delete-gone";
         Ec2Service service = newService();
         String subnetId = service.describeSubnets(region, List.of(), Map.of()).getFirst().getSubnetId();
-        ExecutorService pool = Executors.newFixedThreadPool(2);
-        CountDownLatch start = new CountDownLatch(1);
         AtomicInteger deleting = new AtomicInteger(1);
-        Future<?> deletes = pool.submit(() -> {
-            start.await();
+        raceTwo(() -> {
             for (int i = 0; i < 300; i++) {
                 NetworkInterface eni = service.createNetworkInterface(region, subnetId, null,
                         null, List.of(), List.of(), List.of());
@@ -409,23 +367,13 @@ class Ec2ServiceConcurrencyTest {
             }
             deleting.set(0);
             return null;
-        });
-        Future<?> launches = pool.submit(() -> {
-            start.await();
+        }, () -> {
             while (deleting.get() == 1) {
                 service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
                         List.of(), null, null, List.of(), null, null, null, null, 0);
             }
             return null;
         });
-        try {
-            start.countDown();
-            deletes.get(30, TimeUnit.SECONDS);
-            launches.get(30, TimeUnit.SECONDS);
-        } finally {
-            pool.shutdownNow();
-            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
-        }
     }
 
     @Test
@@ -452,6 +400,28 @@ class Ec2ServiceConcurrencyTest {
 
             assertEquals(1, accepted.get(), "trial " + trial + ": only one writer takes the fiftieth tag");
             assertEquals(50, service.resourceTags(region, vpcId).size(), "trial " + trial + ": tags stored");
+        }
+    }
+
+    /** Runs two different ops at once from a common start gate; either one failing fails the test. */
+    private static void raceTwo(Callable<?> first, Callable<?> second) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<?> a = pool.submit(() -> {
+                start.await();
+                return first.call();
+            });
+            Future<?> b = pool.submit(() -> {
+                start.await();
+                return second.call();
+            });
+            start.countDown();
+            a.get(30, TimeUnit.SECONDS);
+            b.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
         }
     }
 
