@@ -12,7 +12,7 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `CreateFunction` | Deploy a Lambda function |
 | `GetFunction` | Get function details and download URL |
 | `GetFunctionConfiguration` | Get runtime configuration |
-| `ListFunctions` | List all functions |
+| `ListFunctions` | List all functions. `FunctionVersion=ALL` also lists each published version, under its qualified ARN, with `$LATEST` as `<function ARN>:$LATEST`; any other value is a `ValidationException`. A marker from one listing is refused by the other |
 | `UpdateFunctionCode` | Upload new code; with `DryRun`, answers with the function as it is, changing nothing and publishing no version, once the function, its `RevisionId`, the architectures and the code source pass the real call's checks: an inline ZIP's size, an S3 object that can be read, a hot-reload path that may be mounted. A ZIP's contents are read only by the real call |
 | `UpdateFunctionConfiguration` | Update runtime, handler, memory, timeout, environment, architectures, tracing, layers, and more |
 | `DeleteFunction` | Remove a function |
