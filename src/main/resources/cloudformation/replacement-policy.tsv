@@ -87,25 +87,25 @@ AWS::Config::ConfigRule	inline:Provision attempts to delete the previous rule on
 AWS::DSQL::Cluster	unchecked:not read yet
 AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement flag. Both table arms track adoption.
 AWS::DynamoDB::Table	own:The create-only change decides replacement and rollback preserves an adopted table.
-AWS::EC2::EIP	provisioner
-AWS::EC2::EgressOnlyInternetGateway	provisioner
+AWS::EC2::EIP	engine
+AWS::EC2::EgressOnlyInternetGateway	engine
 AWS::EC2::FlowLog	unchecked:not read yet
 AWS::EC2::Instance	engine
-AWS::EC2::InternetGateway	provisioner
+AWS::EC2::InternetGateway	engine
 AWS::EC2::KeyPair	engine
 AWS::EC2::LaunchTemplate	inline:Provision attempts to delete the previous template on rename.
-AWS::EC2::NatGateway	provisioner
+AWS::EC2::NatGateway	engine
 AWS::EC2::NetworkAcl	unchecked:not read yet
 AWS::EC2::NetworkAclEntry	unchecked:not read yet
-AWS::EC2::PrefixList	provisioner
-AWS::EC2::Route	provisioner
-AWS::EC2::RouteTable	provisioner
+AWS::EC2::PrefixList	engine
+AWS::EC2::Route	engine
+AWS::EC2::RouteTable	engine
 AWS::EC2::SecurityGroup	unchecked:not read yet
 AWS::EC2::SecurityGroupEgress	inline:Provision revokes the previous rule after authorizing the new one.
 AWS::EC2::SecurityGroupIngress	inline:Provision revokes the previous rule after authorizing the new one.
-AWS::EC2::Subnet	provisioner
+AWS::EC2::Subnet	engine
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
-AWS::EC2::SubnetRouteTableAssociation	provisioner
+AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::VPC	engine
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet

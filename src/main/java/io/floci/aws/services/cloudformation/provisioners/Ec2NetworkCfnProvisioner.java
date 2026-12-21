@@ -49,9 +49,9 @@ import java.util.stream.Stream;
  * <p>{@code provision} runs again on every {@code UpdateStack}. A resource whose create-only
  * properties (the schema's {@code createOnlyProperties} that Floci emulates) are unchanged is kept:
  * its prior entity is described and reused, and the mutable properties are applied in place. A
- * changed create-only property creates the replacement and the {@link ReplacementCleanup} record
- * deletes the displaced entity once the update commits or restores it on rollback, as CloudFormation
- * does. A prior entity that is gone out of band is created anew.
+ * changed create-only property creates the replacement. The engine writes the {@link ReplacementCleanup}
+ * record so the displaced entity is deleted once the update commits or restored on rollback, as
+ * CloudFormation does. A prior entity that is gone out of band is created anew.
  *
  * <p>Deletes tolerate only the service's own not-found code for each type; a
  * {@code DependencyViolation} still fails the stack delete, as on AWS.
@@ -101,7 +101,6 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case SUBNET -> provisionSubnet(r, props, ctx);
             case INTERNET_GATEWAY -> provisionInternetGateway(r, props, ctx);
@@ -114,9 +113,6 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             case SUBNET_ROUTE_TABLE_ASSOCIATION -> provisionSubnetRouteTableAssociation(r, props, ctx);
             default -> throw new IllegalStateException("Ec2NetworkCfnProvisioner cannot handle " + r.getResourceType());
         }
-        // A provision that left the resource with a new physical id replaced the entity: the
-        // displaced one is deleted once the update commits, or restored if the update rolls back.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     @Override
