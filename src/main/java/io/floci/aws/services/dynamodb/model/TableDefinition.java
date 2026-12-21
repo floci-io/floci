@@ -38,6 +38,7 @@ public class TableDefinition {
     private String billingMode; // "PROVISIONED" or "PAY_PER_REQUEST"
     private String ttlAttributeName;
     private boolean ttlEnabled;
+    private Instant ttlChangedAt;
     private boolean pointInTimeRecoveryEnabled;
     private int pointInTimeRecoveryRecoveryPeriodInDays;
     private Instant pointInTimeRecoveryStartDateTime;
@@ -244,6 +245,9 @@ public class TableDefinition {
 
     @JsonIgnore
     public boolean isTtlActive() { return ttlEnabled && ttlAttributeName != null; }
+
+    public Instant getTtlChangedAt() { return ttlChangedAt; }
+    public void setTtlChangedAt(Instant ttlChangedAt) { this.ttlChangedAt = ttlChangedAt; }
 
     public boolean isPointInTimeRecoveryEnabled() { return pointInTimeRecoveryEnabled; }
     public void setPointInTimeRecoveryEnabled(boolean pointInTimeRecoveryEnabled) {
