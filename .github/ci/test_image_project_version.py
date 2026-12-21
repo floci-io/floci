@@ -94,6 +94,30 @@ class ImageProjectVersionTest(unittest.TestCase):
                 self.assertEqual(["--version"] * len(outcomes), calls.read_text().splitlines())
                 self.assertEqual(["wait"] * (len(outcomes) - 1), waits.read_text().splitlines())
 
+    def test_bootstrap_retries_a_hung_wrapper_and_returns_the_timeout_status(self):
+        bootstrap = self.step_script("Bootstrap Maven for version resolution")
+        timeout_command = "timeout --kill-after=5s 60s"
+        self.assertIn(timeout_command, bootstrap)
+        # Shorten both timers. The shell function skips only the workflow's retry delay.
+        bootstrap = "sleep() { :; }\n" + bootstrap.replace(timeout_command, "timeout --kill-after=0.5s 0.5s")
+        wrapper = self.project / "mvnw"
+        wrapper.write_text(textwrap.dedent("""\
+            #!/bin/sh
+            echo "$*" >> calls
+            if [ "$IGNORE_TERM" = yes ]; then
+                trap '' TERM
+            fi
+            exec sleep 5
+        """))
+        wrapper.chmod(0o755)
+        calls = self.project / "calls"
+        for ignore_term, expected_status in (("no", 124), ("yes", 137)):
+            with self.subTest(ignore_term=ignore_term):
+                calls.write_text("")
+                result = self.run_step(bootstrap, self.output, IGNORE_TERM=ignore_term)
+                self.assertEqual(expected_status, result.returncode, result.stderr)
+                self.assertEqual(["--version"] * 3, calls.read_text().splitlines())
+
     def test_literal_project_version_needs_no_maven(self):
         parent = "<parent><version>9.0.0</version></parent>"
         for version in ("2.6.0", "2.6.1-SNAPSHOT", "2.7.0-rc.1", "2.7.0+build.12"):
