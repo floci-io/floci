@@ -8,6 +8,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -313,6 +314,11 @@ public class LambdaController {
                     .entity("{\"__type\":\"RequestTooLargeException\",\"message\":\"The request payload exceeded the Invoke request body JSON input quota.\"}")
                     .build();
         }
+        List<String> qualifierViolations = LambdaService.invokeQualifierViolations(qualifier);
+        if (!qualifierViolations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(qualifierViolations);
+        }
+        LambdaPayloads.requireJson(payload);
 
         String clientContext = type == InvocationType.RequestResponse
                 ? decodeClientContext(objectMapper, headers.getHeaderString("X-Amz-Client-Context")) : null;
