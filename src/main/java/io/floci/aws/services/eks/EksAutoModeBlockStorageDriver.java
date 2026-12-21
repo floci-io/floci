@@ -1,5 +1,8 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.core.common.Sleeper;
+import io.floci.aws.core.common.docker.DockerRetry;
+
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -96,7 +99,6 @@ final class EksAutoModeBlockStorageDriver {
      * interrupted.
      */
     static boolean untilDone(BooleanSupplier attempt, int attempts, Duration firstWait, Sleeper sleeper) {
-        Duration wait = firstWait;
         for (int tried = 1; ; tried++) {
             if (attempt.getAsBoolean()) {
                 return true;
@@ -105,19 +107,13 @@ final class EksAutoModeBlockStorageDriver {
                 return false;
             }
             try {
-                sleeper.sleep(wait);
+                sleeper.sleep(Duration.ofMillis(
+                        DockerRetry.backoffDelay(tried, firstWait.toMillis(), LONGEST_RETRY_WAIT.toMillis())));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return false;
             }
-            wait = wait.multipliedBy(2).compareTo(LONGEST_RETRY_WAIT) > 0 ? LONGEST_RETRY_WAIT : wait.multipliedBy(2);
         }
-    }
-
-    /** Waits {@code duration}, as {@link Thread#sleep(Duration)} does. */
-    @FunctionalInterface
-    interface Sleeper {
-        void sleep(Duration duration) throws InterruptedException;
     }
 
     // Docker's references by tag: lowercase repositories with '_' in their paths, tags with any letters; no digest.
