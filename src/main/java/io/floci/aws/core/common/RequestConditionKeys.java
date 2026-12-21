@@ -105,6 +105,22 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action} takes that the Service Reference lists on some of the resource types the action acts on,
+     * neither on all of them nor on the action itself, each with those types: such a key is in the context of a check
+     * on a resource of those types alone ({@code ec2:ModifyInstanceAttribute}'s {@code ec2:Attribute/InstanceType}, on
+     * its instance and not on the security groups it names). Empty when the action takes no such key.
+     */
+    static Map<String, List<String>> keyResourceTypes(String action) {
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        TABLE.path("keyResourceTypes").path(action).properties().forEach(entry -> {
+            List<String> types = new ArrayList<>();
+            entry.getValue().forEach(type -> types.add(JsonNodes.asText(type)));
+            keys.put(entry.getKey(), List.copyOf(types));
+        });
+        return keys;
+    }
+
+    /**
      * The value {@code key} takes for {@code action} for each value of its member that gives it one, the member's value
      * as the request is read ({@code true} for a boolean): the KMS developer guide's page on creating multi-Region
      * primary keys gives {@code kms:MultiRegionKeyType} on CreateKey as {@code PRIMARY} where its MultiRegion is true.
