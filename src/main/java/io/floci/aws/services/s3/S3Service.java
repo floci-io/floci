@@ -6730,10 +6730,13 @@ public class S3Service implements Resettable, ResourceProvider {
 
         List<NotificationDestination> destinations = notificationDestinations(config);
         if (!skipDestinationValidation) {
+            String bucketArn = S3ResourceArns.bucket(AwsRegions.partitionFor(listedBucketRegion(bucket)), bucketName);
+            String owner = ownerId();
             List<DestinationFailure> failures = new ArrayList<>();
             for (NotificationDestination destination : destinations) {
-                if (!notificationDestinationExists(destination)) {
-                    failures.add(missingDestination(destination));
+                boolean exists = notificationDestinationExists(destination);
+                if (!exists || !mayDeliverNotification(destination.service(), destination.arn(), bucketArn, owner)) {
+                    failures.add(destinationFailure(destination, exists));
                 }
             }
             if (!failures.isEmpty()) {
@@ -6743,7 +6746,7 @@ public class S3Service implements Resettable, ResourceProvider {
             String testEvent = s3TestEvent(bucketName);
             for (NotificationDestination destination : destinations) {
                 try {
-                    if (!destination.accountId().equals(ownerId())
+                    if (!destination.accountId().equals(owner)
                             && ("sns".equals(destination.service())
                                     || enforceIam && "sqs".equals(destination.service()))) {
                         // SNS publish still resolves topics in the caller's account.
@@ -6851,10 +6854,14 @@ public class S3Service implements Resettable, ResourceProvider {
         }
     }
 
-    private static DestinationFailure missingDestination(NotificationDestination destination) {
+    private static DestinationFailure destinationFailure(NotificationDestination destination, boolean exists) {
         String reason = switch (destination.service()) {
-            case "sqs" -> "The destination queue does not exist";
-            case "sns" -> "The destination topic does not exist";
+            case "sqs", "sns" -> {
+                String type = "sqs".equals(destination.service()) ? "queue" : "topic";
+                yield exists
+                        ? "Permissions on the destination " + type + " do not allow S3 to publish notifications from this bucket"
+                        : "The destination " + type + " does not exist";
+            }
             case "lambda" -> "Not authorized to invoke function [" + destination.arn() + "]";
             default -> "The destination does not exist";
         };
