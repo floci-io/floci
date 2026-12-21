@@ -4324,9 +4324,7 @@ public class DynamoDbService {
                 table.getTags().forEach(updated::put);
             }
             tags.forEach(updated::put);
-            if (updated.size() > DynamoDbTags.MAX_TAGS) {
-                throw new AwsException("ValidationException", DynamoDbTags.TOO_MANY_TAGS, 400);
-            }
+            DynamoDbTags.requireWithinLimits(updated);
             table.setTags(updated);
             String storageKey = regionKey(region, table.getTableName());
             tableStore.put(storageKey, table);
