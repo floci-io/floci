@@ -64,7 +64,7 @@ final class CloudWatchLogsRequestShapes {
         CHECK.check(operation, request);
     }
 
-    /** Bounds for the limit member of an event read or StartQuery, from the generated model. */
+    /** Bounds for an event read, StartQuery or Describe limit, from the generated model. */
     static LimitBounds limitBounds(String operation) {
         JsonNode shapes = MODEL.path("shapes");
         String input = JsonNodes.asText(MODEL.path("operations").path(operation), "");

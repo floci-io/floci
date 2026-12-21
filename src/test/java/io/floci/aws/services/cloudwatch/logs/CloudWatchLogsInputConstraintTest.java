@@ -1,10 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
-import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -20,7 +16,6 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
 
 /**
  * Enforcement of the input constraints the 2014-03-28 model pins on the
@@ -32,32 +27,18 @@ import static org.mockito.Mockito.mock;
  */
 class CloudWatchLogsInputConstraintTest {
 
-    private static final String REGION = "us-east-1";
-    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = CloudWatchLogsHandlerTestSupport.REGION;
+    private static final String ACCOUNT = CloudWatchLogsHandlerTestSupport.ACCOUNT;
     private static final String GROUP = "constraint-group";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CloudWatchLogsHandlerTestSupport.MAPPER;
 
     private CloudWatchLogsHandler handler;
 
     @BeforeEach
     void setUp() {
-        CloudWatchLogsService service = new CloudWatchLogsService(
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                10_000,
-                new RegionResolver(REGION, ACCOUNT)
-        );
-        handler = new CloudWatchLogsHandler(
-                service,
-                new CloudWatchLogsCrossAccountService(
-                        new InMemoryStorage<>(), new InMemoryStorage<>(),
-                        new RegionResolver(REGION, ACCOUNT), MAPPER),
-                new CloudWatchLogsMetricFilterService(service,
-                        mock(CloudWatchMetricsService.class), new RegionResolver(REGION, ACCOUNT)),
-                MAPPER);
+        CloudWatchLogsHandlerTestSupport.Fixture fixture = CloudWatchLogsHandlerTestSupport.create();
+        CloudWatchLogsService service = fixture.service();
+        handler = fixture.handler();
         service.createLogGroup(GROUP, null, null, REGION);
         service.createLogStream(GROUP, "s1", REGION);
     }

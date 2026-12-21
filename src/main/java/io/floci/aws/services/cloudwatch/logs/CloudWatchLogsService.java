@@ -444,7 +444,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     static void validateDescribeLimit(int limit) {
-        String violation = SmithyValidationErrors.outOfRange("limit", limit, 1, 50);
+        CloudWatchLogsRequestShapes.LimitBounds bounds = CloudWatchLogsRequestShapes.limitBounds("DescribeLogGroups");
+        String violation = SmithyValidationErrors.outOfRange("limit", limit, bounds.min(), bounds.max());
         if (violation != null) {
             throw SmithyValidationErrors.exception("InvalidParameterException", violation);
         }

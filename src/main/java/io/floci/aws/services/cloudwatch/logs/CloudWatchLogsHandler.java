@@ -168,24 +168,12 @@ public class CloudWatchLogsHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    static int describeLimit(JsonNode request, int defaultLimit) {
-        Integer limit = explicitIntegerLimit(request);
+    static int describeLimit(JsonNode request, String operation, int defaultLimit) {
+        Integer limit = boundedLimit(request, operation);
         if (limit == null) {
             return defaultLimit;
         }
-        CloudWatchLogsService.validateDescribeLimit(limit);
         return limit;
-    }
-
-    private static Integer explicitIntegerLimit(JsonNode request) {
-        if (!request.hasNonNull("limit")) {
-            return null;
-        }
-        JsonNode value = request.get("limit");
-        if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
-            throw new AwsException("InvalidParameterException", "limit must be an integer.", 400);
-        }
-        return JsonNodes.intValue(value);
     }
 
     /** Both event retrieval operations use their modeled EventsLimit bounds. */
@@ -270,7 +258,7 @@ public class CloudWatchLogsHandler {
     private Response handleDescribeLogGroups(JsonNode request, String region) {
         String prefix = JsonNodes.asText(request.path("logGroupNamePrefix"), null);
         String pattern = stringMember(request, "logGroupNamePattern");
-        int limit = describeLimit(request, 50);
+        int limit = describeLimit(request, "DescribeLogGroups", 50);
         String nextToken = describeNextToken(request);
         List<String> identifiers = describeIdentifiers(request, region);
         PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, pattern, logGroupClass(request),
@@ -424,7 +412,7 @@ public class CloudWatchLogsHandler {
     private Response handleDescribeDestinations(JsonNode request, String region) {
         PaginatedResult<LogDestination> page = crossAccountService.describeDestinations(
                 stringMember(request, "DestinationNamePrefix"),
-                describeLimit(request, 50), describeNextToken(request), region);
+                describeLimit(request, "DescribeDestinations", 50), describeNextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode destinations = response.putArray("destinations");
         for (LogDestination destination : page.items()) {
@@ -532,7 +520,7 @@ public class CloudWatchLogsHandler {
         String prefix = JsonNodes.asText(request.path("logStreamNamePrefix"), null);
         String orderBy = JsonNodes.asText(request.path("orderBy"), null);
         boolean descending = JsonNodes.asBoolean(request.path("descending"), false);
-        int limit = describeLimit(request, 0);
+        int limit = describeLimit(request, "DescribeLogStreams", 0);
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
         CloudWatchLogsService.DescribeLogStreamsResult result =
                 logsService.describeLogStreams(groupName, prefix, orderBy, descending, limit, nextToken, region);

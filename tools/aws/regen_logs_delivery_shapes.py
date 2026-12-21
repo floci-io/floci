@@ -14,7 +14,8 @@ OPERATIONS = ("PutDeliverySource", "GetDeliverySource", "DeleteDeliverySource", 
               "PutDeliveryDestination", "GetDeliveryDestination", "DeleteDeliveryDestination",
               "DescribeDeliveryDestinations", "CreateDelivery", "GetDelivery", "UpdateDeliveryConfiguration",
               "DeleteDelivery", "DescribeDeliveries", "PutQueryDefinition", "DescribeQueryDefinitions",
-              "DeleteQueryDefinition", "StartQuery", "GetLogEvents", "FilterLogEvents")
+              "DeleteQueryDefinition", "StartQuery", "GetLogEvents", "FilterLogEvents", "DescribeLogGroups",
+              "DescribeLogStreams", "DescribeDestinations", "DescribeMetricFilters")
 
 
 def main(argv: list[str] | None = None) -> int:
