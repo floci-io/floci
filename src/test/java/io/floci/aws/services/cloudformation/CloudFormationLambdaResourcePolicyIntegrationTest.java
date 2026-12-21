@@ -410,6 +410,52 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
     }
 
     /**
+     * Deleting a published version drops its policy and leaves the function's in place (measured on AWS: round 12,
+     * where the next published version is 2, never a reused 1). Floci never reuses a version number either, so the
+     * version's dropped statements cannot be read back: what this pins is that the function's statements stay.
+     */
+    @Test
+    void deletingAVersionKeepsTheFunctionsPolicy() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-lambda-rp-version-" + suffix;
+        String fnName = "rp-version-fn-" + suffix;
+
+        String template = """
+                {
+                  "Resources": {
+                    %s,
+                    "Ver": {"Type": "AWS::Lambda::Version", "Properties": {"FunctionName": {"Ref": "Fn"}}},
+                    "FnPolicy": {"Type": "AWS::Lambda::ResourcePolicy", "Properties": {
+                      "ResourceArn": {"Fn::GetAtt": ["Fn", "Arn"]},
+                      "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                        {"Sid": "FunctionGrant", "Effect": "Allow", "Principal": {"Service": "s3.amazonaws.com"},
+                         "Action": "lambda:InvokeFunction", "Resource": {"Fn::GetAtt": ["Fn", "Arn"]}}]}}},
+                    "VerPolicy": {"Type": "AWS::Lambda::ResourcePolicy", "Properties": {
+                      "ResourceArn": {"Ref": "Ver"},
+                      "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                        {"Sid": "VersionGrant", "Effect": "Allow", "Principal": {"Service": "s3.amazonaws.com"},
+                         "Action": "lambda:InvokeFunction", "Resource": {"Ref": "Ver"}}]}}}
+                  }
+                }
+                """.formatted(roleAndFunction(fnName));
+
+        deploy("CreateStack", stackName, template, "CREATE_COMPLETE");
+        try {
+            assertEquals(List.of("VersionGrant"), policySids(fnName, "1"));
+
+            given().queryParam("Qualifier", "1")
+                    .when().delete("/2015-03-31/functions/" + fnName)
+                    .then().statusCode(204);
+            given().queryParam("Qualifier", "1")
+                    .when().get("/2015-03-31/functions/" + fnName + "/policy")
+                    .then().statusCode(404);
+            assertEquals(List.of("FunctionGrant"), policySids(fnName, null));
+        } finally {
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+        }
+    }
+
+    /**
      * An account ID as {@code Principal.AWS} reads back as that account's root ARN (aws-emulator-evaluation-suite
      * {@code check_cfn_lambda_eventinvokeconfig_and_resourcepolicy_read_back_and_removed_on_delete}, which writes
      * {@code {"AWS": {"Ref": "AWS::AccountId"}}}). In a list, account IDs become root ARNs too, a duplicate goes, and
