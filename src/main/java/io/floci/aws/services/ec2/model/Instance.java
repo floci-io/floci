@@ -44,6 +44,8 @@ public class Instance {
     private String rootDeviceName = "/dev/xvda";
     private String rootDeviceType = "ebs";
     private Instant launchTime;
+    /** When the instance last launched or started: the instance metadata's block devices are those attached by then. */
+    private Instant lastStartTime;
     private int amiLaunchIndex;
     private String clientToken;
     private List<String> runInstancesRequest;
@@ -230,6 +232,9 @@ public class Instance {
 
     public Instant getLaunchTime() { return launchTime; }
     public void setLaunchTime(Instant launchTime) { this.launchTime = launchTime; }
+
+    public Instant getLastStartTime() { return lastStartTime; }
+    public void setLastStartTime(Instant lastStartTime) { this.lastStartTime = lastStartTime; }
 
     public int getAmiLaunchIndex() { return amiLaunchIndex; }
     public void setAmiLaunchIndex(int amiLaunchIndex) { this.amiLaunchIndex = amiLaunchIndex; }

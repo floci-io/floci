@@ -5851,6 +5851,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             inst.setSecurityGroups(new ArrayList<>(sgIdentifiers));
                             inst.setArchitecture(architecture);
                             inst.setLaunchTime(clock.instant());
+                            inst.setLastStartTime(inst.getLaunchTime());
                             inst.setAmiLaunchIndex(i);
                             inst.setClientToken(clientToken);
                             if (!gpuDevices.get(i).isEmpty()) {
@@ -7610,13 +7611,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if ("stopped".equals(prev.getName()) || "stopping".equals(prev.getName())) {
                     String prevReasonCode = inst.getStateReasonCode();
                     String prevReasonMessage = inst.getStateReasonMessage();
+                    Instant prevStart = inst.getLastStartTime();
                     inst.setState(InstanceState.pending());
                     inst.setStateReasonCode(null);
                     inst.setStateReasonMessage(null);
+                    inst.setLastStartTime(clock.instant());
                     try {
                         instances.put(key(region, id), inst);
                         acquireCapacity(region, List.of(inst));
                     } catch (RuntimeException failure) {
+                        inst.setLastStartTime(prevStart);
                         inst.setState(prev);
                         inst.setStateReasonCode(prevReasonCode);
                         inst.setStateReasonMessage(prevReasonMessage);
@@ -19877,6 +19881,48 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * name. The volume store is read once for all of them, so a response listing many instances
      * does not scan it once per instance. A terminated instance has none, whichever way it ended.
      */
+    /**
+     * The instance metadata's {@code block-device-mapping/} entries, in listing order (measured on AWS, 12-2026):
+     * {@code ami}, the root device without {@code /dev/}; {@code ebs1} and on, the device of each other EBS volume
+     * attached when the instance last launched or started, as named then, without {@code /dev/}; and {@code root}, the
+     * root device's full name. A volume attached since appears only after the next start, as on AWS.
+     */
+    public Map<String, String> blockDeviceMetadata(Instance instance) {
+        String account = accountOrDefault(instance.getOwnerId());
+        if (account == null || instance.getRegion() == null) {
+            return Map.of();
+        }
+        // An IMDS request has no account of its own: the volumes are read in the instance owner's.
+        return RequestScopes.callAs(account, instance.getRegion(), () -> blockDeviceEntries(instance));
+    }
+
+    private Map<String, String> blockDeviceEntries(Instance instance) {
+        Map<String, String> entries = new LinkedHashMap<>();
+        String root = instance.getRootDeviceName();
+        if (root != null) {
+            entries.put("ami", withoutDevPrefix(root));
+        }
+        Instant started = instance.getLastStartTime() != null ? instance.getLastStartTime() : instance.getLaunchTime();
+        int index = 0;
+        for (VolumeAttachment attachment : instanceVolumeAttachments(List.of(instance))
+                .getOrDefault(instance.getInstanceId(), List.of())) {
+            if (attachment.getDevice() == null || isSameDevice(attachment.getDevice(), root)
+                    || started == null || attachment.getAttachTime() == null
+                    || attachment.getAttachTime().isAfter(started)) {
+                continue;
+            }
+            entries.put("ebs" + ++index, withoutDevPrefix(attachment.getDevice()));
+        }
+        if (root != null) {
+            entries.put("root", root);
+        }
+        return entries;
+    }
+
+    private static String withoutDevPrefix(String device) {
+        return device.startsWith("/dev/") ? device.substring("/dev/".length()) : device;
+    }
+
     public Map<String, List<VolumeAttachment>> instanceVolumeAttachments(Collection<Instance> instances) {
         Map<String, List<VolumeAttachment>> byInstance = new HashMap<>();
         Map<String, Instance> live = new HashMap<>();
