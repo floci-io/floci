@@ -184,7 +184,9 @@ any other check, walking the shapes vendored in `src/main/resources/aws/ecs-requ
 32 bits, a boolean may come as text in any case, and a null member is left out. Every member of every container
 definition is walked this way before it is read, so a `privileged` of `1` is refused with
 `NUMBER_VALUE cannot be converted to Boolean` rather than read as true; IAM gives such a value no `ecs:privileged`,
-so a deny on privileged containers never meets a request that goes on. The container's booleans, a mount point's and
+so a deny on privileged containers never meets a request that goes on. `ecs:privileged` is a key AWS types as one
+value, so each container definition is checked on its own with its own `privileged`, and a deny on privileged
+containers refuses a task definition with any privileged container, wherever it is listed. The container's booleans, a mount point's and
 a `volumesFrom` entry's `readOnly` included, are then read as the deserializer reads them, so `"TRUE"` is true.
 
 `firelensConfiguration` is stored and returned the same way. `RegisterTaskDefinition` rejects a

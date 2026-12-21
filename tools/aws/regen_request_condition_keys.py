@@ -8,10 +8,13 @@ it. Two readings say which, and where:
   SDK clients it is read from): a key an action takes of its own namespace, not a tag's, is read from the one member
   of the action's request named as the key is after its namespace, letter case aside, at any depth
   (`eks:endpointPublicAccess`, CreateCluster's `resourcesVpcConfig.endpointPublicAccess`; `cloudformation:RoleArn`,
-  CreateStack's `RoleARN`), and so is a key of another prefix the namespace's own reference defines, in a namespace
-  `DEFINED_KEY_NAMESPACES` grants (the IoT Jobs data plane's `iot:JobId`, DescribeJobExecution's `jobId`). The member must carry a value or a list of values where the request reader reads it: in
-  the body, or at the top level of the query string; in a flat form only at the top level, a list there as its
-  numbered values (`sts:TransitiveTagKeys`, AssumeRole's `TransitiveTagKeys.member.1` and on). In a namespace
+  CreateStack's `RoleARN`), and so is a key of another prefix the namespace's own reference defines (the IoT Jobs
+  data plane's `iot:JobId`, DescribeJobExecution's `jobId`; the AWS Marketplace Catalog's `catalog:ChangeType`, the
+  `ChangeType` of each of StartChangeSet's changes, as its developer guide limits the action "to one or multiple
+  change types"); a key another service defines is that service's to fill. The member must carry a value or a list of
+  values where the request reader reads it: in the body, or at the top level of the query string; in a flat form only
+  at the top level, a list there as its numbered values (`sts:TransitiveTagKeys`, AssumeRole's
+  `TransitiveTagKeys.member.1` and on). In a namespace
   `PATH_KEY_NAMESPACES` grants, a key naming a path of members is read from the request's top level, step by step
   (`codebuild:vpcConfig.vpcId`, CreateProject's `vpcConfig.vpcId`), and a key holding a variable once for each entry
   of the map or element of the list it names, the variable being the entry's key or the element's member of the
@@ -540,11 +543,6 @@ QUERY_NAMED_NAMESPACES = ("s3",)
 # access by x-amz-grant-read (read access) header"), and botocore sends PutObjectAcl's ACL and GrantRead as the
 # `x-amz-acl` and `x-amz-grant-read` headers. Another namespace's keys are read under its members' own names alone.
 HEADER_NAMED_NAMESPACES = ("s3",)
-# The namespaces whose actions' keys of another service's prefix the namespace's own reference defines are read by name
-# as its own keys are: the IoT Jobs data plane defines `iot:JobId` ("AWS IoT Jobs DataPlane defines the following
-# condition keys", `iot:JobId` alone), the `jobId` of its requests. Another namespace's keys of another prefix are not
-# read: a key another service defines is that service's to fill.
-DEFINED_KEY_NAMESPACES = ("iotjobsdata",)
 # The namespaces whose keys naming a path of request members (`PATH_KEY_RE`) are read: the members joined by `.`,
 # stepped through from the request's top level, letter case aside, and at most one variable after a `/` or a `:`,
 # which the request fills from each entry of the map the key names, its key, or each element of the list, its member
@@ -872,15 +870,15 @@ def read_elsewhere() -> frozenset[tuple[str, str]]:
 
 
 def named_candidates(namespace: str, action: dict, defined: frozenset[str] = frozenset()) -> list[str]:
-    """The keys an action takes that its request may name by their own names: its own keys of its namespace, or, in a
-    namespace `DEFINED_KEY_NAMESPACES` grants, of another prefix its reference defines (`defined`, letter case aside),
-    not a tag's, not one a vendored page gives for it (`page_reads`), and not one whose name holds a slash
-    (`Request/WebFunctionAuthType`), as no member's does, but before the variable of a key naming a path of members in
-    a namespace `PATH_KEY_NAMESPACES` grants (`codebuild:secondarySources/${sourceIdentifier}.location`)."""
+    """The keys an action takes that its request may name by their own names: its own keys of its namespace, or of
+    another prefix its reference defines (`defined`, letter case aside), not a tag's, not one a vendored page gives for
+    it (`page_reads`), and not one whose name holds a slash (`Request/WebFunctionAuthType`), as no member's does,
+    but before the variable of a key naming a path of members in a namespace `PATH_KEY_NAMESPACES` grants
+    (`codebuild:secondarySources/${sourceIdentifier}.location`)."""
     name = f"{namespace}:{action['Name']}"
     return sorted(key for key in action.get("ActionConditionKeys") or ()
                   if (key.startswith(f"{namespace}:")
-                      or namespace in DEFINED_KEY_NAMESPACES and key.lower() in defined)
+                      or key.lower() in defined)
                   and not TAG_KEY_RE.search(key)
                   and ("/" not in key or namespace in PATH_KEY_NAMESPACES
                        and PATH_KEY_RE.fullmatch(key.split(":", 1)[1]))
@@ -1478,6 +1476,8 @@ def validate(document: dict) -> list[str]:
         problems.append("entryLists is not the list of each action's request whose entries' fields its keys read")
     elif entry_lists.get("events:PutEvents") != "Entries":
         problems.append("events:PutEvents does not authorize each of its Entries on its own")
+    elif entry_lists.get("ecs:RegisterTaskDefinition") != "containerDefinitions":
+        problems.append("ecs:RegisterTaskDefinition does not check each of its containerDefinitions on its own")
     if defaults.get("kms:GetKeyPolicy", {}).get("kms:PolicyName") != "default":
         problems.append("kms:GetKeyPolicy does not give kms:PolicyName the value default without a PolicyName")
     member_values = document.get("memberValues", {})
@@ -2216,7 +2216,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                                  if (same := sorted(set(keys) & set(SERVICES.get(action.split(":", 1)[0],
                                                                                  NO_SERVICE)["same"])))},
             "elapsedKeys": elapsed_keys(actions, data),
-            "entryLists": entry_lists(members, data)}, provenance
+            "entryLists": entry_lists(members, data, key_types)}, provenance
 
 
 # A failure an entry's code is documented with that refuses the entry to its caller: PutEvents' "AccessDeniedException
@@ -2228,13 +2228,19 @@ ENTRY_REFUSED_RE = re.compile(r"\bAccessDenied|\bNotAuthorized|\bnot authorized\
 ENTRY_FIELD_RE = re.compile(r"^(?P<list>[A-Za-z][A-Za-z0-9]*)\.\*\.")
 
 
-def entry_lists(members: dict[str, dict[str, list[str]]], data: Path) -> dict[str, str]:
+def entry_lists(members: dict[str, dict[str, list[str]]], data: Path,
+                key_types: dict[str, list[str]] | None = None) -> dict[str, str]:
     """The list of an action's request whose entries AWS authorizes one by one, so a key read from a field of each
     entry holds that entry's value alone and each entry is checked with its own: the one top-level list of structures
     the action's keys are read from fields of (`Entries.*.Source`), where the operation's response gives each entry's
-    failure with a code its documentation names a refusal in (`ENTRY_REFUSED_RE`; PutEvents' `Entries[].ErrorCode`).
-    None for an action of no such response, whose list's fields are one key's several values (CodeBuild's
-    `secondaryArtifacts.*.location`). Refused where two clients of the action give it different lists."""
+    failure with a code its documentation names a refusal in (`ENTRY_REFUSED_RE`; PutEvents' `Entries[].ErrorCode`),
+    or where a key the reference types as one value (`key_types`, no `ArrayOf` type: `listed` false) is read from a
+    field of each entry. The IAM User Guide: "Single-valued condition context keys have at most one value in the
+    request context", and "Condition keys with the ArrayOf data type prefix are multivalued condition keys", so such a
+    key is checked once for each entry (RegisterTaskDefinition's `ecs:privileged`, from
+    `containerDefinitions.*.privileged`). None for an action whose list's fields are one key's several values alone
+    (CodeBuild's `secondaryArtifacts.*.location`, a list of values in the reference). Refused where two clients of the
+    action give it different lists, or where its single-valued keys are read from the entries of two lists."""
     found: dict[str, str] = {}
     for action, keys in sorted(members.items()):
         namespace, operation = action.split(":", 1)
@@ -2242,14 +2248,23 @@ def entry_lists(members: dict[str, dict[str, list[str]]], data: Path) -> dict[st
                  if (matched := ENTRY_FIELD_RE.match(path))}
         if not lists:
             continue
+        single = {matched.group("list") for key, paths in keys.items()
+                  if (key_types or {}).get(key) and not listed(key_types[key])
+                  for path in paths if (matched := ENTRY_FIELD_RE.match(path))}
+        if len(single) > 1:
+            raise ValueError(f"{action} reads single-valued keys from the entries of {', '.join(sorted(single))}")
         for model in _models(data, namespace).values():
             spec = model["operations"].get(operation, {})
-            if "input" not in spec or "output" not in spec:
+            if "input" not in spec or not single and "output" not in spec:
                 continue
             shapes = model["shapes"]
             request = shapes[spec["input"]["shape"]].get("members", {})
             entries = sorted(name for name in lists if name in request and _structures(shapes, request[name]["shape"]))
-            if len(entries) != 1 or not _entries_refused(shapes, spec["output"]["shape"]):
+            if single:
+                entries = sorted(single & set(entries))
+            elif len(entries) != 1 or not _entries_refused(shapes, spec["output"]["shape"]):
+                continue
+            if len(entries) != 1:
                 continue
             if found.setdefault(action, entries[0]) != entries[0]:
                 raise ValueError(f"{action} authorizes the entries of {found[action]} and of {entries[0]} one by one")
