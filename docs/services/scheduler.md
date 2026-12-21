@@ -97,7 +97,9 @@ Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sn
 `sns:tagResource`, `batch:tagResource`, `fis:tagResource`, `fis:startExperiment`,
 `cloudfront:createInvalidation`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement`; any
 other action fails when the schedule fires. `lambda:invoke` invokes the function asynchronously with
-`Payload` as the event. `sfn:startExecution` starts the execution named `Name`, or a UUID when `Name` is absent.
+`Payload` as the event. A `Payload` that is not JSON fails with the same `InvalidRequestContentException` as a
+direct `Invoke`, before the function is looked up. `sfn:startExecution` starts the execution named `Name`,
+or a UUID when `Name` is absent.
 `cloudwatch:putMetricData` puts the metric data as a `PutMetricData` request. A failure carries the
 target service's error code and message. With IAM enforcement on, each call must be allowed to the
 schedule's `RoleArn` as the same request made directly would be. A refusal carries the target service's
