@@ -9017,7 +9017,7 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     /**
-     * The key as S3 writes it into an event record: form URL-encoded (a space is {@code +}, a
+     * The key as S3 writes it into an event record and into a listing with {@code encoding-type=url}: form URL-encoded (a space is {@code +}, a
      * {@code +} is {@code %2B}) with {@code /} left as is, so consumers decode it the documented
      * way, with {@code unquote_plus} or {@code URLDecoder}.
      */
