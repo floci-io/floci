@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(33, len(calls))
+        self.assertEqual(34, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(33, len(calls))
+        self.assertEqual(34, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -126,7 +126,24 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["sns-source-owner-verify"], calls, path)
+            # The Lambda permission outputs fetcher walks the guide with the SNS fetcher's helpers, so a change to
+            # that fetcher is a change to the Lambda one too.
+            importers = ["lambda-permission-conditions-verify"] if path == "tools/aws/fetch_sns_source_keys.py" else []
+            self.assertEqual(["sns-source-owner-verify", *importers], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_lambda_permission_conditions_check_covers_its_files_and_each_starts_the_workflow(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/lambda-permission-conditions.json",
+                     "tools/aws/sources/lambda-permission-outputs.json", "tools/aws/fetch_lambda_permission_outputs.py",
+                     "tools/aws/test_fetch_lambda_permission_outputs.py",
+                     "tools/aws/regen_lambda_permission_conditions.py",
+                     "tools/aws/test_regen_lambda_permission_conditions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["lambda-permission-conditions-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_a_module_a_listed_script_imports_at_any_depth_selects_its_checks(self):

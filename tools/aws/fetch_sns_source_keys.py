@@ -61,22 +61,27 @@ CODE_BLOCK_RE = re.compile(r'<pre class="programlisting"[^>]*>(.*?)</pre>', re.S
 TAG_RE = re.compile(r"<[^>]+>")
 
 
-def guide_pages(toc: str) -> list[str]:
-    """Every page the guide's table of contents lists, in its order, each once."""
+def guide_pages(toc: str, guide: str = GUIDE) -> list[str]:
+    """Every page the table of contents of the guide at `guide` lists, in its order, each once."""
     found = []
     pending = [json.loads(toc)]
     while pending:
         node = pending.pop(0)
         if isinstance(node, dict):
             href = node.get("href")
-            if isinstance(href, str) and href.endswith(".html") and "/" not in href and GUIDE + href not in found:
-                found.append(GUIDE + href)
+            if isinstance(href, str) and href.endswith(".html") and "/" not in href and guide + href not in found:
+                found.append(guide + href)
             pending.extend(node.get("contents") or [])
         elif isinstance(node, list):
             pending.extend(node)
     if not found:
-        raise ValueError(f"{TOC_PAGE} lists no page: its layout changed")
+        raise ValueError(f"{guide}toc-contents.json lists no page: its layout changed")
     return found
+
+
+def code_text(block: str) -> str:
+    """A code block of a guide's page as its text reads, markup dropped."""
+    return html.unescape(TAG_RE.sub("", block)).strip()
 
 
 def source_keys(page: str) -> dict:
@@ -105,7 +110,7 @@ def page_statements(url: str, page: str, keys: list[str]) -> list[dict]:
     found = []
     for block in CODE_BLOCK_RE.findall(page):
         try:
-            document = json.loads(html.unescape(TAG_RE.sub("", block)), strict=False)
+            document = json.loads(code_text(block), strict=False)
         except json.JSONDecodeError:
             continue
         for statement in _statements(document):

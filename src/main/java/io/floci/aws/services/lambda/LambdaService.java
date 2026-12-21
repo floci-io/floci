@@ -4599,8 +4599,18 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
     }
 
-    /** The model constraints on the AddPermission members that become conditions. */
+    /**
+     * The model constraints on the AddPermission members that become conditions. A member the condition table names
+     * that holds a value other than a string is refused, as the cast it once went through refused it, so a statement
+     * is never saved without the condition the caller asked for.
+     */
     private static void validatePermissionConditions(Map<String, Object> request) {
+        LambdaPermissionConditions.conditions().keySet().forEach(member -> {
+            Object value = request.get(member);
+            if (value != null && !(value instanceof String)) {
+                throw new AwsException("InvalidParameterValueException", member + " must be a string", 400);
+            }
+        });
         validatePattern(request.get("SourceAccount"), "sourceAccount", ACCOUNT_ID_PATTERN);
         validatePattern(request.get("PrincipalOrgID"), "principalOrgID", PRINCIPAL_ORG_ID_PATTERN);
         validateEnum(request.get("FunctionUrlAuthType"), "functionUrlAuthType", FUNCTION_URL_AUTH_TYPE_VALUES);
@@ -4632,16 +4642,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * The statement's Condition, in the layout AWS writes: {@code SourceArn} under {@code ArnLike},
-     * the other string members under {@code StringEquals}, and {@code InvokedViaFunctionUrl} under
-     * {@code Bool} as the string {@code "true"}. Empty when the request carries none of them.
+     * The statement's Condition, in the layout AWS writes: each member the add-permission examples of the Lambda
+     * developer guide print a condition for, under its operator and key as Lambda spells them
+     * ({@link LambdaPermissionConditions}: {@code SourceArn} under {@code ArnLike} as {@code AWS:SourceArn},
+     * {@code SourceAccount} under {@code StringEquals} as {@code AWS:SourceAccount}), the other string members under
+     * {@code StringEquals}, and {@code InvokedViaFunctionUrl} under {@code Bool} as the string {@code "true"}. Empty
+     * when the request carries none of them.
      */
     private static Map<String, Object> permissionCondition(Map<String, Object> request) {
-        Map<String, Object> stringEquals = new LinkedHashMap<>();
-        String sourceAccount = (String) request.get("SourceAccount");
-        if (sourceAccount != null) {
-            stringEquals.put("AWS:SourceAccount", sourceAccount);
-        }
+        Map<String, Map<String, Object>> written = new LinkedHashMap<>();
+        LambdaPermissionConditions.conditions().forEach((member, conditionOf) -> {
+            if (request.get(member) instanceof String value) {
+                written.computeIfAbsent(conditionOf.operator(), operator -> new LinkedHashMap<>())
+                        .put(conditionOf.key(), value);
+            }
+        });
+        Map<String, Object> stringEquals = written.computeIfAbsent("StringEquals", operator -> new LinkedHashMap<>());
         String functionUrlAuthType = (String) request.get("FunctionUrlAuthType");
         if (functionUrlAuthType != null) {
             stringEquals.put("lambda:FunctionUrlAuthType", functionUrlAuthType);
@@ -4656,13 +4672,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         Map<String, Object> condition = new LinkedHashMap<>();
-        if (!stringEquals.isEmpty()) {
-            condition.put("StringEquals", stringEquals);
-        }
-        String sourceArn = (String) request.get("SourceArn");
-        if (sourceArn != null) {
-            condition.put("ArnLike", Map.of("AWS:SourceArn", sourceArn));
-        }
+        written.forEach((operator, entries) -> {
+            if (!entries.isEmpty()) {
+                condition.put(operator, entries);
+            }
+        });
         if (Boolean.TRUE.equals(request.get("InvokedViaFunctionUrl"))) {
             condition.put("Bool", Map.of("lambda:InvokedViaFunctionUrl", "true"));
         }
