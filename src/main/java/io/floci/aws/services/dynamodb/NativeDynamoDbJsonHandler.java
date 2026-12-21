@@ -236,9 +236,10 @@ public class NativeDynamoDbJsonHandler {
         String policy = textOrNull(request, "ResourcePolicy");
         JsonNode policyDocument = policy == null ? null : dynamoDbService.resourcePolicyDocument(policy,
                 new DynamoDbResourcePolicies.Target(tableName, null), region);
+        Map<String, String> tags = DynamoDbTags.requireCreateTableTags(request.path("Tags"));
         throwValidationErrors(createTableViolations(request));
         TableDefinition table = createTableFromSpec(request, tableName, "", region,
-                dynamoDbService.apiCreateStatus(), policyDocument);
+                dynamoDbService.apiCreateStatus(), policyDocument, tags);
 
         ObjectNode tableNode = tableToNode(table);
         reportRequestedWarmThroughput(tableNode, request);
@@ -257,7 +258,8 @@ public class NativeDynamoDbJsonHandler {
 
     /** Shared by CreateTable and ImportTable, whose TableCreationParameters use the same keys. */
     private TableDefinition createTableFromSpec(JsonNode request, String tableName, String memberPrefix,
-                                                String region, String initialStatus, JsonNode resourcePolicy) {
+                                                String region, String initialStatus, JsonNode resourcePolicy,
+                                                Map<String, String> tags) {
         DynamoDbService.validateBillingMode(request, memberPrefix);
 
         List<KeySchemaElement> keySchema = new ArrayList<>();
@@ -358,14 +360,6 @@ public class NativeDynamoDbJsonHandler {
                 String memberPath = "vectorIndexes." + vectorPosition + ".member";
                 vectorIndexes.add(new DynamoDbService.VectorIndexCreate(
                         parseVectorIndex(vectorIndexNode, memberPath), memberPath));
-            }
-        }
-
-        Map<String, String> tags = new LinkedHashMap<>();
-        JsonNode tagsNode = request.path("Tags");
-        if (tagsNode.isArray()) {
-            for (JsonNode tag : tagsNode) {
-                tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")));
             }
         }
 
@@ -3764,26 +3758,14 @@ public class NativeDynamoDbJsonHandler {
             throw new AwsException("ValidationException",
                     "Invalid ResourceArn: " + resourceArn, 400);
         }
-        Map<String, String> tags = new HashMap<>();
-        JsonNode tagsNode = request.path("Tags");
-        if (tagsNode.isArray()) {
-            for (JsonNode tag : tagsNode) {
-                tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")));
-            }
-        }
+        Map<String, String> tags = DynamoDbTags.requireTagResourceTags(request.path("Tags"));
         dynamoDbService.tagResource(resourceArn, tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("ResourceArn"));
-        List<String> tagKeys = new ArrayList<>();
-        JsonNode keysNode = request.path("TagKeys");
-        if (keysNode.isArray()) {
-            for (JsonNode key : keysNode) {
-                tagKeys.add(JsonNodes.asText(key));
-            }
-        }
+        List<String> tagKeys = DynamoDbTags.requireUntagResourceKeys(request.path("TagKeys"));
         dynamoDbService.untagResource(resourceArn, tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -4738,7 +4720,8 @@ public class NativeDynamoDbJsonHandler {
             JsonNode parameters = request.path("TableCreationParameters");
             String tableName = DynamoDbTableNames.requireShortName(textOrNull(parameters, "TableName"));
             return dynamoDbService.startImport(request,
-                    createTableFromSpec(parameters, tableName, "tableCreationParameters.", region, "CREATING", null),
+                    createTableFromSpec(parameters, tableName, "tableCreationParameters.", region, "CREATING", null,
+                            new LinkedHashMap<>()),
                     region);
         }
     }
