@@ -4789,11 +4789,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * Documented under "Not Implemented" in {@code docs/services/lambda.md}.
      */
     public String putResourcePolicy(String region, String resourceArn, String policyDocument) {
-        if (policyDocument.length() > 20480) {
-            // aws-emulator-evaluation-suite check_put_resource_policy_length_exceeded
-            throw new AwsException("ValidationException", "1 validation error detected: Value '" + policyDocument
-                    + "' at 'policy' failed to satisfy constraint: Member must have length less than or equal to 20480",
-                    400);
+        // aws-emulator-evaluation-suite check_put_resource_policy_length_exceeded
+        String tooLong = SmithyValidationErrors.lengthOutOfRange("policy", policyDocument, 0, 20480);
+        if (tooLong != null) {
+            throw SmithyValidationErrors.validationException(tooLong);
         }
         requireResourcePolicyArn(resourceArn);
         // Deviation from AWS (docs/services/cloudformation.md): a refused document leaves the target's policy in place. AWS
@@ -4855,9 +4854,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     public static void requireResourcePolicyArn(String resourceArn) {
         if (resourceArn == null || !RESOURCE_POLICY_ARN.matcher(resourceArn).matches()) {
-            throw new AwsException("ValidationException", "1 validation error detected: Value '" + resourceArn
-                    + "' at 'resourceArn' failed to satisfy constraint: Member must satisfy regular expression pattern: "
-                    + RESOURCE_POLICY_ARN_REGEX, 400);
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.pattern("resourceArn", resourceArn, RESOURCE_POLICY_ARN_REGEX));
         }
     }
 
