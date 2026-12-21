@@ -2766,9 +2766,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     private static boolean hasInvalidExecutionNameCharacter(String name) {
         return name != null && name.codePoints().anyMatch(codePoint ->
-                codePoint == ' '
-                        || Character.isISOControl(codePoint)
-                        || INVALID_STATE_MACHINE_NAME_CHARACTERS.indexOf(codePoint) >= 0);
+                codePoint == ' ' || isReservedNameCodePoint(codePoint));
+    }
+
+    private static boolean isReservedNameCodePoint(int codePoint) {
+        return Character.isISOControl(codePoint) || INVALID_STATE_MACHINE_NAME_CHARACTERS.indexOf(codePoint) >= 0;
     }
 
     /** On AWS only StartExecution refuses these. StartSyncExecution accepts them. */
@@ -2787,9 +2789,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     private static void validateStateMachineName(String name) {
         boolean invalidCharacter = name != null && name.codePoints().anyMatch(codePoint ->
-                Character.isWhitespace(codePoint)
-                        || Character.isISOControl(codePoint)
-                        || INVALID_STATE_MACHINE_NAME_CHARACTERS.indexOf(codePoint) >= 0);
+                Character.isWhitespace(codePoint) || isReservedNameCodePoint(codePoint));
         if (name == null || name.isBlank() || name.length() > 80 || invalidCharacter) {
             throw new AwsException(
                     "InvalidName",
