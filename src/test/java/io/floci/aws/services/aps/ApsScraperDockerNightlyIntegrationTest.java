@@ -10,9 +10,11 @@ import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EksVpcNetworksProfile;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.SidecarContainersProfile;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,6 +49,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -55,8 +58,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * server through {@code kubernetes.default.svc}, scrapes it with the scraper's EKS token, and writes the samples to
  * the workspace signed as the scraper's service-linked role. A second job scrapes the API server over plain http,
  * which the API server refuses each time, so its failed scrapes reach the scraper's log group as AMP's
- * {@code COLLECTOR} events. Deleting the scraper removes its collector. It pulls k3s, Cortex and Prometheus, so it
- * runs with the nightly checks.
+ * {@code COLLECTOR} events. Deleting the scraper removes its collector. A scraper of such a cluster writing to the
+ * CloudWatch dataset runs AWS's OpenTelemetry collector instead, whose samples CloudWatch's PromQL answers under their
+ * scraped names. It pulls k3s, Cortex, Prometheus and the collector, so it runs with the nightly checks.
  */
 @QuarkusTest
 @TestProfile(EksVpcNetworksProfile.class)
@@ -66,6 +70,8 @@ class ApsScraperDockerNightlyIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
+    private static final AwsRequestSigner MONITORING = AwsRequestSigner.signedAs("test", "test", "monitoring")
+            .inRegion(REGION);
 
     /**
      * The API server's endpoints, found as the user guide's sample configuration finds them: once over https with the
@@ -106,6 +112,7 @@ class ApsScraperDockerNightlyIntegrationTest {
         SidecarContainersProfile.requireDockerAndImage("floci.services.eks.default-image");
         SidecarContainersProfile.requireDockerAndImage("floci.services.aps.cortex-image");
         SidecarContainersProfile.requireDockerAndImage("floci.services.aps.scraper-image");
+        SidecarContainersProfile.requireDockerAndImage("floci.services.aps.cloudwatch-collector-image");
     }
 
     @Test
@@ -117,22 +124,9 @@ class ApsScraperDockerNightlyIntegrationTest {
              EksClient eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, region, endpoint);
              AmpClient amp = AwsTestClients.create(AmpClient.builder(), ACCOUNT, region, endpoint)) {
             try {
-                String vpcId = ec2.createVpc(r -> r.cidrBlock("10.182.0.0/16")).vpc().vpcId();
-                cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcId)));
-                String subnetId = ec2.createSubnet(r -> r.vpcId(vpcId).cidrBlock("10.182.1.0/24")).subnet()
-                        .subnetId();
-                cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetId)));
-
-                // The user guide's prerequisite: the cluster's endpoint access includes private.
-                String clusterName = "aps-scraper-" + suffix;
-                String clusterArn = eks.createCluster(r -> r.name(clusterName)
-                        .roleArn(AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/eks-service-role").toString())
-                        .resourcesVpcConfig(v -> v.subnetIds(subnetId).endpointPrivateAccess(true)
-                                .endpointPublicAccess(true))).cluster().arn();
-                cleanup.add(() -> eks.deleteCluster(r -> r.name(clusterName)));
-                await("cluster ACTIVE").atMost(Duration.ofMinutes(3)).pollInterval(Duration.ofSeconds(2))
-                        .until(() -> eks.describeCluster(r -> r.name(clusterName)).cluster().status()
-                                == ClusterStatus.ACTIVE);
+                ClusterInVpc cluster = clusterInVpc(ec2, eks, "aps-scraper-" + suffix, "10.182", cleanup);
+                String subnetId = cluster.subnetId();
+                String clusterArn = cluster.arn();
 
                 String workspaceId = amp.createWorkspace(r -> r.alias("scraper-nightly-" + suffix)).workspaceId();
                 cleanup.add(() -> amp.deleteWorkspace(r -> r.workspaceId(workspaceId)));
@@ -140,6 +134,7 @@ class ApsScraperDockerNightlyIntegrationTest {
                 String logGroup = "/aws/vendedlogs/aps-scraper-nightly-" + suffix;
                 LogsRequests.logs("CreateLogGroup", "{\"logGroupName\": \"" + logGroup + "\"}").then()
                         .statusCode(200);
+                cleanup.add(() -> LogsRequests.logs("DeleteLogGroup", "{\"logGroupName\": \"" + logGroup + "\"}"));
 
                 String scraperId = amp.createScraper(r -> r.alias("nightly-" + suffix)
                         .scrapeConfiguration(c -> c.configurationBlob(SdkBytes.fromUtf8String(CONFIGURATION)))
@@ -188,6 +183,99 @@ class ApsScraperDockerNightlyIntegrationTest {
         }
     }
 
+    @Test
+    void aScraperWritesTheClustersMetricsToTheCloudWatchDatasetUnderTheirScrapedNames() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        List<Runnable> cleanup = new ArrayList<>();
+        Region region = Region.of(REGION);
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, region, endpoint);
+             EksClient eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, region, endpoint);
+             AmpClient amp = AwsTestClients.create(AmpClient.builder(), ACCOUNT, region, endpoint)) {
+            try {
+                ClusterInVpc cluster = clusterInVpc(ec2, eks, "aps-scraper-cw-" + suffix, "10.183", cleanup);
+                String logGroup = "/aws/vendedlogs/aps-scraper-cw-nightly-" + suffix;
+                LogsRequests.logs("CreateLogGroup", "{\"logGroupName\": \"" + logGroup + "\"}").then()
+                        .statusCode(200);
+                cleanup.add(() -> LogsRequests.logs("DeleteLogGroup", "{\"logGroupName\": \"" + logGroup + "\"}"));
+
+                String scraperId = amp.createScraper(r -> r.alias("nightly-cw-" + suffix)
+                        .scrapeConfiguration(c -> c.configurationBlob(SdkBytes.fromUtf8String(CONFIGURATION)))
+                        .source(s -> s.eksConfiguration(e -> e.clusterArn(cluster.arn()).subnetIds(cluster.subnetId())))
+                        .destination(d -> d.cloudWatchConfiguration(c -> c.datasetArn(AwsArnUtils.Arn.of("cloudwatch",
+                                REGION, ACCOUNT, "dataset/default").toString())))).scraperId();
+                cleanup.add(() -> amp.deleteScraper(r -> r.scraperId(scraperId)));
+                amp.updateScraperLoggingConfiguration(r -> r.scraperId(scraperId)
+                        .loggingDestination(d -> d.cloudWatchLogs(c -> c.logGroupArn(AwsArnUtils.Arn.of("logs",
+                                REGION, ACCOUNT, "log-group:" + logGroup + ":*").toString())))
+                        .scraperComponents(ScraperComponent.builder().type(ScraperComponentType.COLLECTOR).build()));
+
+                await("scraper settled").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> describe(amp, scraperId).status().statusCode() != ScraperStatusCode.CREATING);
+                ScraperDescription scraper = describe(amp, scraperId);
+                assertEquals(ScraperStatusCode.ACTIVE, scraper.status().statusCode(), scraper.statusReason());
+                assertThat(collectors(scraperId), hasSize(1));
+
+                showingTheCollectorsLog(scraperId, () -> {
+                    await("the API server's samples in CloudWatch").atMost(Duration.ofMinutes(2))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(cloudWatchValues("{\"up\", \"@resource.service.name\"="
+                                    + "\"apiserver\"}"), hasItem("1")));
+                    await("the refused scrapes' samples").atMost(Duration.ofMinutes(1))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(cloudWatchValues("{\"up\", \"@resource.service.name\"="
+                                    + "\"apiserver_http\"}"), hasItem("0")));
+                    // A counter keeps its _total, and its series carry the scraper's account as a resource attribute.
+                    await("a counter under its scraped name").atMost(Duration.ofMinutes(1))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(cloudWatchValues("{\"apiserver_request_total\", "
+                                    + "\"@resource.service.name\"=\"apiserver\", \"@resource.cloud.account.id\"=\""
+                                    + ACCOUNT + "\"}"), not(empty())));
+                    await("a failed scrape's event").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(logEvents(logGroup, scraperId), hasItem(allOf(
+                                    containsString("\"component\":\"COLLECTOR\""),
+                                    containsString("\"message\":\"Scrape failed\""),
+                                    containsString("\"scrape_pool\":\"apiserver_http\""),
+                                    containsString("\"scrapeConfigId\":\"" + scraperId + "\"")))));
+                });
+
+                amp.deleteScraper(r -> r.scraperId(scraperId));
+                amp.waiter().waitUntilScraperDeleted(r -> r.scraperId(scraperId));
+                assertThat(collectors(scraperId), empty());
+            } finally {
+                for (Runnable step : cleanup.reversed()) {
+                    try {
+                        step.run();
+                    } catch (RuntimeException ignored) {
+                        // Best effort, as the deletions before it may have taken it already.
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A VPC of {@code /16} at {@code prefix} with one subnet, and a cluster in it whose endpoint access includes
+     * private, the user guide's prerequisite, once ACTIVE.
+     */
+    private static ClusterInVpc clusterInVpc(Ec2Client ec2, EksClient eks, String clusterName, String prefix,
+                                             List<Runnable> cleanup) {
+        String vpcId = ec2.createVpc(r -> r.cidrBlock(prefix + ".0.0/16")).vpc().vpcId();
+        cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcId)));
+        String subnetId = ec2.createSubnet(r -> r.vpcId(vpcId).cidrBlock(prefix + ".1.0/24")).subnet().subnetId();
+        cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetId)));
+        String clusterArn = eks.createCluster(r -> r.name(clusterName)
+                .roleArn(AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/eks-service-role").toString())
+                .resourcesVpcConfig(v -> v.subnetIds(subnetId).endpointPrivateAccess(true)
+                        .endpointPublicAccess(true))).cluster().arn();
+        cleanup.add(() -> eks.deleteCluster(r -> r.name(clusterName)));
+        await("cluster ACTIVE").atMost(Duration.ofMinutes(3)).pollInterval(Duration.ofSeconds(2))
+                .until(() -> eks.describeCluster(r -> r.name(clusterName)).cluster().status() == ClusterStatus.ACTIVE);
+        return new ClusterInVpc(subnetId, clusterArn);
+    }
+
+    private record ClusterInVpc(String subnetId, String arn) {
+    }
+
     private static ScraperDescription describe(AmpClient amp, String scraperId) {
         return amp.describeScraper(r -> r.scraperId(scraperId)).scraper();
     }
@@ -233,9 +321,19 @@ class ApsScraperDockerNightlyIntegrationTest {
 
     /** The values of {@code up} for {@code job}'s targets, as the workspace answers an instant query. */
     private static List<String> up(String workspaceId, String job) {
-        return given().header("Authorization", APS)
-                .queryParam("query", "up{job=\"" + job + "\"}")
-                .when().get("/workspaces/" + workspaceId + "/api/v1/query")
+        return values(given().header("Authorization", APS), "/workspaces/" + workspaceId,
+                "up{job=\"" + job + "\"}");
+    }
+
+    /** The values of {@code query}'s series, as CloudWatch's PromQL answers an instant query. */
+    private static List<String> cloudWatchValues(String query) {
+        return values(given().filter(MONITORING), "", query);
+    }
+
+    /** The values of {@code query}'s series, as the Prometheus-compatible API under {@code base} answers it. */
+    private static List<String> values(RequestSpecification signed, String base, String query) {
+        return signed.queryParam("query", query)
+                .when().get(base + "/api/v1/query")
                 .then().statusCode(200)
                 .extract().path("data.result.collect { it.value[1] }");
     }

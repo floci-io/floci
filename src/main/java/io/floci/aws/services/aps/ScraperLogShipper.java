@@ -16,6 +16,7 @@ import java.io.Closeable;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -30,6 +31,11 @@ import java.util.function.Consumer;
  * "Connection refused" example shows them. The agent's discovery lines are SERVICE_DISCOVERY, its remote write lines
  * EXPORTER and its scrape lines COLLECTOR; only the components the configuration names are sent. AWS does not
  * document the log stream, so it is Floci's own: the scraper ID.
+ *
+ * <p>A {@link CloudWatchCollector}'s lines are read the same way: its Prometheus receiver logs Prometheus's own
+ * messages and fields, a {@code discovery} on a discovery line and a {@code scrape_pool} on a scrape line, and its
+ * exporter's lines are EXPORTER. The fields only the collector keeps, its time, caller, resource, component and stack
+ * trace, are left out of the message, as the agent's are.
  */
 @ApplicationScoped
 public class ScraperLogShipper {
@@ -39,8 +45,10 @@ public class ScraperLogShipper {
     private static final Set<String> LEVELS = Set.of("WARN", "ERROR");
     /** The one debug line sent: a failed scrape, the page's "Connection refused" example. */
     private static final String SCRAPE_FAILED = "Scrape failed";
-    /** The agent's own fields, which the event carries as its component and timestamp, or not at all. */
-    private static final Set<String> AGENT_FIELDS = Set.of("time", "level", "source", "component", "logger");
+    /** The collectors' own fields, which the event carries as its component and timestamp, or not at all. */
+    private static final Set<String> COLLECTOR_FIELDS = Set.of("time", "ts", "level", "source", "caller", "component",
+            "logger", "resource", "stacktrace", "otelcol.component.id", "otelcol.component.kind", "otelcol.signal",
+            "otelcol.pipeline.id");
     private static final Map<String, String> RENAMED = Map.of("msg", "message", "err", "error");
 
     private final ContainerLogStreamer streamer;
@@ -78,7 +86,7 @@ public class ScraperLogShipper {
         if (!entry.isObject() || !isEvent(entry)) {
             return;
         }
-        String component = component(text(entry, "component"));
+        String component = componentOf(entry);
         if (component == null) {
             return;
         }
@@ -96,9 +104,28 @@ public class ScraperLogShipper {
         }
     }
 
-    /** Whether the agent's line is one AMP sends: a warning, an error or a failed scrape. */
+    /** Whether the collector's line is one AMP sends: a warning, an error or a failed scrape. */
     private static boolean isEvent(JsonNode entry) {
-        return LEVELS.contains(text(entry, "level")) || SCRAPE_FAILED.equals(text(entry, "msg"));
+        String level = text(entry, "level");
+        return level != null && LEVELS.contains(level.toUpperCase(Locale.ROOT))
+                || SCRAPE_FAILED.equals(text(entry, "msg"));
+    }
+
+    /**
+     * The component of a collector's line: the agent's from the component it logged under, a {@link CloudWatchCollector}
+     * line's from the Prometheus fields it carries, or its exporter's; null for any other.
+     */
+    static String componentOf(JsonNode entry) {
+        if (entry.has("component")) {
+            return component(text(entry, "component"));
+        }
+        if (entry.has("discovery")) {
+            return "SERVICE_DISCOVERY";
+        }
+        if (entry.has("scrape_pool")) {
+            return "COLLECTOR";
+        }
+        return "exporter".equals(text(entry, "otelcol.component.kind")) ? "EXPORTER" : null;
     }
 
     /**
@@ -134,7 +161,7 @@ public class ScraperLogShipper {
         Instant time = time(entry);
         ObjectNode message = JSON.createObjectNode();
         entry.properties().forEach(field -> {
-            if (!AGENT_FIELDS.contains(field.getKey())) {
+            if (!COLLECTOR_FIELDS.contains(field.getKey())) {
                 message.set(RENAMED.getOrDefault(field.getKey(), field.getKey()), field.getValue());
             }
         });
@@ -146,14 +173,14 @@ public class ScraperLogShipper {
         return new ContainerLogSink.Event(time.toEpochMilli(), JSON.writeValueAsString(event));
     }
 
-    /** When the agent logged the line, or now for a line without its time. */
+    /** When the collector logged the line, or now for a line without its time. */
     private static Instant time(JsonNode entry) {
-        String time = text(entry, "time");
+        String time = entry.has("time") ? text(entry, "time") : text(entry, "ts");
         if (time != null) {
             try {
                 return Instant.parse(time);
             } catch (DateTimeParseException expected) {
-                // Not the agent's RFC 3339 time: the event takes the time it is sent at instead.
+                // Not an RFC 3339 time: the event takes the time it is sent at instead.
             }
         }
         return Instant.now();

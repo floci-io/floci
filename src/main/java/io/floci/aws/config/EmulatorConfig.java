@@ -1101,6 +1101,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String scraperImage();
 
         /**
+         * The OpenTelemetry collector image the collector of a scraper writing to a CloudWatch dataset runs, AWS's ADOT
+         * build, started when such a scraper is created. An exact version on purpose: a cached {@code :latest} is never
+         * re-pulled.
+         * Env: FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
+         */
+        @WithDefault("public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0") // partition-literal: configurable; ECR Public exists only in the commercial partition
+        String cloudwatchCollectorImage();
+
+        /**
          * When set, anomaly detectors are scored by the Random Cut Forest sidecar at this URL, and Floci manages no
          * sidecar container.
          * Env: FLOCI_SERVICES_APS_RCF_URL
