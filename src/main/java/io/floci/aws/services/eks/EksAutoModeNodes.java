@@ -66,7 +66,116 @@ final class EksAutoModeNodes {
             ZONE_LABEL, LABEL_PREFIX + "category", LABEL_PREFIX + "generation", LABEL_PREFIX + "family",
             LABEL_PREFIX + "size", LABEL_PREFIX + "cpu", LABEL_PREFIX + "memory");
 
+    /**
+     * The zone keys of a volume's node affinity that Floci reads as {@link #ZONE_LABEL}, as Karpenter normalizes the
+     * EBS CSI driver's zone key: Auto Mode's driver's and the self-managed driver's, whose zone a node carries as its
+     * zone label too.
+     */
+    private static final Set<String> VOLUME_ZONE_KEYS = Set.of(
+            "topology.ebs.csi.eks.amazonaws.com/zone", // partition-literal: a Kubernetes label key, not a host
+            "topology.ebs.csi.aws.com/zone");
+
     private EksAutoModeNodes() {
+    }
+
+    /**
+     * The cluster's claims and the required node affinity of the volumes bound to them, from {@code kubectl get pvc
+     * -A -o json} and {@code kubectl get pv -o json}: what a pending pod's claims ask of a node, as Karpenter reads a
+     * bound volume's topology so a node it launches is one the volume can be attached to.
+     */
+    static final class ClaimedVolumes {
+
+        /** No claim known: a pod's claims ask nothing of its node. */
+        static final ClaimedVolumes NONE = new ClaimedVolumes(Map.of(), Map.of());
+
+        /** By claim ({@code <namespace>/<name>}): the volume bound to it. */
+        private final Map<String, String> volumeByClaim;
+        /**
+         * By volume with a required node affinity: its terms a new node could meet, its zone keys read as
+         * {@link #ZONE_LABEL}; none when every term names nodes ({@code matchFields}) or is empty.
+         */
+        private final Map<String, List<List<Requirement>>> termsByVolume;
+
+        private ClaimedVolumes(Map<String, String> volumeByClaim, Map<String, List<List<Requirement>>> termsByVolume) {
+            this.volumeByClaim = volumeByClaim;
+            this.termsByVolume = termsByVolume;
+        }
+
+        static ClaimedVolumes of(JsonNode claims, JsonNode volumes) {
+            Map<String, String> volumeByClaim = new HashMap<>();
+            for (JsonNode claim : claims.path("items")) {
+                String volume = JsonNodes.asText(claim.path("spec").path("volumeName"), "");
+                if (!volume.isEmpty()) {
+                    volumeByClaim.put(JsonNodes.asText(claim.path("metadata").path("namespace")) + "/"
+                            + JsonNodes.asText(claim.path("metadata").path("name")), volume);
+                }
+            }
+            Map<String, List<List<Requirement>>> termsByVolume = new HashMap<>();
+            for (JsonNode volume : volumes.path("items")) {
+                JsonNode termList = volume.path("spec").path("nodeAffinity").path("required").path("nodeSelectorTerms");
+                if (termList.isEmpty()) {
+                    continue;
+                }
+                List<List<Requirement>> terms = new ArrayList<>();
+                for (JsonNode term : termList) {
+                    if (term.path("matchFields").isEmpty() && !term.path("matchExpressions").isEmpty()) {
+                        terms.add(requirements(term.path("matchExpressions")).stream()
+                                .map(r -> VOLUME_ZONE_KEYS.contains(r.key())
+                                        ? new Requirement(ZONE_LABEL, r.operator(), r.values()) : r)
+                                .toList());
+                    }
+                }
+                termsByVolume.put(JsonNodes.asText(volume.path("metadata").path("name")), List.copyOf(terms));
+            }
+            return new ClaimedVolumes(volumeByClaim, termsByVolume);
+        }
+
+        /**
+         * The node affinity terms of each volume bound to a claim of the pod {@code podName} in {@code namespace}
+         * with {@code spec} that has a required node affinity; an empty entry is a volume no new node could take. A
+         * claim not bound yet asks nothing. A generic ephemeral volume's claim is {@code <pod>-<volume>}, as
+         * Kubernetes names it.
+         */
+        List<List<List<Requirement>>> termsOf(String namespace, String podName, JsonNode spec) {
+            List<List<List<Requirement>>> terms = new ArrayList<>();
+            for (String claim : claimNames(podName, spec)) {
+                String volume = volumeByClaim.get(namespace + "/" + claim);
+                if (volume != null && termsByVolume.containsKey(volume)) {
+                    terms.add(termsByVolume.get(volume));
+                }
+            }
+            return terms;
+        }
+    }
+
+    /** The claims a pod spec's volumes name: a claim's own name, or a generic ephemeral volume's {@code <pod>-<volume>}. */
+    private static List<String> claimNames(String podName, JsonNode spec) {
+        List<String> claims = new ArrayList<>();
+        for (JsonNode volume : spec.path("volumes")) {
+            String claim = JsonNodes.asText(volume.path("persistentVolumeClaim").path("claimName"), "");
+            if (!claim.isEmpty()) {
+                claims.add(claim);
+            } else if (volume.has("ephemeral")) {
+                claims.add(podName + "-" + JsonNodes.asText(volume.path("name")));
+            }
+        }
+        return claims;
+    }
+
+    /** {@code terms} and {@code more} both required: each term of one with each of the other. */
+    private static List<List<Requirement>> bothRequired(List<List<Requirement>> terms, List<List<Requirement>> more) {
+        if (terms.isEmpty()) {
+            return more;
+        }
+        List<List<Requirement>> both = new ArrayList<>();
+        for (List<Requirement> term : terms) {
+            for (List<Requirement> other : more) {
+                List<Requirement> joined = new ArrayList<>(term);
+                joined.addAll(other);
+                both.add(List.copyOf(joined));
+            }
+        }
+        return List.copyOf(both);
     }
 
     /** A requirement of a pool or a pod's node affinity: a label key, an operator and its values. */
@@ -918,47 +1027,83 @@ final class EksAutoModeNodes {
      * node (see {@link #nodeAsk}).
      */
     static List<PendingPod> unschedulablePods(JsonNode list) {
+        return unschedulablePods(list, ClaimedVolumes.NONE);
+    }
+
+    /**
+     * As above; with what the pods' bound claims ask of a node ({@code volumes}): a pod must also meet each bound
+     * volume's node affinity, and a pod with a volume no new node could take is left out.
+     */
+    static List<PendingPod> unschedulablePods(JsonNode list, ClaimedVolumes volumes) {
         List<PendingPod> pods = new ArrayList<>();
         for (JsonNode item : list.path("items")) {
-            if (!"Pending".equals(JsonNodes.asText(item.path("status").path("phase")))
-                    || !JsonNodes.asText(item.path("spec").path("nodeName"), "").isEmpty()) {
-                continue;
-            }
-            boolean unschedulable = false;
-            for (JsonNode condition : item.path("status").path("conditions")) {
-                unschedulable |= "PodScheduled".equals(JsonNodes.asText(condition.path("type")))
-                        && "False".equals(JsonNodes.asText(condition.path("status")))
-                        && "Unschedulable".equals(JsonNodes.asText(condition.path("reason")));
-            }
-            if (!unschedulable) {
-                continue;
-            }
-            boolean daemonSet = false;
-            for (JsonNode owner : item.path("metadata").path("ownerReferences")) {
-                daemonSet |= "DaemonSet".equals(JsonNodes.asText(owner.path("kind")));
-            }
-            if (!daemonSet) {
-                pod(item).ifPresent(pods::add);
+            if (placeable(item)) {
+                pod(item, volumes).ifPresent(pods::add);
             }
         }
         return pods;
     }
 
     /**
-     * A pod of {@code kubectl get pods -A -o json} as one to place: its requests and what it asks of a node, or none
-     * when it pins named nodes or its terms match no node (see {@link #nodeAsk}).
+     * Whether a pod Floci places ({@link #unschedulablePods}) or could move off its node ({@link #workloadPods}) uses
+     * a claim, so the cluster's claims and volumes need reading.
      */
-    private static Optional<PendingPod> pod(JsonNode item) {
+    static boolean claimsVolumes(JsonNode list) {
+        for (JsonNode item : list.path("items")) {
+            if ((placeable(item) || isWorkload(item)) && !claimNames(JsonNodes.asText(item.path("metadata").path("name")),
+                    item.path("spec")).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a pod is one to place: pending, not bound to a node, marked unschedulable, and not a DaemonSet's. */
+    private static boolean placeable(JsonNode item) {
+        if (!"Pending".equals(JsonNodes.asText(item.path("status").path("phase")))
+                || !JsonNodes.asText(item.path("spec").path("nodeName"), "").isEmpty()) {
+            return false;
+        }
+        boolean unschedulable = false;
+        for (JsonNode condition : item.path("status").path("conditions")) {
+            unschedulable |= "PodScheduled".equals(JsonNodes.asText(condition.path("type")))
+                    && "False".equals(JsonNodes.asText(condition.path("status")))
+                    && "Unschedulable".equals(JsonNodes.asText(condition.path("reason")));
+        }
+        if (!unschedulable) {
+            return false;
+        }
+        for (JsonNode owner : item.path("metadata").path("ownerReferences")) {
+            if ("DaemonSet".equals(JsonNodes.asText(owner.path("kind")))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * A pod of {@code kubectl get pods -A -o json} as one to place: its requests and what it asks of a node, its
+     * required node affinity together with that of each volume bound to its claims, or none when it pins named nodes,
+     * its terms match no node (see {@link #nodeAsk}) or a volume of its no new node could take.
+     */
+    private static Optional<PendingPod> pod(JsonNode item, ClaimedVolumes volumes) {
         JsonNode spec = item.path("spec");
         Optional<NodeAsk> ask = nodeAsk(spec, true);
         if (ask.isEmpty()) {
             return Optional.empty();
         }
+        String namespace = JsonNodes.asText(item.path("metadata").path("namespace"));
+        String name = JsonNodes.asText(item.path("metadata").path("name"));
+        List<List<Requirement>> terms = ask.get().affinityTerms();
+        for (List<List<Requirement>> volume : volumes.termsOf(namespace, name, spec)) {
+            if (volume.isEmpty()) {
+                return Optional.empty();
+            }
+            terms = bothRequired(terms, volume);
+        }
         long[] requests = requests(spec);
-        return Optional.of(new PendingPod(JsonNodes.asText(item.path("metadata").path("namespace")),
-                JsonNodes.asText(item.path("metadata").path("name")), requests[0], requests[1], ask.get().nodeSelector(),
-                ask.get().affinityTerms(), ask.get().tolerations(), podLabels(item), antiAffinity(item),
-                zoneSpread(item)));
+        return Optional.of(new PendingPod(namespace, name, requests[0], requests[1], ask.get().nodeSelector(),
+                terms, ask.get().tolerations(), podLabels(item), antiAffinity(item), zoneSpread(item)));
     }
 
     /**
@@ -998,6 +1143,14 @@ final class EksAutoModeNodes {
      * mirror.
      */
     static Map<String, NodeWorkload> workloadPods(JsonNode list) {
+        return workloadPods(list, ClaimedVolumes.NONE);
+    }
+
+    /**
+     * As above; with what the pods' bound claims ask of a node ({@code volumes}), so a pod counts as fitting only on a
+     * node its volumes could be attached to, and one with a volume no new node could take keeps its node.
+     */
+    static Map<String, NodeWorkload> workloadPods(JsonNode list, ClaimedVolumes volumes) {
         Map<String, List<PendingPod>> pods = new LinkedHashMap<>();
         Set<String> kept = new HashSet<>();
         for (JsonNode item : list.path("items")) {
@@ -1006,7 +1159,7 @@ final class EksAutoModeNodes {
                 continue;
             }
             List<PendingPod> onNode = pods.computeIfAbsent(node, k -> new ArrayList<>());
-            Optional<PendingPod> pod = pod(item);
+            Optional<PendingPod> pod = pod(item, volumes);
             pod.ifPresent(onNode::add);
             if (pod.isEmpty() || "true".equals(JsonNodes.asText(item.path("metadata").path("annotations").path(DO_NOT_DISRUPT)))) {
                 kept.add(node);

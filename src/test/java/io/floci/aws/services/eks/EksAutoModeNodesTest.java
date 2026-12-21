@@ -145,6 +145,111 @@ class EksAutoModeNodesTest {
                 List.of(), Set.of("shop")), 2)), pod.zoneSpread());
     }
 
+    /** Claims of the shop namespace: {@code data} bound to {@code pv-zonal}, {@code pins} to {@code pv-pinned}. */
+    private static final String CLAIMS = """
+            {"items": [
+              {"metadata": {"namespace": "shop", "name": "data"}, "spec": {"volumeName": "pv-zonal"}},
+              {"metadata": {"namespace": "shop", "name": "web-1-scratch"}, "spec": {"volumeName": "pv-zonal"}},
+              {"metadata": {"namespace": "shop", "name": "pins"}, "spec": {"volumeName": "pv-pinned"}},
+              {"metadata": {"namespace": "shop", "name": "waiting"}, "spec": {}}]}""";
+    /**
+     * Volumes: one in us-east-1b on Auto Mode compute, as Auto Mode's EBS driver gives them, one pinned to a named
+     * node, and one with no node affinity.
+     */
+    private static final String VOLUMES = """
+            {"items": [
+              {"metadata": {"name": "pv-zonal"}, "spec": {"nodeAffinity": {"required": {"nodeSelectorTerms": [
+                {"matchExpressions": [
+                  {"key": "eks.amazonaws.com/compute-type", "operator": "In", "values": ["auto"]},
+                  {"key": "topology.ebs.csi.eks.amazonaws.com/zone", "operator": "In", "values": ["us-east-1b"]}]}]}}}},
+              {"metadata": {"name": "pv-pinned"}, "spec": {"nodeAffinity": {"required": {"nodeSelectorTerms": [
+                {"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["node-x"]}]}]}}}},
+              {"metadata": {"name": "pv-free"}, "spec": {}}]}""";
+
+    /** A pending pod of the shop namespace with {@code volumes} and {@code affinity} (a JSON member or empty). */
+    private static String pendingShopPod(String volumes, String affinity) {
+        return """
+                {"items": [{"metadata": {"namespace": "shop", "name": "web-1"},
+                  "spec": {"containers": [{"resources": {"requests": {"cpu": "100m"}}}], "volumes": [%s]%s},
+                  "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False",
+                             "reason": "Unschedulable"}]}}]}""".formatted(volumes, affinity);
+    }
+
+    /**
+     * A pending pod must also meet the node affinity of each volume bound to its claims, as Karpenter reads a bound
+     * volume's topology: each of its own terms together with the volume's, the EBS driver's zone key read as the zone
+     * label. A generic ephemeral volume's claim is {@code <pod>-<volume>}.
+     */
+    @Test
+    void aPendingPodMeetsItsBoundVolumesNodeAffinity() throws Exception {
+        String affinity = """
+                , "affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+                  {"matchExpressions": [{"key": "kubernetes.io/arch", "operator": "In", "values": ["amd64"]}]},
+                  {"matchExpressions": [{"key": "kubernetes.io/arch", "operator": "In", "values": ["arm64"]}]}]}}}""";
+        EksAutoModeNodes.ClaimedVolumes volumes = EksAutoModeNodes.ClaimedVolumes.of(json(CLAIMS), json(VOLUMES));
+        Requirement auto = new Requirement("eks.amazonaws.com/compute-type", "In", List.of("auto"));
+        Requirement zoneB = new Requirement("topology.kubernetes.io/zone", "In", List.of("us-east-1b"));
+
+        PendingPod claimed = EksAutoModeNodes.unschedulablePods(json(pendingShopPod(
+                "{\"name\": \"d\", \"persistentVolumeClaim\": {\"claimName\": \"data\"}}", affinity)), volumes)
+                .getFirst();
+        PendingPod ephemeral = EksAutoModeNodes.unschedulablePods(json(pendingShopPod(
+                "{\"name\": \"scratch\", \"ephemeral\": {}}", "")), volumes).getFirst();
+
+        assertEquals(List.of(
+                List.of(new Requirement("kubernetes.io/arch", "In", List.of("amd64")), auto, zoneB),
+                List.of(new Requirement("kubernetes.io/arch", "In", List.of("arm64")), auto, zoneB)),
+                claimed.affinityTerms());
+        assertEquals(List.of(List.of(auto, zoneB)), ephemeral.affinityTerms());
+        assertTrue(ephemeral.fits(Map.of("eks.amazonaws.com/compute-type", "auto",
+                "topology.kubernetes.io/zone", "us-east-1b"), List.of()));
+        assertFalse(ephemeral.fits(Map.of("eks.amazonaws.com/compute-type", "auto",
+                "topology.kubernetes.io/zone", "us-east-1a"), List.of()));
+    }
+
+    /**
+     * A claim not bound yet, and a volume with no node affinity, ask nothing of the node; a volume pinned to a named
+     * node leaves the pod out, as no new node could take it. Without claims, nothing is read.
+     */
+    @Test
+    void aPendingPodsUnboundClaimAsksNothingAndAPinnedVolumeLeavesItOut() throws Exception {
+        EksAutoModeNodes.ClaimedVolumes volumes = EksAutoModeNodes.ClaimedVolumes.of(json(CLAIMS), json(VOLUMES));
+        String waiting = pendingShopPod("{\"name\": \"w\", \"persistentVolumeClaim\": {\"claimName\": \"waiting\"}}", "");
+        String pinned = pendingShopPod("{\"name\": \"p\", \"persistentVolumeClaim\": {\"claimName\": \"pins\"}}", "");
+        String noClaim = pendingShopPod("{\"name\": \"tmp\", \"emptyDir\": {}}", "");
+
+        assertEquals(List.of(), EksAutoModeNodes.unschedulablePods(json(waiting), volumes).getFirst().affinityTerms());
+        assertEquals(List.of(), EksAutoModeNodes.unschedulablePods(json(pinned), volumes));
+        assertTrue(EksAutoModeNodes.claimsVolumes(json(waiting)));
+        assertFalse(EksAutoModeNodes.claimsVolumes(json(noClaim)));
+    }
+
+    /**
+     * A pod bound to a node counts, for consolidation, as fitting only where its volumes could be attached, and one
+     * with a volume pinned to a named node keeps its node.
+     */
+    @Test
+    void aBoundPodsVolumesDecideWhereItCouldMove() throws Exception {
+        String pods = """
+                {"items": [
+                  {"metadata": {"namespace": "shop", "name": "db"},
+                   "spec": {"nodeName": "node-a", "volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": "data"}}],
+                            "containers": [{"resources": {"requests": {"cpu": "100m"}}}]}, "status": {"phase": "Running"}},
+                  {"metadata": {"namespace": "shop", "name": "cache"},
+                   "spec": {"nodeName": "node-b", "volumes": [{"name": "p", "persistentVolumeClaim": {"claimName": "pins"}}],
+                            "containers": [{"resources": {"requests": {"cpu": "100m"}}}]}, "status": {"phase": "Running"}}]}""";
+        EksAutoModeNodes.ClaimedVolumes volumes = EksAutoModeNodes.ClaimedVolumes.of(json(CLAIMS), json(VOLUMES));
+
+        Map<String, EksAutoModeNodes.NodeWorkload> byNode = EksAutoModeNodes.workloadPods(json(pods), volumes);
+
+        assertTrue(EksAutoModeNodes.claimsVolumes(json(pods)));
+        assertEquals(List.of(List.of(new Requirement("eks.amazonaws.com/compute-type", "In", List.of("auto")),
+                new Requirement("topology.kubernetes.io/zone", "In", List.of("us-east-1b")))),
+                byNode.get("node-a").pods().getFirst().affinityTerms());
+        assertFalse(byNode.get("node-a").kept());
+        assertTrue(byNode.get("node-b").kept());
+    }
+
     /**
      * A node in a zone a pod's spread refuses has no room for it, as the scheduler won't place it there: with a web
      * pod in zone a already, the next goes to the node in zone b; with only zone a's node, it waits for a new one.

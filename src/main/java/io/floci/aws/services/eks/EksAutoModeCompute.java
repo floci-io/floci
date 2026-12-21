@@ -187,7 +187,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     synchronized void reconcile(Cluster cluster, String region) {
         List<Instance> launched = instancesOf(cluster, region, "pending", "running");
         JsonNode podList = read(cluster, "pods");
-        List<EksAutoModeNodes.PendingPod> pods = EksAutoModeNodes.unschedulablePods(podList);
+        // A pod's bound volumes decide which nodes can take it, as Karpenter reads them: where a node for it is
+        // launched, and where it could move when its node is consolidated.
+        EksAutoModeNodes.ClaimedVolumes volumes = EksAutoModeNodes.claimsVolumes(podList)
+                ? EksAutoModeNodes.ClaimedVolumes.of(read(cluster, "pvc"), read(cluster, "pv"))
+                : EksAutoModeNodes.ClaimedVolumes.NONE;
+        List<EksAutoModeNodes.PendingPod> pods = EksAutoModeNodes.unschedulablePods(podList, volumes);
         if (launched.isEmpty()) {
             emptySince.remove(cluster.getArn());
             consolidation.forget(cluster.getArn());
@@ -226,7 +231,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         Map<String, long[]> requests = EksAutoModeNodes.requestsByNode(podList);
         Map<String, List<EksAutoModeNodes.BoundPod>> boundPods = EksAutoModeNodes.boundPodsByNode(podList);
         Set<String> busy = EksAutoModeNodes.nodesWithWorkloads(podList);
-        Map<String, EksAutoModeNodes.NodeWorkload> workloads = EksAutoModeNodes.workloadPods(podList);
+        Map<String, EksAutoModeNodes.NodeWorkload> workloads = EksAutoModeNodes.workloadPods(podList, volumes);
         List<EksAutoModeConsolidation.Candidate> underutilized = new ArrayList<>();
         Set<String> readyIds = new HashSet<>();
         List<EksAutoModeNodes.PoolNode> poolNodes = new ArrayList<>();
@@ -1600,7 +1605,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
 
     private JsonNode read(Cluster cluster, String kind) {
         List<String> command = "nodes".equals(kind) || "nodepools".equals(kind) || "nodeclasses".equals(kind)
-                || "nodeclaims".equals(kind) || "csr".equals(kind)
+                || "nodeclaims".equals(kind) || "csr".equals(kind) || "pv".equals(kind)
                 ? List.of("kubectl", "get", kind, "-o", "json") : List.of("kubectl", "get", kind, "-A", "-o", "json");
         return readJson(cluster, command, "get " + kind);
     }
