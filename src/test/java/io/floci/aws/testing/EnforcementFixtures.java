@@ -580,9 +580,22 @@ public final class EnforcementFixtures {
      * delivers to, and IAM enforcement checks.
      */
     public static String snsDeliveryPolicy(String topicArn) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"Service\":\"sns.amazonaws.com\"},\"Action\":\"sqs:SendMessage\","
-                + "\"Resource\":\"*\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + topicArn + "\"}}}]}";
+        return queueSendPolicy("{\"Service\":\"sns.amazonaws.com\"}",
+                condition("ArnEquals", "aws:SourceArn", topicArn));
+    }
+
+    /**
+     * A queue policy allowing {@code principal}, a statement's Principal as JSON, to send to the queue under
+     * {@code condition}, a Condition block as JSON, or unconditionally when it is null.
+     */
+    public static String queueSendPolicy(String principal, String condition) {
+        return policyOf("{\"Effect\":\"Allow\",\"Principal\":" + principal + ",\"Action\":\"sqs:SendMessage\","
+                + "\"Resource\":\"*\"" + (condition == null ? "" : ",\"Condition\":" + condition) + "}");
+    }
+
+    /** A policy Condition block in which {@code operator} tests {@code key} against {@code value}. */
+    public static String condition(String operator, String key, String value) {
+        return "{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}";
     }
 
     /** The ARN of the queue {@code queueUrl} names in {@code region}: its path ends with the account and the name. */

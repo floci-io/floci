@@ -14,6 +14,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 
+import static io.floci.aws.testing.EnforcementFixtures.condition;
+import static io.floci.aws.testing.EnforcementFixtures.queueSendPolicy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -54,10 +56,10 @@ class SnsSqsDeliveryPolicyEnforcementIntegrationTest {
         String topicArn = createTopic();
         String policy = switch (grant) {
             case "source-arn" -> EnforcementFixtures.snsDeliveryPolicy(topicArn);
-            case "no-condition" -> allow("{\"Service\":\"sns.amazonaws.com\"}", null);
+            case "no-condition" -> queueSendPolicy("{\"Service\":\"sns.amazonaws.com\"}", null);
             case "source-account" -> snsAllowed("StringEquals", "aws:SourceAccount", OWNER);
-            case "anyone-for-the-topic" -> allow("\"*\"", condition("ArnEquals", "aws:SourceArn", topicArn));
-            default -> allow("\"*\"", null);
+            case "anyone-for-the-topic" -> queueSendPolicy("\"*\"", condition("ArnEquals", "aws:SourceArn", topicArn));
+            default -> queueSendPolicy("\"*\"", null);
         };
         String queueUrl = subscribedQueue(topicArn, policy);
 
@@ -88,7 +90,7 @@ class SnsSqsDeliveryPolicyEnforcementIntegrationTest {
         String otherTopicArn = createTopic();
         String policy = switch (grant) {
             case "another-topic" -> EnforcementFixtures.snsDeliveryPolicy(otherTopicArn);
-            case "account-root" -> allow("{\"AWS\":\"arn:aws:iam::" + OWNER + ":root\"}", null);
+            case "account-root" -> queueSendPolicy("{\"AWS\":\"arn:aws:iam::" + OWNER + ":root\"}", null);
             default -> """
                     {"Version":"2012-10-17","Statement":[
                       {"Effect":"Allow","Principal":{"Service":"sns.amazonaws.com"},"Action":"sqs:SendMessage",
@@ -134,17 +136,7 @@ class SnsSqsDeliveryPolicyEnforcementIntegrationTest {
     }
 
     private static String snsAllowed(String operator, String key, String value) {
-        return allow("{\"Service\":\"sns.amazonaws.com\"}", condition(operator, key, value));
-    }
-
-    private static String condition(String operator, String key, String value) {
-        return "{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}";
-    }
-
-    private static String allow(String principal, String condition) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":" + principal
-                + ",\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\""
-                + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}";
+        return queueSendPolicy("{\"Service\":\"sns.amazonaws.com\"}", condition(operator, key, value));
     }
 
     private String createTopic() {
