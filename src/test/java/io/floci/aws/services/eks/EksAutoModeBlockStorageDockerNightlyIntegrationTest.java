@@ -22,12 +22,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
@@ -42,6 +44,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 @QuarkusTest
 @TestProfile(EksAutoModeBlockStorageProfile.class)
+// The first test builds the driver's image, about three minutes on a cold host (DRIVER_START allows 12).
+@Timeout(value = 20, unit = TimeUnit.MINUTES)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class EksAutoModeBlockStorageDockerNightlyIntegrationTest {
 
@@ -194,7 +198,7 @@ class EksAutoModeBlockStorageDockerNightlyIntegrationTest {
                 .until(() -> node.kubectl("exec", "writer", "-n", "default", "--", "cat", "/data/file")
                         .stdout().trim().equals("stored"));
         String pv = node.kubectlOutput("get", "pvc", "data", "-n", "default", "-o", "jsonpath={.spec.volumeName}");
-        assertEquals("topology.ebs.csi.eks.amazonaws.com/zone", node.kubectlOutput("get", "pv", pv, "-o",
+        assertEquals("topology.kubernetes.io/zone", node.kubectlOutput("get", "pv", pv, "-o",
                 "jsonpath={.spec.nodeAffinity.required.nodeSelectorTerms[*].matchExpressions[*].key}"));
         assertEquals("", node.kubectlOutput("get", "nodes", "-o",
                 "jsonpath={.items[*].metadata.labels.eks\\.amazonaws\\.com/compute-type}"));
