@@ -43,10 +43,17 @@ and a namespace given two names, are refused. And `defaultEndpointPolicy`, the p
 `endpointArnTypes`, the resource type of the ARN each value an endpoint gives as an ARN is (`endpointVpcArn`, the
 ARN of the endpoint's VPC): the one ARN format of the request resources table (iam-request-resources.json) the example
 value of its keys' entries matches. A key with no example value, an example no format or two formats match, and two
-keys of one value whose examples differ in type, are refused.
+keys of one value whose examples differ in type, are refused. And `contextMembers`: for each context of keys the
+policy simulator page says it fills in whose keys the global condition keys page describes name one AWS service, as
+the pinned botocore's metadata names it (`serviceFullName`: "the organization in AWS Organizations", organizations),
+the keys of it that page has no entry for, each with the member of the structure of that service named as the context
+is (Organization) that is named as the key is after the name the context's keys share, letter case aside:
+`aws:PrincipalOrgMasterAccountId`, the organization's `MasterAccountId`. A context whose keys name no service, as the
+principal context's, is left out. A context whose keys name two services, one the service has no structure for, and a
+key no member or two members are named as, are refused.
 
 Nothing here reads a sentence: the fetcher picks each fact out of its key's entry. `--check` is offline: the file is
-what the vendored source gives.
+what the vendored source and botocore give.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_iam_global_condition_keys.py          # rewrite the generated file
@@ -55,11 +62,15 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
+from regen_partitions import latest_version, resolve_botocore_data
+from regen_query_services import latest_model_dir, load_model
 from request_shapes import REPO_ROOT, generator_name, render
 
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-global-condition-keys.json"
@@ -253,8 +264,77 @@ def service_namespaces() -> set[str]:
     return set(json.loads(NAMESPACES.read_text(encoding="utf-8"))["serviceNamespaces"])
 
 
+def context_members(source: dict, names: Callable[[], dict[str, str]],
+                    model_of: Callable[[str], dict]) -> dict[str, dict]:
+    """For each context of keys the policy simulator page lists whose keys the global condition keys page describes
+    name, in the sentence giving what each takes its value from, one AWS service as botocore's metadata names it
+    (`names`, by client, read only when a context's keys have such a sentence), that service's client and the keys of
+    the context the page has no entry for, each with the member of the client's structure named as the context is
+    (`model_of`) that is named as the key is after the name the context's keys share, letter case aside. A key of such
+    a context the page describes must have a sentence giving what it takes its value from, as the keys it is read
+    with do, so that no key such a context fills in is left out because the page describes it otherwise."""
+    described = {key.lower(): entry for key, entry in source["keys"].items()}
+    sourced = {name for group in source["valueSources"].values() for name in group}
+    found = {}
+    for context, listed in source["simulatorContext"]["contexts"].items():
+        context_keys = {key.lower() for key in listed}
+        said = [entry[name] for key, entry in source["keys"].items() if key.lower() in context_keys
+                for name in sourced if name in entry]
+        clients = sorted({client for client, name in (names() if said else {}).items()
+                          if any(re.search(rf"\b{re.escape(name)}\b", sentence) for sentence in said)})
+        if not clients:
+            continue
+        if len(clients) > 1:
+            raise ValueError(f"the keys of the {context} context name {', '.join(clients)}, not one service")
+        shapes = model_of(clients[0])["shapes"]
+        if shapes.get(context, {}).get("type") != "structure":
+            raise ValueError(f"{clients[0]} has no structure named as the {context} context is")
+        shared = shared_prefix(listed)
+        members = {}
+        for key in listed:
+            if key.lower() in described:
+                if not any(name in described[key.lower()] for name in sourced):
+                    raise ValueError(f"{key}, of the {context} context, is described with nothing giving its value")
+                continue
+            named = [name for name in shapes[context]["members"] if name.lower() == key[len(shared):].lower()]
+            if len(named) != 1:
+                raise ValueError(f"{key}, of the {context} context, names no one member of {clients[0]}'s {context}")
+            members[key] = named[0]
+        if members:
+            found[context] = {"service": clients[0], "members": dict(sorted(members.items()))}
+    return dict(sorted(found.items()))
+
+
+def shared_prefix(names: list[str]) -> str:
+    """The longest beginning every one of `names` has: that of the first and the last of them in sorted order, which
+    every name between them begins with too."""
+    first, last = min(names), max(names)
+    length = 0
+    while length < len(first) and first[length] == last[length]:
+        length += 1
+    return first[:length]
+
+
+@functools.cache
+def full_names(data: Path) -> dict[str, str]:
+    """Each botocore client's service name as its latest model's metadata gives it (`serviceFullName`), by client."""
+    names = {}
+    for client in sorted(path for path in data.iterdir() if path.is_dir()):
+        version = latest_version(client)
+        name = load_model(version)["metadata"].get("serviceFullName") if version is not None else None
+        if name:
+            names[client.name] = name
+    return names
+
+
 def build(source: dict, generator: str, namespaces: set[str] | None = None,
-          formats: dict[str, dict[str, str]] | None = None) -> dict:
+          formats: dict[str, dict[str, str]] | None = None, data: Path | None = None, botocore: str = "",
+          names: Callable[[], dict[str, str]] | None = None, model_of: Callable[[str], dict] | None = None) -> dict:
+    def botocore_data() -> Path:
+        return resolve_botocore_data(None)[0] if data is None else data
+
+    names = (lambda: full_names(botocore_data())) if names is None else names
+    model_of = (lambda client: load_model(latest_model_dir(botocore_data(), client))) if model_of is None else model_of
     keys = global_keys(source)
     return {
         "_source": {
@@ -262,6 +342,7 @@ def build(source: dict, generator: str, namespaces: set[str] | None = None,
             "namespaces": str(NAMESPACES.relative_to(REPO_ROOT)),
             "requestResources": str(REQUEST_RESOURCES.relative_to(REPO_ROOT)),
             "pages": source["_source"]["pages"],
+            "botocore": botocore,
             "generator": generator,
             "note": "Every AWS global condition key the IAM user guide describes. `always` marks one always included "
                     "in the request context; `anonymous` says whether anonymous requests include it, where the guide "
@@ -281,7 +362,10 @@ def build(source: dict, generator: str, namespaces: set[str] | None = None,
                     "IAM service namespace their last label names, the Region filled in at `{region}`, and "
                     "`defaultEndpointPolicy` is the policy of an endpoint given none. `endpointArnTypes` is the "
                     "resource type of the ARN each value an endpoint gives as an ARN is, the one ARN format its keys' "
-                    "example value matches.",
+                    "example value matches. `contextMembers` gives, for each context of keys the policy simulator "
+                    "page fills in whose described keys name one service, that service's client and, for each key of "
+                    "it the global condition keys page does not describe, the member of the client's structure named "
+                    "as the context is that is named as the key is.",
         },
         "keys": keys,
         "principalTypes": principal_types(source),
@@ -290,6 +374,7 @@ def build(source: dict, generator: str, namespaces: set[str] | None = None,
             source, service_namespaces() if namespaces is None else namespaces),
         "defaultEndpointPolicy": source["endpointPolicy"]["defaultPolicy"],
         "endpointArnTypes": endpoint_arn_types(source, keys, arn_formats() if formats is None else formats),
+        "contextMembers": context_members(source, names, model_of),
     }
 
 
@@ -297,11 +382,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="offline: the file is what its source gives")
     parser.add_argument("--output", type=Path, default=OUTPUT, help=argparse.SUPPRESS)
+    parser.add_argument("--botocore-data", type=Path, help="botocore data directory")
     args = parser.parse_args(argv)
     try:
         source = json.loads(SOURCE.read_text(encoding="utf-8"))
-        fresh = render(build(source, generator_name(__file__)))
+        data, provenance = resolve_botocore_data(args.botocore_data)
         current = args.output.read_text(encoding="utf-8") if args.check else None
+        if current is not None:
+            # Which copy of the pinned botocore the file was made from is where it was made, not what it says: the
+            # check compares the rest.
+            provenance = json.loads(current).get("_source", {}).get("botocore", provenance)
+        fresh = render(build(source, generator_name(__file__), data=data, botocore=provenance))
     except OSError as e:
         print(f"error: could not read a source ({e})", file=sys.stderr)
         return 2

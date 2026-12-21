@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -78,6 +79,9 @@ def source() -> dict:
         "headerKeys": [{"key": "aws:UserAgent", "header": "User-Agent", "sentence": "If you match ...",
                         "headerSentence": "This release changes the driver User-Agent header ..."}],
         "calledInResourceRegion": {"s3": {"page": "https://docs.aws.amazon.com/s3.html", "sentence": "... 301 ..."}},
+        "simulatorContext": {"page": "https://docs.aws.amazon.com/simulator.html", "sentence": "The simulator ...",
+                             "contexts": {"Principal": ["aws:PrincipalAccount"],
+                                          "Organization": ["aws:PrincipalOrgID", "aws:PrincipalOrgMasterAccountId"]}},
         "gatewayEndpoints": {
             "services": [{"page": "s3.html", "sentence": "... select com.amazonaws.region.s3.",
                           "serviceName": "com.amazonaws.region.s3"},
@@ -240,6 +244,64 @@ def test_a_value_for_a_key_anonymous_requests_do_not_include_is_refused():
         r.build(changed, "generator")
 
 
+def _organized(source_doc: dict) -> dict:
+    """The source with `aws:PrincipalOrgID` described as the global condition keys page describes it."""
+    source_doc["keys"]["aws:PrincipalOrgID"] = {
+        "section": "Properties of the principal",
+        "principalOrgId": "Use this key to compare the identifier of the organization in AWS Organizations to which "
+                          "the requesting principal belongs with the identifier specified in the policy."}
+    source_doc["valueSources"]["principal"]["principalOrgId"] = "Use this key to compare the identifier of the "
+    return source_doc
+
+
+def _model(structures: dict[str, list[str]]) -> dict:
+    """A botocore model whose structures are `structures`, each of the members given."""
+    return {"shapes": {name: {"type": "structure", "members": {member: {"shape": "String"} for member in members}}
+                       for name, members in structures.items()}}
+
+
+NAMES = {"organizations": "AWS Organizations", "workmail": "Amazon WorkMail", "sts": "AWS Security Token Service"}
+
+
+def test_a_key_of_a_context_the_page_does_not_describe_is_the_member_named_as_it_is():
+    # The policy simulator page: "Organization context: aws:PrincipalOrgID, aws:PrincipalOrgMasterAccountId,
+    # aws:PrincipalOrgPaths". aws:PrincipalOrgID's entry names AWS Organizations, botocore's organizations; its
+    # Organization structure's member named as aws:PrincipalOrgMasterAccountId is after aws:PrincipalOrg is the key's.
+    models = {"organizations": _model({"Organization": ["Id", "Arn", "MasterAccountId"]})}
+    built = r.build(_organized(source()), "generator", names=lambda: NAMES, model_of=models.__getitem__)
+    assert built["contextMembers"] == {"Organization": {"service": "organizations", "members": {
+        "aws:PrincipalOrgMasterAccountId": "MasterAccountId"}}}
+    # The principal context's keys name no service, so it is left out; so is a context naming one whose keys are all
+    # described.
+    assert "Principal" not in built["contextMembers"]
+    # The pinned botocore's Organizations describes the management account as MasterAccountId.
+    assert r.build(_organized(source()), "generator")["contextMembers"] == built["contextMembers"]
+
+
+@pytest.mark.parametrize("names, structures, message", [
+    ({**NAMES, "organizations-two": "AWS Organizations"}, {"Organization": ["MasterAccountId"]},
+     "the keys of the Organization context name organizations, organizations-two, not one service"),
+    (NAMES, {"Account": ["MasterAccountId"]}, "organizations has no structure named as the Organization context is"),
+    (NAMES, {"Organization": ["Id", "MasterAccountArn"]},
+     "aws:PrincipalOrgMasterAccountId, of the Organization context, names no one member of organizations's "
+     "Organization"),
+])
+def test_a_context_member_without_one_source_is_refused(names, structures, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        r.build(_organized(source()), "generator", names=lambda: names, model_of=lambda client: _model(structures))
+
+
+def test_a_key_of_a_context_the_page_describes_with_nothing_giving_its_value_is_refused():
+    # Were the page to describe aws:PrincipalOrgMasterAccountId without saying what it takes its value from, the
+    # context would no longer fill it in, and nothing else would.
+    organized = _organized(source())
+    organized["keys"]["aws:PrincipalOrgMasterAccountId"] = {"section": "Properties of the principal"}
+    models = {"organizations": _model({"Organization": ["MasterAccountId"]})}
+    with pytest.raises(ValueError, match="aws:PrincipalOrgMasterAccountId, of the Organization context, is described "
+                                         "with nothing giving its value"):
+        r.build(organized, "generator", names=lambda: NAMES, model_of=models.__getitem__)
+
+
 def test_check_compares_the_file_with_what_its_source_gives(tmp_path, monkeypatch):
     src = tmp_path / "source.json"
     src.write_text(json.dumps(source()))
@@ -256,6 +318,14 @@ def test_check_compares_the_file_with_what_its_source_gives(tmp_path, monkeypatc
     assert r.main(["--check", "--output", str(output)]) == 0
     output.write_text(output.read_text().replace('"always": true', '"always": false'))
     assert r.main(["--check", "--output", str(output)]) == 1
+
+
+def test_the_check_holds_whichever_copy_of_the_pinned_botocore_made_the_file(tmp_path):
+    output = tmp_path / "iam-global-condition-keys.json"
+    assert r.main(["--output", str(output)]) == 0
+    made = json.loads(output.read_text())["_source"]["botocore"]
+    output.write_text(output.read_text().replace(json.dumps(made), json.dumps("botocore (another copy)")))
+    assert r.main(["--check", "--output", str(output)]) == 0
 
 
 def test_the_generated_table_is_what_the_vendored_pages_give():

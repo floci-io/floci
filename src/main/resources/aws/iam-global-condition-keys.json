@@ -7,19 +7,26 @@
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html#principaltable",
       "https://docs.aws.amazon.com/athena/latest/ug/odbc-v2-driver-release-notes.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html",
       "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html",
       "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-ddb.html",
       "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html",
       "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html"
     ],
+    "botocore": "botocore 1.45.5 (local/aws/botocore)",
     "generator": "tools/aws/regen_iam_global_condition_keys.py",
-    "note": "Every AWS global condition key the IAM user guide describes. `always` marks one always included in the request context; `anonymous` says whether anonymous requests include it, where the guide says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; `valueFrom` is what gives its value: the request, the VPC endpoint it was made through, the principal that made it, the service principal calling on a resource's behalf, its temporary credentials or the resource it acts on; `tagKeyPrefix` is the name of the key of one tag before the tag's key; `forwardedCallValue` and `directCallValue` are its value on a call a service makes with forward access sessions and on one the principal makes directly. `principalTypes` is the aws:PrincipalType the principal key values table gives each principal, named as its row names it. `calledInResourceRegion` names the services that serve a resource only in its own Region. `throughEndpoint` says a key is in the context of a request made through a VPC endpoint `only`, or `never`; `supportedNamespaces` lists the services the guide says support one, and `exceptActions` the actions of them it says do not. `gatewayEndpointServiceNames` are the endpoint services the gateway endpoint pages name, by the IAM service namespace their last label names, the Region filled in at `{region}`, and `defaultEndpointPolicy` is the policy of an endpoint given none. `endpointArnTypes` is the resource type of the ARN each value an endpoint gives as an ARN is, the one ARN format its keys' example value matches."
+    "note": "Every AWS global condition key the IAM user guide describes. `always` marks one always included in the request context; `anonymous` says whether anonymous requests include it, where the guide says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; `valueFrom` is what gives its value: the request, the VPC endpoint it was made through, the principal that made it, the service principal calling on a resource's behalf, its temporary credentials or the resource it acts on; `tagKeyPrefix` is the name of the key of one tag before the tag's key; `forwardedCallValue` and `directCallValue` are its value on a call a service makes with forward access sessions and on one the principal makes directly. `principalTypes` is the aws:PrincipalType the principal key values table gives each principal, named as its row names it. `calledInResourceRegion` names the services that serve a resource only in its own Region. `throughEndpoint` says a key is in the context of a request made through a VPC endpoint `only`, or `never`; `supportedNamespaces` lists the services the guide says support one, and `exceptActions` the actions of them it says do not. `gatewayEndpointServiceNames` are the endpoint services the gateway endpoint pages name, by the IAM service namespace their last label names, the Region filled in at `{region}`, and `defaultEndpointPolicy` is the policy of an endpoint given none. `endpointArnTypes` is the resource type of the ARN each value an endpoint gives as an ARN is, the one ARN format its keys' example value matches. `contextMembers` gives, for each context of keys the policy simulator page fills in whose described keys name one service, that service's client and, for each key of it the global condition keys page does not describe, the member of the client's structure named as the context is that is named as the key is."
   },
   "keys": {
     "aws:AssumedRoot": {
       "section": "Properties of a role session",
       "type": "Boolean",
+      "valueType": "Single-valued"
+    },
+    "aws:BackgroundJobResource": {
+      "section": "Properties of the request",
+      "type": "String",
       "valueType": "Single-valued"
     },
     "aws:CalledVia": {
@@ -106,6 +113,16 @@
       "type": "String*",
       "valueType": "Single-valued"
     },
+    "aws:IdentityCenterInstanceArn": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:IdentityStoreArn": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
     "aws:IsMcpServiceAction": {
       "section": "Properties of the request",
       "type": "Boolean",
@@ -123,38 +140,53 @@
       "valueType": "Single-valued",
       "valueFrom": "mfaPresent"
     },
+    "aws:OriginIdentity/FederatedProviderArn": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
     "aws:OriginIdentity/IdentityProviderAccount": {
-      "section": "Properties of an agent or workload identity",
+      "section": "Properties of the user, agent, or workload identity behind a role session",
       "type": "String",
       "valueType": "Single-valued"
     },
     "aws:OriginIdentity/IdentityProviderOrgID": {
-      "section": "Properties of an agent or workload identity",
+      "section": "Properties of the user, agent, or workload identity behind a role session",
       "type": "String",
       "valueType": "Single-valued"
     },
+    "aws:OriginIdentity/InitialAWSSessionAge": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "type": "Numeric",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/InitialAWSSessionIssueTime": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "type": "Date",
+      "valueType": "Single-valued"
+    },
     "aws:OriginIdentity/IssuedFor": {
-      "section": "Properties of an agent or workload identity",
+      "section": "Properties of the user, agent, or workload identity behind a role session",
       "type": "String",
       "valueType": "Single-valued"
     },
     "aws:OriginIdentity/Issuer": {
-      "section": "Properties of an agent or workload identity",
+      "section": "Properties of the user, agent, or workload identity behind a role session",
       "type": "String",
       "valueType": "Single-valued"
     },
     "aws:OriginIdentity/Subject": {
-      "section": "Properties of an agent or workload identity",
+      "section": "Properties of the user, agent, or workload identity behind a role session",
       "type": "String",
       "valueType": "Single-valued"
     },
     "aws:OriginIdentity/SubjectType": {
-      "section": "Properties of an agent or workload identity",
+      "section": "Properties of the user, agent, or workload identity behind a role session",
       "type": "String",
       "valueType": "Single-valued"
     },
     "aws:OriginIdentity/WorkloadIdentityTemplateArn": {
-      "section": "Properties of an agent or workload identity",
+      "section": "Properties of the user, agent, or workload identity behind a role session",
       "type": "ARN",
       "valueType": "Single-valued"
     },
@@ -436,6 +468,11 @@
       "type": "Date",
       "valueType": "Single-valued",
       "valueFrom": "tokenIssueTime"
+    },
+    "aws:TransactionContext/IdentityProvider/<TargetKey>": {
+      "section": "Properties of the user, agent, or workload identity behind a role session",
+      "type": "String. The Age keys that AWS derives are Numeric. Use numeric condition operators with them.",
+      "valueType": "Single-valued"
     },
     "aws:UserAgent": {
       "section": "Properties of the request",
@@ -776,7 +813,7 @@
       ]
     },
     "aws:WorkloadAttestation/<tier>/<provider>/<key>": {
-      "section": "Properties of an agent or workload identity",
+      "section": "Properties of the user, agent, or workload identity behind a role session",
       "type": "String",
       "valueType": "Single-valued"
     },
@@ -879,6 +916,14 @@
     "endpointVpcArn": {
       "namespace": "ec2",
       "type": "vpc"
+    }
+  },
+  "contextMembers": {
+    "Organization": {
+      "service": "organizations",
+      "members": {
+        "aws:PrincipalOrgMasterAccountId": "MasterAccountId"
+      }
     }
   }
 }

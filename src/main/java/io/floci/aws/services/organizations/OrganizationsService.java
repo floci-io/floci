@@ -1281,7 +1281,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 ? organizationManagedBy(accountId)
                 : organizationById(member.getOrganizationId());
         return organization.map(found -> new OrganizationContext(
-                found.getId(), found.getMasterAccountId(), parentPath(found, member)));
+                found.getId(), Map.of(Organization.STRUCTURE, found.description()), parentPath(found, member)));
     }
 
     /** The organization this account manages, which is the one holding no member row for it. */
