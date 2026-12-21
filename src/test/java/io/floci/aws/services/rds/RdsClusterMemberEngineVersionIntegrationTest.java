@@ -11,10 +11,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DbClusterNotFoundException;
 import software.amazon.awssdk.services.rds.model.DbInstanceNotFoundException;
+import software.amazon.awssdk.services.rds.model.RdsException;
 
 import static io.floci.aws.testing.RdsRequests.rdsClient;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -66,14 +66,16 @@ class RdsClusterMemberEngineVersionIntegrationTest {
     }
 
     @Test
-    void memberOfAnotherEngineDoesNotTakeTheClusterVersion() {
+    void memberOfAnotherEngineIsRefused() {
         try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
             cluster(rds);
-            rds.createDBInstance(request -> request.dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
-                    .engine("aurora-mysql").dbInstanceClass("db.t3.medium"));
+            RdsException e = assertThrows(RdsException.class, () -> rds.createDBInstance(request -> request
+                    .dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
+                    .engine("aurora-mysql").dbInstanceClass("db.t3.medium")));
 
-            assertNotEquals(VERSION, rds.describeDBInstances(request -> request.dbInstanceIdentifier(MEMBER))
-                    .dbInstances().getFirst().engineVersion());
+            assertEquals("InvalidParameterCombination", e.awsErrorDetails().errorCode());
+            assertEquals("The engine name requested for your DB instance (aurora-mysql) doesn't match the engine "
+                    + "name of your DB cluster (aurora-postgresql).", e.awsErrorDetails().errorMessage());
         }
     }
 
