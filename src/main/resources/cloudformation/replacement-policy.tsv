@@ -155,6 +155,7 @@ AWS::IAM::InstanceProfile	provisioner
 AWS::IAM::ManagedPolicy	unchecked:not read yet
 AWS::IAM::Policy	unchecked:not read yet
 AWS::IAM::Role	unchecked:not read yet
+AWS::IAM::ServiceLinkedRole	engine
 AWS::IAM::User	unchecked:not read yet
 AWS::IoT::Authorizer	provisioner
 AWS::IoT::DomainConfiguration	inline:Provision disables and deletes the previous domain configuration.
