@@ -30,6 +30,41 @@ class CloudFormationEcrRepositoryRollbackIntegrationTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
+    void malformedFilterListCannotClearProtection() {
+        EcrRegistryWarmup.warm();
+        String stack = "ecr-protected-" + UUID.randomUUID();
+        String template = """
+                {"Resources":{"Repo":{"Type":"AWS::ECR::Repository","Properties":{
+                  "RepositoryName":"%s","ImageTagMutability":"%s","ImageTagMutabilityExclusionFilters":%s}}}}
+                """;
+        String filter = """
+                {"ImageTagMutabilityExclusionFilterType":"WILDCARD","ImageTagMutabilityExclusionFilterValue":"release*"}
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             EcrClient ecr = AwsTestClients.create(EcrClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stack, template.formatted(stack, "MUTABLE_WITH_EXCLUSION", "[" + filter + "]"),
+                    "CREATE_COMPLETE");
+            try {
+                CfnStackWaits.updateStack(cfn, stack, template.formatted(stack, "MUTABLE_WITH_EXCLUSION", filter),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertTrue(cfn.describeStackEvents(r -> r.stackName(stack)).stackEvents().stream()
+                        .anyMatch(e -> "Repo".equals(e.logicalResourceId()) && "UPDATE_FAILED".equals(e.resourceStatusAsString())
+                                && e.resourceStatusReason().contains("Property [ImageTagMutabilityExclusionFilters] "
+                                        + "expected type: JSONArray, found: JSONObject")));
+                assertFilter(ecr, stack, "MUTABLE_WITH_EXCLUSION", "release*");
+
+                CfnStackWaits.updateStack(cfn, stack, template.formatted(stack, "MUTABLE", "{\"Ref\":\"AWS::NoValue\"}"),
+                        "UPDATE_COMPLETE");
+                Repository plain = ecr.describeRepositories(r -> r.repositoryNames(stack)).repositories().getFirst();
+                assertEquals("MUTABLE", plain.imageTagMutabilityAsString());
+                assertTrue(plain.imageTagMutabilityExclusionFilters().isEmpty());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
     void repositoryFiltersFollowStackUpdatesAndRollback() {
         EcrRegistryWarmup.warm();
         String stack = "ecr-filters-" + UUID.randomUUID();
@@ -43,23 +78,23 @@ class CloudFormationEcrRepositoryRollbackIntegrationTest {
              EcrClient ecr = AwsTestClients.create(EcrClient.builder(), "test", Region.US_EAST_1)) {
             CfnStackWaits.createStack(cfn, stack, template.formatted(stack, "dev.*", ""), "CREATE_COMPLETE");
             try {
-                assertFilter(ecr, stack, "dev.*");
+                assertFilter(ecr, stack, "IMMUTABLE_WITH_EXCLUSION", "dev.*");
                 CfnStackWaits.updateStack(cfn, stack, template.formatted(stack, "latest", ""), "UPDATE_COMPLETE");
-                assertFilter(ecr, stack, "latest");
+                assertFilter(ecr, stack, "IMMUTABLE_WITH_EXCLUSION", "latest");
                 CfnStackWaits.updateStack(cfn, stack, template.formatted(stack, "test*",
                         CfnStackWaits.failingResourceAfter("Repo")), "UPDATE_ROLLBACK_COMPLETE");
                 assertTrue(cfn.describeStackEvents(r -> r.stackName(stack)).stackEvents().stream()
                         .anyMatch(e -> "Later".equals(e.logicalResourceId()) && "CREATE_FAILED".equals(e.resourceStatusAsString())));
-                assertFilter(ecr, stack, "latest");
+                assertFilter(ecr, stack, "IMMUTABLE_WITH_EXCLUSION", "latest");
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
         }
     }
 
-    private static void assertFilter(EcrClient ecr, String name, String filter) {
+    private static void assertFilter(EcrClient ecr, String name, String mode, String filter) {
         Repository repository = ecr.describeRepositories(r -> r.repositoryNames(name)).repositories().getFirst();
-        assertEquals("IMMUTABLE_WITH_EXCLUSION", repository.imageTagMutabilityAsString());
+        assertEquals(mode, repository.imageTagMutabilityAsString());
         assertEquals(List.of(ImageTagMutabilityExclusionFilter.builder().filterType("WILDCARD").filter(filter).build()),
                 repository.imageTagMutabilityExclusionFilters());
     }

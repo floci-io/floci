@@ -10,6 +10,7 @@ import io.floci.aws.services.ecr.model.RepositoryCreationTemplate.ExclusionFilte
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -274,14 +275,16 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
             return List.of();
         }
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get("ImageTagMutabilityExclusionFilters"));
-        List<ExclusionFilter> filters = new ArrayList<>();
-        if (resolved != null && resolved.isArray()) {
-            for (JsonNode filter : resolved) {
-                filters.add(new ExclusionFilter(ctx.resolveOptional(filter, "ImageTagMutabilityExclusionFilterType"),
-                        ctx.resolveOptional(filter, "ImageTagMutabilityExclusionFilterValue")));
-            }
-            EcrService.validateTagExclusionFilters(filters);
+        if (resolved == null || resolved.isMissingNode()) {
+            return List.of();
         }
+        CfnPropertyTypes.requireType("ImageTagMutabilityExclusionFilters", resolved, JsonNodeType.ARRAY);
+        List<ExclusionFilter> filters = new ArrayList<>();
+        for (JsonNode filter : resolved) {
+            filters.add(new ExclusionFilter(ctx.resolveOptional(filter, "ImageTagMutabilityExclusionFilterType"),
+                    ctx.resolveOptional(filter, "ImageTagMutabilityExclusionFilterValue")));
+        }
+        EcrService.validateTagExclusionFilters(filters);
         return filters;
     }
 
