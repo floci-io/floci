@@ -3287,6 +3287,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean scpEnforcementEnabled();
 
         Optional<String> managementAccountEmail();
+
+        /**
+         * Days a closed account stays in its organization before it is permanently closed and its resources are
+         * deleted: the post-closure period, 90 days on AWS. {@code 0} ends it at the next sweep.
+         */
+        @WithDefault("90")
+        int postClosurePeriodDays();
     }
 
     interface AthenaServiceConfig {
