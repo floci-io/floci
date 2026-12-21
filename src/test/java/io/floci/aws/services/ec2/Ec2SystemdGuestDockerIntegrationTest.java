@@ -193,7 +193,9 @@ class Ec2SystemdGuestDockerIntegrationTest {
             assertFalse(consoleGuardPassed(containerId), "a created container has not started its guard");
             docker.startContainerCmd(containerId).exec();
             await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertTrue(consoleGuardPassed(containerId)));
-            docker.stopContainerCmd(containerId).exec();
+            docker.killContainerCmd(containerId).exec();
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals("exited", docker.inspectContainerCmd(containerId).exec().getState().getStatus()));
             IllegalStateException failure = assertThrows(IllegalStateException.class,
                     () -> consoleGuardPassed(containerId));
             assertTrue(failure.getMessage().contains("exited"), failure.getMessage());
