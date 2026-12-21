@@ -89,6 +89,14 @@ fi
 if starts EksNodeRestartDockerNightlyIntegrationTest; then
     pull alpine:3.21
 fi
+# EksAutoModeBlockStorageDockerNightlyIntegrationTest builds the Auto Mode EBS CSI driver's image from the bases its
+# Dockerfile names (ECR Public ones queued), and attaches the driver's volumes through the volume helper.
+if starts EksAutoModeBlockStorageDockerNightlyIntegrationTest; then
+    for image in $(awk '$1 == "FROM" {print $2}' src/main/resources/docker/eks-auto-mode-ebs-csi.Dockerfile); do
+        case "$image" in public.ecr.aws/*) ecr "$image";; *) pull "$image";; esac
+    done
+    pull alpine:3.21
+fi
 test_image() {
     image="$(grep -oE "$1 *= *\"[^\"]+\"" "${TEST_IMAGES:-/dev/null}" | grep -oE '"[^"]+"' | tr -d '"')"
     [ -n "$image" ] || echo "$(date -u +%H:%M:%S) prefetch skipped: TestImages.$1 not readable" >> "$PREFETCH_LOG"

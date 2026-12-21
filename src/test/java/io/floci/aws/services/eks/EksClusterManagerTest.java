@@ -8564,4 +8564,92 @@ class EksClusterManagerTest {
             verify(vpcNetworkManager).detach("000000000000", "us-east-1", "vpc-1", "cid-1");
         }
     }
+
+    /** One try of the Auto Mode block storage driver's reconcile, against a node whose commands all succeed. */
+    @Nested
+    class ReconcileBlockStorageDriver {
+
+        private EksClusterManager manager;
+        private Cluster cluster;
+
+        @BeforeEach
+        void setUp() {
+            EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+            manager = Mockito.spy(EksClusterManagers.create(
+                    Mockito.mock(ContainerBuilder.class), Mockito.mock(ContainerLifecycleManager.class),
+                    Mockito.mock(ContainerDetector.class), Mockito.mock(PortAllocator.class),
+                    Mockito.mock(DockerHostResolver.class), Mockito.mock(EcrRegistryManager.class),
+                    config, Mockito.mock(RegionResolver.class), null));
+            Mockito.doReturn(new ContainerExec.Result(0, "", "", false))
+                    .when(manager).execInContainerForResult(anyString(), any(String[].class), anyInt());
+            cluster = new Cluster();
+            cluster.setName("ebs");
+            cluster.setContainerId("cid");
+            cluster.setStorageConfig(new StorageConfig(new BlockStorage(true)));
+            manager.markRunning(cluster);
+        }
+
+        /**
+         * The local-path volumes the provisioner made under the driver's name are relabelled even when the driver's
+         * image can't be built or pulled: the manifest has renamed the provisioner already, which would otherwise
+         * stop serving and deleting them.
+         */
+        @Test
+        void aDriverImageThatFailsStillHandsTheOldVolumesToTheirProvisioner() {
+            Mockito.doThrow(new IllegalStateException("build failed")).when(manager).blockStorageDriverDockerImage();
+
+            assertFalse(manager.reconcileBlockStorageDriverOnce(cluster, "cid", null));
+
+            Mockito.verify(manager).execInContainerForResult(eq("cid"),
+                    eq(EksAutoModeBlockStorageDriver.relabelCommand()), anyInt());
+        }
+
+        /** Block storage turned off revokes the controller's token even when the node has restarted since. */
+        @Test
+        void blockStorageTurnedOffRevokesTheTokenWhateverTheNodesState() {
+            EksBlockStorageCredentials credentials = new EksBlockStorageCredentials();
+            EksClusterManager withCredentials = Mockito.spy(EksClusterManagers.create(
+                    Mockito.mock(ContainerBuilder.class), Mockito.mock(ContainerLifecycleManager.class),
+                    Mockito.mock(ContainerDetector.class), Mockito.mock(PortAllocator.class),
+                    Mockito.mock(DockerHostResolver.class), Mockito.mock(EcrRegistryManager.class),
+                    Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS), Mockito.mock(RegionResolver.class),
+                    null, credentials));
+            withCredentials.markRunning(cluster);
+            String token = credentials.mint(withCredentials.blockStorageClusterRef(cluster));
+            withCredentials.deferGuestSetup("cid", false);
+            Long before = withCredentials.containerStart("cid");
+            withCredentials.deferGuestSetup("cid", false);
+            cluster.setStorageConfig(new StorageConfig(new BlockStorage(false)));
+
+            assertTrue(withCredentials.reconcileBlockStorageDriverOnce(cluster, "cid", before));
+
+            assertTrue(credentials.clusterFor(token).isEmpty());
+        }
+
+        /** A task queued for one boot of the node does nothing on the next, though Docker keeps the container's ID. */
+        @Test
+        void aTaskQueuedBeforeTheNodeRestartedDoesNothing() {
+            manager.deferGuestSetup("cid", false);
+            manager.abandonGuestSetup("cid", "answered");
+            Long before = manager.containerStart("cid");
+            manager.deferGuestSetup("cid", false);
+            manager.abandonGuestSetup("cid", "answered");
+
+            assertTrue(manager.reconcileBlockStorageDriverOnce(cluster, "cid", before));
+
+            Mockito.verify(manager, Mockito.never()).execInContainerForResult(anyString(), any(String[].class),
+                    anyInt());
+        }
+
+        /** Nothing runs in a node whose API hasn't answered since it started: the try counts as failed, to retry. */
+        @Test
+        void aNodeWhoseApiHasNotAnsweredGetsNothingYet() {
+            manager.deferGuestSetup("cid", false);
+
+            assertFalse(manager.reconcileBlockStorageDriverOnce(cluster, "cid", manager.containerStart("cid")));
+
+            Mockito.verify(manager, Mockito.never()).execInContainerForResult(anyString(), any(String[].class),
+                    anyInt());
+        }
+    }
 }

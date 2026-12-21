@@ -349,11 +349,9 @@ public class EksClusterManager
     @Inject
     jakarta.enterprise.inject.Instance<EksService> eksServiceInstance;
     /** Tokens the EKS Auto Mode EBS CSI controller takes the cluster role's credentials with; null in unit tests. */
-    @Inject
-    EksBlockStorageCredentials blockStorageCredentials;
+    private final EksBlockStorageCredentials blockStorageCredentials;
     /** Pulls a block storage driver image other than Floci's own; null in unit tests. */
-    @Inject
-    ImageProvider imageProvider;
+    private final ImageProvider imageProvider;
     /** Runs the route script in a server container's namespace; looked up on use, as {@link #ec2ServiceInstance} is. */
     @Inject
     // CDI's Instance shares its simple name with the imported EC2 model Instance.
@@ -1026,6 +1024,32 @@ public class EksClusterManager
                       long archiveRetryBackoffMillis,
                       Ec2ImageCatalog imageCatalog,
                       ContainerReachableEndpoint reachableEndpoint) {
+        this(containerBuilder, lifecycleManager, containerDetector, portAllocator, dockerHostResolver,
+                ecrRegistryManager, config, regionResolver, metadataServer, oidcService, certificateAuthority,
+                logStreamer, nodeGroupStorage, archiveRetryBackoffMillis, imageCatalog, reachableEndpoint, null, null);
+    }
+
+    /** As above; with the block storage driver's credentials and image provider. */
+    EksClusterManager(ContainerBuilder containerBuilder,
+                      ContainerLifecycleManager lifecycleManager,
+                      ContainerDetector containerDetector,
+                      PortAllocator portAllocator,
+                      DockerHostResolver dockerHostResolver,
+                      EcrRegistryManager ecrRegistryManager,
+                      EmulatorConfig config,
+                      RegionResolver regionResolver,
+                      Ec2MetadataServer metadataServer,
+                      EksOidcService oidcService,
+                      FlociCertificateAuthority certificateAuthority,
+                      ContainerLogStreamer logStreamer,
+                      StorageBackend<String, Nodegroup> nodeGroupStorage,
+                      long archiveRetryBackoffMillis,
+                      Ec2ImageCatalog imageCatalog,
+                      ContainerReachableEndpoint reachableEndpoint,
+                      EksBlockStorageCredentials blockStorageCredentials,
+                      ImageProvider imageProvider) {
+        this.blockStorageCredentials = blockStorageCredentials;
+        this.imageProvider = imageProvider;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
@@ -1059,14 +1083,17 @@ public class EksClusterManager
                              ContainerLogStreamer logStreamer,
                              StorageFactory storageFactory,
                              Ec2ImageCatalog imageCatalog,
-                             ContainerReachableEndpoint reachableEndpoint) {
+                             ContainerReachableEndpoint reachableEndpoint,
+                             EksBlockStorageCredentials blockStorageCredentials,
+                             ImageProvider imageProvider) {
         this(containerBuilder, lifecycleManager, containerDetector, portAllocator,
                 dockerHostResolver, ecrRegistryManager, config, regionResolver, metadataServer,
                 oidcService, certificateAuthority, logStreamer,
                 storageFactory != null
                         ? storageFactory.create("eks", "eks-nodegroups.json",
                                 new TypeReference<Map<String, Nodegroup>>() {})
-                        : null, RetryingTarCopier.DEFAULT_BACKOFF_MS, imageCatalog, reachableEndpoint);
+                        : null, RetryingTarCopier.DEFAULT_BACKOFF_MS, imageCatalog, reachableEndpoint,
+                blockStorageCredentials, imageProvider);
     }
 
     /**
@@ -1865,6 +1892,11 @@ public class EksClusterManager
     private boolean guestReachable(String containerId) {
         GuestSetup setup = pendingGuestSetups.get(containerId);
         return setup == null || setup.apiAnswered;
+    }
+
+    /** For tests: the container's current start number, as a background task records it. */
+    Long containerStart(String containerId) {
+        return containerStarts.get(containerId);
     }
 
     /** For tests: whether the container's guest setup still waits. */
@@ -3703,15 +3735,17 @@ public class EksClusterManager
         if (containerId == null || config.services().eks().mock()) {
             return;
         }
-        guestSetupExecutor.execute(() -> reconcileBlockStorageDriver(cluster, containerId));
+        // The node's boot it is asked for: a task still queued when the node restarts isn't the next boot's.
+        Long start = containerStarts.get(containerId);
+        guestSetupExecutor.execute(() -> reconcileBlockStorageDriver(cluster, containerId, start));
     }
 
     /**
      * Brings the driver to what the stored cluster says, trying a start that failed again (the node not registered
      * yet, the API briefly refusing) with a growing wait, each try against the cluster as then stored.
      */
-    private void reconcileBlockStorageDriver(Cluster cluster, String containerId) {
-        if (!EksAutoModeBlockStorageDriver.untilDone(() -> reconcileBlockStorageDriverOnce(cluster, containerId),
+    private void reconcileBlockStorageDriver(Cluster cluster, String containerId, Long start) {
+        if (!EksAutoModeBlockStorageDriver.untilDone(() -> reconcileBlockStorageDriverOnce(cluster, containerId, start),
                 EksAutoModeBlockStorageDriver.START_ATTEMPTS, EksAutoModeBlockStorageDriver.FIRST_RETRY_WAIT,
                 Thread::sleep)) {
             LOG.warnv("EKS cluster {0} gets no Auto Mode block storage driver after {1} tries; turning block storage"
@@ -3721,7 +3755,7 @@ public class EksClusterManager
     }
 
     /** One try of {@link #reconcileBlockStorageDriver}: false when a start failed and is worth trying again. */
-    private boolean reconcileBlockStorageDriverOnce(Cluster cluster, String containerId) {
+    boolean reconcileBlockStorageDriverOnce(Cluster cluster, String containerId, Long start) {
         // The image is built or pulled first, outside the cluster's lock, so a build of minutes doesn't hold up a
         // stop, or another cluster's driver; the state is read again under the lock.
         String dockerImage = null;
@@ -3731,21 +3765,31 @@ public class EksClusterManager
                 dockerImage = blockStorageDriverDockerImage();
             }
         } catch (Exception e) {
+            // The relabelling below still runs, so the renamed provisioner keeps the volumes it made; then this try
+            // counts as failed.
             LOG.warnv("Could not prepare the EKS Auto Mode block storage driver's image for cluster {0}: {1}",
                     cluster.getName(), e.getMessage());
-            return false;
+            dockerImage = null;
         }
         synchronized (blockStorageDriverLocks.lockFor(clusterResourceName(cluster))) {
             try {
                 Cluster current = clusterStillStored(cluster).orElse(null);
                 Cluster active = activeClusters.get(clusterResourceName(cluster));
-                // A cluster deleted, or a node replaced or stopped meanwhile, isn't this task's any more. A node is
-                // running (marked when its start ends) before its guest setup, which asks for this, reaches its API.
-                if (current == null || active == null || !containerId.equals(active.getContainerId())) {
+                // Block storage off ends the controller's token whatever the node's state: revoking needs no node.
+                if (current != null && !StorageConfig.blockStorageOn(current.getStorageConfig())) {
+                    revokeBlockStorageToken(cluster);
+                }
+                // A cluster deleted, or a node replaced, stopped or restarted meanwhile (Docker keeps the container's
+                // ID), isn't this task's any more.
+                if (current == null || active == null || !containerId.equals(active.getContainerId())
+                        || !Objects.equals(start, containerStarts.get(containerId))) {
                     return true;
                 }
+                // A node whose API hasn't answered since it started is tried again later.
+                if (!guestReachable(containerId)) {
+                    return false;
+                }
                 if (!StorageConfig.blockStorageOn(current.getStorageConfig())) {
-                    revokeBlockStorageToken(cluster);
                     // A cluster whose driver this Floci started is known, until a stop succeeds, even where the
                     // manifest's install failed; one that had block storage before a restart has its manifest.
                     // Whether the driver still runs is read from the node.
@@ -3847,7 +3891,7 @@ public class EksClusterManager
      * The driver's image as Docker names it, built the first time when Floci's own recipe is configured, pulled when
      * another image is and it is missing.
      */
-    private String blockStorageDriverDockerImage() {
+    String blockStorageDriverDockerImage() {
         String configured = config.services().eks().blockStorageDriverImage();
         if (configured.contains("@")) {
             // docker save writes no name for a digest, so containerd would hold the image under none.
@@ -3961,7 +4005,7 @@ public class EksClusterManager
         }
     }
 
-    private EksBlockStorageCredentials.ClusterRef blockStorageClusterRef(Cluster cluster) {
+    EksBlockStorageCredentials.ClusterRef blockStorageClusterRef(Cluster cluster) {
         return new EksBlockStorageCredentials.ClusterRef(resolveClusterAccountId(cluster), clusterRegion(cluster),
                 cluster.getName());
     }
