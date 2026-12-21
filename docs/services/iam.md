@@ -3033,9 +3033,15 @@ is checked on what the table reads from it, as for the other services it reads. 
 name, its ARN, a partial ARN (`123456789012:function:my-function`, its Region optional) or its resource
 part (`function:my-function`) is the function of that name, an ARN keeping its account and Region beside
 the caller's function of that name. A version or alias written into the name is part of the function
-checked, `function:<name>:<qualifier>`. `Qualifier` names a version or alias only for the provisioned
-concurrency operations, which the Service Reference gives the function's version and alias; for an
-operation it gives the function alone, the function is checked as its name gives it. `AddPermission`'s
+checked, `function:<name>:<qualifier>`. `Qualifier` names a version or alias for the provisioned
+concurrency operations, which the Service Reference gives the function's version and alias, and for
+the operations the Lambda Developer Guide's table restricts to one ("Fine-tuning the Resources and
+Conditions sections of policies"), where botocore documents `Qualifier` as naming it: `AddPermission`,
+`RemovePermission`, `Invoke` and `InvokeWithResponseStream` (as `lambda:InvokeFunction`),
+`ListDurableExecutionsByFunction`, `StopDurableExecutionsByFunction` and the four `FunctionUrlConfig`
+operations. Such a request giving a `Qualifier`, `$LATEST` included, is checked on
+`function:<name>:<qualifier>` and not on the function. For any other operation the reference gives the
+function alone, the function is checked as its name gives it. `AddPermission`'s
 `SourceAccount` is the account of its `SourceArn`, not the function's. An action on a running MicroVM is
 checked against the image Lambda says the caller's MicroVM runs, and a durable execution callback
 against the execution its callback belongs to ("Lambda authorizes callback requests against the ARN of

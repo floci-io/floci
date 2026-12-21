@@ -162,8 +162,11 @@ part in authorizing calls to the function:
   caller's identity policy has to allow the call too.
 - A version or alias written into the function name is part of the function an operation is
   authorized against, so a grant added with `Qualifier` covers a call naming that version or alias,
-  and a grant on the function does not. `Qualifier` itself names a version or alias only for the
-  provisioned-concurrency configuration operations, which act on it; every other operation is
+  and a grant on the function does not. `Qualifier` names a version or alias the same way, `$LATEST`
+  included, for the operations the Lambda Developer Guide restricts to one (`Invoke`,
+  `InvokeWithResponseStream`, `AddPermission`, `RemovePermission`, the function URL configuration
+  operations, `ListDurableExecutionsByFunction` and `StopDurableExecutionsByFunction`), and for the
+  provisioned-concurrency configuration operations, which act on it. Every other operation is
   authorized against the function as its name gives it, as the Service Reference lists the function
   alone for those actions.
 - A statement conditioned on `InvokedViaFunctionUrl` does not admit a direct `Invoke`.
