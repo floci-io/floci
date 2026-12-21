@@ -823,6 +823,43 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
      * C1, NA1); Floci validates before it writes, and a failed call that destroys state is a rough edge no caller
      * depends on.
      */
+    /**
+     * A {@code Principal} key outside IAM's policy grammar ({@code "AWS" | "Federated" | "Service" | "CanonicalUser"},
+     * IAM User Guide, "Grammar of the IAM JSON policy language") is refused with {@code Syntax error at position
+     * (-1,-1)}, alone, beside a valid key or in another case. {@code CanonicalUser}, which the grammar's notes say most
+     * resource-based policies do not support, is refused with Lambda's invalid-principal message. {@code {"*": "*"}},
+     * which the grammar leaves out, is accepted and reads back as {@code "*"} (measured on AWS: PK1).
+     */
+    @Test
+    void refusesAPrincipalKeyOutsideThePolicyGrammar() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-lambda-rp-principal-" + suffix;
+        String fnName = "rp-principal-fn-" + suffix;
+
+        deploy("CreateStack", stackName, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
+        try {
+            String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
+            String grant = ",\"Effect\":\"Allow\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"" + fnArn + "\"";
+            for (String principal : List.of("{\"Foo\":\"000000000000\"}", "{\"aws\":\"000000000000\"}",
+                    "{\"AWS\":\"000000000000\",\"Foo\":\"x\"}")) {
+                assertRefused(fnArn, statement("\"Principal\":" + principal + grant), "Syntax error at position (-1,-1)");
+            }
+            assertRefused(fnArn, statement("\"Principal\":{\"CanonicalUser\":"
+                    + "\"79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be\"}" + grant),
+                    "The provided principal was invalid. Please check the principal and try again.");
+
+            lambdaService.putResourcePolicy("us-east-1", fnArn,
+                    statement("\"Principal\":{\"Federated\":\"cognito-identity.amazonaws.com\"}" + grant));
+            lambdaService.putResourcePolicy("us-east-1", fnArn, statement("\"Principal\":{\"*\":\"*\"}" + grant));
+            String body = given().when().get("/2015-03-31/functions/" + fnName + "/policy")
+                    .then().statusCode(200).extract().asString();
+            JsonNode policy = MAPPER.readTree(MAPPER.readTree(body).path("Policy").stringValue(null));
+            assertEquals("*", policy.path("Statement").path(0).path("Principal").stringValue(null));
+        } finally {
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+        }
+    }
+
     @Test
     void rejectsWhatAwsRejectsWithAwsMessagesAndKeepsTheExistingGrant() throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
