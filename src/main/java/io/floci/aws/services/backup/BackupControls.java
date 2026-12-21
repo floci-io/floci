@@ -6,15 +6,18 @@ import io.floci.aws.services.backup.model.FrameworkControl;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * The controls an AWS Backup Audit Manager framework may hold, the input parameters each takes, and how AWS checks
  * and stores them, as probed in us-east-1. AWS refuses a parameter the control does not take, checks the values of
- * some parameters, and scopes the controls that report on resources to a default list of resource types when the
- * scope sent names none.
+ * some parameters, refuses a resource type it does not know, and scopes the controls that report on resources to a
+ * default list of resource types when the scope sent names none.
  */
 final class BackupControls {
 
@@ -23,6 +26,10 @@ final class BackupControls {
     private static final List<String> RESTORE_TYPES = List.of("RDS", "S3", "Aurora", "EFS", "EC2", "EBS", "DynamoDB",
             "FSx");
     private static final String AIR_GAPPED = "RESOURCES_IN_LOGICALLY_AIR_GAPPED_VAULT";
+    private static final Comparator<String> NULLS_FIRST = Comparator.nullsFirst(Comparator.naturalOrder());
+    private static final Comparator<ControlInputParameter> PARAMETER_ORDER =
+            Comparator.comparing(ControlInputParameter::parameterName, NULLS_FIRST)
+                    .thenComparing(ControlInputParameter::parameterValue, NULLS_FIRST);
 
     /**
      * Each control's parameter names, and the resource types AWS scopes it to when the scope sent names none (null:
@@ -71,6 +78,7 @@ final class BackupControls {
                 }
                 checkValue(name, parameterName, parameter.parameterValue());
             }
+            checkTypes(name, control.controlScope());
             stored.add(new FrameworkControl(List.copyOf(control.controlInputParameters()), name,
                     storedScope(name, rules, control.controlScope())));
         }
@@ -114,11 +122,30 @@ final class BackupControls {
         }
     }
 
+    /**
+     * AWS refuses a resource type it does not know, letter case included. The known types are the ten that
+     * {@code BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN} accepted of every type {@code GetSupportedResourceTypes}
+     * answers (probed); that no control accepts another is inferred. AWS also refuses some known types for some
+     * controls, which is not checked here.
+     */
+    private static void checkTypes(String control, ControlScope scope) {
+        if (scope == null || scope.complianceResourceTypes() == null) {
+            return;
+        }
+        for (String type : scope.complianceResourceTypes()) {
+            if (!ALL_TYPES.contains(type)) {
+                throw BackupAuditException.invalid("Invalid compliance resource type " + type + " in control "
+                        + control + ".");
+            }
+        }
+    }
+
     private static ControlScope storedScope(String control, Rules rules, ControlScope scope) {
-        if (scope == null && AIR_GAPPED.equals(control)) {
-            throw BackupAuditException.invalid("Invalid control scope null. The control scope must include one or"
-                    + " more resource types with or without a single tag key/value pair, or a combination of one"
-                    + " resource type and one resource ID. Choose a valid control scope.");
+        if (AIR_GAPPED.equals(control) && (scope == null || scope.complianceResourceTypes() == null
+                || scope.complianceResourceTypes().isEmpty())) {
+            throw BackupAuditException.invalid("Invalid control scope " + describe(scope) + ". The control scope must"
+                    + " include one or more resource types with or without a single tag key/value pair, or a"
+                    + " combination of one resource type and one resource ID. Choose a valid control scope.");
         }
         if (rules.defaultTypes() == null || (scope != null && scope.complianceResourceTypes() != null)) {
             return scope;
@@ -127,22 +154,46 @@ final class BackupControls {
                 : new ControlScope(scope.complianceResourceIds(), rules.defaultTypes(), scope.tags());
     }
 
-    /**
-     * Whether two frameworks hold the same controls, which AWS refuses in a second framework. The order of the
-     * controls is not significant (probed); neither is the order of a control's parameters (inferred).
-     */
-    static boolean sameControls(List<FrameworkControl> left, List<FrameworkControl> right) {
-        return canonical(left).equals(canonical(right));
+    /** A scope as AWS prints it in a refusal: the fields of its model class, in their order. */
+    private static String describe(ControlScope scope) {
+        return scope == null ? "null" : "ControlScope(complianceResourceIds=" + scope.complianceResourceIds()
+                + ", complianceResourceTypes=" + scope.complianceResourceTypes() + ", tags=" + scope.tags() + ")";
     }
 
-    private static List<String> canonical(List<FrameworkControl> controls) {
+    /**
+     * Whether two frameworks hold the same controls, which AWS refuses in a second framework. The order of the
+     * controls and of a scope's resource types is not significant (probed); neither is the order of a control's
+     * parameters or of a scope's resource ids (inferred). Tags compare as a map, key by key.
+     */
+    static boolean sameControls(List<FrameworkControl> left, List<FrameworkControl> right) {
+        return counts(left).equals(counts(right));
+    }
+
+    /** A control as two frameworks are compared: what it holds, each collection whose order does not count sorted. */
+    private record Canonical(String name, List<ControlInputParameter> parameters, boolean scoped, List<String> ids,
+                             List<String> types, Map<String, String> tags) {
+    }
+
+    private static Map<Canonical, Long> counts(List<FrameworkControl> controls) {
         return controls.stream()
-                .map(control -> new FrameworkControl(control.controlInputParameters().stream()
-                        .sorted(Comparator.comparing(ControlInputParameter::parameterName)
-                                .thenComparing(p -> String.valueOf(p.parameterValue())))
-                        .toList(), control.controlName(), control.controlScope()).toString())
-                .sorted()
+                .map(BackupControls::canonical)
+                .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
+    }
+
+    private static Canonical canonical(FrameworkControl control) {
+        ControlScope scope = control.controlScope();
+        List<ControlInputParameter> parameters = control.controlInputParameters().stream()
+                .sorted(PARAMETER_ORDER)
                 .toList();
+        if (scope == null) {
+            return new Canonical(control.controlName(), parameters, false, null, null, null);
+        }
+        return new Canonical(control.controlName(), parameters, true, sorted(scope.complianceResourceIds()),
+                sorted(scope.complianceResourceTypes()), scope.tags() == null ? null : new HashMap<>(scope.tags()));
+    }
+
+    private static List<String> sorted(List<String> values) {
+        return values == null ? null : values.stream().sorted(NULLS_FIRST).toList();
     }
 
     private static BackupAuditException notAnInteger(String control, String parameter) {

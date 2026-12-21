@@ -295,12 +295,18 @@ terminal state, such as the Terraform provider, see it on the first poll.
 - `UpdateFramework` replaces the description and the controls it sends and keeps what it leaves
   out. It answers `CreationTime`, `FrameworkArn` and `FrameworkName`.
 - `DeleteFramework` answers 200 with an empty body.
-- A create that repeats an `IdempotencyToken` with the same name and controls answers the
-  existing framework; with another name or other controls it is refused as a duplicate. Which
-  members besides the name and controls count is (inferred).
+- A create that repeats an `IdempotencyToken` with the same name and exactly the same controls
+  answers the existing framework. With another name, or controls that differ in anything,
+  even the order of a scope's resource types, it is refused as a duplicate. Which members besides
+  the name and controls count is (inferred).
 - Two frameworks cannot hold the same controls: a create, or an update of another framework,
-  with the controls of an existing one is refused, whatever their order. That the order of a
-  control's parameters does not matter either is (inferred).
+  with the controls of an existing one is refused. The order of the controls and of a scope's
+  resource types does not matter; that the order of a control's parameters and of a scope's
+  resource IDs does not matter either is (inferred). Scope tags compare key by key, so
+  `{"a=b":"c"}` and `{"a":"b=c"}` are different scopes.
+- IAM checks `DescribeFramework`, `UpdateFramework` and `DeleteFramework` against the ARN the
+  framework of that name is stored under, so a statement naming the exact ARN applies and an
+  `aws:ResourceTag` condition reads the framework's tags. The same holds for report plans.
 
 ### Report plans
 
@@ -322,6 +328,7 @@ terminal state, such as the Terraform provider, see it on the first poll.
 - A create that repeats an `IdempotencyToken` with the same name answers the existing plan
   (AWS answers a new `CreationTime` in that reply; Floci answers the stored one). With another
   name it is refused. Whether other members are compared is (inferred).
+- `Regions` `["*"]` covers every Region, as AWS documents; `*` beside a Region is refused.
 - Not checked, as on AWS: whether the S3 bucket exists, and whether a framework ARN in
   `FrameworkArns` names a framework. Not checked by Floci (inferred): the values in `Accounts`
   and `OrganizationUnits`.
@@ -345,7 +352,8 @@ sends the type alone, which is what the SDKs read.
 | `requiredRetentionDays` below 1 | `InvalidParameterValueException` | `Parameter requiredRetentionDays in control {control} must be a positive integer.` (probed with -1; 0 is (inferred)) |
 | `requiredFrequencyUnit` other than `hours` or `days` | `InvalidParameterValueException` | `Invalid parameter requiredFrequencyUnit in control {control}. Received {value} but expected one of [hours, days].` |
 | `maxRestoreTime` not an integer | `InvalidParameterValueException` | `Parameter name-value pair must be either both empty or both non-empty in control maxRestoreTime.` (AWS names the parameter here) |
-| `RESOURCES_IN_LOGICALLY_AIR_GAPPED_VAULT` with no scope | `InvalidParameterValueException` | `Invalid control scope null. The control scope must include one or more resource types with or without a single tag key/value pair, or a combination of one resource type and one resource ID. Choose a valid control scope.` |
+| A resource type in a scope other than the ten listed above, letter case included | `InvalidParameterValueException` | `Invalid compliance resource type {type} in control {control}.` |
+| `RESOURCES_IN_LOGICALLY_AIR_GAPPED_VAULT` with no scope, or a scope that names no resource types | `InvalidParameterValueException` | `Invalid control scope {scope}. The control scope must include one or more resource types with or without a single tag key/value pair, or a combination of one resource type and one resource ID. Choose a valid control scope.`, the scope printed as `null` or as `ControlScope(complianceResourceIds=..., complianceResourceTypes=..., tags=...)` (`[]` for a scope sent with no types is (inferred)) |
 | A framework name already used, the controls of another framework, or a reused token with another request | `AlreadyExistsException` | `A framework with these controls and configurations already exists in this account {account}. To create new framework {name}, change the number or scope of the controls.` |
 | No `ReportPlanName` | `MissingParameterValueException` | `A report plan name is required.` |
 | No `ReportDeliveryChannel` | `MissingParameterValueException` | `A report delivery channel is required.` |
@@ -354,7 +362,7 @@ sends the type alone, which is what the SDKs read.
 | No `ReportTemplate` in the setting | `MissingParameterValueException` | `A report template is required.` |
 | A template AWS does not offer | `InvalidParameterValueException` | `Invalid report template {template}. Supported report templates are RESOURCE_COMPLIANCE_REPORT, CONTROL_COMPLIANCE_REPORT, BACKUP_JOB_REPORT, COPY_JOB_REPORT, RESTORE_JOB_REPORT, RECOVERY_POINTS_REPORT, SCAN_JOB_REPORT. Type a valid report template.` |
 | A format other than `CSV` and `JSON` | `InvalidParameterValueException` | `Invalid delivery format {format}. Choose one or both of the valid formats, JSON and/or CSV.` |
-| A Region that is not an AWS Region | `InvalidParameterValueException` | `Invalid parameter Regions in this request.` |
+| A Region that is not an AWS Region, or `*` beside a Region | `InvalidParameterValueException` | `Invalid parameter Regions in this request.` |
 | A compliance template (`RESOURCE_COMPLIANCE_REPORT`, `CONTROL_COMPLIANCE_REPORT`) without `FrameworkArns`, or with `[]` | `InvalidParameterValueException` | `A collection of framework ARNs is required.` |
 | A compliance template with a value that is not a Backup framework ARN | `InvalidParameterValueException` | `Invalid framework ARN {value}. Make sure framework ARN is valid and try again.` |
 | A job template with `FrameworkArns` | `InvalidParameterValueException` | `Invalid report coverage [{arn}, ...] for selected template {template}. Remove it and try again.` |
@@ -371,6 +379,14 @@ detected: Value '0' at 'maxResults' failed to satisfy constraint: Member must ha
 than or equal to 1`, in the `{"__type":...,"message":...}` body Floci gives validation errors
 (AWS's body has `message` alone); above 1000 the bound is (inferred) from the AWS model.
 
+A member of the wrong JSON type is refused before anything else is checked, as AWS's REST JSON
+deserializer refuses it, with `SerializationException`: a number or a boolean where a string goes
+answers `NUMBER_VALUE can not be converted to a String` (`TRUE_VALUE`, `FALSE_VALUE`), a scalar
+where a list goes `Expected list or null`, an object there `Start of structure or map found where
+not expected.`, and a scalar where a structure goes `Expected null`. Floci sends these in its
+`{"__type":...,"message":...}` body; AWS's has `Message` alone. A JSON `null` inside a list or a
+scope's tags is kept as null (inferred).
+
 Where Floci differs or does not check:
 
 - An update whose `ReportSetting` has no `ReportTemplate` is refused with the create's
@@ -378,10 +394,17 @@ Where Floci differs or does not check:
   `Insufficient privileges to perform this action.`
 - AWS's message gives names 1 to 256 characters, but it accepted a 257-character framework name,
   so Floci checks the grammar only. That report plan names are not limited either is (inferred).
-- Values of parameters other than the four in the table are not checked (inferred). Neither is
-  the rest of AWS's scope grammar, such as which resource types each control accepts (AWS
-  refuses `EBS` for `BACKUP_RECOVERY_POINT_ENCRYPTED` with `Invalid compliance resource type EBS
-  in control BACKUP_RECOVERY_POINT_ENCRYPTED.`).
+  AWS then refuses that name on Describe, Update and Delete with `ValidationException` (`Member
+  must have length less than or equal to 256`), so such a framework cannot be deleted; Floci
+  serves it like any other.
+- Values of parameters other than the four in the table are not checked (inferred). The resource
+  types a scope may name are the ten that `BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN` accepted of
+  every type `GetSupportedResourceTypes` answers; that no control accepts another is (inferred).
+  Which of them each control accepts is not checked (AWS refuses `EBS` for
+  `BACKUP_RECOVERY_POINT_ENCRYPTED` with `Invalid compliance resource type EBS in control
+  BACKUP_RECOVERY_POINT_ENCRYPTED.`).
+- When a scope names all ten resource types, AWS answers them in its own default order; Floci
+  answers them in the order sent, as AWS does for fewer.
 
 ## Configuration
 

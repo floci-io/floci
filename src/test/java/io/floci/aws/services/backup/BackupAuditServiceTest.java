@@ -20,6 +20,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -634,6 +637,157 @@ class BackupAuditServiceTest {
         assertFalse(BackupAuditService.isAuditArn("not-an-arn"));
     }
 
+    // ── Review follow-ups: IAM lookups, scope comparison, scope types, Regions, tag reads ────────────────
+
+    /** IAM finds the ARN a framework or report plan of a name is stored under, the id Backup minted included. */
+    @Test
+    void iamFindsTheStoredArnOfAFrameworkOrReportPlanByItsName() {
+        String frameworkArn = service.createFramework("fw", null, List.of(control("BACKUP_RECOVERY_POINT_ENCRYPTED")),
+                Map.of(), null, REGION).getFrameworkArn();
+        String planArn = service.createReportPlan("plan", null, channel(null, null),
+                setting("BACKUP_JOB_REPORT", null), Map.of(), null, REGION).getReportPlanArn();
+        BackupStoredResourceArns arns = new BackupStoredResourceArns(mock(BackupService.class), service);
+
+        assertEquals(Optional.of(frameworkArn), arns.find("framework", List.of("fw"), REGION));
+        assertEquals(Optional.of(planArn), arns.find("reportPlan", List.of("plan"), REGION));
+        assertEquals(Optional.empty(), arns.find("framework", List.of("plan"), REGION));
+        assertEquals(Optional.empty(), arns.find("reportPlan", List.of("fw"), REGION));
+        assertEquals(Optional.empty(), arns.find("framework", List.of("fw"), "us-east-1"));
+        assertEquals(Optional.empty(), arns.find("backupVault", List.of("fw"), REGION));
+        assertEquals(Optional.empty(), arns.find("framework", List.of(), REGION));
+    }
+
+    /** AWS refused a second framework whose scope named the same resource types in another order. */
+    @Test
+    void secondFrameworkWithTheSameResourceTypesInAnotherOrderIsRefused() {
+        service.createFramework("fw", null, List.of(scoped(new ControlScope(null, List.of("S3", "EBS"), null))),
+                Map.of(), null, REGION);
+
+        assertRefused("AlreadyExistsException", exists("twin"), () -> service.createFramework("twin", null,
+                List.of(scoped(new ControlScope(null, List.of("EBS", "S3"), null))), Map.of(), null, REGION));
+        assertEquals(List.of("S3", "EBS"), firstScope("fw").complianceResourceTypes());
+    }
+
+    /** The order of a control's parameters, or of a scope's resource ids, does not make another control (inferred). */
+    @Test
+    void secondFrameworkWithTheSameParametersOrResourceIdsInAnotherOrderIsRefused() {
+        String control = "BACKUP_PLAN_MIN_FREQUENCY_AND_MIN_RETENTION_CHECK";
+        service.createFramework("fw", null, List.of(new FrameworkControl(List.of(param("requiredRetentionDays", "35"),
+                param("requiredFrequencyUnit", "hours")), control, null)), Map.of(), null, REGION);
+        assertRefused("AlreadyExistsException", exists("twin"), () -> service.createFramework("twin", null,
+                List.of(new FrameworkControl(List.of(param("requiredFrequencyUnit", "hours"),
+                        param("requiredRetentionDays", "35")), control, null)), Map.of(), null, REGION));
+
+        service.createFramework("ids", null, List.of(scoped(new ControlScope(List.of("a", "b"), List.of("S3"), null))),
+                Map.of(), null, REGION);
+        assertRefused("AlreadyExistsException", exists("ids_twin"), () -> service.createFramework("ids_twin", null,
+                List.of(scoped(new ControlScope(List.of("b", "a"), List.of("S3"), null))), Map.of(), null, REGION));
+    }
+
+    /** Scope tags compare key by key: {@code {"a=b":"c"}} and {@code {"a":"b=c"}} are two frameworks on AWS. */
+    @Test
+    void scopeTagsThatPrintAlikeAreDifferentControls() {
+        service.createFramework("fw", null, List.of(scoped(new ControlScope(null, null, Map.of("a=b", "c")))),
+                Map.of(), null, REGION);
+
+        assertNotNull(service.createFramework("other", null,
+                List.of(scoped(new ControlScope(null, null, Map.of("a", "b=c")))), Map.of(), null, REGION));
+    }
+
+    /** A token replay must repeat the controls exactly: AWS refused one whose resource types were reordered. */
+    @Test
+    void repeatedTokenWithReorderedResourceTypesIsRefused() {
+        service.createFramework("fw", null, List.of(scoped(new ControlScope(null, List.of("RDS", "EFS"), null))),
+                Map.of(), "tok-1", REGION);
+
+        assertRefused("AlreadyExistsException", exists("fw"), () -> service.createFramework("fw", null,
+                List.of(scoped(new ControlScope(null, List.of("EFS", "RDS"), null))), Map.of(), "tok-1", REGION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"NOPE", "s3", "DocumentDB", "StorageGateway"})
+    void unknownResourceTypeIsRefused(String type) {
+        assertRefused("InvalidParameterValueException", "Invalid compliance resource type " + type
+                        + " in control BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN.",
+                () -> service.createFramework("fw", null,
+                        List.of(scoped(new ControlScope(null, List.of("S3", type), null))), Map.of(), null, REGION));
+    }
+
+    @Test
+    void everyKnownResourceTypeIsAccepted() {
+        service.createFramework("fw", null, List.of(scoped(new ControlScope(null, ALL_TYPES, null))), Map.of(), null,
+                REGION);
+
+        assertEquals(ALL_TYPES, firstScope("fw").complianceResourceTypes());
+    }
+
+    /** AWS prints the scope it refuses for the air-gapped vault control, whose scope must name resource types. */
+    @Test
+    void airGappedVaultControlRefusesAScopeWithoutResourceTypes() {
+        assertRefused("InvalidParameterValueException", "Invalid control scope ControlScope(complianceResourceIds=null,"
+                        + " complianceResourceTypes=null, tags=null). The control scope must include one or more resource"
+                        + " types with or without a single tag key/value pair, or a combination of one resource type and"
+                        + " one resource ID. Choose a valid control scope.",
+                () -> airGapped(new ControlScope(null, null, null)));
+        assertRefused("InvalidParameterValueException", "Invalid control scope ControlScope(complianceResourceIds=null,"
+                        + " complianceResourceTypes=null, tags={k=v}). The control scope must include one or more"
+                        + " resource types with or without a single tag key/value pair, or a combination of one resource"
+                        + " type and one resource ID. Choose a valid control scope.",
+                () -> airGapped(new ControlScope(null, null, Map.of("k", "v"))));
+        assertRefused("InvalidParameterValueException", "Invalid control scope ControlScope(complianceResourceIds=null,"
+                        + " complianceResourceTypes=[], tags=null). The control scope must include one or more resource"
+                        + " types with or without a single tag key/value pair, or a combination of one resource type and"
+                        + " one resource ID. Choose a valid control scope.",
+                () -> airGapped(new ControlScope(null, List.of(), null)));
+    }
+
+    /** AWS documents and accepts {@code ["*"]} as every Region, and refuses it beside a Region. */
+    @Test
+    void reportSettingTakesTheAllRegionsWildcardAlone() {
+        ReportPlan plan = service.createReportPlan("plan", null, channel(null, null),
+                new ReportSetting("BACKUP_JOB_REPORT", null, null, null, List.of("*")), Map.of(), null, REGION);
+        assertEquals(List.of("*"), plan.getReportSetting().regions());
+
+        assertRefused("InvalidParameterValueException", "Invalid parameter Regions in this request.",
+                () -> service.createReportPlan("other", null, channel(null, null),
+                        new ReportSetting("BACKUP_JOB_REPORT", null, null, null, List.of("*", "us-east-1")),
+                        Map.of(), null, REGION));
+    }
+
+    /**
+     * Tag reads copy the stored map under the lock tag writes hold, so neither ListTags nor an IAM tag lookup sees
+     * the map while a write changes it. Without the lock the copies fail with ConcurrentModificationException.
+     */
+    @Test
+    void tagReadsDoNotRaceTagWrites() throws Exception {
+        String arn = service.createFramework("fw", null, List.of(control("BACKUP_RECOVERY_POINT_ENCRYPTED")),
+                Map.of(), null, REGION).getFrameworkArn();
+        BackupStoredResourceArns arns = new BackupStoredResourceArns(mock(BackupService.class), service);
+        List<Throwable> failures = new CopyOnWriteArrayList<>();
+        AtomicBoolean done = new AtomicBoolean();
+        Thread writer = new Thread(() -> {
+            for (int i = 0; i < 20_000 && failures.isEmpty(); i++) {
+                service.tagResource(arn, Map.of("k" + (i % 64), "v"));
+                service.untagResource(arn, List.of("k" + ((i + 32) % 64)));
+            }
+            done.set(true);
+        });
+        writer.start();
+        try {
+            while (!done.get() && failures.isEmpty()) {
+                try {
+                    service.listTags(arn);
+                    arns.storedTags(arn);
+                } catch (RuntimeException e) {
+                    failures.add(e);
+                }
+            }
+        } finally {
+            writer.join();
+        }
+        assertEquals(List.of(), failures);
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────────────
 
     private void createWith(String controlName, ControlInputParameter... parameters) {
@@ -643,6 +797,16 @@ class BackupAuditServiceTest {
 
     private ControlScope firstScope(String framework) {
         return service.describeFramework(framework, REGION).getFrameworkControls().getFirst().controlScope();
+    }
+
+    private static FrameworkControl scoped(ControlScope scope) {
+        return new FrameworkControl(List.of(), "BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN", scope);
+    }
+
+    private void airGapped(ControlScope scope) {
+        service.createFramework("air", null, List.of(new FrameworkControl(List.of(param("recoveryPointAgeValue", "1"),
+                param("recoveryPointAgeUnit", "days")), "RESOURCES_IN_LOGICALLY_AIR_GAPPED_VAULT", scope)), Map.of(),
+                null, REGION);
     }
 
     private static FrameworkControl control(String name) {

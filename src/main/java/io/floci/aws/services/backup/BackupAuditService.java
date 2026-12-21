@@ -1,11 +1,11 @@
 package io.floci.aws.services.backup;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.backup.model.ControlInputParameter;
@@ -48,6 +48,7 @@ public class BackupAuditService {
             "CONTROL_COMPLIANCE_REPORT");
     private static final Set<String> FORMATS = Set.of("CSV", "JSON");
     private static final List<String> DEFAULT_FORMATS = List.of("CSV");
+    private static final List<String> ALL_REGIONS = List.of("*");
     // AWS's message says 1 to 256 characters, but it accepted a 257-character name, so only the grammar is checked.
     private static final Pattern NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
     private static final int MAX_PAGE = 1000;
@@ -88,9 +89,10 @@ public class BackupAuditService {
                 Optional<Framework> replay = frameworks(region).stream()
                         .filter(f -> idempotencyToken.equals(f.getIdempotencyToken()))
                         .findFirst();
+                // A replay must repeat the controls exactly: AWS refuses one whose resource types are reordered.
                 if (replay.isPresent()) {
                     if (replay.get().getFrameworkName().equals(name)
-                            && BackupControls.sameControls(replay.get().getFrameworkControls(), stored)) {
+                            && replay.get().getFrameworkControls().equals(stored)) {
                         return replay.get();
                     }
                     throw frameworkExists(name);
@@ -112,6 +114,11 @@ public class BackupAuditService {
             frameworkStore.put(key(region, name), framework);
             return framework;
         }
+    }
+
+    /** The ARN the caller's framework of {@code name} in the Region is stored under, for IAM. */
+    Optional<String> frameworkArn(String name, String region) {
+        return frameworkStore.get(key(region, name)).map(Framework::getFrameworkArn);
     }
 
     public Framework describeFramework(String name, String region) {
@@ -151,14 +158,12 @@ public class BackupAuditService {
 
     public PaginatedResult<Framework> listFrameworks(Integer maxResults, String nextToken, String region) {
         if (maxResults != null && maxResults < 1) {
-            throw new AwsException("ValidationException", "1 validation error detected: Value '" + maxResults
-                    + "' at 'maxResults' failed to satisfy constraint: Member must have value greater than or equal to 1",
-                    400);
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.valueTooSmall("maxResults", String.valueOf(maxResults), 1));
         }
         if (maxResults != null && maxResults > MAX_PAGE) {
-            throw new AwsException("ValidationException", "1 validation error detected: Value '" + maxResults
-                    + "' at 'maxResults' failed to satisfy constraint: Member must have value less than or equal to "
-                    + MAX_PAGE, 400);
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.valueTooLarge("maxResults", String.valueOf(maxResults), MAX_PAGE));
         }
         List<Framework> all = frameworks(region).stream()
                 .sorted(Comparator.comparing(Framework::getFrameworkName))
@@ -228,6 +233,11 @@ public class BackupAuditService {
             reportPlanStore.put(key(region, name), plan);
             return plan;
         }
+    }
+
+    /** The ARN the caller's report plan of {@code name} in the Region is stored under, for IAM. */
+    Optional<String> reportPlanArn(String name, String region) {
+        return reportPlanStore.get(key(region, name)).map(ReportPlan::getReportPlanArn);
     }
 
     public ReportPlan describeReportPlan(String name, String region) {
@@ -309,9 +319,12 @@ public class BackupAuditService {
         }
         List<String> frameworkArns = orEmpty(setting.frameworkArns());
         List<String> regions = orEmpty(setting.regions());
-        for (String region : regions) {
-            if (!AwsRegions.isRegionId(region)) {
-                throw BackupAuditException.invalid("Invalid parameter Regions in this request.");
+        // "*" alone covers every Region; beside a Region AWS refuses it.
+        if (!regions.equals(ALL_REGIONS)) {
+            for (String region : regions) {
+                if (!AwsRegions.isRegionId(region)) {
+                    throw BackupAuditException.invalid("Invalid parameter Regions in this request.");
+                }
             }
         }
         if (COMPLIANCE_TEMPLATES.contains(template)) {
@@ -348,7 +361,9 @@ public class BackupAuditService {
     }
 
     public Map<String, String> listTags(String arn) {
-        return new HashMap<>(tagsOf(arn));
+        synchronized (lock) {
+            return new HashMap<>(tagsOf(arn));
+        }
     }
 
     public void tagResource(String arn, Map<String, String> tags) {
@@ -367,10 +382,12 @@ public class BackupAuditService {
 
     /** The tags an {@link #isAuditArn audit ARN} names, for an IAM {@code aws:ResourceTag} condition; none if it names nothing. */
     Map<String, String> storedTags(String arn) {
-        return findFramework(arn).map(Framework::getTags)
-                .or(() -> findReportPlan(arn).map(ReportPlan::getTags))
-                .map(StoredResourceArns::withEmptyValues)
-                .orElse(Map.of());
+        synchronized (lock) {
+            return findFramework(arn).map(Framework::getTags)
+                    .or(() -> findReportPlan(arn).map(ReportPlan::getTags))
+                    .map(StoredResourceArns::withEmptyValues)
+                    .orElse(Map.of());
+        }
     }
 
     private Map<String, String> tagsOf(String arn) {

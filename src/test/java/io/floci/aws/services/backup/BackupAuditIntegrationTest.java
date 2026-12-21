@@ -45,6 +45,8 @@ class BackupAuditIntegrationTest {
     private static final String AUTH = "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20261219/" + REGION
             + "/backup/aws4_request";
     private static final String BUCKET = "audit-reports";
+    private static final String CHANNEL = "\"ReportDeliveryChannel\":{\"S3BucketName\":\"" + BUCKET + "\"}";
+    private static final String JOB = "\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\"}";
 
     private final String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     private final List<String> frameworks = new ArrayList<>();
@@ -277,8 +279,7 @@ class BackupAuditIntegrationTest {
         assertEquals("Framework nope_" + suffix + " not found in account " + ACCOUNT + ".", body.get("Message"));
 
         String name = reportPlan("dup");
-        String create = "{\"ReportPlanName\":\"" + name + "\",\"ReportDeliveryChannel\":{\"S3BucketName\":\"" + BUCKET
-                + "\"},\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\"}}";
+        String create = reportPlanBody(name, JOB);
         request().body(create).post("/audit/report-plans").then().statusCode(200);
         Response duplicate = request().body(create).post("/audit/report-plans");
         duplicate.then().statusCode(400).header("X-Amzn-Errortype", "AlreadyExistsException");
@@ -325,9 +326,7 @@ class BackupAuditIntegrationTest {
     @Test
     void reportPlanTemplateCannotChange() {
         String name = reportPlan("template");
-        request().body("{\"ReportPlanName\":\"" + name + "\",\"ReportDeliveryChannel\":{\"S3BucketName\":\"" + BUCKET
-                + "\"},\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\"}}").post("/audit/report-plans")
-                .then().statusCode(200);
+        request().body(reportPlanBody(name, JOB)).post("/audit/report-plans").then().statusCode(200);
 
         request().body("{\"ReportSetting\":{\"ReportTemplate\":\"RESTORE_JOB_REPORT\"}}")
                 .put("/audit/report-plans/" + name)
@@ -352,8 +351,9 @@ class BackupAuditIntegrationTest {
     }
 
     static Stream<Arguments> refusals() {
-        String channel = "\"ReportDeliveryChannel\":{\"S3BucketName\":\"" + BUCKET + "\"}";
-        String job = "\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\"}";
+        String channel = CHANNEL;
+        String job = JOB;
+        // Rows that leave out or empty a member build the body by hand; the rest go through reportPlanBody.
         String fwArn = "arn:aws:backup:" + REGION + ":" + ACCOUNT + ":framework:x-1";
         return Stream.of(
                 Arguments.of("/audit/frameworks", "{\"FrameworkControls\":[{\"ControlName\":\"BACKUP_RECOVERY_POINT_ENCRYPTED\"}]}",
@@ -382,7 +382,7 @@ class BackupAuditIntegrationTest {
                                 + " one resource type and one resource ID. Choose a valid control scope."),
                 Arguments.of("/audit/report-plans", "{" + channel + "," + job + "}",
                         "MissingParameterValueException", "A report plan name is required."),
-                Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"bad-name\"," + channel + "," + job + "}",
+                Arguments.of("/audit/report-plans", reportPlanBody("bad-name", job),
                         "InvalidParameterValueException", "Invalid report plan name bad-name. Report plan names must be"
                                 + " between 1 and 256 characters, start with a letter (A-Z and a-z), and consist only of"
                                 + " letters, numbers (0-9), and underscores (_). Type a valid report plan name."),
@@ -390,23 +390,35 @@ class BackupAuditIntegrationTest {
                         "MissingParameterValueException", "A report delivery channel is required."),
                 Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\"," + channel + "}",
                         "MissingParameterValueException", "A report setting is required."),
-                Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\"," + channel + ",\"ReportSetting\":{}}",
+                Arguments.of("/audit/report-plans", reportPlanBody("p", "\"ReportSetting\":{}"),
                         "MissingParameterValueException", "A report template is required."),
                 Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\",\"ReportDeliveryChannel\":{}," + job + "}",
                         "MissingParameterValueException", "An S3 bucket name is required."),
-                Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\"," + channel + ",\"ReportSetting\":{\"ReportTemplate\":\"NOPE\"}}",
+                Arguments.of("/audit/report-plans", reportPlanBody("p", "\"ReportSetting\":{\"ReportTemplate\":\"NOPE\"}"),
                         "InvalidParameterValueException", "Invalid report template NOPE. Supported report templates are"
                                 + " RESOURCE_COMPLIANCE_REPORT, CONTROL_COMPLIANCE_REPORT, BACKUP_JOB_REPORT, COPY_JOB_REPORT,"
                                 + " RESTORE_JOB_REPORT, RECOVERY_POINTS_REPORT, SCAN_JOB_REPORT. Type a valid report template."),
                 Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\",\"ReportDeliveryChannel\":{\"S3BucketName\":\"b\",\"Formats\":[\"XML\"]}," + job + "}",
                         "InvalidParameterValueException", "Invalid delivery format XML. Choose one or both of the valid formats, JSON and/or CSV."),
-                Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\"," + channel + ",\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\",\"Regions\":[\"mars-1\"]}}",
+                Arguments.of("/audit/report-plans", reportPlanBody("p", "\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\",\"Regions\":[\"mars-1\"]}"),
                         "InvalidParameterValueException", "Invalid parameter Regions in this request."),
-                Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\"," + channel + ",\"ReportSetting\":{\"ReportTemplate\":\"CONTROL_COMPLIANCE_REPORT\"}}",
+                Arguments.of("/audit/report-plans", reportPlanBody("p", "\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\",\"Regions\":[\"*\",\"" + REGION + "\"]}"),
+                        "InvalidParameterValueException", "Invalid parameter Regions in this request."),
+                Arguments.of("/audit/frameworks", "{\"FrameworkName\":\"none\",\"FrameworkControls\":[{\"ControlName\":\"BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN\","
+                                + "\"ControlScope\":{\"ComplianceResourceTypes\":[\"NOPE\"]}}]}",
+                        "InvalidParameterValueException", "Invalid compliance resource type NOPE in control"
+                                + " BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN."),
+                Arguments.of("/audit/frameworks", "{\"FrameworkName\":\"none\",\"FrameworkControls\":[{\"ControlName\":\"RESOURCES_IN_LOGICALLY_AIR_GAPPED_VAULT\","
+                                + "\"ControlScope\":{}}]}",
+                        "InvalidParameterValueException", "Invalid control scope ControlScope(complianceResourceIds=null,"
+                                + " complianceResourceTypes=null, tags=null). The control scope must include one or more"
+                                + " resource types with or without a single tag key/value pair, or a combination of one"
+                                + " resource type and one resource ID. Choose a valid control scope."),
+                Arguments.of("/audit/report-plans", reportPlanBody("p", "\"ReportSetting\":{\"ReportTemplate\":\"CONTROL_COMPLIANCE_REPORT\"}"),
                         "InvalidParameterValueException", "A collection of framework ARNs is required."),
-                Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\"," + channel + ",\"ReportSetting\":{\"ReportTemplate\":\"RESOURCE_COMPLIANCE_REPORT\",\"FrameworkArns\":[\"not-an-arn\"]}}",
+                Arguments.of("/audit/report-plans", reportPlanBody("p", "\"ReportSetting\":{\"ReportTemplate\":\"RESOURCE_COMPLIANCE_REPORT\",\"FrameworkArns\":[\"not-an-arn\"]}"),
                         "InvalidParameterValueException", "Invalid framework ARN not-an-arn. Make sure framework ARN is valid and try again."),
-                Arguments.of("/audit/report-plans", "{\"ReportPlanName\":\"p\"," + channel + ",\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\",\"FrameworkArns\":[\"" + fwArn + "\"]}}",
+                Arguments.of("/audit/report-plans", reportPlanBody("p", "\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\",\"FrameworkArns\":[\"" + fwArn + "\"]}"),
                         "InvalidParameterValueException", "Invalid report coverage [" + fwArn + "] for selected template"
                                 + " BACKUP_JOB_REPORT. Remove it and try again."));
     }
@@ -421,10 +433,93 @@ class BackupAuditIntegrationTest {
                 .body("Code", nullValue());
     }
 
+    /**
+     * A member of the wrong JSON type is refused before anything is validated, as AWS's REST JSON deserializer refused
+     * each of these: a number or a boolean is never stored as a string, and a scalar list is never read as an empty
+     * one.
+     */
+    @ParameterizedTest
+    @MethodSource("wronglyTyped")
+    void wronglyTypedMembersAreRefusedAsAwsDeserializesThem(String method, String path, String body, String message) {
+        request().body(body).request(method, path)
+                .then().statusCode(400)
+                .header("X-Amzn-Errortype", "SerializationException")
+                .body("message", equalTo(message));
+    }
+
+    static Stream<Arguments> wronglyTyped() {
+        String encrypted = "[{\"ControlName\":\"BACKUP_RECOVERY_POINT_ENCRYPTED\"}]";
+        String plan = "{\"ControlName\":\"BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN\",\"ControlScope\":";
+        return Stream.of(
+                Arguments.of("POST", "/audit/frameworks", "{\"FrameworkName\":123,\"FrameworkControls\":" + encrypted + "}",
+                        "NUMBER_VALUE can not be converted to a String"),
+                Arguments.of("POST", "/audit/frameworks", "{\"FrameworkName\":true,\"FrameworkControls\":" + encrypted + "}",
+                        "TRUE_VALUE can not be converted to a String"),
+                Arguments.of("POST", "/audit/frameworks", "{\"FrameworkName\":\"x\",\"FrameworkControls\":{\"ControlName\":\"BACKUP_RECOVERY_POINT_ENCRYPTED\"}}",
+                        "Start of structure or map found where not expected."),
+                Arguments.of("POST", "/audit/frameworks", "{\"FrameworkName\":\"x\",\"FrameworkControls\":[{\"ControlName\":\"BACKUP_RECOVERY_POINT_MINIMUM_RETENTION_CHECK\","
+                                + "\"ControlInputParameters\":[{\"ParameterName\":\"requiredRetentionDays\",\"ParameterValue\":35}]}]}",
+                        "NUMBER_VALUE can not be converted to a String"),
+                Arguments.of("POST", "/audit/frameworks", "{\"FrameworkName\":\"x\",\"FrameworkControls\":[" + plan + "{\"Tags\":{\"k\":5}}}]}",
+                        "NUMBER_VALUE can not be converted to a String"),
+                Arguments.of("POST", "/audit/frameworks", "{\"FrameworkName\":\"x\",\"FrameworkControls\":[" + plan + "{\"ComplianceResourceTypes\":\"S3\"}}]}",
+                        "Expected list or null"),
+                Arguments.of("PUT", "/audit/frameworks/x", "{\"FrameworkDescription\":7}",
+                        "NUMBER_VALUE can not be converted to a String"),
+                Arguments.of("POST", "/audit/report-plans", "{\"ReportPlanName\":123," + CHANNEL + "," + JOB + "}",
+                        "NUMBER_VALUE can not be converted to a String"),
+                Arguments.of("POST", "/audit/report-plans", "{\"ReportPlanName\":\"p\",\"ReportDeliveryChannel\":{\"S3BucketName\":\"" + BUCKET
+                                + "\",\"Formats\":\"JSON\"}," + JOB + "}",
+                        "Expected list or null"),
+                Arguments.of("POST", "/audit/report-plans", "{\"ReportPlanName\":\"p\",\"ReportDeliveryChannel\":{\"S3BucketName\":\"" + BUCKET
+                                + "\",\"Formats\":{\"x\":\"JSON\"}}," + JOB + "}",
+                        "Start of structure or map found where not expected."),
+                Arguments.of("POST", "/audit/report-plans", "{\"ReportPlanName\":\"p\",\"ReportDeliveryChannel\":{\"S3BucketName\":\"" + BUCKET
+                                + "\",\"Formats\":[5]}," + JOB + "}",
+                        "NUMBER_VALUE can not be converted to a String"),
+                Arguments.of("POST", "/audit/report-plans", "{\"ReportPlanName\":\"p\",\"ReportDeliveryChannel\":{\"S3BucketName\":123}," + JOB + "}",
+                        "NUMBER_VALUE can not be converted to a String"),
+                Arguments.of("POST", "/audit/report-plans", reportPlanBody("p", "\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\",\"Regions\":\"" + REGION + "\"}"),
+                        "Expected list or null"),
+                Arguments.of("POST", "/audit/report-plans", "{\"ReportPlanName\":\"p\",\"ReportDeliveryChannel\":\"x\"," + JOB + "}",
+                        "Expected null"),
+                Arguments.of("PUT", "/audit/report-plans/p", "{\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\",\"Regions\":\"" + REGION + "\"}}",
+                        "Expected list or null"));
+    }
+
+    /** A JSON null in a scope's tags or resource ids is kept as null, never stored as the text "null". */
+    @Test
+    void aJsonNullInAScopeIsNotStoredAsText() {
+        String name = framework("null_scope");
+        createFramework(name, "{\"ControlName\":\"BACKUP_RECOVERY_POINT_ENCRYPTED\",\"ControlScope\":{"
+                + "\"ComplianceResourceIds\":[null],\"Tags\":{\"k\":null,\"test\":\"" + name + "\"}}}");
+
+        request().get("/audit/frameworks/" + name).then().statusCode(200)
+                .body("FrameworkControls[0].ControlScope.Tags.k", nullValue())
+                .body("FrameworkControls[0].ControlScope.Tags", hasKey("k"))
+                .body("FrameworkControls[0].ControlScope.ComplianceResourceIds[0]", nullValue());
+    }
+
+    /** {@code Regions: ["*"]} covers every Region; AWS accepts it and answers it back. */
+    @Test
+    void reportPlanTakesTheAllRegionsWildcard() {
+        String name = reportPlan("all_regions");
+        request().body(reportPlanBody(name, "\"ReportSetting\":{\"ReportTemplate\":\"BACKUP_JOB_REPORT\",\"Regions\":[\"*\"]}"))
+                .post("/audit/report-plans").then().statusCode(200);
+
+        request().get("/audit/report-plans/" + name).then().statusCode(200)
+                .body("ReportPlan.ReportSetting.Regions", equalTo(List.of("*")));
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────────────
 
     private RequestSpecification request() {
         return given().header("Authorization", AUTH).contentType("application/json");
+    }
+
+    /** A report plan create of {@code name} delivering to the test bucket, with the setting member given. */
+    private static String reportPlanBody(String name, String setting) {
+        return "{\"ReportPlanName\":\"" + name + "\"," + CHANNEL + "," + setting + "}";
     }
 
     private String framework(String label) {

@@ -556,6 +556,7 @@ public class BackupController {
     public Response createFramework(@Context HttpHeaders headers, String body) throws IOException {
         String region = regionResolver.resolveRegion(headers);
         JsonNode req = readBody(body);
+        BackupRequestShapes.check("CreateFramework", req);
         Framework framework = audit.createFramework(textOrNull(req, "FrameworkName"),
                 textOrNull(req, "FrameworkDescription"), readControls(req.path("FrameworkControls")),
                 readStringMap(req, "FrameworkTags"), textOrNull(req, "IdempotencyToken"), region);
@@ -587,6 +588,7 @@ public class BackupController {
     public Response updateFramework(@Context HttpHeaders headers, @PathParam("frameworkName") String name,
                                     String body) throws IOException {
         JsonNode req = readBody(body);
+        BackupRequestShapes.check("UpdateFramework", req);
         Framework framework = audit.updateFramework(name, textOrNull(req, "FrameworkDescription"),
                 readControls(req.path("FrameworkControls")), regionResolver.resolveRegion(headers));
         ObjectNode out = objectMapper.createObjectNode();
@@ -633,6 +635,7 @@ public class BackupController {
     public Response createReportPlan(@Context HttpHeaders headers, String body) throws IOException {
         String region = regionResolver.resolveRegion(headers);
         JsonNode req = readBody(body);
+        BackupRequestShapes.check("CreateReportPlan", req);
         ReportPlan plan = audit.createReportPlan(textOrNull(req, "ReportPlanName"),
                 textOrNull(req, "ReportPlanDescription"), readChannel(req.path("ReportDeliveryChannel")),
                 readSetting(req.path("ReportSetting")), readStringMap(req, "ReportPlanTags"),
@@ -654,6 +657,7 @@ public class BackupController {
     public Response updateReportPlan(@Context HttpHeaders headers, @PathParam("reportPlanName") String name,
                                      String body) throws IOException {
         JsonNode req = readBody(body);
+        BackupRequestShapes.check("UpdateReportPlan", req);
         ReportPlan plan = audit.updateReportPlan(name, textOrNull(req, "ReportPlanDescription"),
                 readChannel(req.path("ReportDeliveryChannel")), readSetting(req.path("ReportSetting")),
                 regionResolver.resolveRegion(headers));
@@ -770,8 +774,14 @@ public class BackupController {
                 listOrNull(node.path("Regions")));
     }
 
+    /** A list member as sent, a JSON null element kept as null; its shape was checked by {@link BackupRequestShapes}. */
     private static List<String> listOrNull(JsonNode node) {
-        return node.isMissingNode() || node.isNull() ? null : readStringList(node);
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        List<String> result = new ArrayList<>();
+        node.forEach(element -> result.add(element.isNull() ? null : JsonNodes.asText(element)));
+        return result;
     }
 
     private static Map<String, String> mapOrNull(JsonNode node) {
@@ -779,7 +789,8 @@ public class BackupController {
             return null;
         }
         Map<String, String> result = new LinkedHashMap<>();
-        node.properties().forEach(entry -> result.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        node.properties().forEach(entry -> result.put(entry.getKey(),
+                entry.getValue().isNull() ? null : JsonNodes.asText(entry.getValue())));
         return result;
     }
 
