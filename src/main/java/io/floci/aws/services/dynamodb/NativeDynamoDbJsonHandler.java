@@ -2428,7 +2428,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDescribeTimeToLive(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
+        String tableName = requireTableNameParameter(request, "TableName");
+        DynamoDbTableNames.resolveWithRegion(tableName, region);
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
         String tableStatus = table.getTableStatus();
         if ("CREATING".equals(tableStatus) || "DELETING".equals(tableStatus)) {
@@ -2438,7 +2439,7 @@ public class NativeDynamoDbJsonHandler {
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode ttlDesc = objectMapper.createObjectNode();
-        if (table.isTtlEnabled() && table.getTtlAttributeName() != null) {
+        if (table.isTtlActive()) {
             ttlDesc.put("TimeToLiveStatus", "ENABLED");
             ttlDesc.put("AttributeName", table.getTtlAttributeName());
         } else {
@@ -2449,14 +2450,29 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleUpdateTimeToLive(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
+        String tableName = requireTableNameParameter(request, "TableName");
+        DynamoDbTableNames.resolveWithRegion(tableName, region);
         JsonNode spec = request.path("TimeToLiveSpecification");
-        String ttlAttributeName = JsonNodes.asText(spec.path("AttributeName"));
-        if (ttlAttributeName == null || ttlAttributeName.isBlank()) {
-            throw new AwsException("ValidationException",
-                    "TimeToLiveSpecification.AttributeName must not be empty", 400);
+        if (spec.isMissingNode() || spec.isNull()) {
+            throwValidationErrors(List.of(SmithyValidationErrors.notNull("timeToLiveSpecification")));
         }
-        boolean enabled = JsonNodes.asBoolean(spec.path("Enabled"), false);
+        List<String> violations = new ArrayList<>();
+        String ttlAttributeName = JsonNodes.asText(spec.path("AttributeName"), null);
+        String attributePath = "timeToLiveSpecification.attributeName";
+        if (ttlAttributeName == null) {
+            violations.add(SmithyValidationErrors.notNull(attributePath));
+        } else {
+            String lengthViolation = SmithyValidationErrors.lengthOutOfRange(attributePath, ttlAttributeName, 1, 255);
+            if (lengthViolation != null) {
+                violations.add(lengthViolation);
+            }
+        }
+        JsonNode enabledNode = spec.path("Enabled");
+        if (enabledNode.isMissingNode() || enabledNode.isNull()) {
+            violations.add(SmithyValidationErrors.notNull("timeToLiveSpecification.enabled"));
+        }
+        throwValidationErrors(violations);
+        boolean enabled = JsonNodes.asBoolean(enabledNode, false);
 
         dynamoDbService.updateTimeToLive(tableName, ttlAttributeName, enabled, region);
 

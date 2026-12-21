@@ -242,6 +242,9 @@ public class TableDefinition {
     public boolean isTtlEnabled() { return ttlEnabled; }
     public void setTtlEnabled(boolean ttlEnabled) { this.ttlEnabled = ttlEnabled; }
 
+    @JsonIgnore
+    public boolean isTtlActive() { return ttlEnabled && ttlAttributeName != null; }
+
     public boolean isPointInTimeRecoveryEnabled() { return pointInTimeRecoveryEnabled; }
     public void setPointInTimeRecoveryEnabled(boolean pointInTimeRecoveryEnabled) {
         this.pointInTimeRecoveryEnabled = pointInTimeRecoveryEnabled;
