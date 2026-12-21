@@ -8480,6 +8480,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (source == null) {
             return null;
         }
+        Instance copy = copiedRecord(source);
+        String tagRegion = region != null && !region.isBlank() ? region : source.getRegion();
+        List<Tag> effectiveTags = getTagsForAccount(accountId, tagRegion, source.getInstanceId(), source.getTags());
+        copy.setTags(effectiveTags != null ? new ArrayList<>(effectiveTags) : new ArrayList<>());
+        return copy;
+    }
+
+    /** A copy of a cluster node's record, its interfaces copied too, with the tags it holds itself. */
+    private static Instance copiedRecord(Instance source) {
         Instance copy = new Instance();
         copy.setInstanceId(source.getInstanceId());
         copy.setImageId(source.getImageId());
@@ -8540,16 +8549,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             copy.setNetworkInterfaces(interfaces);
         }
-        String tagRegion = region != null && !region.isBlank() ? region : source.getRegion();
-        List<Tag> effectiveTags = getTagsForAccount(accountId, tagRegion, source.getInstanceId(), source.getTags());
-        copy.setTags(effectiveTags != null ? new ArrayList<>(effectiveTags) : new ArrayList<>());
+        copy.setTags(source.getTags() != null ? new ArrayList<>(source.getTags()) : new ArrayList<>());
         return copy;
     }
 
     private Optional<Instance> findExternalInstance(String accountId, String region, String instanceId) {
+        return clusterInstance(accountId, region, instanceId)
+                .map(inst -> copyExternalInstance(accountId, region, inst));
+    }
+
+    /**
+     * The instance a cluster EC2 answers for holds under {@code instanceId}, as its cluster records it: without the
+     * tags {@link #copyExternalInstance} reads for it, whose lookup moves tags stored before they were regional, so
+     * that a read of it leaves what EC2 holds as it is.
+     */
+    private Optional<Instance> clusterInstance(String accountId, String region, String instanceId) {
         if (testClusterNodeInstanceProvider != null) {
-            return testClusterNodeInstanceProvider.findInstance(accountId, region, instanceId)
-                    .map(inst -> copyExternalInstance(accountId, region, inst));
+            return testClusterNodeInstanceProvider.findInstance(accountId, region, instanceId);
         }
         if (clusterNodeInstanceProviders == null || clusterNodeInstanceProviders.isUnsatisfied()) {
             return Optional.empty();
@@ -8557,7 +8573,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (ClusterNodeInstanceProvider provider : clusterNodeInstanceProviders) {
             Optional<Instance> inst = provider.findInstance(accountId, region, instanceId);
             if (inst.isPresent()) {
-                return inst.map(i -> copyExternalInstance(accountId, region, i));
+                return inst;
             }
         }
         return Optional.empty();
@@ -8635,8 +8651,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (served.isEmpty()) {
             return stored;
         }
-        Instance node = served.get();
-        Instance current = copyExternalInstance(accountId, region, stored);
+        return withNode(copyExternalInstance(accountId, region, stored), served.get());
+    }
+
+    /**
+     * As {@link #withCurrentClusterNode}, for IAM, which reads what EC2 holds without changing it: the copy and the
+     * node its cluster serves now are read without the tag lookup that moves tags stored before they were regional,
+     * and the node's own record is left as its cluster keeps it.
+     */
+    private Instance heldInstance(String accountId, String region, Instance stored) {
+        if (!stored.isClusterNodeCopy()) {
+            return stored;
+        }
+        return clusterInstance(accountId, region, stored.getInstanceId())
+                .map(node -> withNode(copiedRecord(stored), copiedRecord(node)))
+                .orElse(stored);
+    }
+
+    /**
+     * {@code current}, a copy of EC2's record of a cluster node, with the node's network as {@code node}, a copy of
+     * what its cluster serves now, gives it; the interfaces of {@code node} take the changes EC2 made to the copy's.
+     */
+    private static Instance withNode(Instance current, Instance node) {
         current.setState(node.getState());
         current.setPrivateIpAddress(node.getPrivateIpAddress());
         current.setPrivateDnsName(node.getPrivateDnsName());
@@ -20207,16 +20243,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * The resources of {@code type} EC2 holds for the caller under {@code ids}, keyed by id, as its Describe operation
      * answers them, which the IAM condition keys the request-resources table reads from a resource's members are
      * valued from: a network interface of any kind, stored, held by an instance or owned by an endpoint or a NAT
-     * gateway, a peering connection the caller is a party to, seen from the Region of either side, and an image under
-     * the id a request names it by, one a launch takes the catalog's default image for included. All of them
-     * come from one pass over the stores, so a request naming many costs no more lookups than one naming a single
-     * resource. Empty for a type it does not answer for. An id it holds nothing under is absent, and the request fails
-     * on it. Reads only: it creates no default resources, and an interface still recorded on an instance that has ended
-     * is answered released, as Describe answers it, without the release being written.
+     * gateway, a peering connection the caller is a party to, seen from the Region of either side, an image under
+     * the id a request names it by, one a launch takes the catalog's default image for included, and the caller's
+     * record of each other type EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster
+     * EC2 answers for included. All of them come from one pass over the stores, so a request naming many costs no
+     * more lookups than one naming a single resource. Empty for a type it does not answer for. An id it holds nothing
+     * under is absent, and the request fails on it. Reads only: it creates no default resources, moves no record kept
+     * before records were the account's, and an interface still recorded on an instance that has ended is answered
+     * released, as Describe answers it, without the release being written.
      */
     public Map<String, Object> heldResources(String region, String type, Collection<String> ids) {
         if (ids.isEmpty()) {
             return Map.of();
+        }
+        StorageBackend<String, ?> store = heldStore(type);
+        if (store != null) {
+            String account = callerAccountId();
+            Map<String, Object> held = new HashMap<>();
+            for (String id : ids) {
+                AccountAwareStorageBackend.readInAccount(store, account, key(region, id))
+                        .<Object>map(found -> found instanceof Instance inst
+                                ? heldInstance(account, region, inst) : found)
+                        .or(() -> "instance".equals(type) ? clusterInstance(account, region, id) : Optional.empty())
+                        .ifPresent(found -> held.put(id, found));
+            }
+            return held;
         }
         if ("vpc-peering-connection".equals(type)) {
             Map<String, Object> held = new HashMap<>();
@@ -20242,6 +20293,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(ni -> ids.contains(ni.getNetworkInterfaceId()))
                 .forEach(ni -> held.put(ni.getNetworkInterfaceId(), ni));
         return held;
+    }
+
+    /**
+     * The store holding the records of the resource type {@code type}, as the Service Reference names the type, under
+     * the Region and id of each ({@link #key}), its records being what Describe answers for it; null for a type kept
+     * otherwise or not at all. A network interface, a peering connection and an image are answered as their Describe
+     * operations build them ({@link #heldResources}), and a transit gateway attachment is kept apart by kind and read
+     * from either side of it.
+     */
+    private StorageBackend<String, ?> heldStore(String type) {
+        return switch (type) {
+            case "capacity-reservation" -> capacityReservations;
+            case "dhcp-options" -> dhcpOptions;
+            case "instance" -> instances;
+            case "internet-gateway" -> internetGateways;
+            case "launch-template" -> launchTemplates;
+            case "network-acl" -> networkAcls;
+            case "route-table" -> routeTables;
+            case "security-group" -> securityGroups;
+            case "snapshot" -> snapshots;
+            case "subnet" -> subnets;
+            case "transit-gateway" -> transitGateways;
+            case "transit-gateway-route-table" -> transitGatewayRouteTables;
+            case "volume" -> volumes;
+            case "vpc" -> vpcs;
+            default -> null;
+        };
     }
 
     /**

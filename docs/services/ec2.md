@@ -11,6 +11,16 @@ its botocore shape each comes from, are generated from the Service Reference and
 every interface is checked against its own keys and tags before any tag changes; another
 interface's VPC or tags cannot authorize it. Authorization reads do not create default resources.
 
+A request acting on an instance, volume, snapshot, VPC, subnet, security group, route table,
+network ACL, internet gateway, DHCP options set, launch template, Capacity Reservation,
+transit gateway or transit gateway route table carries the same generated keys, read from the
+record Floci holds for it: `StopInstances` on an instance carries its `ec2:InstanceType`,
+`CreateSnapshot` on a volume its `ec2:VolumeSize` and `ec2:Encrypted`, and
+`AuthorizeSecurityGroupIngress` on a group its `ec2:Vpc`. A key whose member Floci's record
+does not hold (a volume's `ec2:AvailabilityZoneId`) stays absent. The read changes nothing
+Floci holds. A transit gateway attachment is read from either side of it and carries none of
+its keys yet.
+
 A request acting on a VPC peering connection carries its `ec2:AccepterVpc` and
 `ec2:RequesterVpc` as the ARNs of the two VPCs it joins, each in its own Region and account,
 so a cross-account or cross-Region peering can be scoped by either side.
