@@ -1561,10 +1561,10 @@ launch creates one EBS volume for each device left, attached at that device:
   hold no data in Floci, so a volume made from one starts empty.
 - The root takes the AMI root's `VolumeType`, else `gp3`; other devices default to `gp2`, as
   `CreateVolume` does. `Iops` applies only to `gp3`, `io1` and `io2` volumes and `Throughput` only
-  to `gp3`; a `gp3` volume that names neither gets AWS's baseline, 3000 IOPS and 125 MiB/s, as
-  `CreateVolume` and `ModifyVolume` give one, so a request entry that changes a template device's type does not carry the old type's
-  settings over. A volume is encrypted when its entry or its snapshot says so, or when encryption
-  by default is on.
+  to `gp3`, so a request entry that changes a template device's type does not carry the old type's
+  settings over. A `gp3` volume gets AWS's baseline for whichever of the two it leaves out, 3000
+  IOPS and 125 MiB/s, as `CreateVolume` and `ModifyVolume` give one. A volume is encrypted when
+  its entry or its snapshot says so, or when encryption by default is on.
 - `DeleteOnTermination` defaults to `true` for every device a launch creates. When the instance
   terminates, the volumes whose
   attachment says `true` are deleted, the root included, unless another instance still has them
