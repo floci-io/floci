@@ -4942,9 +4942,10 @@ floci populates:
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
   for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys
-  and members, generated from the Service Reference and botocore by `tools/aws/regen_iam_request_resources.py`; network
-  interfaces, VPC peering connections and images are read so far, and a key of a type EC2 does not yet answer for stays
-  absent. A key no member of the type's shape names may name a field of a structure it holds, by the field's name, or
+  and members, generated from the Service Reference and botocore by `tools/aws/regen_iam_request_resources.py`. EC2
+  answers for every type it keeps a record of, listed on the [EC2 page](ec2.md); a key of a type EC2 keeps no record
+  of, or of a member its record does not hold, stays absent. A key no member of the type's shape names may name a
+  field of a structure it holds, by the field's name, or
   after the structure's or the type's: an instance's `ec2:AvailabilityZone` and `ec2:Tenancy` are its
   `Placement.AvailabilityZone` and `Placement.Tenancy`, and its `ec2:CpuOptionsAmdSevSnp` its `CpuOptions.AmdSevSnp`. A
   key one of the shape's own members ends as, or one two structures hold, names none. Floci's instances hold no CPU,

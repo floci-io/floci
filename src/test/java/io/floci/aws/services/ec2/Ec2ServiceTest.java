@@ -3164,6 +3164,110 @@ class Ec2ServiceTest {
     }
 
     /**
+     * IAM reads the record of each resource a request names from the store EC2 keeps it in, as stored: a VPC, its
+     * security group and an instance launched into it, under the ids a request names them by, nothing for an id the
+     * caller holds nothing under, and a volume stored before accounts, under its bare key, read where it is.
+     */
+    @Test
+    void readingARecordForIamFindsItWhereItIsStored() {
+        String account = "000000000000";
+        InMemoryStorage<String, Volume> rawVolumes = new InMemoryStorage<>();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-volumes.json", new AccountAwareStorageBackend<>(rawVolumes, null, account))));
+        String vpcId = service.createVpc("us-east-1", "10.65.0.0/16", false).getVpcId();
+        Subnet subnet = service.createSubnet("us-east-1", vpcId, "10.65.1.0/24", "us-east-1b");
+        String groupId = service.createSecurityGroup("us-east-1", "held", "held", vpcId).getGroupId();
+        Instance instance = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.small", 1, 1, null,
+                List.of(groupId), subnet.getSubnetId(), null, List.of(), null, null).getInstances().getFirst();
+
+        Map<String, Object> vpcs = service.heldResources("us-east-1", "vpc", List.of(vpcId, "vpc-0123456789abcdef0"));
+        assertEquals(vpcId, ((Vpc) vpcs.get(vpcId)).getVpcId());
+        assertFalse(vpcs.containsKey("vpc-0123456789abcdef0"));
+        assertEquals(vpcId, ((SecurityGroup) service.heldResources("us-east-1", "security-group", List.of(groupId))
+                .get(groupId)).getVpcId());
+        Instance held = (Instance) service.heldResources("us-east-1", "instance", List.of(instance.getInstanceId()))
+                .get(instance.getInstanceId());
+        assertEquals("t3.small", held.getInstanceType());
+        assertEquals("us-east-1b", held.getPlacement().getAvailabilityZone());
+        assertTrue(service.heldResources("eu-west-1", "vpc", List.of(vpcId)).isEmpty());
+
+        Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 12, true, 0, null, null, List.of());
+        // Stored before accounts, under the bare key.
+        String bare = "us-east-1::" + volume.getVolumeId();
+        rawVolumes.delete(account + "/" + bare);
+        rawVolumes.put(bare, volume);
+        Volume read = (Volume) service.heldResources("us-east-1", "volume", List.of(volume.getVolumeId()))
+                .get(volume.getVolumeId());
+        assertEquals(12, read.getSize());
+        assertTrue(read.isEncrypted());
+        assertTrue(rawVolumes.keys().contains(bare));
+        assertFalse(rawVolumes.keys().contains(account + "/" + bare));
+    }
+
+    /**
+     * EC2's copy of a cluster node is read for IAM as Describe answers it: with the subnet, VPC and interfaces its
+     * cluster serves now, the group EC2 gave the copy's interface kept, and the copy's own instance type. The read
+     * changes neither the node its cluster serves nor tags stored before they were regional.
+     */
+    @Test
+    void readingAClusterNodesCopyForIamGivesItTheNetworkItsClusterServesNow() {
+        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory("000000000000");
+        AccountAwareStorageBackend<List<Tag>> tags = AccountAwareStorageBackend.inMemory("000000000000");
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-instances.json", instances, "ec2-tags.json", tags)));
+        String nodeId = "i-0de0000000000003c";
+        Instance copy = nodeOn(nodeId, "subnet-0old", "vpc-0old", "m5.large");
+        copy.setClusterNodeCopy(true);
+        copy.getNetworkInterfaces().getFirst()
+                .setGroups(new ArrayList<>(List.of(new GroupIdentifier("sg-0kept", "kept"))));
+        instances.put("eu-west-1::" + nodeId, copy);
+        tags.put(nodeId, new ArrayList<>(List.of(new Tag("Team", "node"))));
+        Instance node = nodeOn(nodeId, "subnet-0new", "vpc-0new", "m5.xlarge");
+        service.setClusterNodeInstanceProvider(new ClusterNodeInstanceProvider() {
+            @Override
+            public Optional<Instance> findInstance(String accountId, String region, String instanceId) {
+                return nodeId.equals(instanceId) && "eu-west-1".equals(region) ? Optional.of(node) : Optional.empty();
+            }
+
+            @Override
+            public List<Instance> listInstances(String accountId, String region) {
+                return "eu-west-1".equals(region) ? List.of(node) : List.of();
+            }
+        });
+
+        Instance held = (Instance) service.heldResources("eu-west-1", "instance", List.of(nodeId)).get(nodeId);
+        assertEquals("subnet-0new", held.getSubnetId());
+        assertEquals("vpc-0new", held.getVpcId());
+        assertEquals("m5.large", held.getInstanceType());
+        assertEquals(List.of("sg-0kept"), held.getNetworkInterfaces().getFirst().getGroups().stream()
+                .map(GroupIdentifier::getGroupId).toList());
+        assertTrue(node.getNetworkInterfaces().getFirst().getGroups().isEmpty());
+        assertTrue(tags.keys().contains(nodeId));
+    }
+
+    /** A cluster node's record in the Region, its one interface in {@code subnet}, holding no group. */
+    private static Instance nodeOn(String id, String subnet, String vpc, String type) {
+        Instance node = new Instance();
+        node.setInstanceId(id);
+        node.setRegion("eu-west-1");
+        node.setPlacement(new Placement("eu-west-1a"));
+        node.setState(InstanceState.running());
+        node.setInstanceType(type);
+        node.setSubnetId(subnet);
+        node.setVpcId(vpc);
+        InstanceNetworkInterface eni = new InstanceNetworkInterface();
+        eni.setNetworkInterfaceId("eni-0" + id.substring(3));
+        eni.setSubnetId(subnet);
+        eni.setGroups(new ArrayList<>());
+        node.setNetworkInterfaces(new ArrayList<>(List.of(eni)));
+        return node;
+    }
+
+    /**
      * An interface endpoint's interfaces are built from its subnets, which a read for IAM finds in place: a subnet
      * stored before accounts, under its bare key, stays there.
      */
