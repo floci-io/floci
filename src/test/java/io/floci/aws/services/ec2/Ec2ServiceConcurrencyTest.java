@@ -8,6 +8,7 @@ import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.NetworkInterfaceAttachment;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Tag;
@@ -377,6 +378,53 @@ class Ec2ServiceConcurrencyTest {
             assertNotNull(after.getAttachment(),
                     "trial " + trial + ": a describe during the launch must not clear its attachment");
             assertEquals("in-use", after.getStatus());
+        }
+    }
+
+    /**
+     * DeleteNetworkInterface holds the private-IP lock when it reconciles an interface whose instance is gone, and
+     * the reconciliation takes the topology lock; a launch takes them the other way round. Each call waits for the
+     * other's lock unless every caller takes the topology lock first.
+     */
+    @Test
+    void deletingAnInterfaceWhoseHostIsGoneNeverDeadlocksWithALaunch() throws Exception {
+        String region = "race-eni-delete-gone";
+        Ec2Service service = newService();
+        String subnetId = service.describeSubnets(region, List.of(), Map.of()).getFirst().getSubnetId();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger deleting = new AtomicInteger(1);
+        Future<?> deletes = pool.submit(() -> {
+            start.await();
+            for (int i = 0; i < 300; i++) {
+                NetworkInterface eni = service.createNetworkInterface(region, subnetId, null,
+                        null, List.of(), List.of(), List.of());
+                NetworkInterfaceAttachment gone = new NetworkInterfaceAttachment();
+                gone.setAttachmentId("eni-attach-gone" + i);
+                gone.setInstanceId("i-0000000000000gone");
+                gone.setStatus("attached");
+                eni.setAttachment(gone);
+                eni.setStatus("in-use");
+                service.deleteNetworkInterface(region, eni.getNetworkInterfaceId());
+            }
+            deleting.set(0);
+            return null;
+        });
+        Future<?> launches = pool.submit(() -> {
+            start.await();
+            while (deleting.get() == 1) {
+                service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                        List.of(), null, null, List.of(), null, null, null, null, 0);
+            }
+            return null;
+        });
+        try {
+            start.countDown();
+            deletes.get(30, TimeUnit.SECONDS);
+            launches.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
         }
     }
 
