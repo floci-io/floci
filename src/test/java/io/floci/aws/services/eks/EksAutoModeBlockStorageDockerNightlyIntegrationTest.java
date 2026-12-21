@@ -179,8 +179,9 @@ class EksAutoModeBlockStorageDockerNightlyIntegrationTest {
 
     /**
      * A volume the local-path provisioner made from the node's disk under the driver's name, before Floci ran the
-     * driver, is relabelled with that provisioner's own name when the driver starts, so the provisioner keeps serving
-     * and deleting it and the driver's provisioner, which can't, never takes it.
+     * driver, is relabelled with that provisioner's own name when the driver starts, and the provisioner runs under
+     * that name: what this checks. That is what keeps the volume with the provisioner, which serves and deletes it,
+     * away from the driver's, which can't.
      */
     @Test
     void aVolumeFromBeforeTheDriverIsLeftToTheProvisionerThatMadeIt() {

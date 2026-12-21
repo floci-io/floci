@@ -164,6 +164,22 @@ class EksPodIdentityCredentialsControllerTest {
         verify(iamService, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
+    /** A cluster role is in the cluster's own account: a stored role of another account gets the token nothing. */
+    @Test
+    void theBlockStorageTokenOfAClusterNamingAnotherAccountsRoleIsRefused() {
+        clusterWithBlockStorage(true);
+        String otherAccountsRole = "arn:aws:iam::999999999999:role/cluster-role";
+        cluster.setRoleArn(otherAccountsRole);
+        // The role exists, so only the account check can refuse it.
+        when(iamService.findRole("999999999999", "cluster-role"))
+                .thenReturn(Optional.of(new IamRole("AROA-other", "cluster-role", "/", otherAccountsRole, "{}")));
+        String token = blockStorageCredentials.mint(
+                new EksBlockStorageCredentials.ClusterRef(ACCOUNT_ID, "us-east-1", CLUSTER_NAME));
+
+        assertEquals(400, controller.getCredentials(token).getStatus());
+        verify(iamService, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
     /** Gives the test cluster a cluster role and block storage turned on or off; returns the role's ARN. */
     private String clusterWithBlockStorage(boolean on) {
         String clusterRoleArn = "arn:aws:iam::" + ACCOUNT_ID + ":role/cluster-role";

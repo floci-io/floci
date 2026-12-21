@@ -44,7 +44,6 @@ final class EksAutoModeBlockStorageDriver {
     private static final String CREDENTIALS_URI = EksPodIdentityWebhook.CREDENTIALS_FULL_URI;
     private static final String KUBECONFIG = "/etc/rancher/k3s/k3s.yaml";
 
-    /** The containers, in the order they start; stopped in the reverse order. */
     /** The local-path provisioner's Deployment, which the block storage manifest runs in {@code kube-system}. */
     static final String LEGACY_DEPLOYMENT = "floci-auto-mode-ebs-provisioner";
 
@@ -52,6 +51,7 @@ final class EksAutoModeBlockStorageDriver {
     static final String TOKEN_FILE_NAME = "controller-token";
     static final String TOKEN_FILE = STATE_DIR + "/" + TOKEN_FILE_NAME;
 
+    /** The containers, in the order they start; stopped in the reverse order. */
     static final List<String> CONTAINERS = List.of("ebs-controller", "ebs-provisioner", "ebs-attacher",
             "ebs-resizer", "ebs-node", "ebs-registrar");
 
@@ -258,10 +258,6 @@ final class EksAutoModeBlockStorageDriver {
     }
 
     /**
-     * The command that stops the driver's containers in the node and removes them, and the controller's token; none
-     * there is no error.
-     */
-    /**
      * The command that exits 0 when the node holds any of the driver's containers or a start is running, 1 when
      * neither, and 2 when containerd can't be asked.
      */
@@ -270,6 +266,10 @@ final class EksAutoModeBlockStorageDriver {
                 "out=$(ctr -n " + NAMESPACE + " containers ls -q) || exit 2", "[ -n \"$out\" ]"));
     }
 
+    /**
+     * The command that stops the driver's containers in the node and removes them, and the controller's token; none
+     * there is no error, but one still there at the end fails it.
+     */
     static String[] stopCommand() {
         List<String> lines = new ArrayList<>(stopLines(false));
         lines.add("rm -f '" + TOKEN_FILE + "'");
@@ -316,6 +316,10 @@ final class EksAutoModeBlockStorageDriver {
         lines.add("[ -n \"$killed\" ] && [ \"$pass\" = 1 ] || break; sleep 2");
         lines.add("done");
         lines.add("rm -f '" + STATE_DIR + "/controller/csi.sock' '" + PLUGIN_DIR + "/csi.sock'");
+        // A container containerd kept, or a listing it can't give, fails the stop, so it is tried again.
+        lines.add("left=$($C containers ls -q) || { echo 'containerd gives no container list' >&2; exit 1; }");
+        lines.add("for c in " + String.join(" ", reversed) + "; do if printf '%s\\n' \"$left\" | grep -qx \"$c\"; then"
+                + " echo \"$c is still there\" >&2; exit 1; fi; done");
         return lines;
     }
 

@@ -183,7 +183,7 @@ class EksAutoModeBlockStorageDriverTest {
 
     /** A start that fails is tried again, waiting longer each time up to a minute, until it works or tries run out. */
     @Test
-    void aFailedStartIsTriedAgainWithAGrowingWait() throws Exception {
+    void aFailedStartIsTriedAgainWithAGrowingWait() {
         List<Duration> waits = new ArrayList<>();
         int[] tries = {0};
 

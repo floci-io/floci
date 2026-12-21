@@ -154,6 +154,10 @@ public class EksPodIdentityCredentialsController {
             return error(400, "AccessDeniedException: The cluster role cannot be assumed\n");
         }
         String callerAccountId = AwsArnUtils.accountOrDefault(cluster.get().getArn(), ref.accountId());
+        // An EKS cluster role is in the cluster's own account: one stored naming another account's role gets nothing.
+        if (!callerAccountId.equals(AwsArnUtils.accountOrDefault(cluster.get().getRoleArn(), callerAccountId))) {
+            return error(400, "AccessDeniedException: The cluster role cannot be assumed\n");
+        }
         return roleCredentials(callerAccountId, cluster.get().getRoleArn(),
                 truncatedSessionName("eks-block-storage-" + ref.name()), null,
                 "The cluster role cannot be assumed: ");

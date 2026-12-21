@@ -3728,7 +3728,7 @@ public class EksClusterManager
     /**
      * Starts EKS Auto Mode's EBS CSI driver ({@link EksAutoModeBlockStorageDriver}) in the cluster's running node while
      * its block storage is on, or stops it, in the background: the driver's image is built the first time, which takes
-     * a minute or two, and claims stay Pending meanwhile, as on AWS while the capability starts.
+     * about three minutes cold, and claims stay Pending meanwhile, as on AWS while the capability starts.
      */
     void blockStorageDriverChanged(Cluster cluster) {
         String containerId = cluster.getContainerId();
@@ -3813,14 +3813,15 @@ public class EksClusterManager
                                     cluster.getName(), stopped.summary());
                             return false;
                         }
-                        // The forward the driver set up goes too, unless the add-on or Auto Mode compute keeps it;
-                        // without the webhook nothing else forwards.
-                        if (podIdentityForwardEnabled()) {
-                            reconcilePodIdentityForward(cluster, containerId);
-                        } else {
-                            synchronized (podIdentityForwardLocks.lockFor(clusterResourceName(cluster))) {
-                                removePodIdentityForward(cluster, containerId);
-                            }
+                    }
+                    // The forward a start set up goes too, whether or not a driver was still there (a failed start
+                    // was undone already), unless the add-on or Auto Mode compute keeps it; without the webhook
+                    // nothing else forwards.
+                    if (podIdentityForwardEnabled()) {
+                        reconcilePodIdentityForward(cluster, containerId);
+                    } else {
+                        synchronized (podIdentityForwardLocks.lockFor(clusterResourceName(cluster))) {
+                            removePodIdentityForward(cluster, containerId);
                         }
                     }
                     blockStorageDriversStarted.remove(key);
@@ -3880,8 +3881,9 @@ public class EksClusterManager
                 }
                 return true;
             } catch (Exception e) {
-                LOG.warnv("Could not start the EKS Auto Mode block storage driver for cluster {0}: {1}",
-                        cluster.getName(), e.getMessage());
+                // Logged with its stack trace, so an error no retry can mend is told apart from a node that refused.
+                LOG.warnv(e, "Could not start the EKS Auto Mode block storage driver for cluster {0}",
+                        cluster.getName());
                 return false;
             }
         }
