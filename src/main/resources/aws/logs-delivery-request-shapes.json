@@ -22,9 +22,25 @@
     "DeleteQueryDefinition": "DeleteQueryDefinitionRequest",
     "StartQuery": "StartQueryRequest",
     "GetLogEvents": "GetLogEventsRequest",
-    "FilterLogEvents": "FilterLogEventsRequest"
+    "FilterLogEvents": "FilterLogEventsRequest",
+    "DescribeLogGroups": "DescribeLogGroupsRequest",
+    "DescribeLogStreams": "DescribeLogStreamsRequest",
+    "DescribeDestinations": "DescribeDestinationsRequest",
+    "DescribeMetricFilters": "DescribeMetricFiltersRequest"
   },
   "shapes": {
+    "AccountId": {
+      "type": "string",
+      "min": 12,
+      "max": 12,
+      "pattern": "^\\d{12}$"
+    },
+    "AccountIds": {
+      "type": "list",
+      "min": 0,
+      "max": 20,
+      "member": "AccountId"
+    },
     "Arn": {
       "type": "string"
     },
@@ -156,6 +172,9 @@
       "min": 1,
       "max": 256
     },
+    "Descending": {
+      "type": "boolean"
+    },
     "DescribeDeliveriesRequest": {
       "type": "structure",
       "members": {
@@ -180,10 +199,60 @@
         "resourceArns": "FilterResourceArns"
       }
     },
+    "DescribeDestinationsRequest": {
+      "type": "structure",
+      "members": {
+        "DestinationNamePrefix": "DestinationName",
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit"
+      }
+    },
     "DescribeLimit": {
       "type": "integer",
       "min": 1,
       "max": 50
+    },
+    "DescribeLogGroupsLogGroupIdentifiers": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "LogGroupIdentifier"
+    },
+    "DescribeLogGroupsRequest": {
+      "type": "structure",
+      "members": {
+        "accountIdentifiers": "AccountIds",
+        "logGroupNamePrefix": "LogGroupName",
+        "logGroupNamePattern": "LogGroupNamePattern",
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit",
+        "includeLinkedAccounts": "IncludeLinkedAccounts",
+        "logGroupClass": "LogGroupClass",
+        "logGroupIdentifiers": "DescribeLogGroupsLogGroupIdentifiers"
+      }
+    },
+    "DescribeLogStreamsRequest": {
+      "type": "structure",
+      "members": {
+        "logGroupName": "LogGroupName",
+        "logGroupIdentifier": "LogGroupIdentifier",
+        "logStreamNamePrefix": "LogStreamName",
+        "orderBy": "OrderBy",
+        "descending": "Descending",
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit"
+      }
+    },
+    "DescribeMetricFiltersRequest": {
+      "type": "structure",
+      "members": {
+        "logGroupName": "LogGroupName",
+        "filterNamePrefix": "FilterName",
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit",
+        "metricName": "MetricName",
+        "metricNamespace": "MetricNamespace"
+      }
     },
     "DescribeQueryDefinitionsRequest": {
       "type": "structure",
@@ -193,6 +262,12 @@
         "maxResults": "QueryListMaxResults",
         "nextToken": "NextToken"
       }
+    },
+    "DestinationName": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "[^:*]*"
     },
     "EventsLimit": {
       "type": "integer",
@@ -230,6 +305,12 @@
         "interleaved": "Interleaved",
         "unmask": "Unmask"
       }
+    },
+    "FilterName": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "[^:*]*"
     },
     "FilterPattern": {
       "type": "string",
@@ -286,6 +367,9 @@
         "unmask": "Unmask"
       }
     },
+    "IncludeLinkedAccounts": {
+      "type": "boolean"
+    },
     "InputLogStreamNames": {
       "type": "list",
       "min": 1,
@@ -294,6 +378,15 @@
     },
     "Interleaved": {
       "type": "boolean"
+    },
+    "LogGroupClass": {
+      "type": "string",
+      "enum": [
+        "STANDARD",
+        "INFREQUENT_ACCESS",
+        "DELIVERY",
+        "ESSENTIALS"
+      ]
     },
     "LogGroupIdentifier": {
       "type": "string",
@@ -311,6 +404,12 @@
       "max": 512,
       "pattern": "[\\.\\-_/#A-Za-z0-9]+"
     },
+    "LogGroupNamePattern": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "[\\.\\-_/#A-Za-z0-9]*"
+    },
     "LogGroupNames": {
       "type": "list",
       "member": "LogGroupName"
@@ -327,9 +426,26 @@
       "max": 255,
       "pattern": "[\\w]*"
     },
+    "MetricName": {
+      "type": "string",
+      "max": 255,
+      "pattern": "[^:*$]*"
+    },
+    "MetricNamespace": {
+      "type": "string",
+      "max": 255,
+      "pattern": "[^:*$]*"
+    },
     "NextToken": {
       "type": "string",
       "min": 1
+    },
+    "OrderBy": {
+      "type": "string",
+      "enum": [
+        "LogStreamName",
+        "LastEventTime"
+      ]
     },
     "OutputFormat": {
       "type": "string",
