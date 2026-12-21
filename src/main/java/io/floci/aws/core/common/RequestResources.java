@@ -1964,7 +1964,9 @@ public final class RequestResources {
      * hosted zone {@code Z1}). A value filling a {@code ...WithoutLeadingSlash} variable is a Parameter Store name
      * instead, read as {@link #asVariable} reads it, and one filling a variable its format takes without one leading
      * {@code /} ({@code withoutLeadingSlash}) is read without it, as an SSM service setting's {@code /ssm/x} is
-     * {@code servicesetting/ssm/x}. A value rendered past a type's format, when its service checks
+     * {@code servicesetting/ssm/x}. A name filling a variable its service stores in lower case ({@code lowercased}) fills
+     * it so, an RDS {@code PROD} as {@code prod}, as the resource is stored; an ARN a request gives keeps its
+     * spelling, so one for the name as an older build stored it still names that. A value rendered past a type's format, when its service checks
      * the type without a qualifier, is cut where the format ends, as an ARN given is. A variable no member fills
      * takes the value the resource gives it {@code fixed}. A type
      * whose service mints an id after its name is the caller's resource {@code stored} finds under that name, or
@@ -1996,6 +1998,8 @@ public final class RequestResources {
                             ? asVariable(variable.getKey(), value)
                             : format != null && format.withoutLeadingSlash().contains(variable.getKey())
                             ? withoutLeadingSlash(value)
+                            : format != null && format.lowercased().contains(variable.getKey())
+                            && !AwsArnUtils.isArn(value) ? value.toLowerCase(Locale.ROOT)
                             : withoutTypePath(value, resource.types().getFirst()))
                     // A variable named Encoded and the shape its member holds is in the ARN as its service encodes it.
                     .map(value -> !variable.getKey().startsWith(ENCODED) ? value
