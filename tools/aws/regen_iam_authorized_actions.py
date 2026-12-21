@@ -1404,9 +1404,10 @@ def execute_api_invocation(documents: list[dict], source: dict | None) -> dict:
     permission the HTTP page says a route under IAM authorization needs ("API Gateway invokes your API route only if
     the client has execute-api permission for the route"), and listed by the reference; and the ARN of a WebSocket API's
     route it is checked on, which the WebSocket page says is like a REST API's but for its exceptions, among them its
-    existing actions, which must hold the one used, and its route's ARN format (`web_socket_route`); and the action
-    the policy a Lambda authorizer returns is checked for (`authorizer_policy`). None where the source or the
-    namespace's reference is missing; anything else fails the generation: the pages no longer say one thing."""
+    existing actions, which must hold the one used, and its route's ARN format (`web_socket_route`); the action
+    controlling access to the @connections API, with the ARN format it is checked on (`web_socket_connections`); and
+    the action the policy a Lambda authorizer returns is checked for (`authorizer_policy`). None where the source or
+    the namespace's reference is missing; anything else fails the generation: the pages no longer say one thing."""
     if not source:
         return {}
     rest, http = source["rest"], source["http"]
@@ -1428,6 +1429,7 @@ def execute_api_invocation(documents: list[dict], source: dict | None) -> dict:
                          f"{websocket['actions']['namespace']}, not {action}'s")
     return {"action": action,
             "webSocketRoute": web_socket_route(document, used[0], websocket["routeFormat"]["format"]),
+            "connections": web_socket_connections(document, used[0], websocket),
             "authorizerPolicy": authorizer_policy(document, source)}
 
 
@@ -1545,6 +1547,46 @@ def event_source_mapping_role_actions(documents: list[dict], source: dict | None
         raise ValueError(f"{role['policy']} allows actions on a {role['resource']} of {sorted(namespaces)}, not of "
                          f"one namespace")
     return {next(iter(namespaces)): actions}
+
+
+def web_socket_connections(document: dict, used: str, websocket: dict) -> dict:
+    """The action the WebSocket page says controls access to the @connections API ("ManageConnections controls access
+    to the @connections API"), listed by the reference, and the ARN format it is checked on: the one format of the
+    resources the reference puts it on, which must be one of the formats of the resources `used`, the action invoking
+    a REST API, is on ("The @connections API uses the same ARN format as REST APIs"), and which the page's own format
+    of the @connections API fits segment for segment (`{api-id}/{stage-name}/POST/@connections` in
+    `${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}`), its partition, Region and account in their places.
+    Anything else fails the generation."""
+    namespace = document["Name"]
+    added = websocket["actions"]["added"]
+    types = {listed.get("Name"): {resource.get("Name") for resource in listed.get("Resources") or []}
+             for listed in document.get("Actions") or []}
+    if added not in types:
+        raise ValueError(f"the WebSocket page says {namespace}:{added} controls access to the @connections API, which "
+                         f"the reference does not list")
+    formats = {resource.get("Name"): resource.get("ARNFormats") or [] for resource in document.get("Resources") or []}
+    on = sorted({arn_format for name in types[added] for arn_format in formats.get(name, [])})
+    of_rest = {arn_format for name in types.get(used, set()) for arn_format in formats.get(name, [])}
+    if len(on) != 1 or on[0] not in of_rest:
+        raise ValueError(f"the reference puts {namespace}:{added} on the ARN formats {on}, not one of "
+                         f"{namespace}:{used}'s, which the WebSocket page says the @connections API shares with REST "
+                         f"APIs")
+    reference = on[0].split(":", 5)
+    written = websocket["connectionsFormat"]["format"]
+    parts = written.split(":", 5)
+    placeholder = re.compile(r"\{[a-z]+(?:-[a-z]+)*}")
+    if reference[:5] != ["arn", "${Partition}", namespace, "${Region}", "${Account}"] or len(parts) != 6 \
+            or parts[0] != "arn" or parts[2] != namespace or not placeholder.fullmatch(parts[3]) \
+            or not placeholder.fullmatch(parts[4]):
+        raise ValueError(f"the WebSocket page gives the @connections API the ARN format {written}, and the reference "
+                         f"{on[0]}, not both of {namespace} with a partition, Region and account in their places")
+    page_segments, reference_segments = parts[5].split("/"), reference[5].split("/")
+    if len(page_segments) != len(reference_segments) \
+            or not all(re.fullmatch(r"\$\{[A-Za-z]+}", segment) for segment in reference_segments) \
+            or not all(re.fullmatch(r"\{[a-z]+(?:-[a-z]+)*}|[@A-Za-z][A-Za-z]*", segment) for segment in page_segments):
+        raise ValueError(f"the WebSocket page's ARN format of the @connections API, {written}, does not fit the "
+                         f"reference's {on[0]} segment for segment")
+    return {"action": f"{namespace}:{added}", "resource": on[0]}
 
 
 def load_auth_token_permissions(source: Path = AUTH_TOKEN_PERMISSIONS) -> dict | None:
@@ -4424,8 +4466,9 @@ def _section_problems(document: dict) -> list[str]:
                         "once with its keys, each read from a member of the stored URL or given one value")
     if not _execute_api_invocation_holds(document.get("executeApiInvocation")):
         problems.append("executeApiInvocation is not the one action calling an API Gateway API under IAM "
-                        "authorization is checked for, the ARN format of a WebSocket route it is checked on and the "
-                        "action a Lambda authorizer's policy is checked for")
+                        "authorization is checked for, the ARN format of a WebSocket route it is checked on, the "
+                        "action controlling the @connections API with its ARN format, and the action a Lambda "
+                        "authorizer's policy is checked for")
     if not _event_source_mapping_role_actions_hold(document.get("eventSourceMappingRoleActions")):
         problems.append("eventSourceMappingRoleActions is not a map from each namespace an event source mapping reads "
                         "to the actions of its own the function's execution role needs, each once")
@@ -4532,16 +4575,25 @@ def _function_url_invocation_holds(invocation: object) -> bool:
 
 
 def _execute_api_invocation_holds(invocation: object) -> bool:
-    """Whether the API invocation section is one action, the ARN format of a WebSocket route in its namespace and the
+    """Whether the API invocation section is one action, the ARN format of a WebSocket route in its namespace, the
+    action of that namespace controlling the @connections API with the ARN format in it it is checked on, and the
     action of that namespace a Lambda authorizer's policy is checked for: Floci refuses a table without them, so the
     one generated where the guide or the reference is missing is refused here too."""
-    if not isinstance(invocation, dict) or set(invocation) != {"action", "webSocketRoute", "authorizerPolicy"}:
+    if not isinstance(invocation, dict) \
+            or set(invocation) != {"action", "webSocketRoute", "connections", "authorizerPolicy"}:
         return False
     action = re.match(r"^([a-z0-9-]+):[A-Za-z]+$", str(invocation["action"]))
-    return action is not None and re.match(r"^" + re.escape(action.group(1)) + r":[A-Za-z]+$",
-                                           str(invocation["authorizerPolicy"])) is not None and re.match(
-        r"^arn:\$\{Partition}:" + re.escape(action.group(1)) + r":\$\{Region}:\$\{Account}:(?:[^${}\s]|\$\{[A-Za-z]+})+$",
-        str(invocation["webSocketRoute"])) is not None
+    if action is None:
+        return False
+    own_action = r"^" + re.escape(action.group(1)) + r":[A-Za-z]+$"
+    own_format = (r"^arn:\$\{Partition}:" + re.escape(action.group(1))
+                  + r":\$\{Region}:\$\{Account}:(?:[^${}\s]|\$\{[A-Za-z]+})+$")
+    connections = invocation["connections"]
+    return re.match(own_action, str(invocation["authorizerPolicy"])) is not None \
+        and re.match(own_format, str(invocation["webSocketRoute"])) is not None \
+        and isinstance(connections, dict) and set(connections) == {"action", "resource"} \
+        and re.match(own_action, str(connections["action"])) is not None \
+        and re.match(own_format, str(connections["resource"])) is not None
 
 
 def _event_source_mapping_role_actions_hold(roles: object) -> bool:

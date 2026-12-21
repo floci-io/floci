@@ -1094,13 +1094,20 @@ class IamAuthorizedActionsTest {
     /** A WebSocket route's ARN format as the file gives it. */
     private static final String WEB_SOCKET_ROUTE =
             "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}";
+    /** The ARN format of REST APIs a call to the {@code @connections} API is checked on, as the file gives it. */
+    private static final String REST_FORMAT =
+            "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}";
+    /** The action controlling the {@code @connections} API and its ARN format, as the file gives them. */
+    private static final String CONNECTIONS = "\"connections\": {\"action\": \"execute-api:ManageConnections\", "
+            + "\"resource\": \"" + REST_FORMAT + "\"}";
     /**
      * The action calling an API under IAM authorization needs, with the ARN format of a WebSocket route it is checked
-     * on and the action a Lambda authorizer's policy is checked for, as the file gives them, for a fixture that needs
-     * one.
+     * on, the action a Lambda authorizer's policy is checked for and the {@code @connections} API's action and format,
+     * as the file gives them, for a fixture that needs one.
      */
     private static final String API_INVOCATION = "\"executeApiInvocation\": {\"action\": \"execute-api:Invoke\", "
-            + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", \"authorizerPolicy\": \"execute-api:Invoke\"}";
+            + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", " + CONNECTIONS
+            + ", \"authorizerPolicy\": \"execute-api:Invoke\"}";
 
     /** What a mapping's execution role needs on its queue as the file gives it, for a fixture that needs it. */
     private static final String MAPPING_ROLE = """
@@ -1174,7 +1181,8 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
         assertEquals(new IamAuthorizedActions.ExecuteApiInvocation("execute-api:Invoke", WEB_SOCKET_ROUTE,
-                        "execute-api:Invoke"),
+                        "execute-api:Invoke",
+                        new IamAuthorizedActions.ConnectionsAccess("execute-api:ManageConnections", REST_FORMAT)),
                 IamAuthorizedActions.vendored(json(actions + "," + API_INVOCATION + "}")).executeApiInvocation());
     }
 
@@ -1184,9 +1192,12 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "executeApiInvocation": %s}""";
-        String authorizer = ", \"authorizerPolicy\": \"execute-api:Invoke\"}";
+        String authorizer = ", " + CONNECTIONS + ", \"authorizerPolicy\": \"execute-api:Invoke\"}";
         String route = ", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"" + authorizer;
-        String invoke = "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"";
+        String invoke = "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", "
+                + CONNECTIONS;
+        String authorized = "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", "
+                + "\"authorizerPolicy\": \"execute-api:Invoke\"";
         for (String malformed : List.of("{\"action\": \"Invoke\"" + route, "{\"action\": \"execute-api:\"" + route,
                 "{\"action\": \"execute-api:Invoke\", \"keys\": {}" + route,
                 "{\"actions\": [\"execute-api:Invoke\"]" + route, "[\"execute-api:Invoke\"]",
@@ -1201,7 +1212,15 @@ class IamAuthorizedActionsTest {
                 // The action of a Lambda authorizer's policy: missing, no action, or of another namespace.
                 invoke + "}", invoke + ", \"authorizerPolicy\": \"Invoke\"}",
                 invoke + ", \"authorizerPolicy\": \"apigateway:Invoke\"}",
-                invoke + ", \"authorizerPolicy\": [\"execute-api:Invoke\"]}")) {
+                invoke + ", \"authorizerPolicy\": [\"execute-api:Invoke\"]}",
+                // The @connections API's action and format: missing, of another namespace, or not both.
+                authorized + "}",
+                authorized + ", \"connections\": {\"action\": \"apigateway:ManageConnections\", \"resource\": \""
+                        + REST_FORMAT + "\"}}",
+                authorized + ", \"connections\": {\"action\": \"execute-api:ManageConnections\", \"resource\": \""
+                        + REST_FORMAT.replace("execute-api", "apigateway") + "\"}}",
+                authorized + ", \"connections\": {\"action\": \"execute-api:ManageConnections\"}}",
+                authorized + ", \"connections\": [\"execute-api:ManageConnections\", \"" + REST_FORMAT + "\"]}")) {
             assertThrows(IllegalStateException.class,
                     () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
         }
@@ -1224,6 +1243,13 @@ class IamAuthorizedActionsTest {
     @Test
     void theShippedFileChecksALambdaAuthorizersPolicyForInvoke() {
         assertEquals("execute-api:Invoke", IamAuthorizedActions.executeApiAuthorizerPolicy());
+    }
+
+    /** The developer guide's action controlling the {@code @connections} API, on the reference's REST format. */
+    @Test
+    void theShippedFileChecksTheConnectionsApiForManageConnectionsOnTheRestFormat() {
+        assertEquals(new IamAuthorizedActions.ConnectionsAccess("execute-api:ManageConnections", REST_FORMAT),
+                IamAuthorizedActions.executeApiConnections());
     }
 
     @Test

@@ -322,9 +322,19 @@ public final class IamAuthorizedActions {
      * guide gives it: the {@code action}, the ARN format of a WebSocket API's route it is checked on ("WebSocket
      * routes use a different ARN format"), in the Service Reference's form ({@code webSocketRoute}), and the action a
      * Lambda authorizer's returned policy is checked for ({@code authorizerPolicy}), its statement's verb as the
-     * guide's action format names it.
+     * guide's action format names it, and what a call to a WebSocket API's {@code @connections} API is checked for
+     * ({@code connections}).
      */
-    public record ExecuteApiInvocation(String action, String webSocketRoute, String authorizerPolicy) {
+    public record ExecuteApiInvocation(String action, String webSocketRoute, String authorizerPolicy,
+                                       ConnectionsAccess connections) {
+    }
+
+    /**
+     * The action the API Gateway developer guide says controls access to a WebSocket API's {@code @connections} API
+     * ("ManageConnections controls access to the @connections API"), and the ARN format a call to it is checked on,
+     * the Service Reference's format of REST APIs ("The @connections API uses the same ARN format as REST APIs").
+     */
+    public record ConnectionsAccess(String action, String resource) {
     }
 
     /**
@@ -1011,6 +1021,15 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What a call to a WebSocket API's {@code @connections} API is checked for, as the API Gateway developer guide
+     * gives it: {@code execute-api:ManageConnections}, on the ARN format of REST APIs, in the Service Reference's form
+     * ({@code arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/...}).
+     */
+    public static ConnectionsAccess executeApiConnections() {
+        return Holder.TABLE.executeApiInvocation().connections();
+    }
+
+    /**
      * The actions a package manager's read of a repository's endpoint of {@code namespace} is checked for, each with
      * the resource type it is checked on; none where the file gives none.
      */
@@ -1664,8 +1683,9 @@ public final class IamAuthorizedActions {
 
     /**
      * The action calling an API Gateway API under IAM authorization is checked for, with the ARN format of a
-     * WebSocket route in its namespace it is checked on and the action in its namespace a Lambda authorizer's policy
-     * is checked for; null where the file gives none.
+     * WebSocket route in its namespace it is checked on, the action in its namespace a Lambda authorizer's policy is
+     * checked for, and the action in its namespace controlling the {@code @connections} API with the ARN format in it
+     * a call to that API is checked on; null where the file gives none.
      */
     private static ExecuteApiInvocation executeApiInvocation(JsonNode invocation) {
         if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
@@ -1674,15 +1694,29 @@ public final class IamAuthorizedActions {
         String action = JsonNodes.asText(invocation.path("action"), "");
         String route = JsonNodes.asText(invocation.path("webSocketRoute"), "");
         String authorizerPolicy = JsonNodes.asText(invocation.path("authorizerPolicy"), "");
+        JsonNode connections = invocation.path("connections");
+        String manage = JsonNodes.asText(connections.path("action"), "");
+        String connectionsResource = JsonNodes.asText(connections.path("resource"), "");
         Matcher format = REFERENCE_ARN_FORMAT.matcher(route);
-        if (!invocation.isObject() || invocation.size() != 3 || !ACTION.matcher(action).matches()
-                || !ACTION.matcher(authorizerPolicy).matches() || !format.matches()
-                || !action.startsWith(format.group(1) + ":") || !authorizerPolicy.startsWith(format.group(1) + ":")) {
-            throw new IllegalStateException(RESOURCE_NAME + " gives executeApiInvocation " + invocation
-                    + ", which is no one action with the ARN format of a WebSocket route and the action of a Lambda"
-                    + " authorizer's policy in its namespace");
+        Matcher connectionsFormat = REFERENCE_ARN_FORMAT.matcher(connectionsResource);
+        if (!invocation.isObject() || invocation.size() != 4 || !connections.isObject() || connections.size() != 2
+                || !ACTION.matcher(action).matches() || !ACTION.matcher(authorizerPolicy).matches()
+                || !ACTION.matcher(manage).matches() || !format.matches() || !connectionsFormat.matches()) {
+            throw malformedApiInvocation(invocation);
         }
-        return new ExecuteApiInvocation(action, route, authorizerPolicy);
+        String namespace = format.group(1) + ":";
+        if (!action.startsWith(namespace) || !authorizerPolicy.startsWith(namespace) || !manage.startsWith(namespace)
+                || !connectionsFormat.group(1).equals(format.group(1))) {
+            throw malformedApiInvocation(invocation);
+        }
+        return new ExecuteApiInvocation(action, route, authorizerPolicy,
+                new ConnectionsAccess(manage, connectionsResource));
+    }
+
+    private static IllegalStateException malformedApiInvocation(JsonNode invocation) {
+        return new IllegalStateException(RESOURCE_NAME + " gives executeApiInvocation " + invocation
+                + ", which is no one action with the ARN format of a WebSocket route, the action of a Lambda"
+                + " authorizer's policy, and the action and ARN format of the @connections API, in its namespace");
     }
 
     /**
