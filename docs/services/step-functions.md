@@ -536,6 +536,12 @@ input's size.
 
 ## Execution names
 
+A name has 1 to 80 characters. `StartExecution` and `StartSyncExecution` answer any other length with
+`ValidationException`. They answer `InvalidName` for a name with a space, a control character or one of
+``< > { } [ ] ? * " # % \ ^ | ~ ` $ & , ; : /``. `StartExecution` also refuses U+FFFE, U+FFFF and unpaired
+surrogates, which `StartSyncExecution` accepts. `StartExecution` looks up the state machine before it checks
+the characters and `StartSyncExecution` after it, as on AWS.
+
 A Standard execution name is unique per account, Region and state machine. Starting a Standard
 execution with a name and input that match one still running returns that original execution, so a
 retried call is idempotent; any other reuse of the name, whether a different input or a name whose
