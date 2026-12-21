@@ -587,10 +587,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         String policyStack = "cfn-lambda-rp-v8-" + suffix;
         String fnName = "rp-v8-fn-" + suffix;
         String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
-        String broken = """
-                "Broken": {"Type": "AWS::Lambda::Permission", "DependsOn": "TakeOver",
-                  "Properties": {"FunctionName": "rp-missing-fn-%s", "Action": "lambda:InvokeFunction",
-                                 "Principal": "s3.amazonaws.com"}}""".formatted(suffix);
+        String broken = broken(suffix, "TakeOver");
 
         deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
         try {
@@ -722,15 +719,10 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                                "Action": "lambda:InvokeFunction", "Resource": {"Fn::GetAtt": ["Fn", "Arn"]}}]}
                           }
                         },
-                        "Broken": {
-                          "Type": "AWS::Lambda::Permission",
-                          "DependsOn": "FnPolicy",
-                          "Properties": {"FunctionName": "rp-missing-fn-%s", "Action": "lambda:InvokeFunction",
-                                         "Principal": "s3.amazonaws.com"}
-                        }
+                        %s
                       }
                     }
-                    """.formatted(roleAndFunction(fnName), suffix);
+                    """.formatted(roleAndFunction(fnName), broken(suffix, "FnPolicy"));
             deploy("UpdateStack", stackName, failingHandover, "UPDATE_ROLLBACK_COMPLETE");
 
             // AWS names a Permission's statement <stack>-<logicalId>-<random> (measured on AWS: B3, B9), so the
@@ -803,10 +795,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                   "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Sid": "%s", "Effect": "Allow",
                     "Principal": {"Service": "%s"}, "Action": "lambda:InvokeFunction",
                     "Resource": {"Fn::GetAtt": ["Fn", "Arn"]}}]}}}""";
-        String broken = """
-                "Broken": {"Type": "AWS::Lambda::Permission", "DependsOn": "FnPolicy",
-                  "Properties": {"FunctionName": "rp-missing-fn-%s", "Action": "lambda:InvokeFunction",
-                                 "Principal": "s3.amazonaws.com"}}""".formatted(suffix);
+        String broken = broken(suffix, "FnPolicy");
 
         deploy("CreateStack", stackName, "{\"Resources\": {" + roleAndFunction(fnName) + ", "
                 + policy.formatted("DocA", "sns.amazonaws.com") + "}}", "CREATE_COMPLETE");
@@ -1084,10 +1073,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-lambda-rp-stubrb-" + suffix;
         String fnName = "rp-stubrb-fn-" + suffix;
-        String broken = """
-                "Broken": {"Type": "AWS::Lambda::Permission", "DependsOn": "FnPolicy",
-                  "Properties": {"FunctionName": "rp-missing-fn-%s", "Action": "lambda:InvokeFunction",
-                                 "Principal": "s3.amazonaws.com"}}""".formatted(suffix);
+        String broken = broken(suffix, "FnPolicy");
         deploy("CreateStack", stackName, stubbedPolicy(fnName), "CREATE_COMPLETE");
         try {
             String stubId = CfnRequests.physicalId(stackName, "FnPolicy", CFN_AUTH);
@@ -1145,6 +1131,14 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 + " Member must satisfy regular expression pattern: arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}"
                 + "((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:(function:[a-zA-Z0-9-_]+(:(\\$LATEST(\\.PUBLISHED)?"
                 + "|[a-zA-Z0-9-_])+)?|runtime/[a-zA-Z0-9-_./]+)";
+    }
+
+    /** A permission on a function that does not exist, provisioned after {@code dependsOn}, so the stack fails there. */
+    private static String broken(String suffix, String dependsOn) {
+        return """
+                "Broken": {"Type": "AWS::Lambda::Permission", "DependsOn": "%s",
+                  "Properties": {"FunctionName": "rp-missing-fn-%s", "Action": "lambda:InvokeFunction",
+                                 "Principal": "s3.amazonaws.com"}}""".formatted(dependsOn, suffix);
     }
 
     private static String roleAndFunction(String fnName) {
