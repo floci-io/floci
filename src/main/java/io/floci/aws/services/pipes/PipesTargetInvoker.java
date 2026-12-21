@@ -142,13 +142,11 @@ public class PipesTargetInvoker {
             payload = applyInputTemplate(JsonNodes.asText(ep.get("InputTemplate")), payload);
         }
         if (AwsArnUtils.isArnFor(enrichment, "lambda")) {
-            String fnName = LambdaArnUtils.invokeReference(enrichment);
-            String fnRegion = AwsArnUtils.regionOrDefault(enrichment, region);
-            InvokeResult result = lambdaService.invoke(
-                    fnRegion, fnName, payload.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
+            InvokeResult result = invokePipeFunction(enrichment, payload, region);
             if (result.getFunctionError() != null) {
                 throw new AwsException("InternalException",
-                        "Pipe enrichment Lambda " + fnName + " failed: " + result.getFunctionError(), 500);
+                        "Pipe enrichment Lambda " + LambdaArnUtils.invokeReference(enrichment)
+                                + " failed: " + result.getFunctionError(), 500);
             }
             byte[] out = result.getPayload();
             String resp = out == null ? "" : new String(out, StandardCharsets.UTF_8).trim();
@@ -180,16 +178,21 @@ public class PipesTargetInvoker {
                         + "emulated): " + enrichment, 500);
     }
 
+    private InvokeResult invokePipeFunction(String arn, String payload, String region) {
+        // Keep the namespace for a function named "function", but stay in the pipe's account.
+        String reference = "function:" + LambdaArnUtils.invokeReference(arn);
+        return lambdaService.invoke(AwsArnUtils.regionOrDefault(arn, region), reference,
+                payload.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
+    }
+
     private void invokeLambda(String arn, String payload, String region) {
-        String fnName = LambdaArnUtils.invokeReference(arn);
-        String fnRegion = AwsArnUtils.regionOrDefault(arn, region);
-        InvokeResult result = lambdaService.invoke(
-                fnRegion, fnName, payload.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
+        InvokeResult result = invokePipeFunction(arn, payload, region);
         // A target Lambda that returns a FunctionError is a failed delivery, not a success — surface it
         // so the caller retries it or routes it to the DLQ instead of silently consuming it.
         if (result.getFunctionError() != null) {
             throw new AwsException("InternalException",
-                    "Pipe target Lambda " + fnName + " returned an error: " + result.getFunctionError(), 500);
+                    "Pipe target Lambda " + LambdaArnUtils.invokeReference(arn)
+                            + " returned an error: " + result.getFunctionError(), 500);
         }
         LOG.debugv("Pipe delivered to Lambda: {0}", arn);
     }
