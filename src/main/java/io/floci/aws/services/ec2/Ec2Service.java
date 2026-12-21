@@ -5641,7 +5641,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // subnet/VPC/security-groups and can only ever back a single instance.
         NetworkInterface suppliedEni = null;
         if (networkInterfaceId != null && !networkInterfaceId.isBlank()) {
-            if (Math.max(minCount, 1) > 1) {
+            if (Math.max(minCount, 1) > 1 || Math.max(maxCount, 1) > 1) {
                 throw new AwsException("InvalidParameterCombination",
                         "Network interfaces may only be specified for a single instance.", 400);
             }
@@ -5807,6 +5807,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw dryRunOperation();
             }
             synchronized (attachmentTopologyLock(region)) {
+                if (suppliedEni != null) {
+                    // Re-fetched and re-checked here, before any launch write (including the instance
+                    // tags below): takeNetworkInterfaceForLaunch's own check ran unlocked, so a
+                    // holdNetworkInterfaceForService could have landed on this interface in between.
+                    NetworkInterface current = networkInterfaces
+                            .get(key(region, suppliedEni.getNetworkInterfaceId())).orElse(suppliedEni);
+                    requireNotTaken(current);
+                }
                 if (finalSubnetId != null) {
                     requireSubnet(region, finalSubnetId);
                 }
@@ -5913,6 +5921,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             eni.setDeleteOnTermination(suppliedEni == null);
                             inst.getNetworkInterfaces().add(eni);
                             if (suppliedEni != null) {
+                                // isTaken was already re-checked under attachmentTopologyLock at the top of
+                                // this block, before the tags above were persisted.
                                 // The standalone record stays authoritative rather than being folded into the
                                 // instance: AWS defaults deleteOnTermination to false for an interface the caller
                                 // created and handed to a launch, so it outlives the instance and returns to
@@ -18160,54 +18170,57 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "Specify either InstanceId or NetworkInterfaceId, but not both.", 400);
         }
         ensureDefaultResources(region);
-        synchronized (privateIpAllocationLock) {
-            NetworkInterface networkInterface = networkInterfaces.get(key(region, networkInterfaceId)).orElse(null);
-            if (networkInterface == null) {
-                networkInterface = describeNetworkInterfaces(region, List.of(networkInterfaceId), Map.of())
-                        .networkInterfaces().getFirst();
-            }
-            networkInterface = releaseIfHostIsGone(region, networkInterface);
-            NetworkInterfaceAttachment attachment = networkInterface.getAttachment();
-            if (attachment != null) {
-                if (attachment.getDeviceIndex() != 0) {
+        // Topology lock first, the order a launch takes them: reconciling a gone host takes it inside.
+        synchronized (attachmentTopologyLock(region)) {
+            synchronized (privateIpAllocationLock) {
+                NetworkInterface networkInterface = networkInterfaces.get(key(region, networkInterfaceId)).orElse(null);
+                if (networkInterface == null) {
+                    networkInterface = describeNetworkInterfaces(region, List.of(networkInterfaceId), Map.of())
+                            .networkInterfaces().getFirst();
+                }
+                networkInterface = releaseIfHostIsGone(region, networkInterface);
+                NetworkInterfaceAttachment attachment = networkInterface.getAttachment();
+                if (attachment != null) {
+                    if (attachment.getDeviceIndex() != 0) {
+                        throw new AwsException("Unsupported",
+                                "Elastic IP association to a non-primary attached interface is not supported.", 400);
+                    }
+                    return associateAddress(region, allocationId, attachment.getInstanceId(), privateIpAddress);
+                }
+                if (!"available".equals(networkInterface.getStatus())) {
                     throw new AwsException("Unsupported",
-                            "Elastic IP association to a non-primary attached interface is not supported.", 400);
+                            "Elastic IP association to a service-managed interface is not supported.", 400);
                 }
-                return associateAddress(region, allocationId, attachment.getInstanceId(), privateIpAddress);
-            }
-            if (!"available".equals(networkInterface.getStatus())) {
-                throw new AwsException("Unsupported",
-                        "Elastic IP association to a service-managed interface is not supported.", 400);
-            }
-            String selectedPrivateIp = isSet(privateIpAddress)
-                    ? privateIpAddress : networkInterface.getPrivateIpAddress();
-            if (networkInterface.getPrivateIpAddresses().stream()
-                    .noneMatch(ip -> selectedPrivateIp.equals(ip.getPrivateIpAddress()))) {
-                throw new AwsException("InvalidParameterValue",
-                        "The private IP address is not assigned to the selected network interface.", 400);
-            }
-            Address address = getRequiredAddress(region, allocationId);
-            if (isHeldByNatGateway(region, allocationId)) {
-                throw new AwsException("Resource.AlreadyAssociated",
-                        "The Elastic IP address is already associated with a NAT gateway.", 400);
-            }
-            if (address.getAssociationId() != null) {
-                disassociateAddress(region, address.getAssociationId());
-            }
-            for (Address previous : addresses.scan(k -> k.startsWith(region + "::"))) {
-                if (previous.getAssociationId() != null
-                        && networkInterfaceId.equals(previous.getNetworkInterfaceId())
-                        && selectedPrivateIp.equals(previous.getPrivateIpAddress())) {
-                    disassociateAddress(region, previous.getAssociationId());
+                String selectedPrivateIp = isSet(privateIpAddress)
+                        ? privateIpAddress : networkInterface.getPrivateIpAddress();
+                if (networkInterface.getPrivateIpAddresses().stream()
+                        .noneMatch(ip -> selectedPrivateIp.equals(ip.getPrivateIpAddress()))) {
+                    throw new AwsException("InvalidParameterValue",
+                            "The private IP address is not assigned to the selected network interface.", 400);
                 }
+                Address address = getRequiredAddress(region, allocationId);
+                if (isHeldByNatGateway(region, allocationId)) {
+                    throw new AwsException("Resource.AlreadyAssociated",
+                            "The Elastic IP address is already associated with a NAT gateway.", 400);
+                }
+                if (address.getAssociationId() != null) {
+                    disassociateAddress(region, address.getAssociationId());
+                }
+                for (Address previous : addresses.scan(k -> k.startsWith(region + "::"))) {
+                    if (previous.getAssociationId() != null
+                            && networkInterfaceId.equals(previous.getNetworkInterfaceId())
+                            && selectedPrivateIp.equals(previous.getPrivateIpAddress())) {
+                        disassociateAddress(region, previous.getAssociationId());
+                    }
+                }
+                address.setInstanceId(null);
+                address.setNetworkInterfaceId(networkInterfaceId);
+                address.setPrivateIpAddress(selectedPrivateIp);
+                address.setAssociationId("eipassoc-" + randomHex(17));
+                updateStoredAddressAssociation(address);
+                addresses.put(key(region, allocationId), address);
+                return address;
             }
-            address.setInstanceId(null);
-            address.setNetworkInterfaceId(networkInterfaceId);
-            address.setPrivateIpAddress(selectedPrivateIp);
-            address.setAssociationId("eipassoc-" + randomHex(17));
-            updateStoredAddressAssociation(address);
-            addresses.put(key(region, allocationId), address);
-            return address;
         }
     }
 
@@ -21388,17 +21401,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * leaves no attachment behind, so the status is what says the interface is spoken for.
      */
     public void deleteNetworkInterface(String region, String networkInterfaceId) {
-        synchronized (privateIpAllocationLock) {
-            NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-            if (ni.getAttachment() != null || "in-use".equals(ni.getStatus())) {
-                throw new AwsException("InvalidParameterValue",
-                        "Network interface '" + networkInterfaceId + "' is currently in use", 400);
+        // Topology lock first, the order a launch takes them: reconciling a gone host takes it inside.
+        synchronized (attachmentTopologyLock(region)) {
+            synchronized (privateIpAllocationLock) {
+                NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
+                if (isTaken(ni)) {
+                    throw new AwsException("InvalidParameterValue",
+                            "Network interface '" + networkInterfaceId + "' is currently in use.", 400);
+                }
+                releaseInterfaceAddresses(region, networkInterfaceId, true);
+                networkInterfaces.delete(key(region, networkInterfaceId));
+                removeTags(region, networkInterfaceId);
+                releasePrivateIps(region, ni.getSubnetId(), ni.getPrivateIpAddresses().stream()
+                        .map(NetworkInterfacePrivateIpAddress::getPrivateIpAddress).toList());
             }
-            releaseInterfaceAddresses(region, networkInterfaceId, true);
-            networkInterfaces.delete(key(region, networkInterfaceId));
-            removeTags(region, networkInterfaceId);
-            releasePrivateIps(region, ni.getSubnetId(), ni.getPrivateIpAddresses().stream()
-                    .map(NetworkInterfacePrivateIpAddress::getPrivateIpAddress).toList());
         }
     }
 
@@ -21415,13 +21431,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * instance in the account to name there.
      */
     public void holdNetworkInterfaceForService(String region, String networkInterfaceId) {
-        NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-        if (ni.getAttachment() != null) {
-            throw new AwsException("InvalidNetworkInterface.InUse",
-                    "Interface: '" + networkInterfaceId + "' is currently in use.", 400);
+        synchronized (attachmentTopologyLock(region)) {
+            NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
+            if (ni.getAttachment() != null) {
+                throw new AwsException("InvalidNetworkInterface.InUse",
+                        "Interface: '" + networkInterfaceId + "' is currently in use.", 400);
+            }
+            ni.setStatus("in-use");
+            networkInterfaces.put(key(region, networkInterfaceId), ni);
         }
-        ni.setStatus("in-use");
-        networkInterfaces.put(key(region, networkInterfaceId), ni);
     }
 
     /**
@@ -21456,10 +21474,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private NetworkInterfaceAttachment attachNetworkInterfaceLocked(String region, String networkInterfaceId,
                                                                     String instanceId, int deviceIndex) {
         NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-        if (ni.getAttachment() != null) {
-            throw new AwsException("InvalidNetworkInterface.InUse",
-                    "Interface: '" + networkInterfaceId + "' is currently in use.", 400);
-        }
+        requireNotTaken(ni);
         Instance inst = getRequiredInstance(region, instanceId);
         if (!List.of("running", "stopped").contains(inst.getState().getName())) {
             throw new AwsException("IncorrectInstanceState",
@@ -21924,6 +21939,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!hostIsGone(safeAccount, region, ni)) {
             return ni;
         }
+        // Cleared under the topology lock, after a second look: runInstances writes the attachment
+        // and stores the instance inside that lock, so an unlocked clear could see the attachment
+        // with no instance yet and wipe a launch that is about to succeed.
+        synchronized (attachmentTopologyLock(region)) {
+            NetworkInterface fresh = networkInterfaces.get(key(region, ni.getNetworkInterfaceId())).orElse(ni);
+            if (!hostIsGone(safeAccount, region, fresh)) {
+                return fresh;
+            }
+            return clearGoneHost(safeAccount, region, fresh);
+        }
+    }
+
+    private NetworkInterface clearGoneHost(String safeAccount, String region, NetworkInterface ni) {
         NetworkInterfaceAttachment attachment = ni.getAttachment();
         markReleased(ni);
         if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
@@ -21981,12 +22009,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * Package-private: called from {@link #runInstances} only.
      */
     NetworkInterface takeNetworkInterfaceForLaunch(String region, String networkInterfaceId) {
-        NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-        if (ni.getAttachment() != null) {
-            throw new AwsException("InvalidNetworkInterface.InUse",
-                    "Interface: '" + networkInterfaceId + "' is currently in use.", 400);
+        // Locked: requireStandaloneNetworkInterface's releaseIfHostIsGone reconciliation writes
+        // (it clears a stale attachment whose instance it can't find yet), so an unlocked call
+        // here could clear another in-flight launch's just-written attachment before that launch
+        // has stored its instance.
+        synchronized (attachmentTopologyLock(region)) {
+            NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
+            requireNotTaken(ni);
+            return ni;
         }
-        return ni;
+    }
+
+    /**
+     * Whether an instance holds the interface, or a service does ({@link #holdNetworkInterfaceForService}
+     * leaves no attachment, only the status). AWS lets the account neither attach a service's
+     * requester-managed interface nor launch an instance with it, but documents no error code for
+     * either; callers answer with Floci's existing {@code InvalidNetworkInterface.InUse}.
+     */
+    private static void requireNotTaken(NetworkInterface ni) {
+        if (isTaken(ni)) {
+            throw new AwsException("InvalidNetworkInterface.InUse",
+                    "Interface: '" + ni.getNetworkInterfaceId() + "' is currently in use.", 400);
+        }
+    }
+
+    private static boolean isTaken(NetworkInterface ni) {
+        return ni.getAttachment() != null || "in-use".equals(ni.getStatus());
     }
 
     // ─── Pagination token encoding / decoding ──────────────────────────────────

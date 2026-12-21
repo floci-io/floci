@@ -3123,6 +3123,39 @@ class Ec2ServiceTest {
         assertEquals(1, retry.getInstances().size());
     }
 
+    @Test
+    void aServiceHeldInterfaceCannotBeAttachedToOrLaunchedWithAnInstance() {
+        // AWS: a requester-managed interface cannot be attached or detached, nor specified when
+        // launching an instance (EC2 user guide, Requester-managed network interfaces).
+        // The guide names no error code; InvalidNetworkInterface.InUse is Floci's existing one for an
+        // interface in use.
+        Ec2Service service = mockModeService();
+        String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of())
+                .getFirst().getSubnetId();
+        String eniId = service.createNetworkInterface("us-east-1", subnetId, null,
+                null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
+        String instanceId = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro",
+                1, 1, null, List.of(), subnetId, null, List.of(), null, null)
+                .getInstances().getFirst().getInstanceId();
+        // A mock launch finishes on the next read; AttachNetworkInterface needs it running.
+        service.describeInstances("us-east-1", List.of(instanceId), Map.of());
+        service.holdNetworkInterfaceForService("us-east-1", eniId);
+
+        AwsException attach = assertThrows(AwsException.class,
+                () -> service.attachNetworkInterface("us-east-1", eniId, instanceId, 1));
+        AwsException launch = assertThrows(AwsException.class,
+                () -> service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                        List.of(), null, null, List.of(), null, null, null, eniId, 0, null, null, null, null,
+                        false, null, null, null, false, null));
+
+        assertEquals("InvalidNetworkInterface.InUse", attach.getErrorCode());
+        assertEquals("InvalidNetworkInterface.InUse", launch.getErrorCode());
+        assertNull(readInterface(service, eniId).getAttachment());
+
+        service.releaseNetworkInterfaceFromService("us-east-1", eniId);
+        assertDoesNotThrow(() -> service.attachNetworkInterface("us-east-1", eniId, instanceId, 1));
+    }
+
     /**
      * IAM reads the interface a request names before the request runs, and must leave the store as it is, the request
      * being refused or not: an interface whose instance died without TerminateInstances is answered released, as
@@ -3329,6 +3362,7 @@ class Ec2ServiceTest {
         AwsException inUse = assertThrows(AwsException.class,
                 () -> service.deleteNetworkInterface("us-east-1", eniId));
         assertEquals("InvalidParameterValue", inUse.getErrorCode());
+        assertEquals("Network interface '" + eniId + "' is currently in use.", inUse.getMessage());
 
         service.releaseNetworkInterfaceFromService("us-east-1", eniId);
 
@@ -3363,6 +3397,62 @@ class Ec2ServiceTest {
         NetworkInterface after = readInterface(service, eni.getNetworkInterfaceId());
         assertEquals("in-use", after.getStatus());
         assertEquals(instanceId, after.getAttachment().getInstanceId());
+    }
+
+    /**
+     * A caller-supplied ENI can only ever back one instance, so MaxCount must be
+     * rejected too, not just MinCount: with quota admission allowed to admit more than MinCount,
+     * a second instance would try to attach the same already-attached interface.
+     */
+    @Test
+    void aSuppliedNetworkInterfaceRefusesMaxCountAboveOne() {
+        Ec2Service service = mockModeService();
+        String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of())
+                .getFirst().getSubnetId();
+        NetworkInterface eni = service.createNetworkInterface("us-east-1", subnetId, null,
+                null, List.of(), List.of(), List.of());
+
+        AwsException error = assertThrows(AwsException.class, () -> service.runInstances("us-east-1",
+                "ami-1234567890abcdef0", "t3.micro", 1, 2, null, List.of(), null, null, List.of(), null, null, null,
+                eni.getNetworkInterfaceId(), 0));
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces may only be specified for a single instance.", error.getMessage());
+        assertEquals("available", readInterface(service, eni.getNetworkInterfaceId()).getStatus());
+    }
+
+    /**
+     * takeNetworkInterfaceForLaunch's lookup self-heals a stale attachment whose instance it
+     * can't find (releaseIfHostIsGone): an unlocked call let a second concurrent launch for the
+     * same supplied interface treat the first launch's just-written attachment as released,
+     * because the first launch had not yet stored its instance.
+     */
+    @Test
+    void aSecondLaunchForTheSameSuppliedInterfaceWaitsForTheFirstToStoreItsInstance() throws Exception {
+        ParkingStore<Instance> instancesStore = new ParkingStore<>();
+        AccountAwareStorageBackend<Instance> instancesBackend =
+                new AccountAwareStorageBackend<>(instancesStore, null, "000000000000");
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-instances.json", instancesBackend)));
+        String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of()).getFirst().getSubnetId();
+        String eniId = service.createNetworkInterface("us-east-1", subnetId, null,
+                null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
+
+        AtomicReference<Reservation> firstReservation = new AtomicReference<>();
+        AtomicReference<AwsException> secondError = new AtomicReference<>();
+        Runnable firstLaunch = () -> firstReservation.set(service.runInstances("us-east-1",
+                "ami-1234567890abcdef0", "t3.micro", 1, 1, null, List.of(), null, null, List.of(), null, null,
+                null, eniId, 0));
+        Runnable secondLaunch = () -> secondError.set(assertThrows(AwsException.class, () -> service.runInstances(
+                "us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null, List.of(), null, null, List.of(),
+                null, null, null, eniId, 0)));
+        instancesStore.parkNextWrite();
+
+        assertOperationWaitsForParkedStore(instancesStore, firstLaunch, secondLaunch);
+
+        assertEquals("InvalidNetworkInterface.InUse", secondError.get().getErrorCode());
+        NetworkInterface after = readInterface(service, eniId);
+        assertEquals("in-use", after.getStatus());
+        assertEquals(firstReservation.get().getInstances().getFirst().getInstanceId(),
+                after.getAttachment().getInstanceId());
     }
 
     private static NetworkInterface readInterface(Ec2Service service, String networkInterfaceId) {
