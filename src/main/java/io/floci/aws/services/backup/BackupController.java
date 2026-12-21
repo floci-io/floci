@@ -807,12 +807,10 @@ public class BackupController {
     public Response untagResource(@PathParam("resourceArn") String resourceArn,
                                    String body) throws IOException {
         JsonNode req = objectMapper.readTree(body);
-        if (BackupAuditService.isAuditArn(resourceArn)) {
-            checkAuditUntag(req);
-        }
+        checkUntag(req);
         List<String> tagKeys = readStringList(req.path("TagKeyList"));
         if (BackupAuditService.isAuditArn(resourceArn)) {
-            // AWS answers 200 with an empty body here, where the vault and plan untag answers 204.
+            // 200 with an empty body, as AWS answers. A vault or plan untag answers 204 here, where AWS answers 200.
             audit.untagResource(resourceArn, tagKeys);
             return Response.ok().build();
         }
@@ -820,8 +818,8 @@ public class BackupController {
         return Response.noContent().build();
     }
 
-    /** A framework or report plan untag, checked as AWS checked it (probed). Vault and plan untags are not. */
-    private static void checkAuditUntag(JsonNode req) {
+    /** An untag of any Backup resource, checked as AWS checked it on each of them (probed). */
+    private static void checkUntag(JsonNode req) {
         BackupRequestShapes.check("UntagResource", req);
         JsonNode keys = req.path("TagKeyList");
         if (keys.isMissingNode() || keys.isNull()) {
@@ -832,6 +830,10 @@ public class BackupController {
                 throw BackupAuditException.tagging("InvalidParameterValueException",
                         "Invalid tag key, tag keys must be non-null", "ERROR_3027");
             }
+        }
+        if (keys.isEmpty()) {
+            throw BackupAuditException.tagging("InvalidParameterValueException",
+                    "At least one tag must be specified", "ERROR_3908");
         }
     }
 

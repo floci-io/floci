@@ -110,6 +110,31 @@ that allows another account any action lets that account call it. See
 | `TagResource` | `POST` | `/tags/{resourceArn}` | Add tags to a vault, backup plan, framework or report plan |
 | `UntagResource` | `POST` | `/untag/{resourceArn}` | Remove tags from a vault, backup plan, framework or report plan |
 
+#### Tag request checks
+
+`TagResource` and `UntagResource` check the request the same way on a vault, a backup plan, a
+framework and a report plan, as AWS was probed to on each of them, before any tag is stored;
+nothing in a refused request is stored. A member of the wrong JSON type is refused first with
+`SerializationException`: a number or a boolean as a tag value or key answers `NUMBER_VALUE can
+not be converted to a String` (`TRUE_VALUE`, `FALSE_VALUE`), an object `Start of structure or map
+found where not expected.`, a list `Start of list found where not expected`, a scalar `Tags`
+`Expected map or null` and a scalar `TagKeyList` `Expected list or null`. Floci sends these in
+its `{"__type":...,"message":...}` body; AWS's has `Message` alone. The rest are answered in the
+`{"Code":...,"Context":null,"Message":...,"Type":null}` body AWS gives them:
+
+| Condition | Error | Message | `Code` |
+|---|---|---|---|
+| `TagResource` with no `Tags`, or `"Tags":null` | `MissingParameterValueException` | `Tags is null` | `ERROR_4903` |
+| `TagResource` with a null tag value | `InvalidParameterValueException` | `Invalid tag value, tag values must be non-null` | `ERROR_3028` |
+| `TagResource` with `"Tags":{}` | `InvalidParameterValueException` | `At least one tag must be specified` | `ERROR_3903` |
+| `UntagResource` with no `TagKeyList`, or `"TagKeyList":null` | `MissingParameterValueException` | `Tags is null` | `ERROR_4905` |
+| `UntagResource` with a null tag key | `InvalidParameterValueException` | `Invalid tag key, tag keys must be non-null` | `ERROR_3027` |
+| `UntagResource` with `"TagKeyList":[]` | `InvalidParameterValueException` | `At least one tag must be specified` | `ERROR_3908` |
+
+These are checked before the ARN is looked up, so a malformed request on an ARN that names
+nothing gets one of these answers rather than `ResourceNotFoundException` (inferred: AWS was
+probed on resources that exist).
+
 ### Other
 
 | Action | Method | Path | Description |
@@ -371,10 +396,6 @@ sends the type alone, which is what the SDKs read.
 | A reused token with another report plan name | `InvalidParameterValueException` | `Idempotent token {token} has already been used in account {account}. Use a unique idempotent token.` |
 | A name that names nothing | `ResourceNotFoundException` | `Framework {name} not found in account {account}.` or `Report plan {name} not found in account {account}.` |
 | `ListTags`, `TagResource` or `UntagResource` on a framework or report plan ARN that names nothing | `ResourceNotFoundException` | `Cannot find resource`, with `Code` `ERROR_2902` |
-| `TagResource` on a framework or report plan with no `Tags` | `MissingParameterValueException` | `Tags is null`, with `Code` `ERROR_4903` |
-| `TagResource` on a framework or report plan with a null tag value | `InvalidParameterValueException` | `Invalid tag value, tag values must be non-null`, with `Code` `ERROR_3028` |
-| `UntagResource` on a framework or report plan with no `TagKeyList` | `MissingParameterValueException` | `Tags is null`, with `Code` `ERROR_4905` |
-| `UntagResource` on a framework or report plan with a null tag key | `InvalidParameterValueException` | `Invalid tag key, tag keys must be non-null`, with `Code` `ERROR_3027` |
 | `ListReportPlans` `MaxResults` outside 1 to 1000 | `InvalidParameterValueException` | `Invalid max results {n}. Max results must be between 1 and 1,000 (inclusive). Choose a valid max results.` |
 | A `NextToken` the list did not issue | `InvalidParameterValueException` | `Malformed Next Token` |
 
@@ -390,9 +411,8 @@ where a list goes `Expected list or null`, an object there `Start of structure o
 not expected.`, and a scalar where a structure goes `Expected null`. Floci sends these in its
 `{"__type":...,"message":...}` body; AWS's has `Message` alone.
 
-`TagResource` and `UntagResource` on a framework or report plan check `Tags` and `TagKeyList` the
-same way before any tag is stored, as AWS was probed to; nothing in a refused request is stored.
-Tags on vaults and backup plans are not checked this way.
+`TagResource` and `UntagResource` check `Tags` and `TagKeyList` the same way, on frameworks and
+report plans as on vaults and backup plans; see [Tag request checks](#tag-request-checks).
 
 A JSON `null` inside a list or a tag map gets past that check, as on AWS, and is refused like a
 bad value, on create and on update:
