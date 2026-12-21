@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnProvisioner;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.json.JsonWriteFeature;
@@ -160,8 +161,9 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::Api" -> {
-                    expandServerlessApi(logicalId, mergeGlobals(globals, "Api", properties), expandedResources,
-                            apiStageDependencies);
+                    String stageId = expandServerlessApi(logicalId, mergeGlobals(globals, "Api", properties),
+                            expandedResources, apiStageDependencies);
+                    generatedReferences.put(logicalId + ".Stage", stageId);
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::HttpApi" -> {
@@ -1022,7 +1024,7 @@ class SamTransformProcessor {
         resources.set(deploymentId, dep);
 
         ObjectNode stage = objectMapper.createObjectNode();
-        stage.put("Type", "AWS::ApiGateway::Stage");
+        stage.put("Type", ApiGatewayRestApiCfnProvisioner.STAGE);
         ObjectNode sp = objectMapper.createObjectNode();
         sp.set("RestApiId", ref(apiId));
         sp.set("DeploymentId", ref(deploymentId));
@@ -2098,8 +2100,8 @@ class SamTransformProcessor {
         resources.set(logicalId, tableDef);
     }
 
-    private void expandServerlessApi(String logicalId, JsonNode properties, ObjectNode resources,
-                                     Map<String, List<String>> stageDependencies) {
+    private String expandServerlessApi(String logicalId, JsonNode properties, ObjectNode resources,
+                                       Map<String, List<String>> stageDependencies) {
         resources.remove(logicalId);
 
         ObjectNode apiDef = objectMapper.createObjectNode();
@@ -2142,7 +2144,7 @@ class SamTransformProcessor {
 
         String stageLogicalId = logicalId + "Stage";
         ObjectNode stageDef = objectMapper.createObjectNode();
-        stageDef.put("Type", "AWS::ApiGateway::Stage");
+        stageDef.put("Type", ApiGatewayRestApiCfnProvisioner.STAGE);
         ObjectNode stageProps = objectMapper.createObjectNode();
         stageProps.set("RestApiId", restApiRef.deepCopy());
         ObjectNode deployRef = objectMapper.createObjectNode();
@@ -2162,6 +2164,7 @@ class SamTransformProcessor {
         stageDeps.add(deploymentLogicalId);
         stageDef.set("DependsOn", stageDeps);
         resources.set(stageLogicalId, stageDef);
+        return stageLogicalId;
     }
 
     /**

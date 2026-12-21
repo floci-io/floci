@@ -1227,6 +1227,10 @@ an `AWS::Include` snippet. A parameter with the same name does not satisfy the d
 
 ## Depending on a SAM REST API stage
 
+A base path mapping can set its `Stage` property to `!Ref MyApi.Stage` for an
+explicit `AWS::Serverless::Api` named `MyApi`. This returns the stage name and
+lets CloudFormation create the stage before the mapping.
+
 For an `AWS::Serverless::Api` with an alphanumeric literal `StageName`, use
 `<ApiLogicalId><StageName>Stage` in `DependsOn`. For example, a base path mapping
 with `DependsOn: MyApiGammaStage` waits for the `Gamma` stage of `MyApi`.
