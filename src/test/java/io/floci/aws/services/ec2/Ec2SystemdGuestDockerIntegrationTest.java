@@ -50,6 +50,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
@@ -134,16 +135,7 @@ class Ec2SystemdGuestDockerIntegrationTest {
             await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
                 assertNotNull(instance.getDockerContainerId(), "EC2 must create the guarded guest");
                 String containerId = instance.getDockerContainerId();
-                ContainerExec.Result guard;
-                try {
-                    guard = ContainerExec.runMerged(docker, containerId,
-                            new String[]{"test", "-f", "/run/floci-console-guard-passed"}, 10);
-                } catch (ConflictException e) {
-                    InspectContainerResponse.ContainerState state = docker.inspectContainerCmd(containerId).exec().getState();
-                    throw new IllegalStateException("console guard container exited with code " + state.getExitCodeLong()
-                            + ": " + containerLogs(containerId), e);
-                }
-                assertEquals(0, guard.exitCode(), "console guard did not admit the launch: " + guard.summary());
+                assertTrue(consoleGuardPassed(containerId));
             });
 
             String execId = docker.execCreateCmd(instance.getDockerContainerId()).withTty(true)
@@ -188,6 +180,47 @@ class Ec2SystemdGuestDockerIntegrationTest {
             }
             docker.removeImageCmd(imageId).exec();
         }
+    }
+
+    @Test
+    void consoleGuardProbeWaitsForStartAndRejectsExitedContainers() throws Exception {
+        String containerId = docker.createContainerCmd(TestImages.PYTHON_ALPINE)
+                .withCmd("sh", "-c", "touch /run/floci-console-guard-passed; exec tail -f /dev/null")
+                .exec().getId();
+        try {
+            assertEquals("created", docker.inspectContainerCmd(containerId).exec().getState().getStatus());
+            assertFalse(consoleGuardPassed(containerId), "a created container has not started its guard");
+            docker.startContainerCmd(containerId).exec();
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertTrue(consoleGuardPassed(containerId)));
+            docker.stopContainerCmd(containerId).exec();
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                    () -> consoleGuardPassed(containerId));
+            assertTrue(failure.getMessage().contains("exited"), failure.getMessage());
+        } finally {
+            docker.removeContainerCmd(containerId).withForce(true).exec();
+        }
+    }
+
+    private boolean consoleGuardPassed(String containerId) throws Exception {
+        InspectContainerResponse.ContainerState state = docker.inspectContainerCmd(containerId).exec().getState();
+        if (!Boolean.TRUE.equals(state.getRunning())) {
+            if ("created".equals(state.getStatus())) {
+                return false;
+            }
+            throw new IllegalStateException("console guard container " + state.getStatus()
+                    + " with code " + state.getExitCodeLong() + ": " + containerLogs(containerId));
+        }
+        ContainerExec.Result guard;
+        try {
+            guard = ContainerExec.runMerged(docker, containerId,
+                    new String[]{"test", "-f", "/run/floci-console-guard-passed"}, 10);
+        } catch (ConflictException e) {
+            InspectContainerResponse.ContainerState afterExec = docker.inspectContainerCmd(containerId).exec().getState();
+            throw new IllegalStateException("console guard container exited with code " + afterExec.getExitCodeLong()
+                    + ": " + containerLogs(containerId), e);
+        }
+        assertEquals(0, guard.exitCode(), "console guard did not admit the launch: " + guard.summary());
+        return true;
     }
 
     private String buildConsoleGuardImage() throws Exception {
