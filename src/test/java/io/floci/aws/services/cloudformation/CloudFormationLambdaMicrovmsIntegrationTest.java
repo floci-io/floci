@@ -1,10 +1,17 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -26,6 +33,76 @@ class CloudFormationLambdaMicrovmsIntegrationTest {
 
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void connectorResolvesVpcListsOnCreateAndUpdate(boolean literalCreate) {
+        String stackName = "connector-lists-" + Long.toString(System.nanoTime(), 36);
+        String create = connectorTemplate(stackName,
+                literalCreate ? "[subnet-a, subnet-b]" : "!Split [',', 'subnet-a,subnet-b']",
+                literalCreate ? "[sg-a, sg-b]" : "!Ref Groups");
+        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            client.createStack(request -> request.stackName(stackName).templateBody(create));
+            try {
+                Stack created = CfnStackWaits.awaitStatus(client, stackName, "CREATE_COMPLETE");
+                String arn = CfnStackWaits.output(created, "ConnectorArn");
+                assertVpcLists(arn, List.of("subnet-a", "subnet-b"), List.of("sg-a", "sg-b"));
+
+                String update = connectorTemplate(stackName, "!Ref Subnets", "!Split [',', 'sg-c,sg-d']");
+                Stack updated = CfnStackWaits.updateStack(client, stackName, update, "UPDATE_COMPLETE");
+                assertEquals(arn, CfnStackWaits.output(updated, "ConnectorArn"));
+                assertVpcLists(arn, List.of("subnet-c", "subnet-d"), List.of("sg-c", "sg-d"));
+            } finally {
+                CfnStackWaits.deleteStack(client, stackName);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"subnet-a", "[]", "!Split [',', 'a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q']"})
+    void connectorRejectsScalarEmptyAndOversizedSubnetLists(String subnets) {
+        String stackName = "connector-invalid-" + Long.toString(System.nanoTime(), 36);
+        String template = connectorTemplate(stackName, subnets, "[sg-a]");
+        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            client.createStack(request -> request.stackName(stackName).templateBody(template));
+            try {
+                CfnStackWaits.awaitStatus(client, stackName, "ROLLBACK_COMPLETE");
+                String reason = CfnStackWaits.failedResourceReason(stackName, CFN_AUTH);
+                assertTrue(reason.contains("SubnetIds must contain between 1 and 16 entries"), reason);
+            } finally {
+                CfnStackWaits.deleteStack(client, stackName);
+            }
+        }
+    }
+
+    private static String connectorTemplate(String name, String subnets, String groups) {
+        return """
+                Parameters:
+                  Subnets: {Type: CommaDelimitedList, Default: 'subnet-c,subnet-d'}
+                  Groups: {Type: CommaDelimitedList, Default: 'sg-a,sg-b'}
+                Resources:
+                  Connector:
+                    Type: AWS::Lambda::NetworkConnector
+                    Properties:
+                      Name: %s
+                      OperatorRole: arn:aws:iam::000000000000:role/connector-operator
+                      Configuration:
+                        VpcEgressConfiguration:
+                          NetworkProtocol: IPv4
+                          AssociatedComputeResourceTypes: [MicroVm]
+                          SubnetIds: %s
+                          SecurityGroupIds: %s
+                Outputs:
+                  ConnectorArn: {Value: !Ref Connector}
+                """.formatted(name, subnets, groups);
+    }
+
+    private static void assertVpcLists(String arn, List<String> subnets, List<String> groups) {
+        given().get("/2026-04-04/network-connectors/" + arn).then()
+                .statusCode(200)
+                .body("Configuration.VpcEgressConfiguration.SubnetIds", equalTo(subnets))
+                .body("Configuration.VpcEgressConfiguration.SecurityGroupIds", equalTo(groups));
+    }
 
     @Test
     void createStackProvisionsImageAndConnector() {

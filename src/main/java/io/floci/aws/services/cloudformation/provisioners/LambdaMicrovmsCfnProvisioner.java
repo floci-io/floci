@@ -25,12 +25,9 @@ import java.util.regex.Pattern;
  * CloudFormation provisioning for AWS Lambda MicroVMs:
  * {@code AWS::Lambda::MicrovmImage} and {@code AWS::Lambda::NetworkConnector}.
  *
- * <p>Connector configuration nests under
- * {@code Configuration.VpcEgressConfiguration}, whose {@code SecurityGroupIds}
- * entries commonly arrive as {@code Fn::GetAtt} references to a security
- * group's {@code GroupId} — each array element resolves through the engine
- * individually. An image's {@code EgressNetworkConnectors} likewise arrive as
- * references to connector ARNs.</p>
+ * <p>A list in {@code Configuration.VpcEgressConfiguration} can come from one intrinsic
+ * such as {@code Fn::Split} or contain individual references such as a security group's
+ * {@code Fn::GetAtt}.</p>
  *
  * <p>Both types are identified by their ARN, the registry schemas' primaryIdentifier, so {@code Ref}
  * returns it. {@code Name} is the only createOnly property of either: an update that keeps it
@@ -279,13 +276,8 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
-    /** Resolves each array element through the engine so intrinsic refs work per entry. */
-    private List<String> resolveList(JsonNode node, ProvisionContext ctx) {
-        if (node == null || !node.isArray()) {
-            return null;
-        }
-        List<String> out = new ArrayList<>();
-        node.forEach(item -> out.add(ctx.engine().resolve(item)));
-        return out;
+    private static List<String> resolveList(JsonNode node, ProvisionContext ctx) {
+        JsonNode resolved = ctx.engine().resolveNode(node);
+        return resolved != null && resolved.isArray() ? textList(resolved) : null;
     }
 }
