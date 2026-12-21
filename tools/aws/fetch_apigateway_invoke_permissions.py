@@ -3,7 +3,7 @@
 tools/aws/sources/apigateway-invoke-permissions.json, a source of the authorized-actions table.
 
 Calling a deployed API is no operation of botocore's: API Gateway serves it on each API's own endpoint, and the Service
-Reference lists the execute-api actions as permissions only. Four pages of the developer guide say what a call is
+Reference lists the execute-api actions as permissions only. Seven pages of the developer guide say what a call is
 checked for, in passages this script copies as they stand:
 
 - "Control access to a REST API with IAM permissions", its permissions model for invoking an API: the paragraph saying
@@ -41,6 +41,20 @@ checked for, in passages this script copies as they stand:
       WebSocket routes use a different ARN format: arn:aws:execute-api:region:account-id:api-id/stage-name/route-key
       https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-control-access-iam.html
 
+- What a Lambda authorizer returns, for each kind of API: the REST page's sentence giving the verb a returned policy
+  statement's Action stands for, the HTTP page's sentence saying a format 1.0 authorizer returns an IAM policy, the
+  WebSocket page's opening likening its authorizers to a REST API's and each exception it lists, and on each page
+  the actions its examples return:
+
+      Here, a policy statement specifies whether to allow or deny (Effect) the API Gateway execution service to
+      invoke (Action) the specified API method (Resource).
+      https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-lambda-authorizer-output.html
+      If you choose the 1.0 format version, Lambda authorizers must return an IAM policy that allows or denies access
+      to your API route.
+      https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-lambda-authorizer.html
+      A Lambda authorizer function in WebSocket APIs is similar to that for REST APIs, with the following exceptions:
+      https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-api-lambda-auth.html
+
 A section, a sentence or a list whose layout changed is refused rather than read short, so a refresh never drops a
 check. Nothing in the output is written by hand: tools/aws/regen_iam_authorized_actions.py reads it against the
 Service Reference's actions (`executeApiInvocation`).
@@ -65,7 +79,11 @@ REST_PAGE = GUIDE + "permissions.html"
 FORMAT_PAGE = GUIDE + "api-gateway-control-access-using-iam-policies-to-invoke-api.html"
 HTTP_PAGE = GUIDE + "http-api-access-control-iam.html"
 WEBSOCKET_PAGE = GUIDE + "apigateway-websocket-control-access-iam.html"
-PAGES = (REST_PAGE, FORMAT_PAGE, HTTP_PAGE, WEBSOCKET_PAGE)
+REST_AUTHORIZER_PAGE = GUIDE + "api-gateway-lambda-authorizer-output.html"
+HTTP_AUTHORIZER_PAGE = GUIDE + "http-api-lambda-authorizer.html"
+WEBSOCKET_AUTHORIZER_PAGE = GUIDE + "apigateway-websocket-api-lambda-auth.html"
+PAGES = (REST_PAGE, FORMAT_PAGE, HTTP_PAGE, WEBSOCKET_PAGE, REST_AUTHORIZER_PAGE, HTTP_AUTHORIZER_PAGE,
+         WEBSOCKET_AUTHORIZER_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/apigateway-invoke-permissions.json"
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
@@ -108,14 +126,29 @@ ROUTE_FORMAT_RE = re.compile(r"WebSocket routes use a different ARN format:")
 CONNECTIONS_FORMAT_RE = re.compile(r"The @connections API uses the same ARN format as REST APIs:")
 SIGNED_RE = re.compile(r"When you use IAM authorization, you must sign requests with Signature Version 4 \(SigV4\)\.")
 PRE_RE = re.compile(r"<pre\b[^>]*>(?P<code>.*?)</pre>", re.S)
+# The REST authorizer page's sentence giving the verb a returned policy statement's Action stands for.
+STATEMENT_RE = re.compile(r"a policy statement specifies whether to allow or deny \(Effect\) the API Gateway execution "
+                          r"service to (?P<verb>[a-z]+) \(Action\) the specified API method \(Resource\)\.")
+# The HTTP authorizer page's sentence saying which payload format's authorizers return an IAM policy.
+RETURNED_POLICY_RE = re.compile(r"If you choose the (?P<version>[0-9.]+) format version, Lambda authorizers must "
+                                r"return an IAM policy that allows or denies access to your API route\.")
+# The WebSocket authorizer page's opening, naming the kind of API whose authorizers a WebSocket API's are like.
+AUTHORIZER_SIMILAR_RE = re.compile(r"A Lambda authorizer function in WebSocket APIs is similar to that for "
+                                   r"(?P<like>[A-Za-z]+ APIs), with the following exceptions:")
+# The list straight after a paragraph, past the wrapper the guide puts around it.
+LIST_AFTER_RE = re.compile(r'(?:\s|<div class="itemizedlist">)*<ul class="itemizedlist">(?P<items>.*?)</ul>', re.S)
+# The Action an example's returned policy statement gives, as JSON, JavaScript or Python writes it: one quoted action,
+# a list of them, or anything else, which the fetcher refuses rather than skip.
+EXAMPLE_ACTION_RE = re.compile(r"""\bAction['"]?\]?\s*[:=]\s*(?P<value>\[[^\]]*\]|['"][^'"]*['"]|[^\s,;}]+)""")
+QUOTED_RE = re.compile(r"""['"](?P<quoted>[^'"]*)['"]""")
 REPLACEABLE_RE = re.compile(r'<code class="replaceable">(?P<name>[^<]*)</code>')
 
 
 def text(fragment: str) -> str:
-    """A fragment of a page as text: tags dropped, spaces collapsed, and none left before a stop or inside
-    parentheses."""
+    """A fragment of a page as text: tags dropped, spaces collapsed, and none left before a stop, a comma or a colon,
+    or inside parentheses."""
     plain = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
-    return re.sub(r"\( ", "(", re.sub(r" ([.,)])", r"\1", plain))
+    return re.sub(r"\( ", "(", re.sub(r" ([.,:)])", r"\1", plain))
 
 
 def body(page: str) -> str:
@@ -186,15 +219,26 @@ def read_http(page: str) -> dict:
             "resourcePolicies": policies.group(0)}
 
 
+def code_text(block: str) -> str:
+    """A code block as text, each placeholder of it in braces as the page marks it replaceable ({region}), so the
+    text keeps which of its parts a caller fills."""
+    marked = REPLACEABLE_RE.sub(lambda found: "{" + found.group("name") + "}", re.sub(r"<!--.*?-->", "", block,
+                                                                                    flags=re.S))
+    return text(marked)
+
+
+def item_text(item: str) -> str:
+    """A list item as text: its paragraphs, then each code block it gives, so no part of it goes unread."""
+    return " ".join(paragraphs(item) + [code_text(block) for block in PRE_RE.findall(item)])
+
+
 def arn_format(item: str) -> str:
     """The one ARN format a list item gives, each placeholder of it in braces as the page marks it replaceable
     ({region}), so the format keeps which of its parts a caller fills."""
     blocks = PRE_RE.findall(item)
     if len(blocks) != 1:
         raise ValueError(f"{WEBSOCKET_PAGE} gives an ARN format in {len(blocks)} blocks, not one: its layout changed")
-    marked = REPLACEABLE_RE.sub(lambda found: "{" + found.group("name") + "}", re.sub(r"<!--.*?-->", "", blocks[0],
-                                                                                    flags=re.S))
-    written = text(marked)
+    written = code_text(blocks[0])
     if not re.fullmatch(r"arn:\S+", written):
         raise ValueError(f"{WEBSOCKET_PAGE} gives the ARN format {written!r}: its layout changed")
     return written
@@ -240,7 +284,67 @@ def read_websocket(page: str) -> dict:
             "signing": signing.group(0)}
 
 
-def build(rest_page: str, format_page: str, http_page: str, websocket_page: str) -> dict:
+def example_actions(content: str, page: str) -> list[str]:
+    """Each action the page's examples give a returned policy statement, in its code blocks; none means its layout
+    changed."""
+    code = [html.unescape(re.sub(r"<[^>]+>", "", block)) for block in PRE_RE.findall(content)]
+    found: set[str] = set()
+    for block in code:
+        for match in EXAMPLE_ACTION_RE.finditer(block):
+            value = match.group("value")
+            quoted = [action.group("quoted") for action in QUOTED_RE.finditer(value)]
+            listed = value.startswith("[") and quoted and not re.sub(r"[\s,\[\]]", "", QUOTED_RE.sub("", value))
+            if not (listed or len(quoted) == 1 and QUOTED_RE.fullmatch(value)) or not all(quoted):
+                raise ValueError(f"{page} gives an example's Action as {value!r}, which this fetcher cannot read: its "
+                                 f"layout changed")
+            found.update(quoted)
+    if not found:
+        raise ValueError(f"{page} gives no example of a returned policy statement's action: its layout changed")
+    return sorted(found)
+
+
+def read_rest_authorizer(page: str) -> dict:
+    """The REST authorizer page's sentence giving the verb a returned policy statement's Action stands for, and the
+    actions its examples return."""
+    content = body(page)
+    statement = one([match for words in paragraphs(content) if (match := STATEMENT_RE.search(words))],
+                    "the sentence on a returned policy statement", REST_AUTHORIZER_PAGE)
+    return {"page": REST_AUTHORIZER_PAGE, "sentence": statement.group(0), "verb": statement.group("verb"),
+            "exampleActions": example_actions(content, REST_AUTHORIZER_PAGE)}
+
+
+def read_http_authorizer(page: str) -> dict:
+    """The HTTP authorizer page's sentence saying which payload format's authorizers return an IAM policy, and the
+    actions its examples return."""
+    content = body(page)
+    returned = one([match for words in paragraphs(content) if (match := RETURNED_POLICY_RE.search(words))],
+                   "the sentence on an authorizer returning an IAM policy", HTTP_AUTHORIZER_PAGE)
+    return {"page": HTTP_AUTHORIZER_PAGE, "sentence": returned.group(0), "formatVersion": returned.group("version"),
+            "exampleActions": example_actions(content, HTTP_AUTHORIZER_PAGE)}
+
+
+def read_websocket_authorizer(page: str) -> dict:
+    """The WebSocket authorizer page's opening, naming the kind of API its authorizers are like, each exception the
+    list after it gives, with the code it shows (the `$connect` method ARN), and the actions its examples return."""
+    content = body(page)
+    opening = one([(paragraph, match) for paragraph in re.finditer(r"<p>(.*?)</p>", content, re.S)
+                   if (match := AUTHORIZER_SIMILAR_RE.search(text(paragraph.group(1))))],
+                  "the opening on Lambda authorizers", WEBSOCKET_AUTHORIZER_PAGE)
+    listed = LIST_AFTER_RE.match(content, opening[0].end())
+    if listed is None:
+        raise ValueError(f"{WEBSOCKET_AUTHORIZER_PAGE} gives no list of exceptions after its opening: its layout "
+                         f"changed")
+    items = list(LIST_ITEM_RE.finditer(listed.group("items")))
+    if not items or len(items) != len(re.findall(r"<li\b", listed.group("items"))):
+        raise ValueError(f"{WEBSOCKET_AUTHORIZER_PAGE} lists an exception in an item it does not close: its layout "
+                         f"changed")
+    return {"page": WEBSOCKET_AUTHORIZER_PAGE, "paragraph": opening[1].group(0), "like": opening[1].group("like"),
+            "exceptions": [item_text(item.group("item")) for item in items],
+            "exampleActions": example_actions(content, WEBSOCKET_AUTHORIZER_PAGE)}
+
+
+def build(rest_page: str, format_page: str, http_page: str, websocket_page: str, rest_authorizer_page: str,
+          http_authorizer_page: str, websocket_authorizer_page: str) -> dict:
     return {
         "_source": {
             "pages": list(PAGES),
@@ -248,13 +352,16 @@ def build(rest_page: str, format_page: str, http_page: str, websocket_page: str)
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "What invoking a REST API method under user authentication needs and the actions its policies "
                     "hold, what each such action is used for, what invoking an HTTP API route under IAM "
-                    "authorization needs, and how a WebSocket API's IAM authorization differs from a REST API's, "
-                    "copied as the guide's pages give them.",
+                    "authorization needs, how a WebSocket API's IAM authorization differs from a REST API's, and "
+                    "what each kind of API's Lambda authorizer returns, copied as the guide's pages give them.",
         },
         "rest": read_rest(rest_page),
         "actionFormat": read_format(format_page),
         "http": read_http(http_page),
         "webSocket": read_websocket(websocket_page),
+        "lambdaAuthorizers": {"rest": read_rest_authorizer(rest_authorizer_page),
+                              "http": read_http_authorizer(http_authorizer_page),
+                              "webSocket": read_websocket_authorizer(websocket_authorizer_page)},
     }
 
 
@@ -264,15 +371,17 @@ def fetch_url(url: str) -> str:
         return response.read().decode("utf-8")
 
 
-def fetch_all(fetch=fetch_url) -> tuple[str, str, str, str]:
-    """The REST page, the format page, the HTTP page and the WebSocket page."""
-    return fetch(REST_PAGE), fetch(FORMAT_PAGE), fetch(HTTP_PAGE), fetch(WEBSOCKET_PAGE)
+def fetch_all(fetch=fetch_url) -> tuple[str, ...]:
+    """Each page, in the order of PAGES: the REST page, the format page, the HTTP page, the WebSocket page, and the
+    REST, HTTP and WebSocket Lambda authorizer pages."""
+    return tuple(fetch(page) for page in PAGES)
 
 
-def stale(vendored: dict, rest_page: str, format_page: str, http_page: str, websocket_page: str) -> bool:
-    """Whether the pages now give something other than the vendored file, its date aside."""
-    built = build(rest_page, format_page, http_page, websocket_page)
-    return any(vendored.get(section) != built[section] for section in ("rest", "actionFormat", "http", "webSocket")) \
+def stale(vendored: dict, *pages: str) -> bool:
+    """Whether the pages, in the order of PAGES, now give something other than the vendored file, its date aside."""
+    built = build(*pages)
+    return any(vendored.get(section) != built[section]
+               for section in ("rest", "actionFormat", "http", "webSocket", "lambdaAuthorizers")) \
         or vendored.get("_source", {}).get("pages") != built["_source"]["pages"]
 
 

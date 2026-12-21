@@ -152,9 +152,18 @@ Calling a deployed API Gateway API is no operation of botocore's either. The API
 of a REST API method under user authentication needs IAM policies permitting it to invoke the method, names the
 actions those policies hold and what each is used for, and says an HTTP API route under IAM authorization is invoked
 only for a client with the namespace's permission, and says a WebSocket API's IAM authorization is a REST API's with
-exceptions, among them the ARN format of a route, copied into tools/aws/sources/apigateway-invoke-permissions.json by
-tools/aws/fetch_apigateway_invoke_permissions.py (`executeApiInvocation`): the action used for that call, which the
-reference must list, and the ARN of the WebSocket route it is checked on.
+exceptions, among them the ARN format of a route, and says what each kind of API's Lambda authorizer returns, copied
+into tools/aws/sources/apigateway-invoke-permissions.json by tools/aws/fetch_apigateway_invoke_permissions.py
+(`executeApiInvocation`): the action used for that call, which the reference must list, the ARN of the WebSocket route
+it is checked on, and the action the policy a Lambda authorizer returns is checked for.
+
+An event source mapping reads its Amazon SQS queue as the function's execution role, which no operation of botocore's
+says either. The Lambda developer guide's page on an SQS event source mapping names the AWS managed policy holding what
+that role needs ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda needs to
+read from your Amazon SQS queue"), copied unchanged into tools/aws/sources/lambda-sqs-mapping-permissions.json by
+tools/aws/fetch_lambda_sqs_mapping_permissions.py (`eventSourceMappingRoleActions`): the actions of the policy's
+document in the managed policy catalog that the reference lists on the resource type the sentence reads, in the
+document's order.
 
 An ElastiCache, MemoryDB, RDS or Aurora DSQL user whose authentication mode is IAM signs in with an IAM authentication
 token, a presigned request its client hands over as the password, and the connection is no operation of botocore's
@@ -283,7 +292,9 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   an operation authorized by method is one a route of its scope serves, named nowhere else here;
   every name `scopeNamespaces` moves is a usable name moved to another namespace; and
   `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and
-  `executeApiInvocation` gives one action and a WebSocket route's ARN format in its namespace; and `authTokens` gives
+  `executeApiInvocation` gives one action, a WebSocket route's ARN format and a Lambda authorizer's policy action in
+  its namespace; and `eventSourceMappingRoleActions` gives each namespace its own actions, each once; and
+  `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
   own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
@@ -294,6 +305,7 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   every operation authorized by method must still list its routes' methods, `scopeNamespaces` must still be
   what the reference's clients and botocore's models give, `functionUrlInvocation` what the Lambda developer
   guide, the reference and botocore's function URL give, `executeApiInvocation` what the API Gateway developer guide
+  and the reference give, `eventSourceMappingRoleActions` what the Lambda developer guide, the managed policy catalog
   and the reference give, `authTokens` what the ElastiCache, MemoryDB, RDS and
   Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock guide and the reference give, and
   `packageEndpoints` what the AWS CodeArtifact guide's pages, the reference and botocore's package formats give. An
@@ -396,9 +408,13 @@ ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissi
 # policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
 FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-permissions.json"
 # The Amazon API Gateway developer guide's permissions model for invoking an API, its actions' format, its sentence on
-# an HTTP API route under IAM authorization and its exceptions for a WebSocket API's, as
-# tools/aws/fetch_apigateway_invoke_permissions.py copies them.
+# an HTTP API route under IAM authorization, its exceptions for a WebSocket API's and what each kind of API's Lambda
+# authorizer returns, as tools/aws/fetch_apigateway_invoke_permissions.py copies them.
 EXECUTE_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/apigateway-invoke-permissions.json"
+# The AWS Lambda developer guide's sentence naming the managed policy an SQS event source mapping's execution role
+# needs, as tools/aws/fetch_lambda_sqs_mapping_permissions.py copies it, and the managed policy catalog's documents.
+SQS_MAPPING_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-sqs-mapping-permissions.json"
+MANAGED_POLICY_DOCUMENTS = REPO_ROOT / "src/main/resources/iam/managed-policy-documents.json"
 # The ElastiCache, MemoryDB, RDS and Aurora DSQL guides' actions an IAM authentication token needs to connect, with their
 # example policies' statements, as tools/aws/fetch_iam_auth_token_permissions.py copies them.
 AUTH_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-auth-token-permissions.json"
@@ -1388,17 +1404,14 @@ def execute_api_invocation(documents: list[dict], source: dict | None) -> dict:
     permission the HTTP page says a route under IAM authorization needs ("API Gateway invokes your API route only if
     the client has execute-api permission for the route"), and listed by the reference; and the ARN of a WebSocket API's
     route it is checked on, which the WebSocket page says is like a REST API's but for its exceptions, among them its
-    existing actions, which must hold the one used, and its route's ARN format (`web_socket_route`). None where the
-    source or the namespace's reference is missing; anything else fails the generation: the pages no longer say one
-    thing."""
+    existing actions, which must hold the one used, and its route's ARN format (`web_socket_route`); the action
+    controlling access to the @connections API, with the ARN format it is checked on (`web_socket_connections`); and
+    the action the policy a Lambda authorizer returns is checked for (`authorizer_policy`). None where the source or
+    the namespace's reference is missing; anything else fails the generation: the pages no longer say one thing."""
     if not source:
         return {}
     rest, http = source["rest"], source["http"]
-    used = [entry["action"] for entry in source["actionFormat"]["actions"]
-            if entry["use"].startswith(f"used to {rest['verb']} ")]
-    if len(used) != 1:
-        raise ValueError(f"the API Gateway action format names {len(used)} actions used to {rest['verb']} an API, not "
-                         f"one")
+    used = [used_to(source, rest["verb"], "")]
     action = f"{http['namespace']}:{used[0]}"
     if action not in rest["actions"]:
         raise ValueError(f"the API Gateway permissions model names {rest['actions']}, not {action}, which the action "
@@ -1414,8 +1427,48 @@ def execute_api_invocation(documents: list[dict], source: dict | None) -> dict:
         raise ValueError(f"the WebSocket page says its IAM authorization is like that of {websocket['like']}, with the "
                          f"existing actions {websocket['actions']['existing']} of "
                          f"{websocket['actions']['namespace']}, not {action}'s")
-    return {"action": action, "webSocketRoute": web_socket_route(document, used[0],
-                                                                 websocket["routeFormat"]["format"])}
+    return {"action": action,
+            "webSocketRoute": web_socket_route(document, used[0], websocket["routeFormat"]["format"]),
+            "connections": web_socket_connections(document, used[0], websocket),
+            "authorizerPolicy": authorizer_policy(document, source)}
+
+
+def used_to(source: dict, verb: str, which: str) -> str:
+    """The one action the API Gateway action format says is used to `verb` an API (`Invoke`, "used to invoke an API
+    upon a client request"); none or several fail the generation, `which` saying what the verb stands for."""
+    used = [entry["action"] for entry in source["actionFormat"]["actions"]
+            if entry["use"].startswith(f"used to {verb} ")]
+    if len(used) != 1:
+        raise ValueError(f"the API Gateway action format names {len(used)} actions used to {verb} an API{which}, not "
+                         f"one")
+    return used[0]
+
+
+def authorizer_policy(document: dict, source: dict) -> str:
+    """The action the policy a Lambda authorizer returns is checked for: the one the action format says is used for
+    what the REST authorizer page says a returned statement's Action stands for ("whether to allow or deny (Effect)
+    the API Gateway execution service to invoke (Action) the specified API method"), in the namespace the HTTP page
+    names, listed by the reference, and the one every example on the REST, HTTP and WebSocket authorizer pages
+    returns. The WebSocket page must liken its authorizers to a REST API's, with no exception naming an action: the
+    word, or one of the reference's actions of the namespace. Anything else fails the generation."""
+    authorizers = source["lambdaAuthorizers"]
+    used = [used_to(source, authorizers["rest"]["verb"], ", which a Lambda authorizer's returned statement allows or "
+                                                         "denies")]
+    action = f"{source['http']['namespace']}:{used[0]}"
+    names = {listed.get("Name") for listed in document.get("Actions") or []}
+    if used[0] not in names:
+        raise ValueError(f"the API Gateway pages check a Lambda authorizer's policy for {action}, which the reference "
+                         f"does not list")
+    examples = {example for kind in ("rest", "http", "webSocket") for example in authorizers[kind]["exampleActions"]}
+    if examples != {action}:
+        raise ValueError(f"the API Gateway Lambda authorizer pages' examples return {sorted(examples)}, not {action} "
+                         f"alone")
+    websocket = authorizers["webSocket"]
+    named = re.compile(r"(?i:\baction\b)|" + "|".join(rf"\b{re.escape(name)}\b" for name in sorted(names)))
+    if websocket["like"] != "REST APIs" or any(named.search(exception) for exception in websocket["exceptions"]):
+        raise ValueError(f"the WebSocket Lambda authorizer page likens its authorizers to those of "
+                         f"{websocket['like']}, with the exceptions {websocket['exceptions']}")
+    return action
 
 
 def web_socket_route(document: dict, action: str, written: str) -> str:
@@ -1445,6 +1498,95 @@ def web_socket_route(document: dict, action: str, written: str) -> str:
                          f"placeholders alone, each once")
     return f"arn:${{Partition}}:{namespace}:${{Region}}:${{Account}}:" + "/".join(
         "${" + "".join(word.capitalize() for word in segment[1:-1].split("-")) + "}" for segment in segments)
+
+
+def load_sqs_mapping_permissions(source: Path = SQS_MAPPING_PERMISSIONS) -> dict | None:
+    """The vendored Lambda developer guide's sentence on an SQS event source mapping's execution role, none when the
+    file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def load_managed_policy_documents(source: Path = MANAGED_POLICY_DOCUMENTS) -> dict:
+    """The managed policy catalog's documents, by policy name, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else {}
+
+
+def event_source_mapping_role_actions(documents: list[dict], source: dict | None, policies: dict) -> dict:
+    """The actions an event source mapping's execution role must be allowed on the resource it reads, by the namespace
+    of that resource, from the Lambda developer guide (`source`, `load_sqs_mapping_permissions`): the actions of the
+    managed policy its sentence names ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions
+    that Lambda needs to read from your Amazon SQS queue"), as the policy's document in the catalog (`policies`,
+    `load_managed_policy_documents`) allows them, that the reference lists on the resource type the sentence names, in
+    the document's order. None where the source is missing; a policy the catalog does not hold, a wildcard, or actions
+    on that resource type of no namespace or of several fail the generation: the sources no longer say one thing."""
+    if not source:
+        return {}
+    role = source["executionRole"]
+    document = policies.get(role["policy"])
+    if document is None:
+        raise ValueError(f"the SQS event source mapping page names {role['policy']}, which the managed policy catalog "
+                         f"does not hold")
+    statements = document.get("Statement")
+    allowed = [action for statement in (statements if isinstance(statements, list) else [statements])
+               if isinstance(statement, dict) and statement.get("Effect") == "Allow"
+               for action in ([statement["Action"]] if isinstance(statement.get("Action"), str)
+                              else statement.get("Action") or [])]
+    wildcards = [action for action in allowed if "*" in action or "?" in action]
+    if wildcards:
+        raise ValueError(f"{role['policy']} allows {wildcards}, which name no one action")
+    on_resource = {(reference.get("Name"), action.get("Name")) for reference in documents
+                   for action in reference.get("Actions") or []
+                   if any(each.get("Name") == role["resource"] for each in action.get("Resources") or [])}
+    actions = []
+    for action in allowed:
+        namespace, name = action.split(":", 1)
+        if (namespace, name) in on_resource and action not in actions:
+            actions.append(action)
+    namespaces = {action.split(":", 1)[0] for action in actions}
+    if len(namespaces) != 1:
+        raise ValueError(f"{role['policy']} allows actions on a {role['resource']} of {sorted(namespaces)}, not of "
+                         f"one namespace")
+    return {next(iter(namespaces)): actions}
+
+
+def web_socket_connections(document: dict, used: str, websocket: dict) -> dict:
+    """The action the WebSocket page says controls access to the @connections API ("ManageConnections controls access
+    to the @connections API"), listed by the reference, and the ARN format it is checked on: the one format of the
+    resources the reference puts it on, which must be one of the formats of the resources `used`, the action invoking
+    a REST API, is on ("The @connections API uses the same ARN format as REST APIs"), and which the page's own format
+    of the @connections API fits segment for segment (`{api-id}/{stage-name}/POST/@connections` in
+    `${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}`), its partition, Region and account in their places.
+    Anything else fails the generation."""
+    namespace = document["Name"]
+    added = websocket["actions"]["added"]
+    types = {listed.get("Name"): {resource.get("Name") for resource in listed.get("Resources") or []}
+             for listed in document.get("Actions") or []}
+    if added not in types:
+        raise ValueError(f"the WebSocket page says {namespace}:{added} controls access to the @connections API, which "
+                         f"the reference does not list")
+    formats = {resource.get("Name"): resource.get("ARNFormats") or [] for resource in document.get("Resources") or []}
+    on = sorted({arn_format for name in types[added] for arn_format in formats.get(name, [])})
+    of_rest = {arn_format for name in types.get(used, set()) for arn_format in formats.get(name, [])}
+    if len(on) != 1 or on[0] not in of_rest:
+        raise ValueError(f"the reference puts {namespace}:{added} on the ARN formats {on}, not one of "
+                         f"{namespace}:{used}'s, which the WebSocket page says the @connections API shares with REST "
+                         f"APIs")
+    reference = on[0].split(":", 5)
+    written = websocket["connectionsFormat"]["format"]
+    parts = written.split(":", 5)
+    placeholder = re.compile(r"\{[a-z]+(?:-[a-z]+)*}")
+    if reference[:5] != ["arn", "${Partition}", namespace, "${Region}", "${Account}"] or len(parts) != 6 \
+            or parts[0] != "arn" or parts[2] != namespace or not placeholder.fullmatch(parts[3]) \
+            or not placeholder.fullmatch(parts[4]):
+        raise ValueError(f"the WebSocket page gives the @connections API the ARN format {written}, and the reference "
+                         f"{on[0]}, not both of {namespace} with a partition, Region and account in their places")
+    page_segments, reference_segments = parts[5].split("/"), reference[5].split("/")
+    if len(page_segments) != len(reference_segments) \
+            or not all(re.fullmatch(r"\$\{[A-Za-z]+}", segment) for segment in reference_segments) \
+            or not all(re.fullmatch(r"\{[a-z]+(?:-[a-z]+)*}|[@A-Za-z][A-Za-z]*", segment) for segment in page_segments):
+        raise ValueError(f"the WebSocket page's ARN format of the @connections API, {written}, does not fit the "
+                         f"reference's {on[0]} segment for segment")
+    return {"action": f"{namespace}:{added}", "resource": on[0]}
 
 
 def load_auth_token_permissions(source: Path = AUTH_TOKEN_PERMISSIONS) -> dict | None:
@@ -4022,6 +4164,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "webIdentitySession": web_identity_session(load_web_identity_session()),
         "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
         "executeApiInvocation": execute_api_invocation(documents, load_execute_api_permissions()),
+        "eventSourceMappingRoleActions": event_source_mapping_role_actions(
+            documents, load_sqs_mapping_permissions(), load_managed_policy_documents()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
@@ -4322,7 +4466,12 @@ def _section_problems(document: dict) -> list[str]:
                         "once with its keys, each read from a member of the stored URL or given one value")
     if not _execute_api_invocation_holds(document.get("executeApiInvocation")):
         problems.append("executeApiInvocation is not the one action calling an API Gateway API under IAM "
-                        "authorization is checked for and the ARN format of a WebSocket route it is checked on")
+                        "authorization is checked for, the ARN format of a WebSocket route it is checked on, the "
+                        "action controlling the @connections API with its ARN format, and the action a Lambda "
+                        "authorizer's policy is checked for")
+    if not _event_source_mapping_role_actions_hold(document.get("eventSourceMappingRoleActions")):
+        problems.append("eventSourceMappingRoleActions is not a map from each namespace an event source mapping reads "
+                        "to the actions of its own the function's execution role needs, each once")
     if not _auth_tokens_hold(document.get("authTokens")):
         problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
                         "authentication token needs to connect, the action of its own for each database role named "
@@ -4426,15 +4575,35 @@ def _function_url_invocation_holds(invocation: object) -> bool:
 
 
 def _execute_api_invocation_holds(invocation: object) -> bool:
-    """Whether the API invocation section is one action and the ARN format of a WebSocket route in its namespace:
-    Floci refuses a table without them, so the one generated where the guide or the reference is missing is refused
-    here too."""
-    if not isinstance(invocation, dict) or set(invocation) != {"action", "webSocketRoute"}:
+    """Whether the API invocation section is one action, the ARN format of a WebSocket route in its namespace, the
+    action of that namespace controlling the @connections API with the ARN format in it it is checked on, and the
+    action of that namespace a Lambda authorizer's policy is checked for: Floci refuses a table without them, so the
+    one generated where the guide or the reference is missing is refused here too."""
+    if not isinstance(invocation, dict) \
+            or set(invocation) != {"action", "webSocketRoute", "connections", "authorizerPolicy"}:
         return False
     action = re.match(r"^([a-z0-9-]+):[A-Za-z]+$", str(invocation["action"]))
-    return action is not None and re.match(
-        r"^arn:\$\{Partition}:" + re.escape(action.group(1)) + r":\$\{Region}:\$\{Account}:(?:[^${}\s]|\$\{[A-Za-z]+})+$",
-        str(invocation["webSocketRoute"])) is not None
+    if action is None:
+        return False
+    own_action = r"^" + re.escape(action.group(1)) + r":[A-Za-z]+$"
+    own_format = (r"^arn:\$\{Partition}:" + re.escape(action.group(1))
+                  + r":\$\{Region}:\$\{Account}:(?:[^${}\s]|\$\{[A-Za-z]+})+$")
+    connections = invocation["connections"]
+    return re.match(own_action, str(invocation["authorizerPolicy"])) is not None \
+        and re.match(own_format, str(invocation["webSocketRoute"])) is not None \
+        and isinstance(connections, dict) and set(connections) == {"action", "resource"} \
+        and re.match(own_action, str(connections["action"])) is not None \
+        and re.match(own_format, str(connections["resource"])) is not None
+
+
+def _event_source_mapping_role_actions_hold(roles: object) -> bool:
+    """Whether the event source mapping section gives each namespace its own actions, each once: Floci refuses a table
+    without it, so the one generated where the guide is missing is refused here too."""
+    return isinstance(roles, dict) and bool(roles) and all(
+        isinstance(namespace, str) and isinstance(actions, list) and actions and len(actions) == len(set(actions))
+        and all(isinstance(action, str) and re.match(r"^[a-z0-9-]+:[A-Za-z]+$", action)
+                and action.split(":", 1)[0] == namespace for action in actions)
+        for namespace, actions in roles.items())
 
 
 def _web_identity_session_holds(session: object) -> bool:
@@ -4907,6 +5076,15 @@ def main(argv: list[str] | None = None) -> int:
                           f"API Gateway developer guide does (run tools/aws/fetch_apigateway_invoke_permissions.py)",
                           file=sys.stderr)
                     return 1
+            sqs_mapping_permissions = load_sqs_mapping_permissions()
+            if args.source_dir is None and sqs_mapping_permissions is not None:
+                import fetch_lambda_sqs_mapping_permissions
+                if fetch_lambda_sqs_mapping_permissions.stale(sqs_mapping_permissions,
+                                                              fetch_lambda_sqs_mapping_permissions.fetch_all()):
+                    print(f"error: {SQS_MAPPING_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the AWS "
+                          f"Lambda developer guide does (run tools/aws/fetch_lambda_sqs_mapping_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             auth_token_permissions = load_auth_token_permissions()
             if args.source_dir is None and auth_token_permissions is not None:
                 import fetch_iam_auth_token_permissions
@@ -5016,6 +5194,8 @@ def main(argv: list[str] | None = None) -> int:
                     "webIdentitySession": web_identity_session(web_session),
                     "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),
                     "executeApiInvocation": execute_api_invocation(documents, execute_api_permissions),
+                    "eventSourceMappingRoleActions": event_source_mapping_role_actions(
+                        documents, sqs_mapping_permissions, load_managed_policy_documents()),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),

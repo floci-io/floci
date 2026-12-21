@@ -294,7 +294,23 @@ Missing or empty `commands`, malformed shell parameter wire shapes and invalid e
 are refused before command creation
 with `InvalidParameters`/HTTP400. This is Floci's chosen mapping; exact AWS error wording and
 empty-list normalization were not observed live. Other document parameters and delivery-timeout
-coercion/upper-bound handling are not a complete document-schema implementation.
+coercion/upper-bound handling are not a complete document-schema implementation. A parameter
+value that is not a list, such as `"executionTimeout": "5"`, is refused earlier by the request
+check below, with `SerializationException`.
+
+## Request bodies
+
+Every request body of an operation Floci serves is checked against botocore's Systems Manager
+request shapes, vendored by `tools/aws/regen_ssm_shapes.py`, before it is read; an operation Floci
+does not serve is answered with `UnsupportedOperation` whatever its body holds. A boolean member
+given anything but a JSON boolean or the text `true` or `false` in any case, such as
+`"Overwrite": 1` or `"Recursive": 1`, is refused with `SerializationException`, so it cannot
+overwrite a parameter or walk a path as `true` while its condition key, such as `ssm:Overwrite` or
+`ssm:Recursive`, carries no value. `"WithDecryption": "TRUE"` decrypts, and asks for `kms:Decrypt`,
+as `true` does. A structure, list or map of the wrong kind is refused the same way, so
+`"AccountIdsToAdd": "444444444444"` gets `Expected list or null`. Systems Manager's own wording for
+this error has not been measured; Floci answers as KMS's JSON deserializer was measured to,
+`NUMBER_VALUE can not be converted to a Boolean` for a number.
 
 ## Configuration
 

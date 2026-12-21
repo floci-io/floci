@@ -228,6 +228,16 @@ public class ApiGatewayV2Service {
                 .anyMatch(entry -> "WEBSOCKET".equals(entry.value().getProtocolType()));
     }
 
+    /**
+     * Whether a WebSocket API of this ID, in any owner's account, has its default execute-api endpoint disabled, so
+     * connection management may reach it through a custom domain alone.
+     */
+    public boolean webSocketApiEndpointDisabled(String apiId) {
+        return apiStore.scanAllAccountEntries(key -> key.endsWith("::" + apiId)).stream()
+                .anyMatch(entry -> "WEBSOCKET".equals(entry.value().getProtocolType())
+                        && entry.value().isDisableExecuteApiEndpoint());
+    }
+
     private static String regionFromApiKey(String key) {
         int delimiter = key.indexOf("::");
         if (delimiter <= 0) {

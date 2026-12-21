@@ -105,6 +105,33 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action} takes that the Service Reference lists on some of the resource types the action acts on,
+     * neither on all of them nor on the action itself, each with those types: such a key is in the context of a check
+     * on a resource of those types alone ({@code ec2:ModifyInstanceAttribute}'s {@code ec2:Attribute/InstanceType}, on
+     * its instance and not on the security groups it names). Empty when the action takes no such key.
+     */
+    static Map<String, List<String>> keyResourceTypes(String action) {
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        TABLE.path("keyResourceTypes").path(action).properties().forEach(entry -> {
+            List<String> types = new ArrayList<>();
+            entry.getValue().forEach(type -> types.add(JsonNodes.asText(type)));
+            keys.put(entry.getKey(), List.copyOf(types));
+        });
+        return keys;
+    }
+
+    /**
+     * The resource types the Service Reference gives {@code action} a row for, where {@link #keyResourceTypes} gives it
+     * keys: a resource of another type is one the reference does not tell the keys of ({@code apigateway:PUT}'s rows
+     * name no {@code Method}, though PutMethod puts one). Empty for any other action.
+     */
+    static List<String> actionResourceTypes(String action) {
+        List<String> types = new ArrayList<>();
+        TABLE.path("actionResourceTypes").path(action).forEach(type -> types.add(JsonNodes.asText(type)));
+        return List.copyOf(types);
+    }
+
+    /**
      * The value {@code key} takes for {@code action} for each value of its member that gives it one, the member's value
      * as the request is read ({@code true} for a boolean): the KMS developer guide's page on creating multi-Region
      * primary keys gives {@code kms:MultiRegionKeyType} on CreateKey as {@code PRIMARY} where its MultiRegion is true.
@@ -167,6 +194,18 @@ final class RequestConditionKeys {
     static String entryList(String action) {
         JsonNode list = TABLE.path("entryLists").path(action);
         return list.isString() ? JsonNodes.asText(list) : null;
+    }
+
+    /**
+     * The APIs a request of {@code entry} gives the member at {@code member} in, each its protocol and API version
+     * ({@code rest-json/2018-11-29}), where another API serves the operation too and its request carries no such
+     * member, or its page names the operation for no key of it: v2's {@code authorizerType}, on a CreateAuthorizer v1
+     * serves too. Empty for a member of every API serving it.
+     */
+    static List<String> memberApis(String entry, String member) {
+        List<String> apis = new ArrayList<>();
+        TABLE.path("memberApis").path(entry).path(member).forEach(api -> apis.add(JsonNodes.asText(api)));
+        return apis;
     }
 
     /** The botocore shape of the request member at {@code member} of {@code action}; null when the table has none. */

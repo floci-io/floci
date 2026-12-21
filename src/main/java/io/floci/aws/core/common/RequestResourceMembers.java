@@ -53,17 +53,18 @@ final class RequestResourceMembers {
      */
     private static final String IN_STRUCTURE = "([A-Za-z][A-Za-z0-9_]*\\.(?=[A-Za-z][A-Za-z0-9_]*\\[]\\.))?";
     /**
-     * A member filling a variable may also be a field of a structure or of a structure inside one, or a list there,
-     * one value for each of its values (CreateFleet's {@code ReservedCapacityOptions.CapacityReservationTarget
-     * .CapacityReservationIds[]}), or a field of each of a list's structures, or of a field of each of them, or each of
-     * a list each of them holds, or a field of each structure of a list each of them holds or of a structure inside it
+     * A member filling a variable may also be a field of a structure or of a structure inside one, or a list in either,
+     * one value for each of its values (ImportInstance's {@code LaunchSpecification.GroupIds[]}, CreateFleet's
+     * {@code ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]}), or a field of each of a
+     * list's structures, or of a field of each of them, or each of a list each of them holds, or a field of each
+     * structure of a list each of them holds or of a structure inside it
      * ({@code LaunchTemplateConfigs[].Overrides[].Placement.GroupName}), or of a map's structure values, one value for
      * each, or a map's keys ({@code Name{}}).
      */
     private static final Pattern FILL_MEMBER = Pattern.compile(IN_STRUCTURE
             + "[A-Za-z][A-Za-z0-9_]*(\\[]|\\[]\\.[A-Za-z][A-Za-z0-9_]*"
             + "(\\.[A-Za-z][A-Za-z0-9_]*|\\[](\\.[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\\{}"
-            + "|\\{}\\.[A-Za-z][A-Za-z0-9_]*|\\.[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)?)?");
+            + "|\\{}\\.[A-Za-z][A-Za-z0-9_]*|\\.[A-Za-z][A-Za-z0-9_]*(\\[]|\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)?)?");
     /** A path an EC2 Query request sends under other names: its steps, each a structure or a list of them. */
     private static final Pattern EC2_QUERY_MEMBER =
             Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)*");
@@ -177,13 +178,15 @@ final class RequestResourceMembers {
      * secret's {@code -??????}), or null; {@code narrower} the types of its namespace whose formats lie within it, an
      * ARN of which fits it too and is theirs (an accelerator's endpoint groups and listeners); {@code
      * withoutLeadingSlash} the variables a request's value fills without one leading {@code /} (an SSM service
-     * setting's {@code /ssm/x} is {@code servicesetting/ssm/x}).
+     * setting's {@code /ssm/x} is {@code servicesetting/ssm/x}); {@code lowercased} the variables a request's name
+     * fills in lower case, as its service stores the value (an RDS subnet group {@code PROD} is {@code prod}).
      */
     record ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted, Pattern integers,
-                     String mintedSuffix, Set<String> narrower, Set<String> withoutLeadingSlash) {
+                     String mintedSuffix, Set<String> narrower, Set<String> withoutLeadingSlash,
+                     Set<String> lowercased) {
 
         ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted) {
-            this(format, pattern, unqualified, minted, null, null, Set.of(), Set.of());
+            this(format, pattern, unqualified, minted, null, null, Set.of(), Set.of(), Set.of());
         }
 
         ArnFormat(String format, Pattern pattern, boolean unqualified) {
@@ -828,6 +831,7 @@ final class RequestResourceMembers {
         Set<String> namespaces = Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList());
         validateVariables("integerVariables", document.path("integerVariables"), document.path("arnFormats"));
         validateVariables("withoutLeadingSlash", document.path("withoutLeadingSlash"), document.path("arnFormats"));
+        validateVariables("lowercasedVariables", document.path("lowercasedVariables"), document.path("arnFormats"));
         Map<String, Map<String, ArnFormat>> formats = new LinkedHashMap<>();
         // A route type the developer guide gives a path of is a resource type as the Service Reference's are.
         for (String section : List.of("arnFormats", "pathFormats")) {
@@ -851,7 +855,9 @@ final class RequestResourceMembers {
                             integers.isEmpty() ? null : pattern(format, integers),
                             JsonNodes.asText(suffixes.path(type.getKey()), null),
                             names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey())),
-                            names(document.path("withoutLeadingSlash").path(namespace.getKey()).path(type.getKey()))));
+                            names(document.path("withoutLeadingSlash").path(namespace.getKey()).path(type.getKey())),
+                            names(document.path("lowercasedVariables").path(namespace.getKey())
+                                    .path(type.getKey()))));
                 });
                 formats.put(namespace.getKey(), Map.copyOf(types));
             });
@@ -2027,11 +2033,13 @@ final class RequestResourceMembers {
     }
 
     /**
-     * A member filling a variable: {@code Name}, {@code Name[]}, or a field of a structure, {@code Name.Field}, of
-     * each of a list's structures, {@code Name[].Field}, or of a field of each of them, {@code Name[].Item.Field}, or
-     * each of a list each of them holds, {@code Name[].Items[]}, or a field of each structure of that list, or of a
-     * structure inside it, {@code Name[].Items[].Field} and {@code Name[].Items[].Item.Field}, or of each of a map's
-     * structure values, {@code Name{}.Field}, or a map's keys, {@code Name{}}.
+     * A member filling a variable: {@code Name}, {@code Name[]}, or a field of a structure, {@code Name.Field}, or a
+     * list there, one value for each, {@code Name.Items[]} (ImportInstance's {@code LaunchSpecification.GroupIds[]}),
+     * or a field of each of a list's structures, {@code Name[].Field}, or of a field of each of them,
+     * {@code Name[].Item.Field}, or each of a list each of them holds, {@code Name[].Items[]}, or a field of each
+     * structure of that list, or of a structure inside it, {@code Name[].Items[].Field} and
+     * {@code Name[].Items[].Item.Field}, or of each of a map's structure values, {@code Name{}.Field}, or a map's keys,
+     * {@code Name{}}.
      */
     private static Member fillMember(String operation, String path) {
         if (!FILL_MEMBER.matcher(path).matches()) {

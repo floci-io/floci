@@ -95,6 +95,41 @@ public class BatchController {
     }
 
     @POST
+    @Path("/v1/createschedulingpolicy")
+    public Response createSchedulingPolicy(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.createSchedulingPolicy(request, region)).build());
+    }
+
+    @POST
+    @Path("/v1/describeschedulingpolicies")
+    public Response describeSchedulingPolicies(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.describeSchedulingPolicies(request)).build());
+    }
+
+    @POST
+    @Path("/v1/listschedulingpolicies")
+    public Response listSchedulingPolicies(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.listSchedulingPolicies(request)).build());
+    }
+
+    @POST
+    @Path("/v1/updateschedulingpolicy")
+    public Response updateSchedulingPolicy(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.updateSchedulingPolicy(request)).build());
+    }
+
+    @POST
+    @Path("/v1/deleteschedulingpolicy")
+    public Response deleteSchedulingPolicy(@Context HttpHeaders headers, String body) {
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.deleteSchedulingPolicy(request)).build());
+    }
+
+    @POST
     @Path("/v1/registerjobdefinition")
     public Response registerJobDefinition(@Context HttpHeaders headers, String body) {
         return handle(headers, body, (request, region) ->

@@ -243,7 +243,8 @@ class CloudWatchTest {
         assertThatThrownBy(() -> cloudWatchClient.putMetricData(request -> request
                 .namespace(namespace)
                 .entityMetricData(entityMetricData -> entityMetricData
-                        .metricData(MetricDatum.builder().value(1.0).build()))))
+                        .metricData(MetricDatum.builder().value(1.0).build()))
+                .strictEntityValidation(false)))
                 .isInstanceOf(MissingRequiredParameterException.class)
                 .satisfies(e -> assertThat(((MissingRequiredParameterException) e).awsErrorDetails().errorCode())
                         .isEqualTo("MissingParameter"));

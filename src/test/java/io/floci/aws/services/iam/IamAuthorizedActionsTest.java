@@ -434,6 +434,9 @@ class IamAuthorizedActionsTest {
      */
     @Test
     void theFileGivesTheActionsAResourcePolicyAllowsADeliveringService() {
+        assertEquals(List.of("sqs:SendMessage"), IamAuthorizedActions.grantedTo("s3", "sqs"));
+        assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("s3", "sns"));
+        assertEquals(List.of("lambda:InvokeFunction"), IamAuthorizedActions.grantedTo("s3", "lambda"));
         assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("ses", "sns"));
         assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedTo("iam", "sns"));
         assertEquals(List.of(), IamAuthorizedActions.grantedTo("iam", "sqs"));
@@ -753,7 +756,9 @@ class IamAuthorizedActionsTest {
         JsonNodeFactory nodes = JsonNodeFactory.instance;
         assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", true)));
         assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", "true")));
-        assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", 1)));
+        assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", "TRUE")));
+        // A number names no boolean: Parameter Store's request check refuses it before the read is made.
+        assertFalse(decrypt.madeFor(nodes.objectNode().put("WithDecryption", 1)));
         assertFalse(decrypt.madeFor(nodes.objectNode().put("WithDecryption", false)));
         assertFalse(decrypt.madeFor(nodes.objectNode()));
         assertEquals(List.of(), IamAuthorizedActions.forwarded("ssm:PutParameter"));
@@ -1094,12 +1099,25 @@ class IamAuthorizedActionsTest {
     /** A WebSocket route's ARN format as the file gives it. */
     private static final String WEB_SOCKET_ROUTE =
             "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}";
+    /** The ARN format of REST APIs a call to the {@code @connections} API is checked on, as the file gives it. */
+    private static final String REST_FORMAT =
+            "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}";
+    /** The action controlling the {@code @connections} API and its ARN format, as the file gives them. */
+    private static final String CONNECTIONS = "\"connections\": {\"action\": \"execute-api:ManageConnections\", "
+            + "\"resource\": \"" + REST_FORMAT + "\"}";
     /**
      * The action calling an API under IAM authorization needs, with the ARN format of a WebSocket route it is checked
-     * on, as the file gives them, for a fixture that needs one.
+     * on, the action a Lambda authorizer's policy is checked for and the {@code @connections} API's action and format,
+     * as the file gives them, for a fixture that needs one.
      */
     private static final String API_INVOCATION = "\"executeApiInvocation\": {\"action\": \"execute-api:Invoke\", "
-            + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"}";
+            + "\"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", " + CONNECTIONS
+            + ", \"authorizerPolicy\": \"execute-api:Invoke\"}";
+
+    /** What a mapping's execution role needs on its queue as the file gives it, for a fixture that needs it. */
+    private static final String MAPPING_ROLE = """
+            "eventSourceMappingRoleActions": {"sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage",
+                                                      "sqs:GetQueueAttributes"]}""";
 
     /** The action an IAM authentication token needs as the file gives it, for a fixture that has to carry one. */
     private static final String AUTH_TOKENS = """
@@ -1131,7 +1149,7 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + API_INVOCATION
-                + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -1144,8 +1162,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + AUTH_TOKENS + "," + BEARER_TOKENS
-                + "," + PACKAGE_ENDPOINTS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS
+                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -1162,32 +1180,52 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
-                + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + MAPPING_ROLE + ","
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
-        assertEquals(new IamAuthorizedActions.ExecuteApiInvocation("execute-api:Invoke", WEB_SOCKET_ROUTE),
+        assertEquals(new IamAuthorizedActions.ExecuteApiInvocation("execute-api:Invoke", WEB_SOCKET_ROUTE,
+                        "execute-api:Invoke",
+                        new IamAuthorizedActions.ConnectionsAccess("execute-api:ManageConnections", REST_FORMAT)),
                 IamAuthorizedActions.vendored(json(actions + "," + API_INVOCATION + "}")).executeApiInvocation());
     }
 
     @Test
-    void anApiInvocationIsOneActionWithTheArnFormatOfAWebSocketRouteInItsNamespace() throws IOException {
+    void anApiInvocationIsOneActionWithTheArnFormatOfAWebSocketRouteAndAnAuthorizersActionInItsNamespace()
+            throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "executeApiInvocation": %s}""";
-        String route = ", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"}";
+        String authorizer = ", " + CONNECTIONS + ", \"authorizerPolicy\": \"execute-api:Invoke\"}";
+        String route = ", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\"" + authorizer;
+        String invoke = "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", "
+                + CONNECTIONS;
+        String authorized = "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \"" + WEB_SOCKET_ROUTE + "\", "
+                + "\"authorizerPolicy\": \"execute-api:Invoke\"";
         for (String malformed : List.of("{\"action\": \"Invoke\"" + route, "{\"action\": \"execute-api:\"" + route,
                 "{\"action\": \"execute-api:Invoke\", \"keys\": {}" + route,
                 "{\"actions\": [\"execute-api:Invoke\"]" + route, "[\"execute-api:Invoke\"]",
-                "{\"action\": \"execute-api:Invoke\"}",
+                "{\"action\": \"execute-api:Invoke\"" + authorizer,
                 "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
-                        + WEB_SOCKET_ROUTE.replace("execute-api", "apigateway") + "\"}",
+                        + WEB_SOCKET_ROUTE.replace("execute-api", "apigateway") + "\"" + authorizer,
                 "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
-                        + WEB_SOCKET_ROUTE.replace("${Partition}", "aws") + "\"}",
+                        + WEB_SOCKET_ROUTE.replace("${Partition}", "aws") + "\"" + authorizer,
                 "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": \""
-                        + WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}") + "\"}",
-                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": [\"" + WEB_SOCKET_ROUTE + "\"]}")) {
+                        + WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}") + "\"" + authorizer,
+                "{\"action\": \"execute-api:Invoke\", \"webSocketRoute\": [\"" + WEB_SOCKET_ROUTE + "\"]" + authorizer,
+                // The action of a Lambda authorizer's policy: missing, no action, or of another namespace.
+                invoke + "}", invoke + ", \"authorizerPolicy\": \"Invoke\"}",
+                invoke + ", \"authorizerPolicy\": \"apigateway:Invoke\"}",
+                invoke + ", \"authorizerPolicy\": [\"execute-api:Invoke\"]}",
+                // The @connections API's action and format: missing, of another namespace, or not both.
+                authorized + "}",
+                authorized + ", \"connections\": {\"action\": \"apigateway:ManageConnections\", \"resource\": \""
+                        + REST_FORMAT + "\"}}",
+                authorized + ", \"connections\": {\"action\": \"execute-api:ManageConnections\", \"resource\": \""
+                        + REST_FORMAT.replace("execute-api", "apigateway") + "\"}}",
+                authorized + ", \"connections\": {\"action\": \"execute-api:ManageConnections\"}}",
+                authorized + ", \"connections\": [\"execute-api:ManageConnections\", \"" + REST_FORMAT + "\"]}")) {
             assertThrows(IllegalStateException.class,
                     () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
         }
@@ -1206,13 +1244,64 @@ class IamAuthorizedActionsTest {
         assertEquals(WEB_SOCKET_ROUTE, IamAuthorizedActions.executeApiWebSocketRoute());
     }
 
+    /** The developer guide's action of a Lambda authorizer's returned policy: its statement's verb, {@code invoke}. */
+    @Test
+    void theShippedFileChecksALambdaAuthorizersPolicyForInvoke() {
+        assertEquals("execute-api:Invoke", IamAuthorizedActions.executeApiAuthorizerPolicy());
+    }
+
+    /** The developer guide's action controlling the {@code @connections} API, on the reference's REST format. */
+    @Test
+    void theShippedFileChecksTheConnectionsApiForManageConnectionsOnTheRestFormat() {
+        assertEquals(new IamAuthorizedActions.ConnectionsAccess("execute-api:ManageConnections", REST_FORMAT),
+                IamAuthorizedActions.executeApiConnections());
+    }
+
+    @Test
+    void theVendoredFileMustGiveWhatAMappingsExecutionRoleNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"eventSourceMappingRoleActions\": {}}")));
+        assertEquals(Map.of("sqs", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
+                IamAuthorizedActions.vendored(json(actions + "," + MAPPING_ROLE + "}"))
+                        .eventSourceMappingRoleActions());
+    }
+
+    @Test
+    void aMappingsExecutionRoleNeedsActionsOfItsOwnNamespaceEachOnce() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "eventSourceMappingRoleActions": %s}""";
+        for (String malformed : List.of("[\"sqs:ReceiveMessage\"]", "{\"sqs\": []}",
+                "{\"sqs\": \"sqs:ReceiveMessage\"}", "{\"sqs\": [\"sns:Publish\"]}", "{\"sqs\": [\"sqs:\"]}",
+                "{\"sqs\": [\"sqs:ReceiveMessage\", \"sqs:ReceiveMessage\"]}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of(),
+                IamAuthorizedActions.parse(json(actions.formatted("{}"))).eventSourceMappingRoleActions());
+    }
+
+    /** The reads of a queue Lambda checks a mapping's execution role for, in the order it names the first missing. */
+    @Test
+    void theShippedFileChecksASqsMappingsRoleForItsQueueReadsInLambdasOrder() {
+        assertEquals(List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"),
+                IamAuthorizedActions.eventSourceMappingRoleActions("sqs"));
+        assertEquals(List.of(), IamAuthorizedActions.eventSourceMappingRoleActions("kinesis"));
+    }
+
     @Test
     void theVendoredFileMustGiveWhatAnAuthTokenNeeds() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
@@ -1227,7 +1316,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS;
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
@@ -1242,7 +1331,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + AUTH_TOKENS + "," + BEARER_TOKENS;
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
@@ -1263,7 +1352,7 @@ class IamAuthorizedActionsTest {
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + AUTH_TOKENS + "," + BEARER_TOKENS
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS
                 + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
         assertEquals(1, IamAuthorizedActions.vendored(json(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH,
                 PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE))).packageEndpoints().size());

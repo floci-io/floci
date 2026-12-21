@@ -27,6 +27,11 @@
 # by tools/aws/regen_eks_shapes.py.
 # src/main/resources/aws/backup-request-shapes.json is generated from botocore's Backup model
 # by tools/aws/regen_backup_shapes.py.
+# src/main/resources/aws/codebuild-request-shapes.json is generated from botocore's CodeBuild model
+# by tools/aws/regen_codebuild_shapes.py.
+# src/main/resources/aws/ssm-request-shapes.json, secretsmanager-request-shapes.json and
+# memorydb-request-shapes.json are generated from botocore's Systems Manager, Secrets Manager and MemoryDB
+# models by tools/aws/regen_ssm_shapes.py, regen_secretsmanager_shapes.py and regen_memorydb_shapes.py.
 # src/main/resources/aws/organizations-request-shapes.json is generated from botocore's Organizations
 # model by tools/aws/regen_organizations_shapes.py.
 # src/main/resources/aws/ecr-request-shapes.json, the ECR request constraints, is generated
@@ -462,6 +467,10 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_ecs_shapes.py
 	$(PYTHON) tools/aws/regen_eks_shapes.py
 	$(PYTHON) tools/aws/regen_backup_shapes.py
+	$(PYTHON) tools/aws/regen_codebuild_shapes.py
+	$(PYTHON) tools/aws/regen_ssm_shapes.py
+	$(PYTHON) tools/aws/regen_secretsmanager_shapes.py
+	$(PYTHON) tools/aws/regen_memorydb_shapes.py
 	$(PYTHON) tools/aws/regen_sqs_shapes.py
 	$(PYTHON) tools/aws/regen_organizations_shapes.py
 	$(PYTHON) tools/aws/regen_emr_serverless_shapes.py
@@ -696,6 +705,30 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_codebuild_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/codebuild-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_ssm_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/ssm-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_secretsmanager_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/secretsmanager-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_memorydb_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/memorydb-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_sqs_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/sqs-request-shapes.json is out of date."; \
@@ -841,10 +874,13 @@ iam-action-resources-verify: ## CI gate (online): every vendored IAM action reso
 		exit 1; \
 	fi
 
-# The paths each upstream check covers: its vendored file, its tests, its generator and every
-# module that generator imports. Given CHANGED, the paths a pull request changes, iam-data-verify
-# runs only the checks covering one of them, so a pull request is not failed by drift in a file it
-# leaves alone; without it, as on the weekly run, it runs every check.
+# The paths each upstream check covers: its vendored file, its tests, its generator and the modules
+# that generator imports. Given CHANGED, the paths a pull request changes, iam-data-verify runs only
+# the checks covering one of them, so a pull request is not failed by drift in a file it leaves
+# alone; without it, as on the weekly run, it runs every check. A changed module under tools/ also
+# selects every check whose list names a module importing it, at any depth, as
+# tools/aws/import_closure.py reads the imports from their source, so a list need not name a module
+# its scripts import.
 # CHANGED_FILE carries the same paths without putting a large diff in argv or the environment.
 IAM_PASSED_ROLES_GENERATOR := tools/aws/regen_iam_passed_roles.py tools/aws/regen_iam_authorized_actions.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py
@@ -857,7 +893,7 @@ IAM_NAMESPACES_PATHS := src/main/resources/aws/iam-service-namespaces.json \
 IAM_ACTION_RESOURCES_PATHS := src/main/resources/aws/iam-action-resources.json \
 	tools/aws/regen_iam_action_resources.py tools/aws/test_regen_iam_action_resources.py
 # The generator reads botocore's models, those of the pinned botocore, through the modules it imports, so they and the
-# pin are its sources too.
+# pin are its sources too, and the managed policy catalog's documents, which hold the policy a guide names.
 IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.json \
 	tools/aws/regen_iam_authorized_actions.py tools/aws/test_regen_iam_authorized_actions.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py \
@@ -912,6 +948,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_lambda_function_url_permissions.py \
 	tools/aws/sources/apigateway-invoke-permissions.json tools/aws/fetch_apigateway_invoke_permissions.py \
 	tools/aws/test_fetch_apigateway_invoke_permissions.py \
+	tools/aws/sources/lambda-sqs-mapping-permissions.json tools/aws/fetch_lambda_sqs_mapping_permissions.py \
+	tools/aws/test_fetch_lambda_sqs_mapping_permissions.py src/main/resources/iam/managed-policy-documents.json \
 	tools/aws/sources/iam-auth-token-permissions.json tools/aws/fetch_iam_auth_token_permissions.py \
 	tools/aws/test_fetch_iam_auth_token_permissions.py \
 	tools/aws/sources/iam-bearer-token-permissions.json tools/aws/fetch_iam_bearer_token_permissions.py \
@@ -994,7 +1032,9 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/ec2-attribute-condition-key.json tools/aws/fetch_ec2_attribute_key.py \
 	tools/aws/test_fetch_ec2_attribute_key.py \
 	tools/aws/sources/lambda-condition-keys.json tools/aws/fetch_lambda_conditions.py \
-	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \
+	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/apigateway-condition-keys.json \
+	tools/aws/fetch_apigateway_conditions.py tools/aws/test_fetch_apigateway_conditions.py \
+	tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \
 	tools/aws/fetch_eic_tunnel_parameters.py tools/aws/test_fetch_eic_tunnel_parameters.py \
 	tools/aws/sources/s3tables-condition-keys.json tools/aws/fetch_s3tables_conditions.py \
 	tools/aws/test_fetch_s3tables_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
@@ -1170,9 +1210,16 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; sfnintegrations=0; schedulertargets=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
+	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
+	importers=""; \
+	if [ -n "$$modules" ]; then \
+		importers=" $$($(PYTHON) tools/aws/import_closure.py --importers $$modules | tr '\n' ' ') "; \
+		if [ "$$importers" = "  " ]; then echo "the modules importing the changed ones are unknown: checking every file"; changed=""; fi; \
+	fi; \
 	covers() { \
 		[ -z "$$changed" ] && return 0; \
 		for path in $$changed; do case " $$1 " in *" $$path "*) return 0;; esac; done; \
+		for path in $$1; do case "$$importers" in *" $$path "*) return 0;; esac; done; \
 		echo "not checked, as the change touches none of its files: $$2"; \
 		return 1; \
 	}; \

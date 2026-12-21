@@ -71,6 +71,11 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static final Pattern NAMESPACE_NAME = Pattern.compile(".*[0-9A-Za-z][-.0-9A-Z_a-z]*.*");
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
     private static final String WORKSPACE_PREFIX = "workspace/";
+    /**
+     * The start of the key of a CreateWorkspace answer kept for its client token, in the workspaces' store. Request
+     * regions cannot contain ':', keeping these outside every workspace's key.
+     */
+    private static final String WORKSPACE_REQUEST_PREFIX = ":CreateWorkspace::";
     private static final String NAMESPACE_PREFIX = "rulegroupsnamespace/";
     private static final String ACTIVE = "ACTIVE";
     private static final String CREATION_FAILED = "CREATION_FAILED";
@@ -98,6 +103,13 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private final StorageBackend<String, WorkspacePolicy> policyStorage;
     /** The token of each workspace's last delete of a configuration or policy, so a retry of it answers the same. */
     private final StorageBackend<String, RequestReceipt> receipts;
+    /**
+     * The tenants of deleted workspaces a Cortex that keeps what it holds has still to delete, each under its own name:
+     * kept from the start of a workspace's delete until Cortex deletes its tenant, so one deleted while no Cortex ran,
+     * or that Cortex failed to delete, is deleted by the next Cortex handed everything. Kept as the workspaces are, so
+     * a restart keeps them too.
+     */
+    private final StorageBackend<String, String> tenantsToDelete;
     private final ApsLoggingStore logging;
     /** The scrapers, which this service tags as it tags the other AMP resources. */
     private final ApsScraperStore scrapers;
@@ -165,6 +177,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 new TypeReference<Map<String, WorkspacePolicy>>() {});
         this.receipts = storageFactory.create("aps", "aps-request-receipts.json",
                 new TypeReference<Map<String, RequestReceipt>>() {});
+        this.tenantsToDelete = storageFactory.create("aps", "aps-cortex-tenants-to-delete.json",
+                new TypeReference<Map<String, String>>() {});
         this.logging = logging;
         this.scrapers = scrapers;
         this.logGroups = logGroups;
@@ -282,11 +296,16 @@ public class ApsService implements TagHandler, StoredResourceArns {
     /**
      * Deletes the workspace with everything in it, and has Cortex delete its tenant's rule groups, alert manager and
      * samples. AMP deletes a workspace's data in the background ("permanently deleted within one month", the model's
-     * DeleteWorkspace), so what Cortex fails to delete is logged, not answered.
+     * DeleteWorkspace), so what Cortex fails to delete is logged, not answered. A Cortex that keeps what it holds is
+     * not started for it: the next one handed everything deletes the tenant, as it does one Cortex failed.
      */
     public synchronized void deleteWorkspace(String region, String workspaceId) {
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
         String tenant = tenant(workspace);
+        // Kept before the workspace goes, so a stop in between cannot lose its samples, which Cortex lists nowhere.
+        if (cortex.keepsData()) {
+            tenantsToDelete.put(tenant, tenant);
+        }
         String namespacePrefix = namespaceKeyPrefix(region, workspaceId);
         List<String> namespaces = new ArrayList<>();
         for (RuleGroupsNamespace namespace : namespaceStorage.scan(k -> k.startsWith(namespacePrefix))) {
@@ -314,6 +333,9 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 boolean deleted = cortex.deleteTenant(url.get(), tenant);
                 writeRuntimeConfig();
                 if (deleted) {
+                    if (cortex.keepsData()) {
+                        tenantsToDelete.delete(tenant);
+                    }
                     return;
                 }
             }
@@ -1000,9 +1022,95 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 cortex.deleteAlertManagerDefinition(url, tenant);
             }
         }
+        if (cortex.keepsData()) {
+            deleteUnstored(url, stored, storedDefinitions);
+        }
         writeRuntimeConfig();
         LOG.infov("Handed Cortex at {0} every AMP workspace's rule groups, alert manager definition and configuration",
                 url);
+    }
+
+    /**
+     * Has a Cortex that keeps what it holds delete what it holds that is stored nowhere, as what was deleted while no
+     * Cortex ran, or before a restart, is: the tenants of deleted workspaces whole, samples included, the namespaces
+     * {@code stored} does not name, and the alert manager definitions of the tenants {@code storedDefinitions} does
+     * not name. Cortex lists every tenant's namespaces and definitions; the tenants it holds only samples of are those
+     * still to delete. One it fails to delete stays to be, by the next Cortex handed everything; until then its
+     * namespaces and definition, which Cortex would go on evaluating and sending, are unsettled, as a deleted
+     * workspace's are, and deleted one by one. Its samples, which no workspace reaches, hold up nothing.
+     */
+    private void deleteUnstored(String url, Set<TenantNamespace> stored, Set<String> storedDefinitions) {
+        String defaultAccount = regionResolver.getDefaultAccountId();
+        Set<String> workspaces = new HashSet<>();
+        for (PrometheusWorkspace workspace : AccountAwareStorageBackend.valuesInEveryAccount(storage,
+                key -> !key.startsWith(WORKSPACE_REQUEST_PREFIX))) {
+            workspaces.add(tenant(workspace));
+        }
+        Map<String, Set<String>> namespaces = cortex.ruleNamespaces(url);
+        Set<String> definitions = cortex.alertManagerTenants(url);
+        Set<String> retired = new HashSet<>();
+        for (String tenant : namespaces.keySet()) {
+            if (!workspaces.contains(tenant)) {
+                retired.add(tenant);
+            }
+        }
+        for (String tenant : definitions) {
+            if (!workspaces.contains(tenant)) {
+                retired.add(tenant);
+            }
+        }
+        List<AccountEntry<String>> recorded = tenantsToDelete();
+        Set<String> toDelete = new HashSet<>();
+        for (AccountEntry<String> entry : recorded) {
+            if (workspaces.contains(entry.value())) {
+                // A delete Floci stopped in before the workspace went: the workspace is still stored, and kept whole.
+                AccountAwareStorageBackend.deleteInAccount(tenantsToDelete, entry.accountId(), entry.key());
+            } else {
+                toDelete.add(entry.value());
+            }
+        }
+        retired.addAll(toDelete);
+        Set<String> deleted = new HashSet<>();
+        for (String tenant : retired) {
+            if (cortex.deleteTenant(url, tenant)) {
+                deleted.add(tenant);
+                continue;
+            }
+            if (!toDelete.contains(tenant)) {
+                AccountAwareStorageBackend.putInAccount(tenantsToDelete, defaultAccount, tenant, tenant);
+            }
+            for (String name : namespaces.getOrDefault(tenant, Set.of())) {
+                unsettle(new TenantNamespace(tenant, name));
+            }
+            if (definitions.contains(tenant)) {
+                unsettleDefinition(tenant);
+            }
+        }
+        for (AccountEntry<String> entry : recorded) {
+            if (deleted.contains(entry.value())) {
+                AccountAwareStorageBackend.deleteInAccount(tenantsToDelete, entry.accountId(), entry.key());
+            }
+        }
+        for (Map.Entry<String, Set<String>> tenant : namespaces.entrySet()) {
+            if (workspaces.contains(tenant.getKey())) {
+                for (String name : tenant.getValue()) {
+                    if (!stored.contains(new TenantNamespace(tenant.getKey(), name))) {
+                        cortex.deleteNamespace(url, tenant.getKey(), name);
+                    }
+                }
+            }
+        }
+        for (String tenant : definitions) {
+            if (workspaces.contains(tenant) && !storedDefinitions.contains(tenant)) {
+                cortex.deleteAlertManagerDefinition(url, tenant);
+            }
+        }
+    }
+
+    /** The tenants still to delete, in every account. */
+    private List<AccountEntry<String>> tenantsToDelete() {
+        return AccountAwareStorageBackend.entriesOnceInEveryAccount(tenantsToDelete,
+                regionResolver.getDefaultAccountId(), k -> true);
     }
 
     /**
@@ -1417,8 +1525,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     private static String workspaceRequestKey(String region, String clientToken) {
-        // Request regions cannot contain ':', keeping receipts outside every workspace prefix.
-        return ":CreateWorkspace::" + region + "::" + clientToken;
+        return WORKSPACE_REQUEST_PREFIX + region + "::" + clientToken;
     }
 
     private static String namespaceKey(String region, String workspaceId, String name) {

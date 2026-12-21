@@ -170,6 +170,7 @@ floci-aws-rds-a1b2c3         # RDS instance container and volume
 floci-aws-opensearch-b4c5d6  # OpenSearch domain container and volume
 floci-aws-msk-e7f8a9         # MSK cluster container and volume
 floci-aws-ecr-registry-data  # ECR shared registry volume (singleton)
+floci-aws-aps-cortex-data    # AMP shared Cortex volume (singleton, persistent storage modes only)
 ```
 
 ### Upgrading from a version that used the `floci-` prefix

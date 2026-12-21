@@ -1300,7 +1300,7 @@ back, and a new address that is already held fails the update and leaves the gat
 | DescribeInstanceConnectEndpoints | Lists endpoints; filters `instance-connect-endpoint-id`, `state`, `vpc-id`, `subnet-id`, `tag:<key>`, `tag-key`, `tag-value`. |
 | DeleteInstanceConnectEndpoint | Deletes an endpoint and answers with it in `delete-in-progress`. |
 
-A repeated `ClientToken` returns the endpoint the first call created (`IdempotentParameterMismatch` when reused with another subnet, security group set, `IpAddressType`, `PreserveClientIp` or tag set; tags added later with `CreateTags` do not count). While an endpoint exists, `DeleteSubnet` on its subnet and `DeleteVpc` on its VPC fail with `DependencyViolation`, as on AWS. The interface ID in an endpoint's `networkInterfaceIdSet` resolves in `DescribeNetworkInterfaces` while the endpoint exists: a requester-managed `ec2_instance_connect_endpoint` interface carrying the endpoint's private address, subnet, VPC and security groups. An unknown filter name is `InvalidParameterValue` even when no endpoint exists. `DescribeInstanceConnectEndpoints` pages by `MaxResults`/`NextToken` in endpoint ID order (`MaxResults` outside 1-50 is `InvalidMaxResults`), and `publicDnsNames` carries only the `ipv4` names. The endpoint's tunnel is real: see [EC2 Instance Connect](ec2-instance-connect.md#instance-connect-endpoint-tunnels).
+A repeated `ClientToken` returns the endpoint the first call created (`IdempotentParameterMismatch` when reused with another subnet, security group set, `IpAddressType`, `PreserveClientIp` or tag set; tags added later with `CreateTags` do not count). While an endpoint exists, `DeleteSubnet` on its subnet and `DeleteVpc` on its VPC fail with `DependencyViolation`, as on AWS. The interface ID in an endpoint's `networkInterfaceIdSet` resolves in `DescribeNetworkInterfaces` while the endpoint exists: a requester-managed `ec2_instance_connect_endpoint` interface carrying the endpoint's private address, subnet, VPC and security groups. An unknown filter name is `InvalidParameterValue` even when no endpoint exists. `DescribeInstanceConnectEndpoints` pages by `MaxResults`/`NextToken` in endpoint ID order (`MaxResults` outside 1-50 is `InvalidMaxResults`), and `publicDnsNames` carries the `ipv4` names, plus `dualstack` names (`<id>-dualstack` and `<id>-fips-dualstack`), as AWS gives the `dualstack` member to `ipv4` endpoints too. AWS publishes no pattern for the dualstack hostname, so that pattern is Floci's own; it stays under `*.localhost.floci.io` so TLS and DNS keep working. The endpoint's tunnel is real: see [EC2 Instance Connect](ec2-instance-connect.md#instance-connect-endpoint-tunnels).
 
 ### Capacity Reservations
 
@@ -1562,8 +1562,9 @@ launch creates one EBS volume for each device left, attached at that device:
 - The root takes the AMI root's `VolumeType`, else `gp3`; other devices default to `gp2`, as
   `CreateVolume` does. `Iops` applies only to `gp3`, `io1` and `io2` volumes and `Throughput` only
   to `gp3`, so a request entry that changes a template device's type does not carry the old type's
-  settings over. A volume is encrypted when its entry or its snapshot says so, or when encryption
-  by default is on.
+  settings over. A `gp3` volume gets AWS's baseline for whichever of the two it leaves out, 3000
+  IOPS and 125 MiB/s, as `CreateVolume` and `ModifyVolume` give one. A volume is encrypted when
+  its entry or its snapshot says so, or when encryption by default is on.
 - `DeleteOnTermination` defaults to `true` for every device a launch creates. When the instance
   terminates, the volumes whose
   attachment says `true` are deleted, the root included, unless another instance still has them

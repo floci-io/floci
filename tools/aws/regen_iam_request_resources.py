@@ -258,7 +258,9 @@ request gives the whole ARN; string identifiers retain their spelling. `withoutL
 member fills without one leading `/`, where the member's botocore documentation gives an example ARN of the type
 whose variable holds an id it lists with that `/` (SSM's `SettingId`: the example
 `arn:aws:ssm:us-east-1:111122223333:servicesetting/ssm/parameter-store/high-throughput-enabled` and the id
-`/ssm/parameter-store/high-throughput-enabled`).
+`/ssm/parameter-store/high-throughput-enabled`). `lowercasedVariables` records the variables whose member's botocore
+documentation says the value is stored as a lowercase string (RDS's `DBSubnetGroupName`), which a request's name fills
+in lower case, as the service finds the resource it stored; a whole ARN a request gives keeps its spelling.
 What a request names, this file alone says. A service only looks up what it holds where an entry asks it to
 (`StoredResourceArns`): the resource the members a `find` gives name, the ones a `through` member reaches, the
 resource its handler uses for a member left out (Athena's `primary` workgroup, EventBridge's `default` bus, ECS's
@@ -2088,10 +2090,13 @@ def map_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
 
 def held_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
     """The fields of each structure that each value of a map of structures, or each element of a list of them,
-    holds in the operation's request body, top-level or inside its structures and their elements, that hold a
-    string and end as an id, a name or an identifier, by their path, each with the field's name: RunInstances'
-    `BlockDeviceMappings[].Ebs.SnapshotId`, the snapshot each mapping's volume is made from, and a spot fleet's
-    `SpotFleetRequestConfig.LaunchSpecifications[].BlockDeviceMappings[].Ebs.SnapshotId`."""
+    holds in the operation's request body, top-level or inside its structures and their elements, and the fields of
+    each value or element itself of such a map or list inside them, that hold a string and end as an id, a name or an
+    identifier, by their path, each with the field's name: RunInstances' `BlockDeviceMappings[].Ebs.SnapshotId`, the
+    snapshot each mapping's volume is made from, a spot fleet's
+    `SpotFleetRequestConfig.LaunchSpecifications[].BlockDeviceMappings[].Ebs.SnapshotId`, and the subnet of each
+    destination of each of CreateApplicationStatusCheck's paths, `HealthCheckPaths[].Destinations[].SubnetId`. The
+    fields of each element of a top-level list are `map_fields`'."""
     found: dict[str, str] = {}
     for model in models.values():
         spec = model["operations"].get(operation)
@@ -2109,6 +2114,9 @@ def held_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
                 element = shape["value" if shape["type"] == "map" else "member"]["shape"]
                 if shapes[element]["type"] == "structure":
                     for field, nested in shapes[element].get("members", {}).items():
+                        # A top-level list's own fields are map_fields'; one inside the request is read here.
+                        if "." in path and kind_of(field) and shapes[nested["shape"]]["type"] == "string":
+                            found.setdefault(f"{path}{marker}.{field}", field)
                         walk(f"{path}{marker}.{field}", nested["shape"], True, seen | {element})
                 return
             if shape["type"] != "structure":
@@ -2127,21 +2135,21 @@ def held_fields(models: dict[str, dict], operation: str) -> dict[str, str]:
 def with_map_fields(resources: list[dict], types: list[str], formats: dict[str, str],
                     fields: dict[str, str]) -> list[dict]:
     """The resources, and a type the action acts on whose format has one variable of its own and that no resource
-    names by its variables, named by the one field of each value of a map of structures named after it, one resource
-    for each value: FIS's `CreateExperimentTemplate` acts on each action its `actions` map names by `actionId`. Given
-    the fields of the structures each value or element holds (`held_fields`), after those of the values themselves,
-    a type every other row leaves unnamed, made and unused is named the same way: RunInstances acts on the snapshot
-    each of its block device mappings names."""
+    names by its variables, named by each field of each value of a map of structures named after it, one resource
+    for each field and value: FIS's `CreateExperimentTemplate` acts on each action its `actions` map names by
+    `actionId`, and DMS's `CreateMigrationProject` on the data provider of each of its source and its target
+    descriptors. Given the fields `held_fields` reads, after those of the values themselves, a type every other row
+    leaves unnamed, made and unused is named the same way: RunInstances acts on the snapshot each of its block device
+    mappings names, and CreateApplicationStatusCheck on the subnet of each path's source and of each of its
+    destinations."""
     named = {resource["type"] for resource in resources if "type" in resource}
     added = []
     for kind in types:
         variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
         if kind in named or kind not in formats or len(variables) != 1:
             continue
-        filling = [path for path, field in sorted(fields.items())
-                   if stem(field) == stem(kind) and compatible(field, variables[0])]
-        if len(filling) == 1:
-            added.append({"type": kind, "fill": {variables[0]: filling[0]}})
+        added += [{"type": kind, "fill": {variables[0]: path}} for path, field in sorted(fields.items())
+                  if stem(field) == stem(kind) and compatible(field, variables[0])]
     return resources + added
 
 
@@ -2277,6 +2285,26 @@ def _without_service_name(lead: str, model: dict) -> str:
     return lead
 
 
+# A list holding what an operation leaves out, by its name or its documentation: CreateSnapshots'
+# `InstanceSpecification.ExcludeDataVolumeIds`, "The IDs of the data (non-root) volumes to exclude from the
+# multi-volume snapshot set".
+EXCLUDED_NAME_RE = re.compile(r"^exclu", re.IGNORECASE)
+EXCLUDED_DOC_RE = re.compile(r"\b(?:to exclude|excluded? from)\b")
+
+
+def names_left_out(path: str, lead: str) -> bool:
+    """Whether a list member holds what its operation leaves out, as its name or its documentation's lead says."""
+    return bool(EXCLUDED_NAME_RE.match(path.split(".")[-1]) or EXCLUDED_DOC_RE.search(lead))
+
+
+def holds_arns(element: dict, lead: str) -> bool:
+    """Whether each value of a list member is an ARN, as its element's pattern or its documentation's head says, which
+    no name or id variable takes: DSQL's `multiRegionProperties.clusters`, "The Amazon Resource Names (ARNs) of the
+    clusters"."""
+    return bool(re.match(r"^\^?\(?arn:", element.get("pattern") or "")
+                or re.search(r"\b(?:arns?|amazon resource names?)\b", doc_head(lead)[0]))
+
+
 def documented_members(models: dict[str, dict], operation: str) -> dict[str, dict]:
     """The request's members holding a string or a list of strings, top-level, fields of a top-level structure and
     of a structure it holds, and those a launch takes from each structure of a top-level list overriding a thing's parameters
@@ -2314,17 +2342,23 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
             launched = {path for path, _, _ in launches}
             for path, item, item_shape in entries + launches:
                 strings = _strings(model, item_shape)
-                # A list inside a top-level structure names nothing: CreateSnapshots' `InstanceSpecification
-                # .ExcludeDataVolumeIds` are volumes it leaves out. One inside a structure that structure holds names
-                # one resource for each of its values (CreateFleet's reserved Capacity Reservations).
-                deep = path.count(".") == 2 and path not in launched
-                if strings is None or "." in path and strings and not deep:
+                if strings is None:
                     continue
                 element = model["shapes"][item_shape["member"]["shape"]] if item_shape["type"] == "list" else item_shape
+                lead = _without_service_name(_lead(item.get("documentation") or item_shape.get("documentation")), model)
+                # A list inside a structure that structure holds names one resource for each of its values
+                # (CreateFleet's reserved Capacity Reservations), and so does one inside a top-level structure
+                # (ImportInstance's `LaunchSpecification.GroupIds`), unless it holds what the operation leaves out
+                # (CreateSnapshots' `InstanceSpecification.ExcludeDataVolumeIds`) or ARNs, read apart from names and
+                # ids.
+                deep = path.count(".") == 2 and path not in launched
+                one_down = path.count(".") == 1 and path not in launched and not names_left_out(path, lead) \
+                    and not holds_arns(element, lead)
+                if "." in path and strings and not deep and not one_down:
+                    continue
                 found.setdefault(path, {"path": path + strings, "nested": "." in path, "launch": path in launched,
                                         "deep": deep,
-                                        "lead": _without_service_name(_lead(item.get("documentation")
-                                                                            or item_shape.get("documentation")), model),
+                                        "lead": lead,
                                         "text": _lead_text(item.get("documentation")
                                                            or item_shape.get("documentation")),
                                         "arnValue": bool(re.search(
@@ -8918,6 +8952,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "mintedSuffixes": suffixes,
         "integerVariables": integer_variables(operations, namespaces, data),
         "withoutLeadingSlash": without_leading_slash(operations, namespaces, data, formats),
+        "lowercasedVariables": lowercased_variables(operations, namespaces, data, formats),
         "alternateFormats": alternates,
         "narrowerFormats": narrower_formats(formats, path_formats, alternates),
         "tagParents": tag_parents(formats, path_formats),
@@ -8953,6 +8988,9 @@ def integer_variables(operations: dict[str, dict], namespaces: dict[str, list[st
     return result
 
 
+# The wording botocore gives a member whose value a service stores in lower case.
+LOWERCASED_RE = re.compile(r"\bstored as a lowercase string\b")
+
 # An ARN a member's botocore documentation gives as an example.
 EXAMPLE_ARN_RE = re.compile(r"\barn:[^\s\"'<>,;()]+")
 
@@ -8976,6 +9014,30 @@ def without_leading_slash(operations: dict[str, dict], namespaces: dict[str, lis
                 if namespace not in loaded:
                     loaded[namespace] = load_models(data, set(namespaces[namespace]))
                 if _slashed(_member_documentation(loaded[namespace], name, member) or "", arn, variable):
+                    found.setdefault(namespace, {}).setdefault(resource["type"], set()).add(variable)
+    return {namespace: {kind: sorted(variables) for kind, variables in sorted(types.items())}
+            for namespace, types in sorted(found.items())}
+
+
+def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path,
+                         formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
+    """The ARN variables of each type a member fills in lower case: those whose member's botocore documentation says
+    the value "is stored as a lowercase string", as RDS's `CreateDBSubnetGroup` does of `DBSubnetGroupName`, so a
+    request naming `PROD` names the group stored as `prod`."""
+    found: dict[str, dict[str, set[str]]] = {}
+    loaded: dict[str, dict[str, dict]] = {}
+    for operation, entry in operations.items():
+        namespace, name = operation.split(":", 1)
+        for resource in entry["resources"]:
+            arn = formats.get(namespace, {}).get(resource.get("type", ""))
+            for variable, member in resource.get("fill", {}).items():
+                if arn is None or variable in KNOWN_VARIABLES or not re.fullmatch(r"\w+", member):
+                    continue
+                if namespace not in loaded:
+                    loaded[namespace] = load_models(data, set(namespaces[namespace]))
+                text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _member_documentation(
+                    loaded[namespace], name, member) or ""))
+                if LOWERCASED_RE.search(text):
                     found.setdefault(namespace, {}).setdefault(resource["type"], set()).add(variable)
     return {namespace: {kind: sorted(variables) for kind, variables in sorted(types.items())}
             for namespace, types in sorted(found.items())}
@@ -9134,7 +9196,7 @@ def render(document: dict) -> str:
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "unqualified",
                 "mintedIds", "mintedSuffixes",
-                "integerVariables", "withoutLeadingSlash",
+                "integerVariables", "withoutLeadingSlash", "lowercasedVariables",
                 "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
@@ -9177,15 +9239,16 @@ WHEN_PATH_RE = re.compile(r"^" + IN_STRUCTURE
 LISTED_WHEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*\[]$")
 # A member of a request's body at any depth, as `body_only_identifiers` writes it: `Delete.Objects[].Key`.
 BODY_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)*$")
-# A member filling a variable may also be a field of a structure, or of a structure inside one, or a list there, one
-# value for each (`ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), or of each element of
+# A member filling a variable may also be a field of a structure, or of a structure inside one, or a list in either,
+# one value for each (`LaunchSpecification.GroupIds[]`,
+# `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), or of each element of
 # a list of structures, one value for each, or each of a list each element holds (`NetworkInterfaces[].Groups[]`), or a
 # field of each structure of that list or of a structure inside it (`LaunchTemplateConfigs[].Overrides[].SubnetId`,
 # `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`).
 FILL_PATH_RE = re.compile(r"^" + IN_STRUCTURE
                           + r"[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
                           r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
-                          r"|\{}\.[A-Za-z][A-Za-z0-9_]*|\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?)?$")
+                          r"|\{}\.[A-Za-z][A-Za-z0-9_]*|\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*(\[])?)?)?$")
 # ARN paths can traverse structures, array elements ([]) and map values ({}).
 ARN_PATH_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?"
                          r"|[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){2}"
@@ -9236,7 +9299,7 @@ def validate(document: dict) -> list[str]:
             for operation, actions in unread.items()):
         problems.append("unreadActions is not, for operations the file reads in order, the sorted actions of their "
                         "namespace beside the ones they are checked as, each required or listed")
-    for section in ("integerVariables", "withoutLeadingSlash"):
+    for section in ("integerVariables", "withoutLeadingSlash", "lowercasedVariables"):
         named = document.get(section, {})
         if not isinstance(named, dict):
             return [f"{section} is not an object"]
@@ -9730,6 +9793,9 @@ def derive(document: dict, data: Path) -> list[str]:
     slashed = without_leading_slash(document["operations"], document["namespaces"], data, document["arnFormats"])
     if document.get("withoutLeadingSlash", {}) != slashed:
         problems.append(f"withoutLeadingSlash differs from botocore: expected {json.dumps(slashed)}")
+    lowered = lowercased_variables(document["operations"], document["namespaces"], data, document["arnFormats"])
+    if document.get("lowercasedVariables", {}) != lowered:
+        problems.append(f"lowercasedVariables differs from botocore: expected {json.dumps(lowered)}")
     alternates = alternate_formats(document["arnFormats"])
     if document.get("alternateFormats", {}) != alternates:
         problems.append(f"alternateFormats differ from the ARN format sources: expected {json.dumps(alternates)}")

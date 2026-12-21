@@ -302,10 +302,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private void provisionDbSubnetGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
                                         ProvisionContext ctx, String region) {
         String explicitName = resolveOptional(props, "DBSubnetGroupName", engine);
-        String priorPhysicalId = r.getPhysicalId();
+        // A stack an older build provisioned recorded the name as written; RDS names are lower case.
+        String priorPhysicalId = ctx.isUpdate() && ctx.priorPhysicalId() != null
+                ? RdsService.subnetGroupName(ctx.priorPhysicalId()) : null;
         String name;
         if (explicitName != null && !explicitName.isBlank()) {
-            name = explicitName;
+            name = RdsService.subnetGroupName(explicitName);
         } else if (priorPhysicalId != null) {
             // No explicit name: keep the name RDS already has on file instead of generating a fresh
             // one on every update, which would otherwise orphan the previously provisioned group.

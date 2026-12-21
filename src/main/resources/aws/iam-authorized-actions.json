@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-20",
+    "retrieved": "2026-12-21",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -4312,6 +4312,21 @@
         "sns:Publish"
       ]
     },
+    "s3": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
+      ]
+    },
     "ses": {
       "kms": [
         "kms:Decrypt",
@@ -4331,6 +4346,11 @@
       ],
       "sts": [
         "sts:AssumeRole"
+      ]
+    },
+    "sns": {
+      "lambda": [
+        "lambda:InvokeFunction"
       ]
     }
   },
@@ -4527,7 +4547,19 @@
   },
   "executeApiInvocation": {
     "action": "execute-api:Invoke",
-    "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}"
+    "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}",
+    "connections": {
+      "action": "execute-api:ManageConnections",
+      "resource": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}"
+    },
+    "authorizerPolicy": "execute-api:Invoke"
+  },
+  "eventSourceMappingRoleActions": {
+    "sqs": [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes"
+    ]
   },
   "authTokens": {
     "dsql": {

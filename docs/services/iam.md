@@ -2922,11 +2922,14 @@ attachments carry none of their own keys yet, so a grant on them conditioned on 
 A field of each value of a map of structures, named after a type the action acts
 on, names one resource for each: an FIS experiment template's create and update are checked on each action
 its `actions` map names by `actionId`, `action/<actionId>`. So does a field of a structure each element of a list
-holds, or each value of a map, anywhere in the request, for a type no other member names and the request does not
-make: `RunInstances`, `RequestSpotInstances` and `RegisterImage` are checked on the snapshot each block device mapping
-makes a volume from (`BlockDeviceMappings[].Ebs.SnapshotId`), `ModifyInstanceAttribute` on the volume each mapping
-names, `ModifySecurityGroupRules` on the prefix list of each rule, and an application status check on the subnet and
-security group of each path's source. `CreateImage`, which makes a snapshot of each of its instance's volumes, is
+holds, or each value of a map, anywhere in the request, and a field of each element of a list inside the request, for
+a type no other member names and the request does not make: `RunInstances`, `RequestSpotInstances` and
+`RegisterImage` are checked on the snapshot each block device mapping makes a volume from
+(`BlockDeviceMappings[].Ebs.SnapshotId`), `ModifyInstanceAttribute` on the volume each mapping names,
+`ModifySecurityGroupRules` on the prefix list of each rule, `RequestSpotInstances` on each network interface its
+launch specification attaches, and an application status check on the subnet and security group of each path's source
+and of each of its destinations. A type more than one such field names is checked on the resource each one names.
+`CreateImage`, which makes a snapshot of each of its instance's volumes, is
 checked on `snapshot/*` alone. Every other request is checked on `*`, as is an
 operation whose action acts on no resource type or whose request names none, where AWS checks `*` too. `make
 iam-request-resources-check` re-derives the table from the pinned botocore, `make
@@ -4274,8 +4277,8 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - SQS queue policies take part the same way for a call on the queue; see [SQS](sqs.md#queue-policies-under-iam-enforcement).
 - EventBridge event bus policies, the statements `PutPermission` adds, take part the same way for a call on the bus; see [EventBridge](eventbridge.md#event-bus-policies-under-iam-enforcement).
 - A role's trust policy takes part the same way for `sts:AssumeRole` on the role, with the role as its resource: a trust policy names no `Resource`. It is not consulted for IAM actions on the role, such as `iam:GetRole` or `iam:PassRole`. See [STS trust policy enforcement](sts.md#trust-policy-enforcement).
-- An API Gateway REST API's resource policy takes part for a call to one of the API's methods on the execute path, as `execute-api:Invoke` on the method's ARN: for the signing caller of an `AWS_IAM` method, and for the anonymous caller of a `NONE` method. It is not consulted for the management calls on the API. The signing caller of an `AWS_IAM` method of an API without a policy, of an HTTP API's `AWS_IAM` route, and of a WebSocket API's `AWS_IAM` `$connect` route, is checked against its own policies alone, and refused when it is of another account than the API's. The action, and the ARN format of a WebSocket route, are the ones the generated authorized-actions table reads from the API Gateway developer guide. See [API Gateway](api-gateway.md#resource-policies) and [WebSocket APIs under IAM authorization](api-gateway.md#websocket-apis-under-iam-authorization).
-- A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic from SES also carries `aws:SourceOwner`, the key the SNS Developer Guide lists SES among the services setting, which is what the default topic policy checks, so that policy admits SES acting for the topic owner's account and no other. SES, Lambda when it reads the code of a Web Function revision from S3, API Gateway REST API Lambda integrations when they invoke a function, and API Gateway REST and WebSocket `AWS` service integrations without credentials, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior), [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement) and [API Gateway integration settings](api-gateway.md#integration-settings).
+- An API Gateway REST API's resource policy takes part for a call to one of the API's methods on the execute path, as `execute-api:Invoke` on the method's ARN: for the signing caller of an `AWS_IAM` method, and for the anonymous caller of a `NONE` method. It is not consulted for the management calls on the API. The signing caller of an `AWS_IAM` method of an API without a policy, of an HTTP API's `AWS_IAM` route, and of a WebSocket API's `AWS_IAM` `$connect` route, is checked against its own policies alone, and refused when it is of another account than the API's. A call to a WebSocket API's `@connections` API is checked, for its signing caller, as `execute-api:ManageConnections` on the call's ARN in the format of REST APIs, against the caller's own policies alone. The actions, and the ARN formats of a WebSocket route and of a `@connections` call, are the ones the generated authorized-actions table reads from the API Gateway developer guide and the Service Reference. See [API Gateway](api-gateway.md#resource-policies) and [WebSocket APIs under IAM authorization](api-gateway.md#websocket-apis-under-iam-authorization).
+- A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic from SES also carries `aws:SourceOwner`, the key the SNS Developer Guide lists SES among the services setting, which is what the default topic policy checks, so that policy admits SES acting for the topic owner's account and no other. SES, [S3 event notifications](s3.md#event-notifications), Lambda when it reads the code of a Web Function revision from S3, API Gateway REST API Lambda integrations when they invoke a function, and API Gateway REST and WebSocket `AWS` service integrations without credentials, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior), [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement) and [API Gateway integration settings](api-gateway.md#integration-settings).
 
 ### VPC gateway endpoints
 
@@ -5037,8 +5040,11 @@ floci populates:
   its `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds` names, one for each value of a list
   there. `tools/aws/regen_iam_request_resources.py` reads a field of a structure inside a top-level structure as it
   reads one of a top-level structure, leaving out a field naming an ARN, one botocore documents as another type's, and
-  a bare field such as an `Identifier`; a list one structure down names nothing, as CreateSnapshots'
-  `InstanceSpecification.ExcludeDataVolumeIds` are the volumes it leaves out. Floci's fleet reads its configs under
+  a bare field such as an `Identifier`. A list one structure down names one resource for each of its values, as
+  `ImportInstance` is checked on each security group its `LaunchSpecification.GroupIds` names, unless botocore names or
+  documents it as what the operation leaves out (CreateSnapshots' `InstanceSpecification.ExcludeDataVolumeIds`, "to
+  exclude from the multi-volume snapshot set") or as ARNs (Aurora DSQL's `multiRegionProperties.clusters`, checked as
+  `dsql:AddPeerCluster`). Floci's fleet reads its configs under
   the EC2 Query name the table gives the list from botocore, `LaunchTemplateConfigs.N`, so it launches from no config
   the check has not read; configs sent as `LaunchTemplateConfig.N`, ModifyFleet's name for its list, are not read,
   and the request is refused with `MissingParameter`.
@@ -5387,10 +5393,19 @@ floci populates:
   `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,
   gives the parameters the AWS CLI puts in the URL and the keys the
   [EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permissions-for-ec2-instance-connect-endpoint.html)
-  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, 760 keys of 406
-  actions over 53 namespaces are read from their requests. The actions and request members come from
-  `request-condition-keys.json`, which `tools/aws/regen_request_condition_keys.py` generates from the Service
-  Reference, pinned botocore and those vendored sources. Regenerate with `make request-condition-keys-sync`.
+  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, the actions
+  whose keys are read from their requests, and the request members, come from `request-condition-keys.json`, which
+  `tools/aws/regen_request_condition_keys.py` generates from the Service Reference, pinned botocore and those
+  vendored sources. Regenerate with `make request-condition-keys-sync`.
+  A key the Service Reference lists on some of the resource types an action acts on, neither on all of them nor on
+  the action itself, is in the check of a resource of those types alone, as the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
+  says: "Pay close attention to whether the key is in the same row as a specific resource type".
+  `ModifyInstanceAttribute`'s `ec2:Attribute` keys, in its `instance` row, are in no check of a security group or a
+  volume it names. The table's `keyResourceTypes` section gives each such key with its types, and
+  `actionResourceTypes` the action's rows; a resource of no type the request resources table knows, of a type the
+  action has no row for, or `*`, keeps every key, the reference telling none of them there (`apigateway:PUT`'s rows
+  name no `Method`, though `PutMethod` puts one).
 - `lambda:Request/WebFunctionAuthType`: the `authType` a `CreateWebFunction`,
   `CreateWebFunctionEndpoint` or `UpdateWebFunctionEndpoint` request names, absent from an update
   that names none. `lambda:Resource/WebFunctionAuthType`: the endpoint's `authType` before the
@@ -5403,6 +5418,19 @@ floci populates:
   gives each: "the auth type specified in the request", the request's `authType`, and "the auth type configured on
   the web function endpoint resource". The actions and request members come from the same
   `request-condition-keys.json`.
+- `apigateway:Request/<Name>`: API Gateway's own keys on what a management call carries, which the Service Reference
+  lists on the resource types its HTTP-method actions act on, not on the actions. Each is read from the member a
+  request names as the key after `Request/`, as it sends it (`disableExecuteApiEndpoint`, v2's `apiKeyRequired`), in
+  the operations the Service Authorization Reference's
+  [v1](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html) and
+  [v2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html) pages say the key is
+  available during, where the Service Reference lists it on the action the operation is authorized as or a type that
+  action acts on. On an operation both APIs have, a member only one API's request carries, or only one API's page
+  names the operation for, is read in a request of that API alone, as the route the request matched tells it
+  (`memberApis`). A vendored source, `tools/aws/sources/apigateway-condition-keys.json`, written by
+  `tools/aws/fetch_apigateway_conditions.py`, gives every `Request/` and `Resource/` key of both pages with those
+  operations. The keys read and those that are not are listed under
+  [API Gateway](api-gateway.md#iam-enforcement-of-management-calls).
 - `ec2:Attribute` and `ec2:Attribute/<name>`: for each EC2 action whose resources the Service Reference lists
   `ec2:Attribute/${AttributeName}` on (`ModifyFleet`, `ModifyImageAttribute`, `ModifyInstanceAttribute`,
   `ModifyInstanceMetadataOptions` and `ModifyVpcAttribute` among them), the value of each property its request sets,
