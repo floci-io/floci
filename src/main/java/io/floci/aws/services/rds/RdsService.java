@@ -980,6 +980,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (dbSubnetGroupName != null && !dbSubnetGroupName.isBlank() && !"default".equalsIgnoreCase(dbSubnetGroupName)) {
             getInstanceSubnetGroup(dbSubnetGroupName, effectiveRegion);
         }
+        if (!isBlank(dbClusterIdentifier)) {
+            // The DB cluster manages a member's engine version; EngineVersion does not apply to it.
+            DbCluster memberCluster = findClusterForScope(currentAccountId(), effectiveRegion, dbClusterIdentifier);
+            if (memberCluster != null && !isBlank(memberCluster.getEngineVersion())) {
+                engineVersion = memberCluster.getEngineVersion();
+            }
+        }
         validateInstanceParameterGroup(
                 paramGroupName, engineParam, engineVersion, effectiveRegion);
         validateInstanceOptionGroup(optionGroupName, engineParam, engineVersion, effectiveRegion);
