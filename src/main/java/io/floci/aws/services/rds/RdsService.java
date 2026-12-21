@@ -980,9 +980,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (dbSubnetGroupName != null && !dbSubnetGroupName.isBlank() && !"default".equalsIgnoreCase(dbSubnetGroupName)) {
             getInstanceSubnetGroup(dbSubnetGroupName, effectiveRegion);
         }
-        if (!isBlank(dbClusterIdentifier)) {
+        DbCluster memberCluster = isBlank(dbClusterIdentifier)
+                ? null : getDbCluster(dbClusterIdentifier, effectiveRegion);
+        if (memberCluster != null) {
             // The DB cluster manages a member's engine version; EngineVersion does not apply to it.
-            DbCluster memberCluster = getDbCluster(dbClusterIdentifier, effectiveRegion);
             if (!isBlank(engineParam) && !engineParam.equalsIgnoreCase(memberCluster.getEngineIdentifier())) {
                 throw new AwsException("InvalidParameterCombination",
                         "The engine name requested for your DB instance (" + engineParam
@@ -1052,12 +1053,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 ? engineParam.toLowerCase() : null;
         if (dbClusterIdentifier != null && !dbClusterIdentifier.isBlank()) {
             // Cluster member — share the cluster's container (none exists in mock mode)
-            DbCluster cluster = Optional.ofNullable(
-                            findClusterForScope(currentAccountId(), effectiveRegion,
-                                    dbClusterIdentifier))
-                    .orElseThrow(() ->
-                    new AwsException("DBClusterNotFoundFault",
-                            "DB cluster " + dbClusterIdentifier + " not found.", 404));
+            DbCluster cluster = memberCluster;
             if (engineIdentifier == null && cluster.getEngineIdentifier() != null) {
                 engineIdentifier = cluster.getEngineIdentifier().toLowerCase();
             }
