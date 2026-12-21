@@ -3,6 +3,7 @@ package io.floci.aws.services.eks;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.WebIdentityToken;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.common.WebIdentityTokenVerifier.ExpiredTokenException;
@@ -12,6 +13,7 @@ import io.floci.aws.services.eks.model.EksPodIdentityCredentialsResponse;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -27,6 +29,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -54,6 +57,10 @@ public class EksPodIdentityCredentialsController {
     private final IamService iamService;
     private final WebIdentityTokenVerifier tokenVerifier;
     private final EksBlockStorageCredentials blockStorageCredentials;
+    private final ServiceRoleAuthorizer serviceRoleAuthorizer;
+
+    /** The principal EKS assumes a cluster role as. */
+    private static final String EKS_SERVICE_PRINCIPAL = ServicePrincipals.of("eks");
 
     @Inject
     public EksPodIdentityCredentialsController(EksService eksService,
@@ -61,7 +68,9 @@ public class EksPodIdentityCredentialsController {
                                                EksPodIdentityAssociationService associationService,
                                                IamService iamService,
                                                WebIdentityTokenVerifier tokenVerifier,
-                                               EksBlockStorageCredentials blockStorageCredentials) {
+                                               EksBlockStorageCredentials blockStorageCredentials,
+                                               ServiceRoleAuthorizer serviceRoleAuthorizer) {
+        this.serviceRoleAuthorizer = serviceRoleAuthorizer;
         this.eksService = eksService;
         this.oidcService = oidcService;
         this.associationService = associationService;
@@ -154,9 +163,11 @@ public class EksPodIdentityCredentialsController {
             return error(400, "AccessDeniedException: The cluster role cannot be assumed\n");
         }
         String callerAccountId = AwsArnUtils.accountOrDefault(cluster.get().getArn(), ref.accountId());
-        // An EKS cluster role is in the cluster's own account: one stored naming another account's role gets nothing.
-        if (!callerAccountId.equals(AwsArnUtils.accountOrDefault(cluster.get().getRoleArn(), callerAccountId))) {
-            return error(400, "AccessDeniedException: The cluster role cannot be assumed\n");
+        // As EKS assumes the cluster role: in the cluster's own account, trusting eks.amazonaws.com for the cluster.
+        Optional<String> refusal = serviceRoleAuthorizer.refusal(cluster.get().getRoleArn(), callerAccountId,
+                EKS_SERVICE_PRINCIPAL, cluster.get().getArn(), List.of());
+        if (refusal.isPresent()) {
+            return error(400, "AccessDeniedException: The cluster role cannot be assumed: " + refusal.get() + "\n");
         }
         return roleCredentials(callerAccountId, cluster.get().getRoleArn(),
                 truncatedSessionName("eks-block-storage-" + ref.name()), null,
