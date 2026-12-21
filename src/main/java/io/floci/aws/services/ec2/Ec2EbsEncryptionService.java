@@ -3,8 +3,10 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -37,15 +39,41 @@ public class Ec2EbsEncryptionService {
 
     // key(region, setting) -> value
     private final StorageBackend<String, String> settings;
+    // Looked up when a volume is created, so KMS and EC2 never wait on each other to start; null in the tests' one.
+    private final Instance<KmsService> kmsServices;
 
     @Inject
-    public Ec2EbsEncryptionService(StorageFactory storageFactory) {
-        this(storageFactory.create("ec2", "ec2-ebs-encryption.json", new TypeReference<Map<String, String>>() {}));
+    public Ec2EbsEncryptionService(StorageFactory storageFactory,
+                                   Instance<KmsService> kmsServices) {
+        this(storageFactory.create("ec2", "ec2-ebs-encryption.json", new TypeReference<Map<String, String>>() {}),
+                kmsServices);
     }
 
     // Package-private for hermetic tests (pass an in-memory StorageBackend directly).
     Ec2EbsEncryptionService(StorageBackend<String, String> settings) {
+        this(settings, null);
+    }
+
+    private Ec2EbsEncryptionService(StorageBackend<String, String> settings,
+                                    Instance<KmsService> kmsServices) {
         this.settings = settings;
+        this.kmsServices = kmsServices;
+    }
+
+    /**
+     * The ARN of the key {@code kmsKeyId} names in {@code region} (a key ID, key ARN, alias name or alias ARN, the
+     * AWS-managed {@code alias/aws/ebs} included), as an encrypted volume reports its key on AWS (measured, 12-2026);
+     * {@code kmsKeyId} itself when KMS doesn't know the key.
+     */
+    String volumeKeyArn(String kmsKeyId, String region) {
+        if (kmsKeyId == null || kmsServices == null || !kmsServices.isResolvable()) {
+            return kmsKeyId;
+        }
+        try {
+            return kmsServices.get().describeKey(kmsKeyId, region).getArn();
+        } catch (AwsException unknown) {
+            return kmsKeyId;
+        }
     }
 
     public boolean getEbsEncryptionByDefault(String region) {

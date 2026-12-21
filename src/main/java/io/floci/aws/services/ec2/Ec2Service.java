@@ -19533,7 +19533,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // cannot opt out of it.
         vol.setEncrypted(encrypted || encryptedByDefault);
         if (vol.isEncrypted()) {
-            vol.setKmsKeyId(kmsKeyId != null && !kmsKeyId.isBlank() ? kmsKeyId : defaultKmsKeyId.get());
+            String named = kmsKeyId != null && !kmsKeyId.isBlank() ? kmsKeyId : defaultKmsKeyId.get();
+            // AWS reports the key's ARN, whichever way it was named.
+            vol.setKmsKeyId(ebsEncryptionService == null ? named : ebsEncryptionService.volumeKeyArn(named, region));
         }
         vol.setIops(iops > 0 ? iops : (volumeType != null && volumeType.startsWith("io") ? iops : 0));
         // Throughput is a gp3-only attribute; AWS reports 125 MiB/s by default for gp3.

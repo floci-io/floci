@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
+import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -14,6 +15,7 @@ import software.amazon.awssdk.services.ec2.model.CreateVolumeResponse;
 import software.amazon.awssdk.services.ec2.model.Volume;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
@@ -79,6 +81,23 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
         assertEquals(List.of(), XmlParser.extractAll(xml, "kmsKeyId"), xml);
     }
 
+    /** A call to KMS's JSON API in this test's Region, answering {@code field} of its response, or null for none. */
+    private static String kms(String target, String body, String field) {
+        String response = given()
+                .header("X-Amz-Target", "TrentService." + target)
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260205/" + REGION + "/kms/aws4_request")
+                .contentType("application/x-amz-json-1.1")
+                .body(body.getBytes(StandardCharsets.UTF_8))
+                .when().post("/").then().statusCode(200)
+                .extract().asString();
+        return field == null ? null : JsonPath.from(response).getString(field);
+    }
+
+    /** The ARN of the AWS-managed EBS key, {@code alias/aws/ebs}, in this test's Region. */
+    private static String awsManagedEbsKeyArn() {
+        return kms("DescribeKey", "{\"KeyId\": \"alias/aws/ebs\"}", "KeyMetadata.Arn");
+    }
+
     private static void call(String action, String... params) {
         ec2(action, params).when().post("/").then().statusCode(200);
     }
@@ -97,6 +116,26 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
                 .body("DescribeVolumesResponse.volumeSet.item.volumeId", equalTo(volumeId))
                 .body("DescribeVolumesResponse.volumeSet.item.encrypted", equalTo("true"))
                 .body("DescribeVolumesResponse.volumeSet.item.kmsKeyId", equalTo(KEY_ARN));
+    }
+
+    /**
+     * A volume names its key by key ID, alias name or alias ARN, and reports the key's ARN whichever it used, as on AWS
+     * (measured); a key KMS doesn't know is reported as named.
+     */
+    @Test
+    void aVolumeReportsTheArnOfTheKeyItNamesByIdOrAlias() {
+        String keyArn = kms("CreateKey", "{}", "KeyMetadata.Arn");
+        String keyId = keyArn.substring(keyArn.indexOf("key/") + "key/".length());
+        String alias = "alias/ebs-volume-key-" + keyId.substring(0, 8);
+        kms("CreateAlias", "{\"AliasName\": \"" + alias + "\", \"TargetKeyId\": \"" + keyId + "\"}", null);
+        String aliasArn = keyArn.substring(0, keyArn.indexOf("key/")) + alias;
+
+        for (String named : List.of(keyId, keyArn, alias, aliasArn)) {
+            String volumeId = createVolume("Encrypted", "true", "KmsKeyId", named).when().post("/").then()
+                    .statusCode(200).body("CreateVolumeResponse.kmsKeyId", equalTo(keyArn))
+                    .extract().path("CreateVolumeResponse.volumeId");
+            assertEquals(keyArn, describedVolumeKey(volumeId), named);
+        }
     }
 
     @Test
@@ -119,7 +158,8 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
      */
     @Test
     void anEncryptedVolumeThatNamesNoKeyGetsTheRegionsDefaultKeyOfTheMoment() {
-        assertEquals("alias/aws/ebs", createdVolumeKey("Encrypted", "true"));
+        // The AWS-managed key's ARN, as AWS reports it (measured), not the alias the default names it by.
+        assertEquals(awsManagedEbsKeyArn(), createdVolumeKey("Encrypted", "true"));
         try {
             call("ModifyEbsDefaultKmsKeyId", "KmsKeyId", DEFAULT_KEY_ARN);
             String volumeId = createVolume("Encrypted", "true").when().post("/").then().statusCode(200)
@@ -204,7 +244,7 @@ class Ec2VolumeKmsKeyIdIntegrationTest {
             assertEquals(List.of(KEY_ARN), XmlParser.extractAll(attachedVolume(instanceId, "/dev/xvda"), "kmsKeyId"));
             assertEquals(List.of(DEFAULT_KEY_ARN),
                     XmlParser.extractAll(attachedVolume(instanceId, "/dev/sdf"), "kmsKeyId"));
-            assertEquals(List.of("alias/aws/ebs"),
+            assertEquals(List.of(awsManagedEbsKeyArn()),
                     XmlParser.extractAll(attachedVolume(instanceId, "/dev/sdg"), "kmsKeyId"));
         } finally {
             call("TerminateInstances", "InstanceId.1", instanceId);
