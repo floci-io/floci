@@ -33,7 +33,6 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -85,11 +84,6 @@ import java.util.regex.Pattern;
 public class IamConditionContextResolver {
 
     private static final Logger LOG = Logger.getLogger(IamConditionContextResolver.class);
-    /** Reads a resource EC2 holds as its fields, java.time ones included. */
-    private static final ObjectMapper RESOURCE_MAPPER = JacksonConfig.jsonMapperBuilder()
-            // Jackson 2 found the parameter-names module on the classpath.
-            .enable(MapperFeature.DETECT_PARAMETER_NAMES)
-            .build();
     /** Reads the JSON document a request member holds as a string (an EventBridge rule's event pattern). */
     private static final ObjectMapper DOCUMENT_MAPPER = JacksonConfig.jsonMapper();
     /** A member's place in a format of members the request condition key table gives ({@code {VPC.VPCId}}). */
@@ -2578,12 +2572,12 @@ public class IamConditionContextResolver {
         if (keys.isEmpty() || held == null) {
             return;
         }
-        JsonNode resource = RESOURCE_MAPPER.valueToTree(held);
+        JsonNode resource = RecordMembers.tree(held);
         String account = requestContext.getAccountId();
         String partition = regionResolver.partitionForRegion(region);
         keys.forEach((key, spec) -> {
             String value = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)
-                    : structureArn(memberNode(resource, spec.member()), spec, region, account);
+                    : structureArn(RecordMembers.member(resource, spec.member()), spec, region, account);
             if (value != null && !value.isBlank()) {
                 conditions.put(key, List.of(spec.arn() == null || !spec.fill().isEmpty() ? value
                         : RequestResources.idArn("ec2", spec.arn(), value, partition, region, account)));
@@ -2619,30 +2613,8 @@ public class IamConditionContextResolver {
 
     /** The scalar the resource holds in the botocore member {@code member}, its field of that name, case aside. */
     private static String memberValue(JsonNode resource, String member) {
-        JsonNode value = memberNode(resource, member);
+        JsonNode value = RecordMembers.member(resource, member);
         return value != null && value.isValueNode() && !value.isNull() ? JsonNodes.asText(value) : null;
-    }
-
-    /**
-     * What the resource holds in the botocore member {@code member}, its field of that name, case aside, step by step
-     * for a field of a structure it holds ({@code Placement.Tenancy}).
-     */
-    private static JsonNode memberNode(JsonNode resource, String member) {
-        JsonNode node = resource;
-        for (String step : member.split("\\.")) {
-            JsonNode next = null;
-            for (Map.Entry<String, JsonNode> field : node.properties()) {
-                if (field.getKey().equalsIgnoreCase(step)) {
-                    next = field.getValue();
-                    break;
-                }
-            }
-            if (next == null) {
-                return null;
-            }
-            node = next;
-        }
-        return node;
     }
 
     private void putStoredTags(Map<String, List<String>> conditions, String region, String resourceId,
