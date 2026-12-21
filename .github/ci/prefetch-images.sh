@@ -310,9 +310,12 @@ DSQL_IMAGE="$(awk '/^    dsql:/ { in_dsql=1; next } in_dsql && /^    [a-z]/ { ex
 starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransactionAgeIntegrationTest \
     EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$DSQL_IMAGE" ] && pull "$DSQL_IMAGE"
-# AMP's Prometheus-compatible APIs run on the configured Cortex image, and a scraper's collector on the configured
-# Prometheus image, against a k3s cluster (pulled below).
-starts ApsCortexDockerNightlyIntegrationTest ApsScraperDockerNightlyIntegrationTest && configured_image aps cortex-image
+# AMP's Prometheus-compatible APIs run on the configured Cortex image, a scraper's collector on the configured
+# Prometheus image, against a k3s cluster (pulled below), and an anomaly detector's forest on the configured Random Cut
+# Forest sidecar image.
+starts ApsCortexDockerNightlyIntegrationTest ApsScraperDockerNightlyIntegrationTest \
+    ApsAnomalyDetectorDockerNightlyIntegrationTest && configured_image aps cortex-image
+starts ApsAnomalyDetectorDockerNightlyIntegrationTest && configured_image aps rcf-image
 starts ApsScraperDockerNightlyIntegrationTest && configured_image aps scraper-image
 # CodeArtifact's real registry fixtures each use one configured sidecar image.
 # Keep unrelated unit-test shards from pulling registries they do not use.

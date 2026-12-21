@@ -15,6 +15,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.aps.model.AlertManagerDefinition;
+import io.floci.aws.services.aps.model.AnomalyDetector;
 import io.floci.aws.services.aps.model.LabelSetLimit;
 import io.floci.aws.services.aps.model.LoggingConfiguration;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
@@ -113,6 +114,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private final ApsLoggingStore logging;
     /** The scrapers, which this service tags as it tags the other AMP resources. */
     private final ApsScraperStore scrapers;
+    /** The anomaly detectors, which this service tags, and deletes with their workspace. */
+    private final ApsAnomalyDetectorStore detectors;
     /** Whether the calling account has the log group of a name in a Region. */
     private final BiPredicate<String, String> logGroups;
     private final CortexAdminClient cortex;
@@ -135,9 +138,10 @@ public class ApsService implements TagHandler, StoredResourceArns {
     public ApsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
                       TlsCertificateManager certificates, CortexAdminClient cortex,
                       ContainerReachableEndpoint flociEndpoint, ApsLoggingStore logging,
-                      CloudWatchLogsService logsService, ApsScraperStore scrapers) {
+                      CloudWatchLogsService logsService, ApsScraperStore scrapers,
+                      ApsAnomalyDetectorStore detectors) {
         this(storageFactory, regionResolver, ApsEndpointFormatter.from(config), certificates, cortex,
-                flociEndpoint::baseUrl, logging, logsService::logGroupExists, scrapers);
+                flociEndpoint::baseUrl, logging, logsService::logGroupExists, scrapers, detectors);
     }
 
     /**
@@ -165,6 +169,15 @@ public class ApsService implements TagHandler, StoredResourceArns {
     ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
                TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint,
                ApsLoggingStore logging, BiPredicate<String, String> logGroups, ApsScraperStore scrapers) {
+        this(storageFactory, regionResolver, endpoints, certificates, cortex, flociEndpoint, logging, logGroups,
+                scrapers, new ApsAnomalyDetectorStore(storageFactory));
+    }
+
+    /** As the one above, with the anomaly detectors in {@code detectors}. */
+    ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
+               TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint,
+               ApsLoggingStore logging, BiPredicate<String, String> logGroups, ApsScraperStore scrapers,
+               ApsAnomalyDetectorStore detectors) {
         this.storage = storageFactory.create("aps", "aps-workspaces.json",
                 new TypeReference<Map<String, PrometheusWorkspace>>() {});
         this.namespaceStorage = storageFactory.create("aps", "aps-rule-groups-namespaces.json",
@@ -181,6 +194,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 new TypeReference<Map<String, String>>() {});
         this.logging = logging;
         this.scrapers = scrapers;
+        this.detectors = detectors;
         this.logGroups = logGroups;
         this.regionResolver = regionResolver;
         this.endpoints = endpoints;
@@ -279,6 +293,16 @@ public class ApsService implements TagHandler, StoredResourceArns {
                         "Workspace not found: " + workspaceId, 404));
     }
 
+    /**
+     * Runs {@code action} while the workspace exists, under this service's lock, which DeleteWorkspace holds while it
+     * deletes what the workspace holds: what {@code action} stores in the workspace is deleted with it, or the workspace
+     * is already gone and {@code action} does not run.
+     */
+    public synchronized <T> T whileWorkspaceExists(String region, String workspaceId, Supplier<T> action) {
+        describeWorkspace(region, workspaceId);
+        return action.get();
+    }
+
     // The alias parameter is a prefix filter, not an exact match: the terraform provider's
     // aws_prometheus_workspaces data source exposes it as alias_prefix.
     public PaginatedResult<PrometheusWorkspace> listWorkspaces(String region, String aliasPrefix,
@@ -317,6 +341,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
         logging.logging().delete(key(region, workspaceId));
         logging.queryLogging().delete(key(region, workspaceId));
         policyStorage.delete(key(region, workspaceId));
+        // Their evaluations find them gone and stop; what they wrote goes with the tenant's samples.
+        detectors.deleteWorkspace(region, workspaceId);
         String receiptPrefix = key(region, workspaceId) + "::";
         receipts.deleteAllAtomically(receipts.keys().stream().filter(k -> k.startsWith(receiptPrefix))
                 .collect(Collectors.toSet()));
@@ -1379,6 +1405,9 @@ public class ApsService implements TagHandler, StoredResourceArns {
         if (ApsScraperStore.SCRAPER_TYPE.equals(parsed.resourceType())) {
             return scraperTaggable(region, arn, parsed.resourceId());
         }
+        if (ApsAnomalyDetectorStore.DETECTOR_TYPE.equals(parsed.resourceType())) {
+            return detectorTaggable(region, arn, parsed.resource());
+        }
         List<String> ids = resourceIds(parsed.resource());
         if (ids.size() == 1) {
             PrometheusWorkspace workspace = describeWorkspace(region, ids.get(0));
@@ -1394,8 +1423,32 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 namespaceStorage.put(namespaceKey(region, ids.get(0), ids.get(1)), namespace);
             });
         }
-        throw new AwsException("ValidationException",
-                "Tags are only supported on AMP workspaces, rule groups namespaces and scrapers: " + arn, 400);
+        throw new AwsException("ValidationException", "Tags are only supported on AMP workspaces, rule groups "
+                + "namespaces, scrapers and anomaly detectors: " + arn, 400);
+    }
+
+    /**
+     * The tags of the anomaly detector {@code arn} names, {@code anomalydetector/<workspaceId>/<anomalyDetectorId>},
+     * stored under the detector store's lock, which every write of a detector holds, so a tag change and the
+     * detector's status change cannot lose each other.
+     */
+    private Taggable detectorTaggable(String region, String arn, String resource) {
+        String[] ids = resource.split("/", -1);
+        if (ids.length != 3) {
+            throw new AwsException("ValidationException", "Invalid anomaly detector ARN: " + arn, 400);
+        }
+        describeWorkspace(region, ids[1]);
+        String key = ApsAnomalyDetectorStore.key(region, ids[1], ids[2]);
+        AnomalyDetector detector = detectors.detectors().get(key).filter(stored -> arn.equals(stored.getArn()))
+                .orElseThrow(() -> ApsAnomalyDetectorService.detectorNotFound(ids[2]));
+        return new Taggable(detector.getTags() == null ? Map.of() : detector.getTags(), tags -> {
+            synchronized (detectors.lock()) {
+                AnomalyDetector current = detectors.detectors().get(key)
+                        .orElseThrow(() -> ApsAnomalyDetectorService.detectorNotFound(ids[2]));
+                current.setTags(tags);
+                detectors.detectors().put(key, current);
+            }
+        });
     }
 
     /**

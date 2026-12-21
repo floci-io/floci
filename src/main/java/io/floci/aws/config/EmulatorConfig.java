@@ -1101,6 +1101,21 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String scraperImage();
 
         /**
+         * When set, anomaly detectors are scored by the Random Cut Forest sidecar at this URL, and Floci manages no
+         * sidecar container.
+         * Env: FLOCI_SERVICES_APS_RCF_URL
+         */
+        Optional<String> rcfUrl();
+
+        /**
+         * The Random Cut Forest sidecar image (floci-io/floci-sidecars) that scores anomaly detectors, started on
+         * the first detector or preview. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_RCF_IMAGE
+         */
+        @WithDefault("floci/floci-sidecar-rcf:0.2.0")
+        String rcfImage();
+
+        /**
          * Shape of the {@code prometheusEndpoint} that DescribeWorkspace reports.
          * <ul>
          *   <li>{@code floci}: an aps-workspaces host Floci serves, named like load balancer DNS

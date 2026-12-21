@@ -5,13 +5,13 @@
 
 Floci implements the AMP **workspace**, **rule groups namespace**, **alert manager definition**,
 **workspace configuration**, **logging configuration**, **query logging configuration**,
-**resource policy** and **scraper** operations, the surface Terraform's and Pulumi's
+**resource policy**, **scraper** and **anomaly detector** operations, the surface Terraform's and Pulumi's
 `aws_prometheus_workspace` (its `logging_configuration` block included),
 `aws_prometheus_rule_group_namespace`, `aws_prometheus_alert_manager_definition`,
 `aws_prometheus_workspace_configuration`, `aws_prometheus_query_logging_configuration`,
 `aws_prometheus_resource_policy` and `aws_prometheus_scraper` resources and the
 `aws_prometheus_default_scraper_configuration` data source use, plus tagging through the shared
-`/tags/{resourceArn}` dispatcher. Anomaly detectors are not implemented.
+`/tags/{resourceArn}` dispatcher.
 
 A workspace's **Prometheus-compatible APIs** (remote write, queries, series, labels, metadata,
 rules, alerts and the Alertmanager v2 API) are served by a real
@@ -24,6 +24,10 @@ published to Floci's SNS, and its configuration and AMP's quotas are its limits.
 A **scraper** runs a real collector: a Prometheus agent container inside its EKS cluster's VPC
 that discovers and scrapes the cluster and writes what it collects to the workspace through the
 same remote write endpoint a client uses. See [Scrapers](#scrapers).
+
+An **anomaly detector** scores a query with the Random Cut Forest algorithm, run by a sidecar
+container on AWS's open-source library, and writes its scores and bands back to the workspace. See
+[Anomaly detectors](#anomaly-detectors).
 
 ## Emulation notes
 
@@ -276,6 +280,75 @@ than a threshold, and its resource policy is kept for the accounts and services 
   is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. IAM
   does not read the policy yet, so it grants no other account access.
 
+## Anomaly detectors
+
+An anomaly detector runs the Random Cut Forest algorithm over a PromQL query on a schedule and
+writes what it finds back to the workspace, where it is queried like any other series. Floci runs
+the forest in a sidecar container, `floci/floci-sidecar-rcf`, published from
+[floci-io/floci-sidecars](https://github.com/floci-io/floci-sidecars) and built on AWS's
+[Random Cut Forest library](https://github.com/aws/random-cut-forest-by-aws). It starts on the
+first evaluation or preview and is reused until Floci stops. The image is pinned to an exact
+version, so a Floci upgrade brings the sidecar it was tested with; pull it ahead of time on an
+air-gapped host with `docker pull floci/floci-sidecar-rcf:0.2.0`. Its endpoint is documented in
+the sidecar's [API reference](https://github.com/floci-io/floci-sidecars/blob/main/rcf/API.md).
+The sidecar is stateless: each evaluation sends the query's history and the forest is trained on
+it then.
+
+- **Statuses settle in the background.** `CreateAnomalyDetector` and `PutAnomalyDetector` answer
+  `202` with `CREATING` or `UPDATING`, as AWS does. The first evaluation runs at once: a detector
+  is `ACTIVE` once it has succeeded, and `CREATION_FAILED` or `UPDATE_FAILED` with a
+  `statusReason` when it fails, a query Cortex refuses failing with Cortex's error. A detector that
+  has not settled yet takes no `PutAnomalyDetector`: `ConflictException` (409). An `ACTIVE`
+  detector whose later evaluation fails stays `ACTIVE` and evaluates again at the next interval.
+- **Each evaluation** reads the query's history from Cortex, ten times the sample size in points at
+  the evaluation interval, up to AMP's 95-day query range, and scores every series the query
+  returns. At the evaluation time it writes `anomaly_detector:score`, `anomaly_detector:upper_band`,
+  `anomaly_detector:lower_band` and `anomaly_detector:value`, the four outputs the user guide
+  lists, each with the series' labels, the detector's `labels` and an `alias` label naming the
+  detector. A series without a sample at the evaluation time gets a score of `1` when
+  `missingDataAction` is `markAsAnomaly`, and nothing otherwise; so does a query with no series at
+  all. A series whose forest has not seen enough points yet to score the evaluation time is
+  written nothing. Detectors are evaluated again after a restart.
+- **The query** must be wrapped by one of the aggregation operators the API model names (`avg`,
+  `count`, `group`, `max`, `min`, `quantile`, `stddev`, `stdvar` or `sum`), checked when the
+  detector is created or put: `ValidationException` (400) otherwise. A `#` comment counts as a
+  space there, as PromQL reads it. The other members are checked
+  against the API model, and `ignoreNearExpectedFromAbove` and `ignoreNearExpectedFromBelow` take
+  an `amount` or a `ratio`.
+- **`PutAnomalyDetector` replaces** the detector's configuration, interval, missing-data action
+  and labels, a member left out taking its default, and the next evaluation retrains the forest,
+  as its documentation describes. Given an ID no detector has, it creates one, as the
+  documentation says.
+- **Requests.** `DeleteAnomalyDetector` removes the detector immediately, so the next
+  `DescribeAnomalyDetector` answers `ResourceNotFoundException` (404); a retry with the same
+  `clientToken` answers `202` again. A retry of `CreateAnomalyDetector` or `PutAnomalyDetector`
+  with its `clientToken` answers what that request did and changes nothing. `alias` on
+  `ListAnomalyDetectors` matches the alias exactly, and the list pages up to 1,000 detectors.
+  Detectors are tagged through the tags dispatcher, and `DeleteWorkspace` deletes them.
+- **PreviewAnomalyDetector**, the user guide's `GET` or `POST`
+  `/workspaces/{workspaceId}/anomalydetectors/preview`, is served on the workspace's endpoint with
+  the Prometheus-compatible APIs. It takes `query` in the guide's
+  `RCF(<query>[, shingleSize[, sampleSize[, ignoreNearExpectedFromAbove[, ignoreNearExpectedFromBelow[, ignoreNearExpectedFromAboveByRatio[, ignoreNearExpectedFromBelowByRatio]]]]]])`
+  form, an empty position taking its default, with `start`, `end` and `step` as a range query
+  takes them. It answers the range query's matrix with each series followed by its
+  `anomaly_detector_preview` `upper_band`, `lower_band` and `score` series, from the first point
+  the forest has a forecast for. A query outside that form is `bad_data` (400), and Cortex's own
+  errors are answered as Cortex gives them. The parameters are read as the Prometheus-compatible
+  APIs read them: from the URL and from a form body, which may be 10 MiB at most. What a preview
+  scores is bounded by the workspace's query quotas, which Cortex applies to its range query
+  (`Query samples`, `Query series fetched`, the query bytes and time range), and by Cortex's
+  11,000 points per series; Floci adds no limit of its own, as AWS documents none.
+- **Not yet.** AWS documents no alias for a detector `PutAnomalyDetector` creates, so Floci gives
+  it the detector's ID. Neither does it say whether an alias must be unique in its workspace, or
+  what a detector without `missingDataAction` does: Floci lets two detectors share an alias, and
+  one without the action skips missing data. The detector metrics AMP sends to CloudWatch are not
+  sent.
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_SERVICES_APS_RCF_IMAGE` | `floci/floci-sidecar-rcf:0.2.0` | Random Cut Forest sidecar image the managed container runs |
+| `FLOCI_SERVICES_APS_RCF_URL` | _(none)_ | URL of a Random Cut Forest sidecar to use instead. Floci then manages no container |
+
 ## Scrapers
 
 A scraper is AWS's managed collector: it scrapes an Amazon EKS cluster from inside the cluster's
@@ -371,7 +444,7 @@ caller's policies say. The workspace check above still applies.
 | `DescribeWorkspace` | `GET /workspaces/{workspaceId}` | Returns the workspace description including `prometheusEndpoint` |
 | `ListWorkspaces` | `GET /workspaces` | Lists workspaces; `alias` prefix filter, `maxResults`/`nextToken` pagination |
 | `UpdateWorkspaceAlias` | `POST /workspaces/{workspaceId}/alias` | Updates the alias (`204`) |
-| `DeleteWorkspace` | `DELETE /workspaces/{workspaceId}` | Deletes the workspace with its namespaces, alert manager definition, configuration, logging configurations and resource policy, and its Cortex tenant (`202`) |
+| `DeleteWorkspace` | `DELETE /workspaces/{workspaceId}` | Deletes the workspace with its namespaces, alert manager definition, configuration, logging configurations, resource policy and anomaly detectors, and its Cortex tenant (`202`) |
 | `CreateRuleGroupsNamespace` | `POST /workspaces/{workspaceId}/rulegroupsnamespaces` | Creates a namespace (`202`); returns `name`, `arn`, `status`, `tags` |
 | `DescribeRuleGroupsNamespace` | `GET /workspaces/{workspaceId}/rulegroupsnamespaces/{name}` | Returns the namespace description including `data` |
 | `ListRuleGroupsNamespaces` | `GET /workspaces/{workspaceId}/rulegroupsnamespaces` | Lists namespaces; `name` prefix filter, `maxResults`/`nextToken` pagination |
@@ -399,10 +472,15 @@ caller's policies say. The workspace check above still applies.
 | `ListScrapers` | `GET /scrapers` | Lists scraper summaries; `status`, `sourceArn`, `destinationArn` and `alias` filters, `maxResults`/`nextToken` pagination |
 | `UpdateScraper` | `PUT /scrapers/{scraperId}` | Changes the alias, configuration, destination or role configuration and restarts the collector (`202`) |
 | `DeleteScraper` | `DELETE /scrapers/{scraperId}` | Stops the collector and deletes the scraper with its logging configuration (`202`) |
+| `CreateAnomalyDetector` | `POST /workspaces/{workspaceId}/anomalydetectors` | Creates a detector and runs its first evaluation (`202`); returns `anomalyDetectorId`, `arn`, `status`, `tags` |
+| `DescribeAnomalyDetector` | `GET /workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}` | Returns the detector with its `configuration`, `missingDataAction`, `labels` and `status` |
+| `ListAnomalyDetectors` | `GET /workspaces/{workspaceId}/anomalydetectors` | Lists detector summaries; `alias` filter, `maxResults`/`nextToken` pagination |
+| `PutAnomalyDetector` | `PUT /workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}` | Replaces the detector, or creates it, and retrains the forest (`202`) |
+| `DeleteAnomalyDetector` | `DELETE /workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}` | Deletes the detector (`202`) |
 | `GetDefaultScraperConfiguration` | `GET /scraperconfiguration` | Returns the user guide's sample configuration, base64 |
 | `DescribeScraperLoggingConfiguration` | `GET /scrapers/{scraperId}/logging-configuration` | Returns the `loggingDestination`, `scraperComponents`, `status` and `modifiedAt` |
 | `UpdateScraperLoggingConfiguration` | `PUT /scrapers/{scraperId}/logging-configuration` | Sends the collector's events to a log group (`202`); returns `status` |
 | `DeleteScraperLoggingConfiguration` | `DELETE /scrapers/{scraperId}/logging-configuration` | Deletes the configuration (`202`) |
-| `ListTagsForResource` | `GET /tags/{resourceArn}` | Lists workspace, namespace or scraper tags (shared tags dispatcher) |
-| `TagResource` | `POST /tags/{resourceArn}` | Adds or overwrites workspace, namespace or scraper tags (`200`) |
-| `UntagResource` | `DELETE /tags/{resourceArn}?tagKeys=...` | Removes workspace, namespace or scraper tags (`200`) |
+| `ListTagsForResource` | `GET /tags/{resourceArn}` | Lists workspace, namespace, scraper or anomaly detector tags (shared tags dispatcher) |
+| `TagResource` | `POST /tags/{resourceArn}` | Adds or overwrites workspace, namespace, scraper or anomaly detector tags (`200`) |
+| `UntagResource` | `DELETE /tags/{resourceArn}?tagKeys=...` | Removes workspace, namespace, scraper or anomaly detector tags (`200`) |
