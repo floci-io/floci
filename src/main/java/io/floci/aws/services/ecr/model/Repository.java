@@ -4,6 +4,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -20,6 +21,7 @@ public class Repository {
     private String registryRepositoryName;
     private Instant createdAt;
     private String imageTagMutability = "MUTABLE";
+    private List<RepositoryCreationTemplate.ExclusionFilter> imageTagMutabilityExclusionFilters = List.of();
     private boolean scanOnPush;
     private String encryptionType = "AES256";
     private String kmsKey;
@@ -51,6 +53,14 @@ public class Repository {
 
     public String getImageTagMutability() { return imageTagMutability; }
     public void setImageTagMutability(String imageTagMutability) { this.imageTagMutability = imageTagMutability; }
+
+    public List<RepositoryCreationTemplate.ExclusionFilter> getImageTagMutabilityExclusionFilters() {
+        return imageTagMutabilityExclusionFilters;
+    }
+
+    public void setImageTagMutabilityExclusionFilters(List<RepositoryCreationTemplate.ExclusionFilter> filters) {
+        imageTagMutabilityExclusionFilters = filters == null ? List.of() : List.copyOf(filters);
+    }
 
     public boolean isScanOnPush() { return scanOnPush; }
     public void setScanOnPush(boolean scanOnPush) { this.scanOnPush = scanOnPush; }

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.StarWildcard;
 import io.floci.aws.core.common.concurrent.KeyedWriteLocks;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -580,6 +581,13 @@ public class EcrService implements ResourceProvider, Resettable {
                                        String kmsKey,
                                        Map<String, String> tags,
                                        String region) {
+        return createRepository(repositoryName, registryId, imageTagMutability, null, scanOnPush,
+                encryptionType, kmsKey, tags, region);
+    }
+
+    Repository createRepository(String repositoryName, String registryId, String imageTagMutability,
+                                List<RepositoryCreationTemplate.ExclusionFilter> filters, Boolean scanOnPush,
+                                String encryptionType, String kmsKey, Map<String, String> tags, String region) {
         validateRepoName(repositoryName);
         // Repository records are pure metadata: the ARN and the URI are derived from the
         // configured account, region and registry port, none of which need Docker. Start
@@ -602,7 +610,7 @@ public class EcrService implements ResourceProvider, Resettable {
         repo.setRepositoryUri(registryManager.getRepositoryUri(account, region, repositoryName));
         repo.setCreatedAt(Instant.now());
         if (imageTagMutability != null && !imageTagMutability.isBlank()) {
-            repo.setImageTagMutability(imageTagMutability);
+            setTagMutability(repo, imageTagMutability, filters);
         }
         if (scanOnPush != null) {
             repo.setScanOnPush(scanOnPush);
@@ -1299,7 +1307,7 @@ public class EcrService implements ResourceProvider, Resettable {
         String storage = registryRepositoryName(repo, region);
         RegistryHttpClient http = registryManager.httpClient();
 
-        String guarded = imageTag != null && "IMMUTABLE".equals(repo.getImageTagMutability())
+        String guarded = imageTag != null && isImageTagImmutable(repo, imageTag)
                 ? immutableTagKey(repo.getRegistryId(), region, repositoryName, imageTag) : null;
         if (guarded != null && !claimImmutableTag(guarded)) {
             throw imageTagAlreadyExists(imageTag, repositoryName);
@@ -1899,27 +1907,44 @@ public class EcrService implements ResourceProvider, Resettable {
 
     public Repository putImageTagMutability(String repositoryName, String registryId,
                                             String mutability, String region) {
-        if (mutability == null
-                || (!"MUTABLE".equals(mutability) && !"IMMUTABLE".equals(mutability))) {
-            throw new AwsException("InvalidParameterException",
-                    "imageTagMutability must be MUTABLE or IMMUTABLE", 400);
-        }
+        EcrRequestShapes.checkMutability(mutability);
+        return putImageTagMutability(repositoryName, registryId, mutability, null, region);
+    }
+
+    Repository putImageTagMutability(String repositoryName, String registryId, String mutability,
+                                     List<RepositoryCreationTemplate.ExclusionFilter> filters, String region) {
         Repository repo = requireRepo(repositoryName, registryId, region);
-        repo.setImageTagMutability(mutability);
+        setTagMutability(repo, mutability, filters);
         storeRepository(repo, region);
         return repo;
+    }
+
+    private static void setTagMutability(Repository repo, String mode,
+                                         List<RepositoryCreationTemplate.ExclusionFilter> filters) {
+        repo.setImageTagMutability(mode);
+        repo.setImageTagMutabilityExclusionFilters(mode.endsWith("_WITH_EXCLUSION") ? filters : null);
+    }
+
+    private static boolean isImageTagImmutable(Repository repo, String tag) {
+        boolean excluded = repo.getImageTagMutabilityExclusionFilters().stream()
+                .anyMatch(filter -> StarWildcard.matches(filter.filter(), tag));
+        return switch (repo.getImageTagMutability()) {
+            case "IMMUTABLE" -> true;
+            case "IMMUTABLE_WITH_EXCLUSION" -> !excluded;
+            case "MUTABLE_WITH_EXCLUSION" -> excluded;
+            default -> false;
+        };
     }
 
     /**
      * Returns whether the repository rejects a second manifest write for an existing tag. The registry data plane
      * asks outside any request, so the repository is read in the account its registry host names.
      */
-    public boolean isImageTagImmutable(String repositoryName, String registryId, String region) {
+    public boolean isImageTagImmutable(String repositoryName, String registryId, String region, String tag) {
         String account = effectiveAccount(registryId);
         return dataPlaneRepository(repositoryName, account, region)
-                .map(Repository::getImageTagMutability)
-                .filter("IMMUTABLE"::equals)
-                .isPresent();
+                .map(repo -> isImageTagImmutable(repo, tag))
+                .orElse(false);
     }
 
     /**

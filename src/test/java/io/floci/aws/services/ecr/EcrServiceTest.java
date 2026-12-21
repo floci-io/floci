@@ -394,14 +394,14 @@ class EcrServiceTest {
     void immutableRepositoryIsMarkedForDataPlaneTagProtection() {
         service.createRepository(REPO, null, "IMMUTABLE", null, null, null, null, REGION);
 
-        assertTrue(service.isImageTagImmutable(REPO, ACCOUNT, REGION));
+        assertTrue(service.isImageTagImmutable(REPO, ACCOUNT, REGION, "v1"));
     }
 
     @Test
     void mutableRepositoryIsNotMarkedForDataPlaneTagProtection() {
         service.createRepository(REPO, null, "MUTABLE", null, null, null, null, REGION);
 
-        assertFalse(service.isImageTagImmutable(REPO, ACCOUNT, REGION));
+        assertFalse(service.isImageTagImmutable(REPO, ACCOUNT, REGION, "v1"));
     }
 
     @Test
@@ -436,10 +436,10 @@ class EcrServiceTest {
         repositories.putForAccount(OTHER_ACCOUNT, REGION + "::" + OTHER_ACCOUNT + "::app",
                 repository("app", OTHER_ACCOUNT, "IMMUTABLE"));
 
-        assertTrue(accountAware.isImageTagImmutable("app", OTHER_ACCOUNT, REGION));
+        assertTrue(accountAware.isImageTagImmutable("app", OTHER_ACCOUNT, REGION, "v1"));
         assertEquals(OTHER_ACCOUNT + "/" + REGION + "/app",
                 accountAware.registryRepositoryName("app", OTHER_ACCOUNT, REGION));
-        assertFalse(accountAware.isImageTagImmutable("app", ACCOUNT, REGION));
+        assertFalse(accountAware.isImageTagImmutable("app", ACCOUNT, REGION, "v1"));
     }
 
     @Test
