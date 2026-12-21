@@ -354,7 +354,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String resourceId = JsonNodes.asText(snapshot.path("resourceId"));
         String httpMethod = JsonNodes.asText(snapshot.path("httpMethod"));
         if (snapshot.path("created").asBoolean(false)) {
-            apiGatewayService.deleteMethod(region, apiId, resourceId, httpMethod);
+            // A write that failed because the method's resource is gone created nothing to remove.
+            CfnDeletes.safeDelete("API method", resource.getPhysicalId(),
+                    () -> apiGatewayService.deleteMethod(region, apiId, resourceId, httpMethod), "NotFoundException");
             resource.getAttributes().remove(METHOD_SNAPSHOT_ATTR);
             return true;
         }
@@ -974,8 +976,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         String apiId = ctx.resolveOptional(props, "RestApiId");
         String resourceId = ctx.resolveOptional(props, "ResourceId");
         String httpMethod = ctx.resolveOptional(props, "HttpMethod");
-        String physicalId = apiId + "-" + resourceId + "-" + httpMethod;
-        if (ctx.isUpdate() && ctx.priorPhysicalId().equalsIgnoreCase(physicalId)) {
+        if (ctx.isUpdate() && ctx.priorPhysicalId().equalsIgnoreCase(methodPhysicalId(apiId, resourceId, httpMethod))) {
             MethodConfig live = findPrior("API method", ctx.priorPhysicalId(),
                     () -> apiGatewayService.getMethod(ctx.region(), apiId, resourceId, httpMethod));
             ObjectNode snapshot = objectMapper.createObjectNode();
@@ -1028,7 +1029,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         apiGatewayService.putMethodReplacing(region, apiId, resourceId, httpMethod, req);
         // putMethod upper-cases the method, so a change of case alone names the same method. The
         // prior id stays, or the cleanup would delete the method as the one this update replaced.
-        String physicalId = apiId + "-" + resourceId + "-" + httpMethod;
+        String physicalId = methodPhysicalId(apiId, resourceId, httpMethod);
         r.setPhysicalId(ctx.isUpdate() && ctx.priorPhysicalId().equalsIgnoreCase(physicalId)
                 ? ctx.priorPhysicalId() : physicalId);
 
@@ -1079,6 +1080,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // and the one it replaced is deleted once the stack update commits.
         recordLocation(r, ctx, new Location(apiId, resourceId, httpMethod));
         ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /** A Method's physical id, which an update compares with the prior one to tell an in-place update. */
+    private static String methodPhysicalId(String apiId, String resourceId, String httpMethod) {
+        return apiId + "-" + resourceId + "-" + httpMethod;
     }
 
     private Map<String, String> resolveStringMap(JsonNode props, String name,

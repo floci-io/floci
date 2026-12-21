@@ -528,6 +528,21 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void rollbackOfAMethodWhoseResourceIsGoneHasNothingToRemove() throws Exception {
+        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET"))
+                .thenThrow(new AwsException("NotFoundException", "Invalid Resource identifier specified", 404));
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+        provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET"}
+                """), ctx("a1b2c3-d4e5f6-GET"));
+        doThrow(new AwsException("NotFoundException", "Invalid Resource identifier specified", 404))
+                .when(api).deleteMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
     void failedMethodIntegrationUpdateRestoresThePriorMethodImmediately() throws Exception {
         when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
         AwsException rejected = new AwsException("BadRequestException", "integration rejected", 400);
