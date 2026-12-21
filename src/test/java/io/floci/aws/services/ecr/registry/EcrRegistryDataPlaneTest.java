@@ -1159,7 +1159,7 @@ class EcrRegistryDataPlaneTest {
         EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
         HttpServer dataPlane = dataPlane(manager, false, null);
         when(manager.isCatalogReconciled()).thenReturn(false);
-        when(ecrService.isImageTagImmutable("platform/api", "000000000000", "us-east-1"))
+        when(ecrService.isImageTagImmutable(eq("platform/api"), eq("000000000000"), eq("us-east-1"), anyString()))
                 .thenThrow(new IllegalStateException("metadata store unavailable"));
 
         RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.PUT, "/v2/platform/api/manifests/v1");
@@ -1279,7 +1279,7 @@ class EcrRegistryDataPlaneTest {
         when(config.services().ecr().uriStyle()).thenReturn("hostname");
         when(registryManager.tryAcquireWriteAdmission())
                 .thenAnswer(inv -> !registryManager.isGarbageCollecting());
-        when(ecrService.isImageTagImmutable("platform/api", "000000000000", "us-east-1"))
+        when(ecrService.isImageTagImmutable(eq("platform/api"), eq("000000000000"), eq("us-east-1"), anyString()))
                 .thenReturn(immutableTags);
         // The tag lock lives in EcrService, so the mock holds a real one.
         Set<String> heldTags = ConcurrentHashMap.newKeySet();

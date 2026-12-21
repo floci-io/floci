@@ -2,6 +2,7 @@ package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.common.RequestConstraintCheck;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.StringNode;
 
 /**
  * Checks an ECR request against the constraints vendored in {@code aws/ecr-request-shapes.json} by
@@ -16,6 +17,23 @@ final class EcrRequestShapes {
             RequestConstraintCheck.standardMessages("InvalidParameterException"));
 
     private EcrRequestShapes() {
+    }
+
+    static void checkCreateTagMutability(JsonNode request) {
+        if (request.hasNonNull("imageTagMutability")) {
+            CHECK.checkMember("CreateRepository", "imageTagMutability", request.get("imageTagMutability"));
+        }
+        if (request.hasNonNull("imageTagMutabilityExclusionFilters")) {
+            checkFilters(request.get("imageTagMutabilityExclusionFilters"));
+        }
+    }
+
+    static void checkFilters(JsonNode filters) {
+        CHECK.checkMember("CreateRepository", "imageTagMutabilityExclusionFilters", filters);
+    }
+
+    static void checkMutability(String mode) {
+        CHECK.checkMember("PutImageTagMutability", "imageTagMutability", StringNode.valueOf(mode));
     }
 
     static void check(String operation, JsonNode request) {

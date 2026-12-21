@@ -17,6 +17,8 @@
     "PutRegistryScanningConfiguration": "PutRegistryScanningConfigurationRequest",
     "GetRegistryScanningConfiguration": "GetRegistryScanningConfigurationRequest",
     "BatchGetRepositoryScanningConfiguration": "BatchGetRepositoryScanningConfigurationRequest",
+    "CreateRepository": "CreateRepositoryRequest",
+    "PutImageTagMutability": "PutImageTagMutabilityRequest",
     "CreateRepositoryCreationTemplate": "CreateRepositoryCreationTemplateRequest",
     "UpdateRepositoryCreationTemplate": "UpdateRepositoryCreationTemplateRequest",
     "DescribeRepositoryCreationTemplates": "DescribeRepositoryCreationTemplatesRequest",
@@ -59,6 +61,21 @@
         "lifecyclePolicy": "LifecyclePolicyTextForRepositoryCreationTemplate",
         "appliedFor": "RCTAppliedForList",
         "customRoleArn": "CustomRoleArn"
+      }
+    },
+    "CreateRepositoryRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "tags": "TagList",
+        "imageTagMutability": "ImageTagMutability",
+        "imageTagMutabilityExclusionFilters": "ImageTagMutabilityExclusionFilters",
+        "imageScanningConfiguration": "ImageScanningConfiguration",
+        "encryptionConfiguration": "EncryptionConfiguration"
       }
     },
     "CustomRoleArn": {
@@ -132,6 +149,16 @@
         "maxResults": "MaxResults"
       }
     },
+    "EncryptionConfiguration": {
+      "type": "structure",
+      "required": [
+        "encryptionType"
+      ],
+      "members": {
+        "encryptionType": "EncryptionType",
+        "kmsKey": "KmsKey"
+      }
+    },
     "EncryptionConfigurationForRepositoryCreationTemplate": {
       "type": "structure",
       "required": [
@@ -182,6 +209,12 @@
       "min": 1,
       "max": 100,
       "member": "ImageIdentifier"
+    },
+    "ImageScanningConfiguration": {
+      "type": "structure",
+      "members": {
+        "scanOnPush": "ScanOnPushFlag"
+      }
     },
     "ImageStatusFilter": {
       "type": "string",
@@ -234,6 +267,11 @@
       "min": 1,
       "max": 5,
       "member": "ImageTagMutabilityExclusionFilter"
+    },
+    "KmsKey": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
     },
     "KmsKeyForRepositoryCreationTemplate": {
       "type": "string",
@@ -305,6 +343,19 @@
       "members": {
         "name": "AccountSettingName",
         "value": "AccountSettingValue"
+      }
+    },
+    "PutImageTagMutabilityRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "imageTagMutability"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "imageTagMutability": "ImageTagMutability",
+        "imageTagMutabilityExclusionFilters": "ImageTagMutabilityExclusionFilters"
       }
     },
     "PutRegistryPolicyRequest": {
@@ -479,6 +530,9 @@
         "CONTINUOUS_SCAN",
         "MANUAL"
       ]
+    },
+    "ScanOnPushFlag": {
+      "type": "boolean"
     },
     "ScanType": {
       "type": "string",
