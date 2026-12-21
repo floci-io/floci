@@ -141,6 +141,11 @@
 # guide's add-permission examples that print the statement, which
 # tools/aws/fetch_lambda_permission_outputs.py vendors, and botocore's Lambda model, by
 # tools/aws/regen_lambda_permission_conditions.py (make lambda-permission-conditions-sync).
+# src/main/resources/aws/sns-default-topic-policy.json, the policy Amazon SNS gives a new topic with the
+# places holding the topic's ARN and its owner, is generated from the Amazon SNS developer guide's
+# get-topic-attributes example and the default statements the SNS, EventBridge and Developer Tools
+# console guides print, which tools/aws/fetch_sns_default_topic_policy.py vendors, by
+# tools/aws/regen_sns_default_topic_policy.py (make sns-default-topic-policy-sync).
 # src/main/resources/aws/iam-global-condition-keys.json, every AWS global condition key and what the
 # IAM user guide says of when a request carries it, and the aws:PrincipalType of each principal, is
 # generated from the guide's global condition keys page and principal key values table, which
@@ -210,6 +215,7 @@ PREFIX ?= $(HOME)/.local
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
         sns-source-owner-sync sns-source-owner-check sns-source-owner-verify \
         lambda-permission-conditions-sync lambda-permission-conditions-check lambda-permission-conditions-verify \
+        sns-default-topic-policy-sync sns-default-topic-policy-check sns-default-topic-policy-verify \
         iam-global-condition-keys-sync iam-global-condition-keys-check iam-global-condition-keys-verify \
         iam-principal-types-sync iam-principal-types-check iam-principal-types-verify \
         iot-policy-variables-sync iot-policy-variables-check iot-policy-variables-verify \
@@ -813,6 +819,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory public-access-trusted-keys-check
 	@$(MAKE) --no-print-directory sns-source-owner-check
 	@$(MAKE) --no-print-directory lambda-permission-conditions-check
+	@$(MAKE) --no-print-directory sns-default-topic-policy-check
 	@$(MAKE) --no-print-directory iam-global-condition-keys-check
 	@$(MAKE) --no-print-directory iam-principal-types-check
 	@$(MAKE) --no-print-directory iot-policy-variables-check
@@ -1182,6 +1189,10 @@ LAMBDA_PERMISSION_CONDITIONS_PATHS := src/main/resources/aws/lambda-permission-c
 	tools/aws/sources/lambda-permission-outputs.json tools/aws/fetch_lambda_permission_outputs.py \
 	tools/aws/test_fetch_lambda_permission_outputs.py tools/aws/regen_lambda_permission_conditions.py \
 	tools/aws/test_regen_lambda_permission_conditions.py
+SNS_DEFAULT_TOPIC_POLICY_PATHS := src/main/resources/aws/sns-default-topic-policy.json \
+	tools/aws/sources/sns-default-topic-policy.json tools/aws/fetch_sns_default_topic_policy.py \
+	tools/aws/test_fetch_sns_default_topic_policy.py tools/aws/regen_sns_default_topic_policy.py \
+	tools/aws/test_regen_sns_default_topic_policy.py
 IAM_GLOBAL_CONDITION_KEYS_PATHS := src/main/resources/aws/iam-global-condition-keys.json \
 	tools/aws/sources/iam-global-condition-keys.json tools/aws/fetch_iam_global_condition_keys.py \
 	tools/aws/test_fetch_iam_global_condition_keys.py tools/aws/regen_iam_global_condition_keys.py \
@@ -1241,7 +1252,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; snssourceowner=0; lambdaconditions=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1359,6 +1370,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(LAMBDA_PERMISSION_CONDITIONS_PATHS)" "the conditions Lambda writes for AddPermission"; then \
 		$(MAKE) --no-print-directory lambda-permission-conditions-verify || lambdaconditions=$$?; \
 	fi; \
+	if covers "$(SNS_DEFAULT_TOPIC_POLICY_PATHS)" "the policy SNS gives a new topic"; then \
+		$(MAKE) --no-print-directory sns-default-topic-policy-verify || snsdefaultpolicy=$$?; \
+	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
@@ -1369,7 +1383,8 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
 			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] \
 			|| [ $$principaltypes -ne 0 ] \
-			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ]; then \
+			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
+			|| [ $$snsdefaultpolicy -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -1420,6 +1435,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$schedulertargets -ne 0 ]; then echo "       the templated targets of EventBridge Scheduler, see its message above"; fi; \
 		if [ $$snssourceowner -ne 0 ]; then echo "       the source keys a service publishing to an SNS topic sets, see its message above"; fi; \
 		if [ $$lambdaconditions -ne 0 ]; then echo "       the conditions Lambda writes for AddPermission, see its message above"; fi; \
+		if [ $$snsdefaultpolicy -ne 0 ]; then echo "       the policy SNS gives a new topic, see its message above"; fi; \
 		exit 1; \
 	fi
 
@@ -1739,6 +1755,20 @@ lambda-permission-conditions-check: ## CI gate (offline): the Lambda permission 
 
 lambda-permission-conditions-verify: ## CI gate (online): the vendored Lambda developer guide examples must still say what AWS's do
 	$(PYTHON) tools/aws/fetch_lambda_permission_outputs.py --verify
+
+sns-default-topic-policy-sync: ## Regenerate src/main/resources/aws/sns-default-topic-policy.json from the vendored guides (commit the result)
+	$(PYTHON) tools/aws/regen_sns_default_topic_policy.py
+
+sns-default-topic-policy-check: ## CI gate (offline): the SNS default topic policy must be what the vendored guides give
+	@$(PYTHON) tools/aws/regen_sns_default_topic_policy.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/sns-default-topic-policy.json is out of date."; \
+		echo "       Run 'make sns-default-topic-policy-sync' and commit the result."; \
+		exit 1; \
+	}
+
+sns-default-topic-policy-verify: ## CI gate (online): the vendored SNS, EventBridge and Developer Tools console guide examples must still say what AWS's do
+	$(PYTHON) tools/aws/fetch_sns_default_topic_policy.py --verify
 
 iam-global-condition-keys-sync: ## Regenerate src/main/resources/aws/iam-global-condition-keys.json from the vendored pages (commit the result)
 	$(PYTHON) tools/aws/regen_iam_global_condition_keys.py
