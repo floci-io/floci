@@ -181,6 +181,16 @@ public class SidecarSchemaCompiler {
         return types;
     }
 
+    public String requireTypeName(String definition, String requestedName) {
+        List<Declaration> entries = declarations(definition);
+        String name = entries.isEmpty() ? null : entries.getFirst().name();
+        if (name == null || (requestedName != null && !requestedName.equals(name))
+                || entries.stream().anyMatch(entry -> !entry.isType() || !entry.name().equals(name))) {
+            throw new AwsException("BadRequestException", "The request is not well formed.", 400);
+        }
+        return name;
+    }
+
     public String replaceType(String sdl, String name, String replacement) {
         StringBuilder edited = new StringBuilder();
         int offset = 0;

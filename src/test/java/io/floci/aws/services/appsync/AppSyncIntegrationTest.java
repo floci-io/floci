@@ -4282,6 +4282,34 @@ class AppSyncIntegrationTest {
     }
 
     @Test
+    void schemaTypesRejectCreatingSeveralTypesInOneRequest() {
+        String sdl = "type Query { ping: Boolean }";
+        withSchema(sdl, (client, id) -> {
+            BadRequestException refused = assertThrows(BadRequestException.class, () -> client.createType(
+                    r -> r.apiId(id).format("SDL").definition("type Entry { key: ID } type Extra { id: ID }")));
+            assertEquals(400, refused.statusCode());
+            assertEquals("The request is not well formed.", refused.awsErrorDetails().errorMessage());
+            assertEquals(sdl, schemaRegistry.getSdl(id).orElseThrow());
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"type Alternate { key: ID }", "type Entry { key: ID } type Extra { id: ID }"})
+    void schemaTypesRequireTheRequestedDeclaration(String definition) {
+        String sdl = "type Query { ping: Boolean } type Entry { original: ID }";
+        withSchema(sdl, (client, id) -> {
+            BadRequestException refused = assertThrows(BadRequestException.class, () -> client.updateType(
+                    r -> r.apiId(id).typeName("Entry").format("SDL").definition(definition)));
+            assertEquals(400, refused.statusCode());
+            assertEquals("The request is not well formed.", refused.awsErrorDetails().errorMessage());
+            assertEquals(sdl, client.getIntrospectionSchema(r -> r.apiId(id).format("SDL")).schema().asUtf8String());
+            assertEquals(sdl, schemaRegistry.getSdl(id).orElseThrow());
+            assertEquals("type Entry\n\n{\noriginal: ID\n\n}\n",
+                    client.getType(r -> r.apiId(id).typeName("Entry").format("SDL")).type().definition());
+        });
+    }
+
+    @Test
     void schemaTypesKeepTheActiveSchemaWhenAMutationFails() {
         String sdl = "type Query { record: Record } type Record { key: ID }";
         withSchema(sdl, (client, id) -> {

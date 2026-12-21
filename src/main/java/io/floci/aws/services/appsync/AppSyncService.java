@@ -636,7 +636,9 @@ public class AppSyncService {
         String definition = typeDefinition(request);
         String sdl = schemaStore.get(apiId).orElse(null);
         String name = (String) request.get("name");
-        if (name == null || name.isBlank()) {
+        if (sdl != null) {
+            name = schemaCompiler.requireTypeName(definition, name);
+        } else if (name == null || name.isBlank()) {
             name = schemaCompiler.typeDefinitions(definition).keySet().stream().findFirst()
                     .orElseGet(() -> extractTypeNameFromDefinition(definition));
         }
@@ -766,6 +768,7 @@ public class AppSyncService {
         if (sdl == null) {
             typeStore.put(apiKey(apiId, typeName), existing);
         } else if (request.containsKey("definition")) {
+            schemaCompiler.requireTypeName(existing.getDefinition(), typeName);
             saveSchema(apiId, schemaCompiler.replaceType(sdl, typeName, existing.getDefinition()));
         }
         return existing;
