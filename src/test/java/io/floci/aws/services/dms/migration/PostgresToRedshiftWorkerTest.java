@@ -307,6 +307,48 @@ class PostgresToRedshiftWorkerTest {
     }
 
     @Test
+    void aSchemaRenameRuleTakesPrecedenceOverTargetSchema() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "schema", "rename", "\"schema-name\":\"public\"", ",\"value\":\"sales\""));
+        FakeMigrationRun run = new FakeMigrationRun(
+                TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"analytics\"}}"), Set.of(), mappings);
+
+        worker((table, out) -> {
+            out.write("1,x\n".getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }).fullLoad(run);
+
+        assertEquals(Set.of(ORDERS, CUSTOMERS), Set.copyOf(run.completed));
+        assertTrue(executedSql.contains("CREATE SCHEMA IF NOT EXISTS \"sales\""));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COPY \"sales\".\"orders\" ")));
+        assertTrue(executedSql.stream().noneMatch(sql -> sql.contains("analytics")));
+    }
+
+    @Test
+    void definePrimaryKeyRuleSetsTheKeyOfTheCreatedTable() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "column", "remove-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\",\"column-name\":\"id\"", ""),
+                transformation("11", "table", "define-primary-key",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\"",
+                        ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[\"name\"]}"));
+        FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+        worker((table, out) -> {
+            out.write("x\n".getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }).fullLoad(run);
+
+        assertEquals(Set.of(ORDERS, CUSTOMERS), Set.copyOf(run.completed));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"customers\" (")
+                && sql.endsWith(", PRIMARY KEY (\"name\"))") && !sql.contains("\"id\"")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"orders\" (")
+                && sql.endsWith(", PRIMARY KEY (\"id\"))")));
+    }
+
+    @Test
     void refusesATableWhoseTransformationsLeaveNoColumnToRead() throws Exception {
         String removeAll = transformation("10", "column", "remove-column",
                 "\"schema-name\":\"public\",\"table-name\":\"orders\",\"column-name\":\"%\"", "");

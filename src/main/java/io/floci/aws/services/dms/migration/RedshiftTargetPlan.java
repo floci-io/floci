@@ -21,8 +21,9 @@ record RedshiftTargetPlan(SourceTable read, TargetTable target) {
     /**
      * Plans every selected table and refuses what DMS refuses.
      *
-     * @param targetSchema {@code TargetMetadata.TargetSchema}, which replaces the schema of every target table, or
-     *                     {@code null} to keep the source's, as a schema rule changes it
+     * @param targetSchema {@code TargetMetadata.TargetSchema}, which replaces the schema of every target table a
+     *                     schema rule does not rename, as the guide says such a rule takes precedence, or {@code null}
+     *                     to keep the source's
      * @throws IllegalArgumentException when two source tables share a target table, or a rule cannot be applied
      */
     static List<RedshiftTargetPlan> of(List<SourceTable> selected, TableTransformations transformations,
@@ -63,18 +64,11 @@ record RedshiftTargetPlan(SourceTable read, TargetTable target) {
             throw new IllegalArgumentException("Transformation rules leave no column of table "
                     + table.name().schema() + "." + table.name().table() + " to load.");
         }
-        boolean keyIntact = table.columns().stream()
-                .filter(column -> column.primaryKeyPosition() > 0)
-                .allMatch(column -> kept.contains(column.name()));
 
-        List<TargetColumn> columns = new ArrayList<>(transformed.columns().size());
-        for (TargetColumn column : transformed.columns()) {
-            columns.add(keyIntact ? column : new TargetColumn(column.sourceName(), column.name(), column.type(),
-                    column.nullable(), 0, column.expression()));
-        }
-        String schema = targetSchema != null ? targetSchema : transformed.schema();
+        boolean schemaRenamed = transformations.renamesSchema(table.name().schema());
+        String schema = targetSchema != null && !schemaRenamed ? targetSchema : transformed.schema();
         return new RedshiftTargetPlan(
                 new SourceTable(table.name(), table.view(), table.loadOrder(), readColumns),
-                new TargetTable(schema, transformed.table(), List.copyOf(columns)));
+                new TargetTable(schema, transformed.table(), transformed.columns()));
     }
 }

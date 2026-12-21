@@ -342,15 +342,19 @@ both the PostgreSQL and the MySQL and MariaDB sources:
   `change-data-type` sets a column's type on Redshift. Of several rules that change the same
   thing, the one with the higher `rule-id` wins.
 - `DescribeTableStatistics` keeps reporting each table under its source schema and name.
-- `TargetMetadata.TargetSchema`, when set, replaces the schema of every target table, whatever
-  a schema rule says.
+- `TargetMetadata.TargetSchema`, when set, replaces the schema of every target table that a
+  schema rule does not rename: as the guide says, a schema-rename transformation rule takes
+  precedence over the setting.
 - Two source tables that load into one target table are refused, and the task fails before
   anything is written.
-- A table that loses a primary key column to `remove-column` is created without a primary
-  key, since the remaining columns need not identify a row.
+- `define-primary-key` sets the primary key of the target table, in the order its `columns`
+  gives, naming each column by its source name or its name on the target. Of several rules for
+  one table the higher `rule-id` wins, and a column the target table does not have fails the
+  task. Without such a rule, a table that loses a primary key column to `remove-column` is
+  created without a primary key, since the remaining columns need not identify a row.
 - A table the rules leave with no column to read fails the task before anything is written.
-- `define-primary-key`, `add-before-image-columns`, the data-masking actions and tablespace
-  rules are accepted and change nothing a full load writes.
+- `add-before-image-columns`, the data-masking actions and tablespace rules are accepted and
+  change nothing a full load writes.
 - **An `add-column` rule with an `expression` fails the task.** Floci does not evaluate
   expressions, and loading `NULL` in their place would pass for success. Without an
   `expression`, the added column is created and holds `NULL`.
