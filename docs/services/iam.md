@@ -5161,8 +5161,29 @@ floci populates:
   whose request sends it (the Service Authorization Reference gives `s3:x-amz-acl` as "Filters
   access by canned ACL in the request's x-amz-acl header"). A `CopyObject` or `UploadPartCopy`,
   which AWS authorizes as `s3:PutObject`, carries its `x-amz-copy-source` and copy directives,
-  which a `PutObject` never sends. `s3:x-amz-content-sha256`, the signature's payload hash, is no
-  member of any request, and is not read.
+  which a `PutObject` never sends.
+- `s3:authType`, `s3:signatureversion`, `s3:signatureAge`, `s3:x-amz-content-sha256` and
+  `s3:TlsVersion`, which no request member holds: how the request was signed and sent, as AWS's
+  pages say, for each S3 action the Service Reference gives the key. The S3 developer guide's table
+  of the keys "related Amazon S3 Signature Version 4 authentication", the Prescriptive Guidance on
+  presigned URLs and the S3 user guide's TLS example are vendored, and the S3 Control tag condition
+  key table takes each key's facts from them. `s3:authType` is `REST-HEADER` for a request signed in
+  its `Authorization` header, `REST-QUERY-STRING` for a presigned URL and `POST` for a presigned
+  browser POST ("REST-QUERY-STRING is the s3:authType value for query strings, and POST is the
+  s3:authType value for POST"). `s3:signatureversion` is the algorithm signed with where the table
+  gives it a signature version, `AWS4-HMAC-SHA256` for Signature Version 4; a SigV4a request has
+  none, since no page gives its algorithm one. `s3:signatureAge` is the age of the signature's
+  `X-Amz-Date` in milliseconds, on a presigned URL or POST only ("s3:signatureAge limits the maximum
+  age of X-Amz-Date in a signature only for presigned requests"). `s3:x-amz-content-sha256` is the
+  request's `x-amz-content-sha256` header, `UNSIGNED-PAYLOAD` among its values, on a request signed
+  in its `Authorization` header only, as the table says the key "doesn't support the
+  x-amz-content-sha256 header as a query string parameter", with Signature Version 4 or 4A, since
+  the S3 developer guide says of such a request "you can use either AWS Signature Version 4 or AWS
+  Signature Version 4A" and that it adds the header either way. `s3:TlsVersion` is the TLS version
+  of an HTTPS connection, `1.2` or `1.3`, and absent over plain HTTP. A request counts as signed in
+  its header or query string only with a SigV4 or SigV4A credential naming its key and service, as
+  S3 reads one; any other, such as one sending a token of another scheme, is anonymous and carries
+  `s3:TlsVersion` alone. No page says what the same keys of `s3express:` hold, so none is put.
 - An object creation offers its tag and Object Lock keys to each action it is checked as: its
   `s3:PutObject` and the extra actions its settings need.
 - `iam:PassedToService`: the service principal a request passes a role to, for the

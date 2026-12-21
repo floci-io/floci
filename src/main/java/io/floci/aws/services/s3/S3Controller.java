@@ -20,6 +20,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestSigning;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.RequestTagChecks;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -4549,6 +4550,13 @@ public class S3Controller {
         Map<String, List<String>> requestConditions = requestContext.asAccount(formAccount,
                 () -> conditionContextResolver.withFoundResourceArns("s3:PutObject",
                         S3ObjectActions.encryptionConditions(encryption, kmsKeyId), null, bucketRegion));
+        if (credential != null && !credential.isEmpty()) {
+            // A form naming a credential is a presigned POST, signed in the form: "presigned POSTs use POST
+            // authentication", its date in its x-amz-date field.
+            requestConditions = IamConditionContextResolver.withSigningKeys(requestConditions,
+                    RequestSigning.postForm(lcFields.get("x-amz-algorithm"), lcFields.get("x-amz-date"),
+                            clock.instant()), IamAuthorizedActions.postObject());
+        }
         boolean signedForm = isSignedPost(lcFields);
         String formPolicy = lcFields.get("policy");
         boolean hasPolicy = formPolicy != null && !formPolicy.isEmpty();
