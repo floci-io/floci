@@ -1,0 +1,19 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html"
+    ],
+    "fetcher": "tools/aws/fetch_iam_principal_types.py",
+    "retrieved": "2026-12-21",
+    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, with its rule for an entry of a principal map."
+  },
+  "principalTypes": {
+    "types": [
+      "AWS",
+      "Federated",
+      "Service",
+      "CanonicalUser"
+    ],
+    "rule": "<principal_map_entry> = (\"AWS\" | \"Federated\" | \"Service\" | \"CanonicalUser\") :"
+  }
+}

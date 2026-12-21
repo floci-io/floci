@@ -288,7 +288,7 @@ public class PolicyValidationService {
         } else {
             node.properties().forEach(entry -> {
                 String memberPath = child(path, entry.getKey());
-                if (!Set.of("AWS", "Federated", "Service", "CanonicalUser").contains(entry.getKey())) {
+                if (!StoredPolicyForm.principalTypes().contains(entry.getKey())) {
                     source.addKey(memberPath, "INVALID_PRINCIPAL_KEY", "ERROR", "Choose a supported principal key.");
                 }
                 checkStringList(source, entry.getValue(), memberPath, "EMPTY_ARRAY_PRINCIPAL");

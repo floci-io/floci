@@ -104,7 +104,6 @@ public class LambdaWebService implements Resettable {
     /** The operators whose match pins the caller. Negated and IfExists forms do not. */
     private static final Set<String> PINNING_OPERATORS = Set.of(
             "StringEquals", "StringEqualsIgnoreCase", "StringLike", "ArnEquals", "ArnLike", "Bool");
-    private static final Set<String> PRINCIPAL_KEYS = Set.of("AWS", "Service", "Federated", "CanonicalUser");
     private static final String POLICY_SYNTAX = "Policy has syntax errors.";
     static final String INVALID_PRINCIPAL = "The provided principal was invalid. Please check the principal and try again.";
     private static final String NOT_A_ZIP = "Failed to read zip file: zip: not a valid zip file";
@@ -1567,7 +1566,7 @@ public class LambdaWebService implements Resettable {
         }
         Iterator<String> principalKeys = principal.propertyNames().iterator();
         while (principalKeys.hasNext()) {
-            if (!PRINCIPAL_KEYS.contains(principalKeys.next())) {
+            if (!StoredPolicyForm.principalTypes().contains(principalKeys.next())) {
                 throw syntaxPosition();
             }
         }
