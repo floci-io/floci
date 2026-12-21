@@ -117,6 +117,32 @@ class CloudFormationCloudWatchAlarmIntegrationTest {
     }
 
     @Test
+    void aMetricMathAlarmReachesCloudWatchWithItsMetrics() {
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stackName, """
+                    {"Resources": {"Alarm": {"Type": "AWS::CloudWatch::Alarm", "Properties": {
+                      "AlarmName": "%s", "EvaluationPeriods": 1,
+                      "ComparisonOperator": "GreaterThanThreshold", "Threshold": 5,
+                      "Metrics": [
+                        {"Id": "rate", "Expression": "100 * errors / requests", "Label": "ErrorRate", "ReturnData": true},
+                        {"Id": "errors", "ReturnData": false, "MetricStat": {"Period": 300, "Stat": "Sum",
+                          "Metric": {"Namespace": "App", "MetricName": "Errors"}}},
+                        {"Id": "requests", "ReturnData": false, "MetricStat": {"Period": 300, "Stat": "Sum",
+                          "Metric": {"Namespace": "App", "MetricName": "Requests"}}}]}}}}
+                    """.formatted(stackName), "CREATE_COMPLETE");
+
+            MetricAlarm alarm = cloudWatch.describeAlarms(request -> request.alarmNames(stackName)).metricAlarms().getFirst();
+            assertEquals(3, alarm.metrics().size());
+            assertEquals("100 * errors / requests", alarm.metrics().get(0).expression());
+            assertEquals("Errors", alarm.metrics().get(1).metricStat().metric().metricName());
+            assertEquals(Integer.valueOf(300), alarm.metrics().get(2).metricStat().period());
+            assertNull(alarm.period());
+            assertNull(alarm.metricName());
+        }
+    }
+
+    @Test
     void failedUpdateRestoresAlarmThresholdAndClearsAddedDescription() {
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
              CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {

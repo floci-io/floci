@@ -1,11 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -19,6 +23,7 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
     private static final int ALARM_NAME_MAX_LENGTH = 255;
     private static final int DEFAULT_PERIOD_SECONDS = 60;
     private static final int DEFAULT_EVALUATION_PERIODS = 1;
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CloudWatchMetricsService cloudWatchMetricsService;
 
@@ -46,7 +51,16 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         alarm.setEvaluateLowSampleCountPercentile(ctx.resolveOptional(props, "EvaluateLowSampleCountPercentile"));
         alarm.setUnit(ctx.resolveOptional(props, "Unit"));
         alarm.setComparisonOperator(ctx.resolveOptional(props, "ComparisonOperator"));
-        alarm.setPeriod(parseIntProp(props, "Period", ctx, DEFAULT_PERIOD_SECONDS));
+        // A metric math alarm carries its metrics, periods included, in Metrics, as PutMetricAlarm takes them.
+        if (props != null && props.hasNonNull("Metrics")) {
+            JsonNode queries = ctx.engine().resolveNode(props.get("Metrics"));
+            CfnPropertyTypes.requireType("Metrics", queries, JsonNodeType.ARRAY);
+            for (JsonNode query : queries) {
+                alarm.getMetrics().add(MAPPER.convertValue(query, AlarmMetricDataQuery.class));
+            }
+        }
+        alarm.setPeriod(alarm.getMetrics().isEmpty()
+                ? parseIntProp(props, "Period", ctx, DEFAULT_PERIOD_SECONDS) : null);
         alarm.setEvaluationPeriods(parseIntProp(props, "EvaluationPeriods", ctx, DEFAULT_EVALUATION_PERIODS));
         // Left null when the template omits it, for the same reason the request handlers do: an
         // alarm that never carried an M must not report one back through DescribeAlarms.
