@@ -24,9 +24,12 @@ final class EcrRequestShapes {
             CHECK.checkMember("CreateRepository", "imageTagMutability", request.get("imageTagMutability"));
         }
         if (request.hasNonNull("imageTagMutabilityExclusionFilters")) {
-            CHECK.checkMember("CreateRepository", "imageTagMutabilityExclusionFilters",
-                    request.get("imageTagMutabilityExclusionFilters"));
+            checkFilters(request.get("imageTagMutabilityExclusionFilters"));
         }
+    }
+
+    static void checkFilters(JsonNode filters) {
+        CHECK.checkMember("CreateRepository", "imageTagMutabilityExclusionFilters", filters);
     }
 
     static void checkMutability(String mode) {

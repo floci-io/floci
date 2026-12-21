@@ -293,7 +293,7 @@ class EcrImagePushApiDockerIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(0)
     void tagExclusionsApplyToSdkAndRegistryWrites() throws Exception {
         String name = repo + "-exclusions";
         ImageTagMutabilityExclusionFilter filter = ImageTagMutabilityExclusionFilter.builder()

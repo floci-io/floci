@@ -579,6 +579,13 @@ public class EcrJsonHandler {
         return result;
     }
 
+    private static void writeTagMutability(ObjectNode response, Repository repo) {
+        synchronized (repo) {
+            response.put("imageTagMutability", repo.getImageTagMutability());
+            writeExclusionFilters(response, repo.getImageTagMutabilityExclusionFilters());
+        }
+    }
+
     private static void writeExclusionFilters(ObjectNode response,
                                               List<RepositoryCreationTemplate.ExclusionFilter> filters) {
         if (filters != null && !filters.isEmpty()) {
@@ -597,8 +604,7 @@ public class EcrJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("registryId", updated.getRegistryId());
         response.put("repositoryName", updated.getRepositoryName());
-        response.put("imageTagMutability", updated.getImageTagMutability());
-        writeExclusionFilters(response, updated.getImageTagMutabilityExclusionFilters());
+        writeTagMutability(response, updated);
         return Response.ok(response).build();
     }
 
@@ -941,8 +947,7 @@ public class EcrJsonHandler {
         if (repo.getCreatedAt() != null) {
             n.put("createdAt", repo.getCreatedAt().getEpochSecond());
         }
-        n.put("imageTagMutability", repo.getImageTagMutability());
-        writeExclusionFilters(n, repo.getImageTagMutabilityExclusionFilters());
+        writeTagMutability(n, repo);
 
         ObjectNode scanCfg = objectMapper.createObjectNode();
         scanCfg.put("scanOnPush", repo.isScanOnPush());

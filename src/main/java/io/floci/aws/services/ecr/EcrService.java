@@ -585,9 +585,9 @@ public class EcrService implements ResourceProvider, Resettable {
                 encryptionType, kmsKey, tags, region);
     }
 
-    Repository createRepository(String repositoryName, String registryId, String imageTagMutability,
-                                List<RepositoryCreationTemplate.ExclusionFilter> filters, Boolean scanOnPush,
-                                String encryptionType, String kmsKey, Map<String, String> tags, String region) {
+    public Repository createRepository(String repositoryName, String registryId, String imageTagMutability,
+                                       List<RepositoryCreationTemplate.ExclusionFilter> filters, Boolean scanOnPush,
+                                       String encryptionType, String kmsKey, Map<String, String> tags, String region) {
         validateRepoName(repositoryName);
         // Repository records are pure metadata: the ARN and the URI are derived from the
         // configured account, region and registry port, none of which need Docker. Start
@@ -1905,35 +1905,38 @@ public class EcrService implements ResourceProvider, Resettable {
         return repo;
     }
 
-    public Repository putImageTagMutability(String repositoryName, String registryId,
-                                            String mutability, String region) {
+    public Repository putImageTagMutability(String repositoryName, String registryId, String mutability,
+                                            List<RepositoryCreationTemplate.ExclusionFilter> filters, String region) {
         EcrRequestShapes.checkMutability(mutability);
-        return putImageTagMutability(repositoryName, registryId, mutability, null, region);
-    }
-
-    Repository putImageTagMutability(String repositoryName, String registryId, String mutability,
-                                     List<RepositoryCreationTemplate.ExclusionFilter> filters, String region) {
         Repository repo = requireRepo(repositoryName, registryId, region);
         setTagMutability(repo, mutability, filters);
         storeRepository(repo, region);
         return repo;
     }
 
+    public static void validateTagExclusionFilters(List<RepositoryCreationTemplate.ExclusionFilter> filters) {
+        EcrRequestShapes.checkFilters(MAPPER.valueToTree(filters));
+    }
+
     private static void setTagMutability(Repository repo, String mode,
                                          List<RepositoryCreationTemplate.ExclusionFilter> filters) {
-        repo.setImageTagMutability(mode);
-        repo.setImageTagMutabilityExclusionFilters(mode.endsWith("_WITH_EXCLUSION") ? filters : null);
+        synchronized (repo) {
+            repo.setImageTagMutability(mode);
+            repo.setImageTagMutabilityExclusionFilters(mode.endsWith("_WITH_EXCLUSION") ? filters : null);
+        }
     }
 
     private static boolean isImageTagImmutable(Repository repo, String tag) {
-        boolean excluded = repo.getImageTagMutabilityExclusionFilters().stream()
-                .anyMatch(filter -> StarWildcard.matches(filter.filter(), tag));
-        return switch (repo.getImageTagMutability()) {
-            case "IMMUTABLE" -> true;
-            case "IMMUTABLE_WITH_EXCLUSION" -> !excluded;
-            case "MUTABLE_WITH_EXCLUSION" -> excluded;
-            default -> false;
-        };
+        synchronized (repo) {
+            boolean excluded = repo.getImageTagMutabilityExclusionFilters().stream()
+                    .anyMatch(filter -> StarWildcard.matches(filter.filter(), tag));
+            return switch (repo.getImageTagMutability()) {
+                case "IMMUTABLE" -> true;
+                case "IMMUTABLE_WITH_EXCLUSION" -> !excluded;
+                case "MUTABLE_WITH_EXCLUSION" -> excluded;
+                default -> false;
+            };
+        }
     }
 
     /**

@@ -21,6 +21,7 @@ import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.StartGate;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1585,9 +1586,31 @@ class EcrServiceTest {
     }
 
     @Test
+    void changingExclusionsCannotExposeATagProtectedByBothSettings() throws InterruptedException {
+        List<RepositoryCreationTemplate.ExclusionFilter> dev = List.of(
+                new RepositoryCreationTemplate.ExclusionFilter("WILDCARD", "dev.*"));
+        List<RepositoryCreationTemplate.ExclusionFilter> release = List.of(
+                new RepositoryCreationTemplate.ExclusionFilter("WILDCARD", "release*"));
+        service.createRepository(REPO, null, "IMMUTABLE_WITH_EXCLUSION", dev, null, null, null, null, REGION);
+        StartGate.Results<Boolean> results = StartGate.runConcurrently(3, worker -> {
+            for (int i = 0; i < 5000; i++) {
+                if (worker == 0) {
+                    service.putImageTagMutability(REPO, null, "MUTABLE_WITH_EXCLUSION", release, REGION);
+                    service.putImageTagMutability(REPO, null, "IMMUTABLE_WITH_EXCLUSION", dev, REGION);
+                } else if (!service.isImageTagImmutable(REPO, ACCOUNT, REGION, "release1")) {
+                    return false;
+                }
+            }
+            return true;
+        });
+        assertTrue(results.errors().isEmpty(), results.errors()::toString);
+        assertEquals(List.of(true, true, true), results.values());
+    }
+
+    @Test
     void putImageTagMutability_roundTrips() {
         service.createRepository(REPO, null, null, null, null, null, null, REGION);
-        Repository updated = service.putImageTagMutability(REPO, null, "IMMUTABLE", REGION);
+        Repository updated = service.putImageTagMutability(REPO, null, "IMMUTABLE", null, REGION);
         assertEquals("IMMUTABLE", updated.getImageTagMutability());
         Repository fetched = service.describeRepositories(List.of(REPO), null, REGION).get(0);
         assertEquals("IMMUTABLE", fetched.getImageTagMutability());
@@ -1597,7 +1620,7 @@ class EcrServiceTest {
     void putImageTagMutability_invalid_throws() {
         service.createRepository(REPO, null, null, null, null, null, null, REGION);
         assertThrows(AwsException.class,
-                () -> service.putImageTagMutability(REPO, null, "WHATEVER", REGION));
+                () -> service.putImageTagMutability(REPO, null, "WHATEVER", null, REGION));
     }
 
     // ------------------------------------------------------------
