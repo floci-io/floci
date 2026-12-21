@@ -9,6 +9,7 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.QueueConfiguration;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
@@ -17,6 +18,8 @@ import java.util.UUID;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -42,6 +45,16 @@ class S3NotificationDeliveryIntegrationTest {
                     s3.putObject(r -> r.bucket(bucket).key("allowed"), RequestBody.fromString("first"));
                     assertThat(receive(sqs, url), containsString("allowed"));
                     allowBucket(sqs, url, arn, bucket + "-other");
+                    S3Exception denied = assertThrows(S3Exception.class, () ->
+                            s3.putBucketNotificationConfiguration(r -> r.bucket(bucket).notificationConfiguration(n ->
+                                    n.queueConfigurations(QueueConfiguration.builder().queueArn(arn)
+                                            .eventsWithStrings("s3:ObjectRemoved:*").build()))));
+                    assertEquals(400, denied.statusCode());
+                    assertEquals("InvalidArgument", denied.awsErrorDetails().errorCode());
+                    assertEquals("Unable to validate the following destination configurations",
+                            denied.awsErrorDetails().errorMessage());
+                    assertEquals("s3:ObjectCreated:*", s3.getBucketNotificationConfiguration(r -> r.bucket(bucket))
+                            .queueConfigurations().getFirst().eventsAsStrings().getFirst());
                     s3.putObject(r -> r.bucket(bucket).key("blocked"), RequestBody.fromString("second"));
                     assertTrue(sqs.receiveMessage(r -> r.queueUrl(url)).messages().isEmpty());
                 } finally {

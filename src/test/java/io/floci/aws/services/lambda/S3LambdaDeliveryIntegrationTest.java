@@ -16,10 +16,14 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.LambdaFunctionConfiguration;
+import software.amazon.awssdk.services.s3.model.NotificationConfiguration;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 
 import java.net.URI;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -52,15 +56,24 @@ class S3LambdaDeliveryIntegrationTest {
             String arn = LambdaFunctionUrlFixtures.createFunction(lambda, name, account, region, endpoint, cleanup);
             s3.createBucket(r -> r.bucket(name));
             try {
+                NotificationConfiguration config = NotificationConfiguration.builder()
+                        .lambdaFunctionConfigurations(LambdaFunctionConfiguration.builder().lambdaFunctionArn(arn)
+                                .eventsWithStrings("s3:ObjectCreated:*").build()).build();
+                S3Exception denied = assertThrows(S3Exception.class, () ->
+                        s3.putBucketNotificationConfiguration(r -> r.bucket(name).notificationConfiguration(config)));
+                assertEquals(400, denied.statusCode());
+                assertEquals("InvalidArgument", denied.awsErrorDetails().errorCode());
+                assertEquals("Unable to validate the following destination configurations",
+                        denied.awsErrorDetails().errorMessage());
                 s3.putBucketNotificationConfiguration(r -> r.bucket(name).skipDestinationValidation(true)
-                        .notificationConfiguration(n -> n.lambdaFunctionConfigurations(LambdaFunctionConfiguration
-                                .builder().lambdaFunctionArn(arn).eventsWithStrings("s3:ObjectCreated:*").build())));
+                        .notificationConfiguration(config));
                 s3.putObject(r -> r.bucket(name).key("blocked"), RequestBody.fromString("first"));
                 verify(executor, never()).invoke(any(), any(), eq(InvocationType.Event), anyInt(), any(), any());
 
                 lambda.addPermission(r -> r.functionName(name).statementId("allow-bucket").action("lambda:InvokeFunction")
                         .principal("s3.amazonaws.com").sourceArn("arn:aws:s3:::" + name).sourceAccount(account));
                 s3.putObject(r -> r.bucket(name).key("allowed"), RequestBody.fromString("second"));
+                s3.putBucketNotificationConfiguration(r -> r.bucket(name).notificationConfiguration(config));
                 verify(executor).invoke(any(), any(), eq(InvocationType.Event), anyInt(), any(), any());
             } finally {
                 s3.deleteObject(r -> r.bucket(name).key("blocked"));
