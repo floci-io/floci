@@ -63,7 +63,8 @@ class CloudWatchMetricsQueryHandlerTest {
     void aLargeMixedBatchDoesNotRescanEveryFormFieldForEachDatum(boolean weighted) {
         MultivaluedMap<String, String> params = spy(new MultivaluedHashMap<String, String>());
         params.putSingle("Namespace", "LargeBatch");
-        for (String list : List.of("MetricData", "EntityMetricData.member.2.MetricData")) {
+        params.putSingle("StrictEntityValidation", "false");
+        for (String list : List.of("MetricData", "EntityMetricData.member.1.MetricData")) {
             for (int index = 1; index <= 500; index++) {
                 String prefix = list + ".member." + index + ".";
                 params.putSingle(prefix + "MetricName", "Metric" + index);
@@ -92,11 +93,12 @@ class CloudWatchMetricsQueryHandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"MetricData", "EntityMetricData.member.2.MetricData"})
+    @ValueSource(strings = {"MetricData", "EntityMetricData.member.1.MetricData"})
     void anUnknownStatisticMemberStillRequiresTheCompleteStatisticSet(String list) {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         String prefix = list + ".member.1.";
         params.putSingle("Namespace", "InvalidValues");
+        params.putSingle("StrictEntityValidation", "false");
         params.putSingle(prefix + "MetricName", "Partial");
         params.putSingle(prefix + "StatisticValues.Unknown", "1");
 
@@ -109,30 +111,32 @@ class CloudWatchMetricsQueryHandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"MetricData", "EntityMetricData.member.2.MetricData"})
-    void sparseValidMembersAreParsedInNumericOrder(String list) {
+    @ValueSource(strings = {"MetricData", "EntityMetricData.member.1.MetricData"})
+    void aGapInTheMemberIndexesIsAnEmptyMemberThatFailsTheWholeBatch(String list) {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Namespace", "SparseBatch");
+        params.putSingle("StrictEntityValidation", "false");
         for (int index : new int[]{999999999, 3, 1}) {
             params.putSingle(list + ".member." + index + ".MetricName", "Metric" + index);
             params.putSingle(list + ".member." + index + ".Value", "1");
         }
 
-        handler.handle("PutMetricData", params, REGION);
+        AwsException error = putMetricDataRefusal(params);
 
-        ArgumentCaptor<List<MetricDatum>> datums = ArgumentCaptor.forClass(List.class);
-        verify(metricsService).putMetricData(eq("SparseBatch"), datums.capture(), eq(REGION));
-        assertEquals(List.of("Metric1", "Metric3", "Metric999999999"),
-                datums.getValue().stream().map(MetricDatum::getMetricName).toList());
+        assertEquals("MissingParameter", error.getErrorCode());
+        assertEquals("The parameter " + list + ".member.2.MetricName is required.", error.getMessage());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"MetricData", "EntityMetricData.member.2.MetricData"})
+    @ValueSource(strings = {"MetricData", "EntityMetricData.member.1.MetricData"})
     void invalidStatisticsAfterAGapRejectTheWholeBatch(String list) {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Namespace", "SparseBatch");
+        params.putSingle("StrictEntityValidation", "false");
         params.putSingle(list + ".member.1.MetricName", "Good");
         params.putSingle(list + ".member.1.Value", "1");
+        params.putSingle(list + ".member.2.MetricName", "Filler");
+        params.putSingle(list + ".member.2.Value", "1");
         String prefix = list + ".member.3.";
         params.putSingle(prefix + "MetricName", "Invalid");
         params.putSingle(prefix + "StatisticValues.SampleCount", "2");
@@ -148,12 +152,15 @@ class CloudWatchMetricsQueryHandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"MetricData", "EntityMetricData.member.2.MetricData"})
+    @ValueSource(strings = {"MetricData", "EntityMetricData.member.1.MetricData"})
     void aMissingMetricNameAfterAGapRejectsTheWholeBatch(String list) {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Namespace", "SparseBatch");
+        params.putSingle("StrictEntityValidation", "false");
         params.putSingle(list + ".member.1.MetricName", "Good");
         params.putSingle(list + ".member.1.Value", "1");
+        params.putSingle(list + ".member.2.MetricName", "Filler");
+        params.putSingle(list + ".member.2.Value", "1");
         params.putSingle(list + ".member.3.Value", "2");
 
         AwsException error = assertThrows(AwsException.class,
@@ -170,6 +177,7 @@ class CloudWatchMetricsQueryHandlerTest {
     void oversizedMemberIndexesRejectTheWholeBatchWithoutIntegerOverflow(String prefix) {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Namespace", "SparseBatch");
+        params.putSingle("StrictEntityValidation", "false");
         params.putSingle("MetricData.member.1.MetricName", "Good");
         params.putSingle("MetricData.member.1.Value", "1");
         params.putSingle(prefix + ".MetricName", "TooLarge");
@@ -398,27 +406,6 @@ class CloudWatchMetricsQueryHandlerTest {
     }
 
     @Test
-    void putMetricDataStoresEntityMetricDataAfterAnEmptyEntityEntry() {
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        params.putSingle("Namespace", "CWAgent");
-        params.putSingle("EntityMetricData.member.2.MetricData.member.1.MetricName", "M");
-        params.putSingle("EntityMetricData.member.2.MetricData.member.1.Value", "1");
-        params.putSingle("EntityMetricData.member.10.MetricData.member.1.MetricName", "N");
-        params.putSingle("EntityMetricData.member.10.MetricData.member.1.Value", "2");
-        params.putSingle("StrictEntityValidation", "false");
-
-        handler.handle("PutMetricData", params, REGION);
-
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<MetricDatum>> captor = ArgumentCaptor.forClass(List.class);
-        verify(metricsService).putMetricData(eq("CWAgent"), captor.capture(), eq(REGION));
-        List<MetricDatum> datums = captor.getValue();
-        assertEquals(List.of("M", "N"), datums.stream().map(MetricDatum::getMetricName).toList());
-        assertEquals(1.0, datums.get(0).getValue());
-        assertEquals(2.0, datums.get(1).getValue());
-    }
-
-    @Test
     void putMetricDataRejectsAMemberWithoutMetricNameBeforeStoringAnything() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Namespace", "NS");
@@ -439,6 +426,7 @@ class CloudWatchMetricsQueryHandlerTest {
     void putMetricDataRejectsANestedMemberWithoutMetricNameBeforeStoringAnything() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Namespace", "NS");
+        params.putSingle("StrictEntityValidation", "false");
         params.putSingle("MetricData.member.1.MetricName", "TopLevel");
         params.putSingle("MetricData.member.1.Value", "1");
         params.putSingle("EntityMetricData.member.1.MetricData.member.1.Unit", "Percent");
@@ -449,6 +437,147 @@ class CloudWatchMetricsQueryHandlerTest {
         assertEquals("The parameter EntityMetricData.member.1.MetricData.member.1.MetricName is required.",
                 e.getMessage());
         verify(metricsService, never()).putMetricData(any(), any(), any());
+    }
+
+    private AwsException putMetricDataRefusal(MultivaluedMap<String, String> params) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("PutMetricData", params, REGION));
+        verify(metricsService, never()).putMetricData(any(), any(), any());
+        return error;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "MetricData", "EntityMetricData"})
+    void putMetricDataWithNoDatumIsRefusedBeforeTheNamespaceCheck(String emptyKey) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        if (!emptyKey.isEmpty()) {
+            params.putSingle(emptyKey, "");
+        }
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals("MissingParameter", error.getErrorCode());
+        assertEquals("MissingRequiredParameterException", error.jsonType());
+        assertEquals("At least one MetricDatum object must be present in the request.", error.getMessage());
+    }
+
+    @Test
+    void putMetricDataWithOnlyANamespaceIsRefused() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Namespace", "NS");
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals("At least one MetricDatum object must be present in the request.", error.getMessage());
+    }
+
+    @Test
+    void anEmptyEntityMetricDataListWinsOverABadDatumAndTheOtherChecks() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("EntityMetricData.member.1.MetricData.member.1.Value", "1");
+        params.putSingle("EntityMetricData.member.2.MetricData", "");
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals("MissingParameter", error.getErrorCode());
+        assertEquals("MissingRequiredParameterException", error.jsonType());
+        assertEquals("The parameter EntityMetricData.member.2.MetricData is required.", error.getMessage());
+    }
+
+    @Test
+    void entityMetricDataWithoutStrictEntityValidationIsRefusedBeforeTheNamespaceCheck() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("EntityMetricData.member.1.MetricData.member.1.Value", "1");
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("InvalidParameterCombinationException", error.jsonType());
+        assertEquals("Field StrictEntityValidation is required when setting EntityMetricData",
+                error.getMessage());
+    }
+
+    @Test
+    void aDatumWithoutNamespaceIsRefusedBeforeTheDatumWalk() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("MetricData.member.1.Value", "1");
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals("MissingParameter", error.getErrorCode());
+        assertEquals("The parameter Namespace is required.", error.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MetricData", "EntityMetricData.member.1.MetricData"})
+    void aDatumWithValueAndStatisticValuesIsRefused(String list) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        String prefix = list + ".member.1.";
+        params.putSingle("Namespace", "NS");
+        params.putSingle("StrictEntityValidation", "false");
+        params.putSingle(prefix + "MetricName", "Both");
+        params.putSingle(prefix + "Value", "7");
+        params.putSingle(prefix + "StatisticValues.SampleCount", "2");
+        params.putSingle(prefix + "StatisticValues.Sum", "6");
+        params.putSingle(prefix + "StatisticValues.Minimum", "2");
+        params.putSingle(prefix + "StatisticValues.Maximum", "4");
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("InvalidParameterCombinationException", error.jsonType());
+        assertEquals("The parameters " + list + ".member.1.Value and " + list
+                + ".member.1.StatisticValues are mutually exclusive and you have specified both.",
+                error.getMessage());
+    }
+
+    @Test
+    void aTopLevelDatumAtAHigherIndexLeavesMemberOneEmpty() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Namespace", "NS");
+        params.putSingle("MetricData.member.3.Value", "1");
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals("The parameter MetricData.member.1.MetricName is required.", error.getMessage());
+    }
+
+    @Test
+    void anEntityDatumAtAHigherIndexLeavesItsMemberOneEmpty() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Namespace", "NS");
+        params.putSingle("StrictEntityValidation", "false");
+        params.putSingle("EntityMetricData.member.1.MetricData.member.2.Value", "1");
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals("The parameter EntityMetricData.member.1.MetricData.member.1.MetricName is required.",
+                error.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EntityMetricData.member.2.MetricData.member.1.Value", "EntityMetricData.member.2.MetricData"})
+    void anEntityEntryAtAHigherIndexLeavesEntryOneEmpty(String key) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Namespace", "NS");
+        params.putSingle("StrictEntityValidation", "false");
+        params.putSingle(key, key.endsWith("Value") ? "1" : "");
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals("MissingParameter", error.getErrorCode());
+        assertEquals("The parameter EntityMetricData.member.1.MetricData is required.", error.getMessage());
+    }
+
+    @Test
+    void anEmptyNamespaceIsMissing() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Namespace", "");
+        params.putSingle("MetricData.member.1.Value", "1");
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals("The parameter Namespace is required.", error.getMessage());
     }
 
     @Test

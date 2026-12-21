@@ -37,14 +37,15 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.SortedMap;
 import java.util.SortedSet;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -877,8 +878,6 @@ public class CloudWatchMetricsQueryHandler {
         Map<String, SortedSet<Integer>> memberIndexes = new HashMap<>();
         Map<String, Map<String, List<String>>> fieldsByDatum = new HashMap<>();
         Set<String> statisticPrefixes = new HashSet<>();
-        // An empty EntityMetricData entry serializes to no keys, so its index is absent
-        // while later entries keep theirs: iterate the indexes present, not 1..first gap.
         SortedSet<Integer> entityIndexes = new TreeSet<>();
         for (String key : params.keySet()) {
             Matcher member = METRIC_DATA_MEMBER.matcher(key);
@@ -896,17 +895,31 @@ public class CloudWatchMetricsQueryHandler {
                 entityIndexes.add(parseMetricMemberIndex(matcher.group(1), matcher.group()));
             }
         }
-        List<MetricDatum> datums = parseMetricData(params, "MetricData",
-                memberIndexes.getOrDefault("MetricData", Collections.emptySortedSet()),
+        SortedMap<Integer, Integer> entityDatums = new TreeMap<>();
+        int lastEntity = entityIndexes.isEmpty() ? 0 : entityIndexes.last();
+        for (int index = 1; index <= lastEntity; index++) {
+            int datumCount = highestIndex(memberIndexes.get("EntityMetricData.member." + index + ".MetricData"));
+            entityDatums.put(index, datumCount);
+            if (datumCount == 0) {
+                break;
+            }
+        }
+        int topLevelCount = highestIndex(memberIndexes.get("MetricData"));
+        PutMetricDataChecks.check(topLevelCount, entityDatums, params.getFirst("StrictEntityValidation") != null,
+                params.getFirst("Namespace"));
+        List<MetricDatum> datums = parseMetricData(params, "MetricData", topLevelCount,
                 fieldsByDatum, statisticPrefixes);
-        for (int index : entityIndexes) {
+        for (int index = 1; index <= lastEntity; index++) {
             String listPrefix = "EntityMetricData.member." + index + ".MetricData";
-            datums.addAll(parseMetricData(params, listPrefix,
-                    memberIndexes.getOrDefault(listPrefix, Collections.emptySortedSet()),
+            datums.addAll(parseMetricData(params, listPrefix, entityDatums.get(index),
                     fieldsByDatum, statisticPrefixes));
         }
         LOG.debugv("Query PutMetricData parsed {0} datums", datums.size());
         return datums;
+    }
+
+    private static int highestIndex(SortedSet<Integer> indexes) {
+        return indexes == null || indexes.isEmpty() ? 0 : indexes.last();
     }
 
     private static int parseMetricMemberIndex(String index, String prefix) {
@@ -918,11 +931,11 @@ public class CloudWatchMetricsQueryHandler {
     }
 
     private List<MetricDatum> parseMetricData(MultivaluedMap<String, String> params, String listPrefix,
-                                             SortedSet<Integer> memberIndexes,
+                                             int lastIndex,
                                              Map<String, Map<String, List<String>>> fieldsByDatum,
                                              Set<String> statisticPrefixes) {
         List<MetricDatum> datums = new ArrayList<>();
-        for (int i : memberIndexes) {
+        for (int i = 1; i <= lastIndex; i++) {
             String memberPrefix = listPrefix + ".member." + i + ".";
             String metricName = params.getFirst(memberPrefix + "MetricName");
             if (metricName == null || metricName.isEmpty()) {
@@ -947,8 +960,7 @@ public class CloudWatchMetricsQueryHandler {
             String statsPrefix = memberPrefix + "StatisticValues.";
             if (statisticPrefixes.contains(memberPrefix)) {
                 if (valueStr != null) {
-                    throw CloudWatchMetricsException.invalidParameterCombination(
-                            memberPrefix + "StatisticValues cannot be combined with Value.");
+                    throw CloudWatchMetricsException.valueWithStatisticValues(listPrefix + ".member." + i);
                 }
                 datum.setSampleCount(MetricNumberValidation.parse(params.getFirst(statsPrefix + "SampleCount"), statsPrefix + "SampleCount"));
                 datum.setSum(MetricNumberValidation.parse(params.getFirst(statsPrefix + "Sum"), statsPrefix + "Sum"));
