@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.ec2.model.BlockDeviceMapping;
 import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
 import software.amazon.awssdk.services.ec2.model.InstanceBlockDeviceMapping;
+import software.amazon.awssdk.services.ec2.model.LaunchTemplateBlockDeviceMappingRequest;
 import software.amazon.awssdk.services.ec2.model.Volume;
 import software.amazon.awssdk.services.ec2.model.VolumeType;
 
@@ -76,14 +77,16 @@ class CloudFormationEc2InstanceIntegrationTest {
                             .blockDeviceMappings(BlockDeviceMapping.builder().deviceName("/dev/sdf")
                                     .ebs(e -> e.volumeSize(37).volumeType(VolumeType.GP3).deleteOnTermination(false))
                                     .build())).instances().getFirst().instanceId();
-            String volumeId = null;
+            List<String> retained = List.of();
             try {
                 List<InstanceBlockDeviceMapping> devices = client.describeInstances(r -> r.instanceIds(id))
                         .reservations().getFirst().instances().getFirst().blockDeviceMappings();
+                retained = devices.stream()
+                        .filter(d -> d.ebs() != null && Boolean.FALSE.equals(d.ebs().deleteOnTermination()))
+                        .map(d -> d.ebs().volumeId()).toList();
                 assertEquals(2, devices.size(), devices.toString());
                 InstanceBlockDeviceMapping data = devices.stream().filter(d -> "/dev/sdf".equals(d.deviceName()))
                         .findFirst().orElseThrow();
-                volumeId = data.ebs().volumeId();
                 assertFalse(data.ebs().deleteOnTermination());
                 Volume volume = client.describeVolumes(r -> r.volumeIds(data.ebs().volumeId())).volumes().getFirst();
                 assertEquals(37, volume.size());
@@ -98,10 +101,50 @@ class CloudFormationEc2InstanceIntegrationTest {
                 } else {
                     client.terminateInstances(r -> r.instanceIds(id));
                 }
-                if (volumeId != null) {
-                    String retained = volumeId;
-                    client.deleteVolume(r -> r.volumeId(retained));
+                for (String volumeId : retained) {
+                    client.deleteVolume(r -> r.volumeId(volumeId));
                 }
+            }
+        }
+    }
+
+    @Test
+    void stackOverridesOneLaunchTemplateVolumeAndSuppressesAnother() {
+        String name = "cfn-ec2-devices-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
+                  "LaunchTemplate":{"LaunchTemplateName":"%s","Version":"1"},
+                  "BlockDeviceMappings":[
+                    {"DeviceName":"/dev/sdf","Ebs":{"VolumeSize":45}},
+                    {"DeviceName":"/dev/sdg","NoDevice":{}}]
+                }}}, "Outputs":{"InstanceId":{"Value":{"Ref":"Server"}}}}
+                """.formatted(name);
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            client.createLaunchTemplate(r -> r.launchTemplateName(name).launchTemplateData(t -> t
+                    .imageId("ami-12345678").instanceType("t3.micro").blockDeviceMappings(
+                            LaunchTemplateBlockDeviceMappingRequest.builder().deviceName("/dev/sdf")
+                                    .ebs(e -> e.volumeSize(23).volumeType(VolumeType.GP2).deleteOnTermination(true)).build(),
+                            LaunchTemplateBlockDeviceMappingRequest.builder().deviceName("/dev/sdg")
+                                    .ebs(e -> e.volumeSize(31).deleteOnTermination(true)).build())));
+            try {
+                cfn.createStack(r -> r.stackName(name).templateBody(template));
+                try {
+                    Stack stack = CfnStackWaits.awaitStatus(cfn, name, "CREATE_COMPLETE");
+                    String id = CfnStackWaits.output(stack, "InstanceId");
+                    List<Volume> volumes = client.describeVolumes(r -> r.filters(f -> f
+                            .name("attachment.instance-id").values(id))).volumes();
+                    assertEquals(List.of("/dev/sdf", "/dev/xvda"), volumes.stream()
+                            .map(v -> v.attachments().getFirst().device()).sorted().toList());
+                    Volume data = volumes.stream().filter(v -> "/dev/sdf".equals(v.attachments().getFirst().device()))
+                            .findFirst().orElseThrow();
+                    assertEquals(45, data.size());
+                    assertEquals(VolumeType.GP2, data.volumeType());
+                } finally {
+                    CfnStackWaits.deleteStack(cfn, name);
+                }
+            } finally {
+                client.deleteLaunchTemplate(r -> r.launchTemplateName(name));
             }
         }
     }
