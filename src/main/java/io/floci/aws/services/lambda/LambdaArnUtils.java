@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 
 /**
  * Parses the many forms AWS Lambda accepts for a {@code FunctionName} path
- * parameter: bare name, partial ARN ({@code ACCT:function:NAME}), or full ARN
+ * parameter: bare name, {@code function:NAME}, partial ARN ({@code ACCT:function:NAME}), or full ARN
  * ({@code arn:aws:lambda:REGION:ACCT:function:NAME}), each optionally suffixed
  * with {@code :qualifier} (version or alias).
  */
@@ -135,8 +135,7 @@ public final class LambdaArnUtils {
 
     /**
      * Parses Lambda's broader {@code NamespacedFunctionName} shape. Unlike {@link #resolve}, this
-     * accepts dotted names, optional region/account prefixes without {@code function:}, and the
-     * {@code function:NAME} namespace used by the code-signing attachment APIs.
+     * accepts dotted names and optional region/account prefixes without {@code function:}.
      */
     public static ResolvedFunctionRef resolveNamespacedFunctionName(String input) {
         if (input == null || input.isEmpty() || input.length() > 256) {
@@ -194,6 +193,10 @@ public final class LambdaArnUtils {
 
         if (AwsArnUtils.looksLikeArn(input)) {
             return parseFullArn(input);
+        }
+        // In function:$LATEST, $LATEST is a qualifier and cannot be the name.
+        if (input.startsWith("function:") && !input.equals("function:$LATEST")) {
+            return parseNameWithOptionalQualifier(input.substring("function:".length()));
         }
         if (input.contains(":function:")) { // partition-literal[arn-contains]: a partial function ARN has no arn: prefix to parse
             return parsePartialArn(input);

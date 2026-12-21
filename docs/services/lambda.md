@@ -202,6 +202,9 @@ part in authorizing calls to the function:
 
 ### Qualified reads
 
+`Invoke` and `GetFunction` accept `function:NAME` in the caller's account.
+Use `function:NAME:live` or pass `live` as the `Qualifier` to select the alias.
+
 `GetFunction` and `GetFunctionConfiguration` preserve an alias in the returned
 `FunctionArn`, while `Version` identifies that alias's primary published version.
 This applies to a `Qualifier` parameter and aliases embedded in a name, full ARN
