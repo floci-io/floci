@@ -37,6 +37,7 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -44,9 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
-import java.util.SortedSet;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -875,16 +874,16 @@ public class CloudWatchMetricsQueryHandler {
     // ──────────────────────────── Parsing Helpers ────────────────────────────
 
     private List<MetricDatum> parseMetricData(MultivaluedMap<String, String> params) {
-        Map<String, SortedSet<Integer>> memberIndexes = new HashMap<>();
+        Map<String, Set<AwsQueryLists.IndexedMember>> membersByList = new HashMap<>();
         Map<String, Map<String, List<String>>> fieldsByDatum = new HashMap<>();
         Set<String> statisticPrefixes = new HashSet<>();
-        SortedSet<Integer> entityIndexes = new TreeSet<>();
+        Set<AwsQueryLists.IndexedMember> entityMembers = new HashSet<>();
         for (String key : params.keySet()) {
             Matcher member = METRIC_DATA_MEMBER.matcher(key);
             if (member.lookingAt()) {
                 String prefix = member.group();
-                memberIndexes.computeIfAbsent(member.group(1), ignored -> new TreeSet<>())
-                        .add(parseMetricMemberIndex(member.group(2), prefix));
+                membersByList.computeIfAbsent(member.group(1), ignored -> new HashSet<>())
+                        .add(indexedMember(prefix, member.group(2)));
                 fieldsByDatum.computeIfAbsent(prefix, ignored -> new HashMap<>()).put(key, params.get(key));
                 if (key.startsWith(prefix + "StatisticValues.")) {
                     statisticPrefixes.add(prefix);
@@ -892,24 +891,30 @@ public class CloudWatchMetricsQueryHandler {
             }
             Matcher matcher = ENTITY_METRIC_DATA_MEMBER.matcher(key);
             if (matcher.lookingAt()) {
-                entityIndexes.add(parseMetricMemberIndex(matcher.group(1), matcher.group()));
+                entityMembers.add(indexedMember(matcher.group(), matcher.group(1)));
             }
         }
+        Map<String, Integer> datumCountByEntity = new HashMap<>();
+        for (AwsQueryLists.IndexedMember entity : inIndexOrder(entityMembers)) {
+            datumCountByEntity.put(entity.prefix(),
+                    byPosition(membersByList.get(entity.prefix() + ".MetricData")).size());
+        }
+        List<AwsQueryLists.IndexedMember> entities = AwsQueryLists.byPosition(inIndexOrder(entityMembers));
+        int topLevelCount = byPosition(membersByList.get("MetricData")).size();
         SortedMap<Integer, Integer> entityDatums = new TreeMap<>();
-        int lastEntity = entityIndexes.isEmpty() ? 0 : entityIndexes.last();
-        for (int index = 1; index <= lastEntity; index++) {
-            int datumCount = highestIndex(memberIndexes.get("EntityMetricData.member." + index + ".MetricData"));
+        for (int index = 1; index <= entities.size(); index++) {
+            AwsQueryLists.IndexedMember entity = entities.get(index - 1);
+            int datumCount = entity == null ? 0 : datumCountByEntity.get(entity.prefix());
             entityDatums.put(index, datumCount);
             if (datumCount == 0) {
                 break;
             }
         }
-        int topLevelCount = highestIndex(memberIndexes.get("MetricData"));
         PutMetricDataChecks.check(topLevelCount, entityDatums, params.getFirst("StrictEntityValidation") != null,
                 params.getFirst("Namespace"));
         List<MetricDatum> datums = parseMetricData(params, "MetricData", topLevelCount,
                 fieldsByDatum, statisticPrefixes);
-        for (int index = 1; index <= lastEntity; index++) {
+        for (int index = 1; index <= entities.size(); index++) {
             String listPrefix = "EntityMetricData.member." + index + ".MetricData";
             datums.addAll(parseMetricData(params, listPrefix, entityDatums.get(index),
                     fieldsByDatum, statisticPrefixes));
@@ -918,16 +923,18 @@ public class CloudWatchMetricsQueryHandler {
         return datums;
     }
 
-    private static int highestIndex(SortedSet<Integer> indexes) {
-        return indexes == null || indexes.isEmpty() ? 0 : indexes.last();
+    private static AwsQueryLists.IndexedMember indexedMember(String prefixWithDot, String index) {
+        return new AwsQueryLists.IndexedMember(prefixWithDot.substring(0, prefixWithDot.length() - 1), index);
     }
 
-    private static int parseMetricMemberIndex(String index, String prefix) {
-        // Every matcher supplies digits; nine digits fit in an int without overflow.
-        if (index.length() > 9) {
-            throw CloudWatchMetricsException.invalidParameterValue(prefix + " member index exceeds nine digits");
-        }
-        return Integer.parseInt(index);
+    private static List<AwsQueryLists.IndexedMember> inIndexOrder(Set<AwsQueryLists.IndexedMember> members) {
+        return members.stream()
+                .sorted(Comparator.comparingInt(member -> AwsQueryLists.memberIndex(member.prefix())))
+                .toList();
+    }
+
+    private static List<AwsQueryLists.IndexedMember> byPosition(Set<AwsQueryLists.IndexedMember> members) {
+        return members == null ? List.of() : AwsQueryLists.byPosition(inIndexOrder(members));
     }
 
     private List<MetricDatum> parseMetricData(MultivaluedMap<String, String> params, String listPrefix,

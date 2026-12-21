@@ -116,7 +116,7 @@ class CloudWatchMetricsQueryHandlerTest {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Namespace", "SparseBatch");
         params.putSingle("StrictEntityValidation", "false");
-        for (int index : new int[]{999999999, 3, 1}) {
+        for (int index : new int[]{12, 3, 1}) {
             params.putSingle(list + ".member." + index + ".MetricName", "Metric" + index);
             params.putSingle(list + ".member." + index + ".Value", "1");
         }
@@ -183,11 +183,43 @@ class CloudWatchMetricsQueryHandlerTest {
         params.putSingle(prefix + ".MetricName", "TooLarge");
         params.putSingle(prefix + ".Value", "2");
 
-        AwsException error = assertThrows(AwsException.class,
-                () -> handler.handle("PutMetricData", params, REGION));
+        AwsException error = putMetricDataRefusal(params);
 
-        assertEquals("InvalidParameterValue", error.getErrorCode());
-        verify(metricsService, never()).putMetricData(anyString(), any(), anyString());
+        assertEquals("MalformedInput", error.getErrorCode());
+        assertEquals("Index 9999999999 is illegal", error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "MetricData.member.0.Value;MetricData.member.1.Value | 0 is not a valid index",
+        "EntityMetricData.member.0.MetricData.member.1.Value | 0 is not a valid index",
+        "MetricData.member.1.MetricName;EntityMetricData.member.0.MetricData.member.1.Value | 0 is not a valid index",
+        "EntityMetricData.member.1.MetricData.member.0.Value | 0 is not a valid index",
+        "MetricData.member.11.Value | The parameter MetricData.member.1.MetricName is required.",
+        "MetricData.member.12.Value | Excessively sparse input would skip 11 list elements",
+        "MetricData.member.1.Value;MetricData.member.13.Value | Excessively sparse input would skip 12 list elements",
+        "EntityMetricData.member.12.MetricData.member.1.Value | Excessively sparse input would skip 11 list elements",
+        "EntityMetricData.member.1.MetricData.member.12.Value | Excessively sparse input would skip 11 list elements",
+        "MetricData.member.214748369.Value | Excessively sparse input would skip 214,748,368 list elements",
+        "MetricData.member.214748370.Value | Index 214748370 is illegal",
+        "MetricData.member.12.Value;EntityMetricData.member.0.MetricData.member.1.Value | 0 is not a valid index",
+        "MetricData.member.0.Value;EntityMetricData.member.12.MetricData.member.1.Value"
+                + " | Excessively sparse input would skip 11 list elements",
+        "EntityMetricData.member.12.MetricData.member.1.Value;EntityMetricData.member.1.MetricData.member.0.Value"
+                + " | 0 is not a valid index",
+        "EntityMetricData.member.1.Entity.KeyAttributes.entry.1.key;EntityMetricData.member.2.MetricData.member.0.Value"
+                + " | 0 is not a valid index"
+    })
+    void memberIndexesAreCheckedBeforeTheRequest(String keys, String message) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Namespace", "MalformedIndexes");
+        for (String key : keys.split(";")) {
+            params.putSingle(key, "1");
+        }
+
+        AwsException error = putMetricDataRefusal(params);
+
+        assertEquals(message, error.getMessage());
     }
 
     private static MultivaluedMap<String, String> statisticRequest() {

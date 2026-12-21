@@ -205,4 +205,26 @@ class CloudWatchMetricsEntityMetricDataIntegrationTest {
                 .statusCode(200)
                 .body("ListMetricsResponse.ListMetricsResult.Metrics.member.size()", equalTo(0));
     }
+
+    @Test
+    void queryEntityMemberZeroIsMalformedAndNothingIsStored() {
+        query("PutMetricData")
+                .formParam("Namespace", "CWAgent/QueryZeroIndex")
+                .formParam("MetricData.member.1.MetricName", "Valid")
+                .formParam("MetricData.member.1.Value", "1")
+                .formParam("EntityMetricData.member.0.MetricData.member.1.MetricName", "Entity")
+                .formParam("EntityMetricData.member.0.MetricData.member.1.Value", "2")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("MalformedInput"))
+                .body("ErrorResponse.Error.Message", equalTo("0 is not a valid index"));
+
+        query("ListMetrics")
+                .formParam("Namespace", "CWAgent/QueryZeroIndex")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("ListMetricsResponse.ListMetricsResult.Metrics.member.size()", equalTo(0));
+    }
 }
