@@ -105,7 +105,7 @@ public class LambdaWebService implements Resettable {
     private static final Set<String> PINNING_OPERATORS = Set.of(
             "StringEquals", "StringEqualsIgnoreCase", "StringLike", "ArnEquals", "ArnLike", "Bool");
     private static final String POLICY_SYNTAX = "Policy has syntax errors.";
-    static final String INVALID_PRINCIPAL = "The provided principal was invalid. Please check the principal and try again.";
+    public static final String INVALID_PRINCIPAL = "The provided principal was invalid. Please check the principal and try again.";
     private static final String NOT_A_ZIP = "Failed to read zip file: zip: not a valid zip file";
     private static final String INVALID_TAGS = "One or more of your tags are invalid. Please ensure none of your tag keys"
             + " start with \"aws:\", none are empty, and there are no duplicate tag keys.";

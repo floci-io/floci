@@ -49,6 +49,7 @@ import io.floci.aws.services.lambda.model.ScalingConfig;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
+import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
 import io.floci.aws.services.sqs.SqsService;
@@ -4877,7 +4878,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * without Resource (C11c), with {@code NotResource} (C10), with {@code NotPrincipal} (measured on AWS: NP1), with
      * both {@code Action} and {@code NotAction} (measured on AWS: NA1), with a null Condition (measured on AWS:
      * C13b), or otherwise malformed all answer {@code Policy has syntax errors.}; any other Condition that is not an
-     * object answers {@code Syntax error at position (-1,-1)} (C9). Deviation from AWS
+     * object answers {@code Syntax error at position (-1,-1)} (C9), and so does a {@code Principal} key outside IAM's
+     * policy grammar but {@code "*"}, while {@code CanonicalUser} answers Lambda's invalid-principal message
+     * (measured on AWS: PK1). Deviation from AWS
      * (docs/services/cloudformation.md): AWS answers a number under {@code NotPrincipal} with the position message
      * (NP1); Floci refuses every {@code NotPrincipal} with one message.
      */
@@ -4908,6 +4911,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (condition != null && !condition.isNull() && !condition.isObject()) {
             throw new AwsException("InvalidParameterValueException", "Syntax error at position (-1,-1)", 400);
         }
+        // A Principal key outside IAM's policy grammar is refused, except "*", which Lambda accepts as every caller.
+        // CanonicalUser, which the grammar's notes say most resource-based policies do not support, gets the
+        // invalid-principal message (measured on AWS: PK1). Both in one map: unmeasured.
+        JsonNode principal = node == null ? null : node.get("Principal");
+        if (principal != null && principal.isObject()) {
+            for (String key : principal.propertyNames()) {
+                if (!"*".equals(key) && !StoredPolicyForm.principalTypes().contains(key)) {
+                    throw new AwsException("InvalidParameterValueException", "Syntax error at position (-1,-1)", 400);
+                }
+            }
+            if (principal.has("CanonicalUser")) {
+                throw new AwsException("InvalidParameterValueException", LambdaWebService.INVALID_PRINCIPAL, 400);
+            }
+        }
         boolean wellFormed = node != null && node.isObject()
                 && ("Allow".equals(node.path("Effect").stringValue(null))
                     || "Deny".equals(node.path("Effect").stringValue(null)))
@@ -4930,13 +4947,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * (aws-emulator-evaluation-suite
      * {@code check_cfn_lambda_eventinvokeconfig_and_resourcepolicy_read_back_and_removed_on_delete}; measured on AWS: P1).
      * {@code NotAction} stays as written: AWS read back a string as written (measured on AWS: NA1), a list is unmeasured.
+     * {@code {"*": "*"}} reads back as {@code "*"} (measured on AWS: PK1).
      * The statement has passed {@link #validatePolicyStatement}.
      */
     private static void storeAsAwsReadsBack(Map<String, Object> statement, String partition) {
         for (String element : List.of("Action", "Resource")) {
             statement.computeIfPresent(element, (key, value) -> oneOrMany(value));
         }
-        if (statement.get("Principal") instanceof Map<?, ?> principal) {
+        if (statement.get("Principal") instanceof Map<?, ?> principal && principal.equals(Map.of("*", "*"))) {
+            statement.put("Principal", "*");
+        } else if (statement.get("Principal") instanceof Map<?, ?> principal) {
             Map<String, Object> stored = new LinkedHashMap<>();
             principal.forEach((type, value) -> stored.put(String.valueOf(type),
                     oneOrMany("AWS".equals(type) ? awsPrincipals(value, partition) : value)));
