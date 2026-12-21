@@ -256,6 +256,80 @@ class PostgresToRedshiftWorkerTest {
                 () -> duplicateWorker.fullLoad(duplicateRun));
     }
 
+    @Test
+    void appliesTransformationRulesToTargetTableColumnsAndCopy() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "table", "rename", "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                        ",\"value\":\"purchases\""),
+                transformation("11", "column", "remove-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"orders\",\"column-name\":\"note\"", ""),
+                transformation("12", "column", "rename",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\",\"column-name\":\"name\"",
+                        ",\"value\":\"full_name\""),
+                transformation("13", "column", "add-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\"",
+                        ",\"value\":\"source_system\",\"data-type\":{\"type\":\"string\",\"length\":20}"));
+        FakeMigrationRun run = new FakeMigrationRun(
+                TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of(), mappings);
+        List<List<String>> readColumns = Collections.synchronizedList(new ArrayList<>());
+
+        worker((table, out) -> {
+            readColumns.add(table.columns().stream().map(SourceColumn::name).toList());
+            out.write("1,x\n".getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }).fullLoad(run);
+
+        assertEquals(List.of(ORDERS, CUSTOMERS), run.completed);
+        assertEquals(List.of(List.of("id"), List.of("id", "name")), readColumns);
+        assertTrue(executedSql.contains("DROP TABLE IF EXISTS \"public\".\"purchases\""));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"purchases\" (")
+                && !sql.contains("note")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"customers\" (")
+                && sql.contains("\"full_name\" ") && sql.contains("\"source_system\" VARCHAR(20)")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COPY \"public\".\"purchases\" (\"id\")")));
+        assertTrue(executedSql.stream().anyMatch(
+                sql -> sql.startsWith("COPY \"public\".\"customers\" (\"id\", \"full_name\")")));
+    }
+
+    @Test
+    void refusesTwoSourceTablesTransformedIntoOneTargetTable() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "table", "rename", "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                        ",\"value\":\"customers\""));
+        FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> worker((table, out) -> 0L, sql -> { }).fullLoad(run));
+
+        assertTrue(refused.getMessage().contains("public.customers"));
+        assertTrue(run.queued.isEmpty());
+        assertTrue(executedSql.isEmpty());
+    }
+
+    @Test
+    void refusesAnAddedColumnWhoseExpressionItCannotEvaluate() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "column", "add-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                        ",\"value\":\"total\",\"expression\":\"$id * 2\",\"data-type\":{\"type\":\"int4\"}"));
+        FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> worker((table, out) -> 0L, sql -> { }).fullLoad(run));
+
+        assertTrue(refused.getMessage().contains("total"));
+        assertTrue(executedSql.isEmpty());
+    }
+
+    private static String transformation(String id, String target, String action, String locator, String extra) {
+        return "{\"rule-type\":\"transformation\",\"rule-id\":\"" + id + "\",\"rule-name\":\"" + id
+                + "\",\"rule-target\":\"" + target + "\",\"object-locator\":{" + locator
+                + "},\"rule-action\":\"" + action + "\"" + extra + "}";
+    }
+
     private PostgresToRedshiftWorker worker(TableRows rows, SqlHook sqlHook) throws SQLException {
         return worker(rows, sqlHook, conn -> { });
     }

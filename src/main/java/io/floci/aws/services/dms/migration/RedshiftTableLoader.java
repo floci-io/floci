@@ -4,6 +4,8 @@ import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.StageCancelledException;
+import io.floci.aws.services.dms.migration.TableTransformations.TargetColumn;
+import io.floci.aws.services.dms.migration.TableTransformations.TargetTable;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
@@ -14,6 +16,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Properties;
 import java.util.function.BooleanSupplier;
@@ -61,10 +64,10 @@ public class RedshiftTableLoader {
         return opener.open(jdbcUrl, properties);
     }
 
-    public void prepareTable(Connection conn, String targetSchema, SourceTable table, TaskSettings settings,
+    public void prepareTable(Connection conn, TargetTable table, TaskSettings settings,
                              RedshiftEndpointOptions options) throws SQLException {
-        String qualifiedSchema = PostgresWire.quoteIdentifier(targetSchema);
-        String qualifiedTable = qualifiedSchema + "." + PostgresWire.quoteIdentifier(table.name().table());
+        String qualifiedSchema = PostgresWire.quoteIdentifier(table.schema());
+        String qualifiedTable = qualifiedSchema + "." + PostgresWire.quoteIdentifier(table.table());
         execute(conn, "CREATE SCHEMA IF NOT EXISTS " + qualifiedSchema);
         switch (settings.targetTablePrepMode()) {
             case TaskSettings.DROP_AND_CREATE -> {
@@ -82,7 +85,11 @@ public class RedshiftTableLoader {
         }
     }
 
-    public void copyFiles(Connection conn, String accountId, String taskArn, String targetSchema, SourceTable table,
+    /**
+     * Loads {@code keys}, whose rows have the columns of {@code table} that come from the source, in order. A column
+     * a rule adds is left out of the {@code COPY} and so is {@code NULL}.
+     */
+    public void copyFiles(Connection conn, String accountId, String taskArn, TargetTable table,
                           List<String> keys, RedshiftEndpointOptions options, BooleanSupplier stopRequested)
             throws SQLException, StageCancelledException {
         if (keys.isEmpty()) {
@@ -95,7 +102,10 @@ public class RedshiftTableLoader {
             RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
                     "s3:GetObject", options.bucketName(), key, "load");
         }
-        List<String> columns = table.columns().stream().map(SourceColumn::name).toList();
+        List<String> columns = table.columns().stream()
+                .filter(column -> column.sourceName() != null)
+                .map(TargetColumn::name)
+                .toList();
         boolean previousAutoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
         try {
@@ -108,7 +118,7 @@ public class RedshiftTableLoader {
                         ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null, LOAD_CREDENTIALS_TTL)
                         : null;
                 try {
-                    String sql = RedshiftCopySqlBuilder.build(targetSchema, table.name().table(), columns,
+                    String sql = RedshiftCopySqlBuilder.build(table.schema(), table.table(), columns,
                             options.bucketName(), key, options, credentials);
                     execute(conn, sql);
                 } catch (SQLException e) {
@@ -148,19 +158,19 @@ public class RedshiftTableLoader {
         }
     }
 
-    static String createTableSql(String qualifiedTable, boolean ifNotExists, SourceTable table,
+    static String createTableSql(String qualifiedTable, boolean ifNotExists, TargetTable table,
                                  TaskSettings settings, RedshiftEndpointOptions options) {
         StringBuilder sql = new StringBuilder("CREATE TABLE ");
         if (ifNotExists) {
             sql.append("IF NOT EXISTS ");
         }
         sql.append(qualifiedTable).append(" (");
-        List<SourceColumn> columns = table.columns();
+        List<TargetColumn> columns = table.columns();
         for (int i = 0; i < columns.size(); i++) {
             if (i > 0) {
                 sql.append(", ");
             }
-            SourceColumn column = columns.get(i);
+            TargetColumn column = columns.get(i);
             String redshiftType = RedshiftTargetTypes.toRedshift(column.type(), options.typeOptions(),
                     settings.lobMaxSizeKb());
             sql.append(PostgresWire.quoteIdentifier(column.name()))
@@ -170,7 +180,10 @@ public class RedshiftTableLoader {
                 sql.append(" NOT NULL");
             }
         }
-        List<SourceColumn> primaryKey = table.primaryKey();
+        List<TargetColumn> primaryKey = columns.stream()
+                .filter(column -> column.primaryKeyPosition() > 0)
+                .sorted(Comparator.comparingInt(TargetColumn::primaryKeyPosition))
+                .toList();
         if (!primaryKey.isEmpty()) {
             sql.append(", PRIMARY KEY (");
             for (int i = 0; i < primaryKey.size(); i++) {

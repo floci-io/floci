@@ -330,6 +330,29 @@ the load runs as it does for PostgreSQL, with these differences:
 - Invisible columns are not migrated, as in DMS. Neither are the `AUTO_INCREMENT` attribute
   and indexes other than the primary key.
 
+### Transformation rules
+
+A Redshift full load applies the `transformation` rules of `TableMappings` to the target, for
+both the PostgreSQL and the MySQL and MariaDB sources:
+
+- `rename`, `convert-lowercase`, `convert-uppercase` and the `add-`, `remove-` and
+  `replace-` prefix and suffix actions rename schemas, tables and columns. `remove-column` and
+  `include-column` choose the columns that reach the target, `add-column` adds one, and
+  `change-data-type` sets a column's type on Redshift. Of several rules that change the same
+  thing, the one with the higher `rule-id` wins.
+- `DescribeTableStatistics` keeps reporting each table under its source schema and name.
+- `TargetMetadata.TargetSchema`, when set, replaces the schema of every target table, whatever
+  a schema rule says.
+- Two source tables that load into one target table are refused, and the task fails before
+  anything is written.
+- A table that loses a primary key column to `remove-column` is created without a primary
+  key, since the remaining columns need not identify a row.
+- `define-primary-key`, `add-before-image-columns`, the data-masking actions and tablespace
+  rules are accepted and change nothing a full load writes.
+- **An `add-column` rule with an `expression` fails the task.** Floci does not evaluate
+  expressions, and loading `NULL` in their place would pass for success. Without an
+  `expression`, the added column is created and holds `NULL`.
+
 ## Limitations
 
 - **Serverless replications do not run a migration.** `StartReplication` moves a config's replication to
