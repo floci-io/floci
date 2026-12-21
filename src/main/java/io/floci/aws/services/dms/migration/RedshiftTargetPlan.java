@@ -59,6 +59,10 @@ record RedshiftTargetPlan(SourceTable read, TargetTable target) {
         List<SourceColumn> readColumns = table.columns().stream()
                 .filter(column -> kept.contains(column.name()))
                 .toList();
+        if (readColumns.isEmpty()) {
+            throw new IllegalArgumentException("Transformation rules leave no column of table "
+                    + table.name().schema() + "." + table.name().table() + " to load.");
+        }
         boolean keyIntact = table.columns().stream()
                 .filter(column -> column.primaryKeyPosition() > 0)
                 .allMatch(column -> kept.contains(column.name()));

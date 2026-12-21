@@ -234,8 +234,9 @@ Redshift target (see the sections below). Every other pair takes the first path 
   - `start-replication` and `reload-target` load every table again. `resume-processing` keeps
     the tables an earlier run completed and loads the rest, and starts a task that never ran
     afresh. Tables the mappings no longer select are dropped from the statistics. A task whose
-    `TargetMetadata.TargetSchema` changed since its last run cannot resume, as its tables are
-    in the old schema: it returns `InvalidResourceStateFault` and needs `reload-target`.
+    `TargetMetadata.TargetSchema` or transformation rules changed since its last run cannot
+    resume, as its tables are in the old schema or under old names: it returns
+    `InvalidResourceStateFault` and needs `reload-target`.
   - `ReloadTables` loads the named tables again, with the task's `TargetTablePrepMode`, and
     only a `running` task takes it: any other returns `InvalidResourceStateFault`. Each named
     table the task has statistics for reports `Table is being reloaded` and
@@ -347,6 +348,7 @@ both the PostgreSQL and the MySQL and MariaDB sources:
   anything is written.
 - A table that loses a primary key column to `remove-column` is created without a primary
   key, since the remaining columns need not identify a row.
+- A table the rules leave with no column to read fails the task before anything is written.
 - `define-primary-key`, `add-before-image-columns`, the data-masking actions and tablespace
   rules are accepted and change nothing a full load writes.
 - **An `add-column` rule with an `expression` fails the task.** Floci does not evaluate

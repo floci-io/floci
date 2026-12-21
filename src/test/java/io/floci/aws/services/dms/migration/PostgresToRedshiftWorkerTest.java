@@ -15,6 +15,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -29,7 +30,10 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.zip.GZIPInputStream;
 
+import static io.floci.aws.services.dms.migration.MappingRules.transformation;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -273,15 +277,25 @@ class PostgresToRedshiftWorkerTest {
         FakeMigrationRun run = new FakeMigrationRun(
                 TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of(), mappings);
         List<List<String>> readColumns = Collections.synchronizedList(new ArrayList<>());
+        List<String> stagedCsv = Collections.synchronizedList(new ArrayList<>());
+        when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(), anyMap(),
+                any(PutObjectOptions.class))).thenAnswer(invocation -> {
+            stagedCsv.add(gunzip(invocation.getArgument(2)));
+            return new S3Object();
+        });
 
         worker((table, out) -> {
             readColumns.add(table.columns().stream().map(SourceColumn::name).toList());
-            out.write("1,x\n".getBytes(StandardCharsets.UTF_8));
+            String row = table.columns().stream()
+                    .map(column -> "id".equals(column.name()) ? "1" : "x")
+                    .collect(Collectors.joining(","));
+            out.write((row + "\n").getBytes(StandardCharsets.UTF_8));
             return 1L;
         }, sql -> { }).fullLoad(run);
 
         assertEquals(List.of(ORDERS, CUSTOMERS), run.completed);
         assertEquals(List.of(List.of("id"), List.of("id", "name")), readColumns);
+        assertEquals(List.of("1\n", "1,x\n"), stagedCsv.stream().sorted().toList());
         assertTrue(executedSql.contains("DROP TABLE IF EXISTS \"public\".\"purchases\""));
         assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"purchases\" (")
                 && !sql.contains("note")));
@@ -290,6 +304,28 @@ class PostgresToRedshiftWorkerTest {
         assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COPY \"public\".\"purchases\" (\"id\")")));
         assertTrue(executedSql.stream().anyMatch(
                 sql -> sql.startsWith("COPY \"public\".\"customers\" (\"id\", \"full_name\")")));
+    }
+
+    @Test
+    void refusesATableWhoseTransformationsLeaveNoColumnToRead() throws Exception {
+        String removeAll = transformation("10", "column", "remove-column",
+                "\"schema-name\":\"public\",\"table-name\":\"orders\",\"column-name\":\"%\"", "");
+        String addOne = transformation("11", "column", "add-column",
+                "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                ",\"value\":\"added\",\"data-type\":{\"type\":\"string\",\"length\":5}");
+        for (TableMappings mappings : List.of(
+                MappingRules.mappings(MappingRules.selection("1", "include", "%", "%"), removeAll),
+                MappingRules.mappings(MappingRules.selection("1", "include", "%", "%"), removeAll, addOne))) {
+            executedSql.clear();
+            FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> worker((table, out) -> 0L, sql -> { }).fullLoad(run));
+
+            assertTrue(refused.getMessage().contains("public.orders"));
+            assertTrue(run.queued.isEmpty());
+            assertTrue(executedSql.isEmpty());
+        }
     }
 
     @Test
@@ -324,10 +360,10 @@ class PostgresToRedshiftWorkerTest {
         assertTrue(executedSql.isEmpty());
     }
 
-    private static String transformation(String id, String target, String action, String locator, String extra) {
-        return "{\"rule-type\":\"transformation\",\"rule-id\":\"" + id + "\",\"rule-name\":\"" + id
-                + "\",\"rule-target\":\"" + target + "\",\"object-locator\":{" + locator
-                + "},\"rule-action\":\"" + action + "\"" + extra + "}";
+    private static String gunzip(byte[] bytes) throws IOException {
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     private PostgresToRedshiftWorker worker(TableRows rows, SqlHook sqlHook) throws SQLException {

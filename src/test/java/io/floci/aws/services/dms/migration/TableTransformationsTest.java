@@ -9,6 +9,7 @@ import java.util.List;
 
 import static io.floci.aws.services.dms.migration.MappingRules.include;
 import static io.floci.aws.services.dms.migration.MappingRules.rules;
+import static io.floci.aws.services.dms.migration.MappingRules.transformation;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -22,12 +23,6 @@ class TableTransformationsTest {
             TargetColumn.of("last_name", DmsDataType.wstring(45), false, 0),
             TargetColumn.of("col_a", DmsDataType.of(Name.INT2), true, 0),
             TargetColumn.of("col_b", DmsDataType.of(Name.INT2), true, 0));
-
-    private static String transformation(String id, String target, String action, String locator, String extra) {
-        return "{\"rule-type\":\"transformation\",\"rule-id\":\"" + id + "\",\"rule-name\":\"" + id + "\","
-                + "\"rule-target\":\"" + target + "\",\"object-locator\":{" + locator + "},"
-                + "\"rule-action\":\"" + action + "\"" + extra + "}";
-    }
 
     private static String locator(String schema, String table, String column) {
         StringBuilder locator = new StringBuilder("\"schema-name\":\"" + schema + "\"");
