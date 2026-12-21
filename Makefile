@@ -131,6 +131,11 @@
 # service's block public access page and the data type AWS gives each key, which
 # tools/aws/fetch_public_access_trusted_keys.py vendors, and what AWS was measured to accept beyond
 # them, by tools/aws/regen_public_access_trusted_keys.py (make public-access-trusted-keys-sync).
+# src/main/resources/aws/sns-publisher-keys.json, each source key a service publishing to an SNS topic
+# sets beside the global ones, with the services granted under it and the key whose value it holds, is
+# generated from the Amazon SNS developer guide's paragraph on those keys and its policy statements,
+# which tools/aws/fetch_sns_source_keys.py vendors, and the global condition keys table, by
+# tools/aws/regen_sns_publisher_keys.py (make sns-source-owner-sync).
 # src/main/resources/aws/iam-global-condition-keys.json, every AWS global condition key and what the
 # IAM user guide says of when a request carries it, and the aws:PrincipalType of each principal, is
 # generated from the guide's global condition keys page and principal key values table, which
@@ -198,6 +203,7 @@ PREFIX ?= $(HOME)/.local
         aps-default-scraper-configuration-sync aps-default-scraper-configuration-check \
         aps-default-scraper-configuration-verify \
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
+        sns-source-owner-sync sns-source-owner-check sns-source-owner-verify \
         iam-global-condition-keys-sync iam-global-condition-keys-check iam-global-condition-keys-verify \
         iam-principal-types-sync iam-principal-types-check iam-principal-types-verify \
         iot-policy-variables-sync iot-policy-variables-check iot-policy-variables-verify \
@@ -799,6 +805,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(MAKE) --no-print-directory cloudtrail-s3-data-events-check
 	@$(MAKE) --no-print-directory public-access-trusted-keys-check
+	@$(MAKE) --no-print-directory sns-source-owner-check
 	@$(MAKE) --no-print-directory iam-global-condition-keys-check
 	@$(MAKE) --no-print-directory iam-principal-types-check
 	@$(MAKE) --no-print-directory iot-policy-variables-check
@@ -1156,6 +1163,10 @@ APS_QUOTAS_PATHS := src/main/resources/aws/aps-quotas.json tools/aws/regen_aps_q
 APS_DEFAULT_SCRAPER_CONFIGURATION_PATHS := src/main/resources/aws/aps-default-scraper-configuration.json \
 	tools/aws/regen_aps_default_scraper_configuration.py \
 	tools/aws/test_regen_aps_default_scraper_configuration.py tools/aws/regen_aps_prometheus_apis.py
+SNS_SOURCE_OWNER_PATHS := src/main/resources/aws/sns-publisher-keys.json \
+	tools/aws/sources/sns-source-keys.json tools/aws/fetch_sns_source_keys.py \
+	tools/aws/test_fetch_sns_source_keys.py tools/aws/regen_sns_publisher_keys.py \
+	tools/aws/test_regen_sns_publisher_keys.py
 PUBLIC_ACCESS_TRUSTED_KEYS_PATHS := src/main/resources/aws/public-access-trusted-keys.json \
 	tools/aws/sources/public-access-trusted-keys.json tools/aws/fetch_public_access_trusted_keys.py \
 	tools/aws/test_fetch_public_access_trusted_keys.py tools/aws/regen_public_access_trusted_keys.py \
@@ -1219,7 +1230,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; snssourceowner=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1331,6 +1342,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(SCHEDULER_TEMPLATED_TARGETS_PATHS)" "the templated targets of EventBridge Scheduler"; then \
 		$(MAKE) --no-print-directory scheduler-templated-targets-verify || schedulertargets=$$?; \
 	fi; \
+	if covers "$(SNS_SOURCE_OWNER_PATHS)" "the source keys a service publishing to an SNS topic sets"; then \
+		$(MAKE) --no-print-directory sns-source-owner-verify || snssourceowner=$$?; \
+	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
@@ -1341,7 +1355,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
 			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] \
 			|| [ $$principaltypes -ne 0 ] \
-			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ]; then \
+			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$snssourceowner -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -1390,6 +1404,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$principaltypes -ne 0 ]; then echo "       the principal types the IAM policy grammar gives, see its message above"; fi; \
 		if [ $$sfnintegrations -ne 0 ]; then echo "       the AWS SDK services and operations Step Functions integrates with, see its message above"; fi; \
 		if [ $$schedulertargets -ne 0 ]; then echo "       the templated targets of EventBridge Scheduler, see its message above"; fi; \
+		if [ $$snssourceowner -ne 0 ]; then echo "       the source keys a service publishing to an SNS topic sets, see its message above"; fi; \
 		exit 1; \
 	fi
 
@@ -1681,6 +1696,20 @@ public-access-trusted-keys-check: ## CI gate (offline): the public access truste
 
 public-access-trusted-keys-verify: ## CI gate (online): the vendored block public access pages must still say what AWS's do
 	$(PYTHON) tools/aws/fetch_public_access_trusted_keys.py --verify
+
+sns-source-owner-sync: ## Regenerate src/main/resources/aws/sns-publisher-keys.json from the vendored guide (commit the result)
+	$(PYTHON) tools/aws/regen_sns_publisher_keys.py
+
+sns-source-owner-check: ## CI gate (offline): the SNS publisher keys must be what the vendored guide gives
+	@$(PYTHON) tools/aws/regen_sns_publisher_keys.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/sns-publisher-keys.json is out of date."; \
+		echo "       Run 'make sns-source-owner-sync' and commit the result."; \
+		exit 1; \
+	}
+
+sns-source-owner-verify: ## CI gate (online): the vendored Amazon SNS developer guide must still say what AWS's does
+	$(PYTHON) tools/aws/fetch_sns_source_keys.py --verify
 
 iam-global-condition-keys-sync: ## Regenerate src/main/resources/aws/iam-global-condition-keys.json from the vendored pages (commit the result)
 	$(PYTHON) tools/aws/regen_iam_global_condition_keys.py

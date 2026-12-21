@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(32, len(calls))
+        self.assertEqual(33, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(32, len(calls))
+        self.assertEqual(33, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -116,6 +116,18 @@ class IamDataVerifyTest(unittest.TestCase):
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["iam-global-condition-keys-verify"], calls, path)
+
+    def test_the_sns_source_owner_check_covers_its_files_and_each_starts_the_workflow(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/sns-publisher-keys.json", "tools/aws/sources/sns-source-keys.json",
+                     "tools/aws/fetch_sns_source_keys.py", "tools/aws/test_fetch_sns_source_keys.py",
+                     "tools/aws/regen_sns_publisher_keys.py", "tools/aws/test_regen_sns_publisher_keys.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["sns-source-owner-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_a_module_a_listed_script_imports_at_any_depth_selects_its_checks(self):
         # No list names the API Gateway ARN formats fetcher; the authorized-actions generator imports it through
