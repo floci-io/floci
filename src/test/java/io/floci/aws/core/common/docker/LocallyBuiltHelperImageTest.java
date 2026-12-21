@@ -20,16 +20,19 @@ import org.mockito.ArgumentCaptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -220,6 +223,37 @@ class LocallyBuiltHelperImageTest {
         assertThrows(DockerClientException.class, () -> LocallyBuiltHelperImage.ensureBuilt(dockerClient,
                 containerBuilder, DEFAULT_IMAGE, DEFAULT_IMAGE, DOCKERFILE));
         verify(stalled, never()).awaitImageId();
+    }
+
+    // Catches: one lock for every helper, so a build that takes minutes (EKS Auto Mode's EBS CSI driver) holds up a
+    // caller whose own helper is already built.
+    @Test
+    void aLongBuildOfOneImageDoesNotHoldUpAnother() throws Exception {
+        String slowImage = "floci/slow-helper:local";
+        when(containerBuilder.resolveImage(slowImage)).thenReturn(slowImage);
+        CountDownLatch building = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        InspectImageCmd slowInspect = mock(InspectImageCmd.class);
+        when(dockerClient.inspectImageCmd(slowImage)).thenReturn(slowInspect);
+        when(slowInspect.exec()).thenAnswer(inv -> {
+            building.countDown();
+            release.await();
+            throw new NotFoundException("no such image");
+        });
+        stubBuildReturning("sha256:slow");
+        stubResolvedImage();
+        CachedImageStubs.image(dockerClient, DEFAULT_IMAGE, "linux", "amd64", recipe());
+        Thread slow = Thread.ofVirtual().start(() -> LocallyBuiltHelperImage.ensureBuilt(dockerClient,
+                containerBuilder, slowImage, slowImage, DOCKERFILE));
+        try {
+            assertTrue(building.await(10, TimeUnit.SECONDS));
+
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> LocallyBuiltHelperImage.ensureBuilt(
+                    dockerClient, containerBuilder, DEFAULT_IMAGE, DEFAULT_IMAGE, DOCKERFILE));
+        } finally {
+            release.countDown();
+            slow.join(Duration.ofSeconds(10));
+        }
     }
 
     @Test

@@ -1940,6 +1940,35 @@ class EksAutoModeComputeTest {
     }
 
     /**
+     * A pod whose claim is bound to a volume in us-east-1b gets its node in that zone's subnet, where the volume can
+     * be attached, though the NodeClass lists us-east-1a's subnet first, as Karpenter places a node by the pod's
+     * bound volumes.
+     */
+    @Test
+    void aPodsNodeGoesToItsBoundVolumesZone() {
+        lists.put("pods", """
+                {"items": [{"metadata": {"namespace": "default", "name": "db"},
+                  "spec": {"nodeSelector": {"karpenter.sh/nodepool": "general-purpose"},
+                           "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "data"}}],
+                           "containers": [{"resources": {"requests": {"cpu": "100m", "memory": "64Mi"}}}]},
+                  "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False",
+                             "reason": "Unschedulable"}]}}]}""");
+        lists.put("pvc", """
+                {"items": [{"metadata": {"namespace": "default", "name": "data"}, "spec": {"volumeName": "pv-1"}}]}""");
+        lists.put("pv", """
+                {"items": [{"metadata": {"name": "pv-1"}, "spec": {"nodeAffinity": {"required": {"nodeSelectorTerms": [
+                  {"matchExpressions": [
+                    {"key": "eks.amazonaws.com/compute-type", "operator": "In", "values": ["auto"]},
+                    {"key": "topology.ebs.csi.eks.amazonaws.com/zone", "operator": "In", "values": ["us-east-1b"]}]}]}}}}]}""");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(ec2).runInstances(eq(REGION), anyString(), eq("c7a.large"), eq(1), eq(1), isNull(), anyList(),
+                eq("subnet-b"), anyString(), anyList(), anyString(), anyString(), isNull(), isNull(), eq(0), isNull(),
+                isNull(), isNull(), anyString(), eq(false), isNull(), isNull(), isNull(), eq(false), isNull(), isNull());
+    }
+
+    /**
      * The 26-argument {@code runInstances} overload Auto Mode launches with, every argument matched as any; the user
      * data captured into {@code userData} when one is given.
      */
