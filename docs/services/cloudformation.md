@@ -490,6 +490,13 @@ list-typed `Paths` holds a single entry; read it with `Fn::Select` as you would 
 Deleting the stack removes the resources in dependency order and finally the organization itself.
 Deleting a resource that is already gone is tolerated.
 
+## EC2 instance block devices
+
+When CloudFormation launches an `AWS::EC2::Instance`, it passes `BlockDeviceMappings`
+to EC2. You can inspect the attached EBS volumes with `DescribeInstances` and
+`DescribeVolumes`. Floci does not apply mapping changes to a running instance
+during an in-place stack update.
+
 ## Auto Scaling Launch Configurations
 
 CloudFormation preserves an unchanged launch configuration and replaces it when its resolved

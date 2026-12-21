@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
@@ -7,6 +8,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -235,8 +237,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         Reservation reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                 securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
-                associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null, null,
-                false, privateIpAddress);
+                associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null,
+                blockDeviceMappings(props, engine, ltData), false, privateIpAddress);
         Instance instance = reservation.getInstances().get(0);
         r.setPhysicalId(instance.getInstanceId());
         r.getAttributes().put("InstanceId", instance.getInstanceId());
@@ -251,6 +253,28 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
         putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
         Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
+    }
+
+    private static List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings(
+            JsonNode props, CloudFormationTemplateEngine engine, LaunchTemplateData template) {
+        CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(engine);
+        JsonNode mappings = types.readProperty(INSTANCE, props, "BlockDeviceMappings");
+        types.finish();
+        if (mappings == null && template == null) {
+            return null;
+        }
+        List<LaunchTemplateData.BlockDeviceMapping> devices = new ArrayList<>();
+        if (mappings != null) {
+            for (JsonNode mapping : mappings) {
+                ObjectNode device = (ObjectNode) ApiShapeConverter.convert(mapping, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+                if (device.has("noDevice")) {
+                    // CloudFormation uses an empty map for the empty string EC2 expects.
+                    device.put("noDevice", "");
+                }
+                devices.add(MAPPER.treeToValue(device, LaunchTemplateData.BlockDeviceMapping.class));
+            }
+        }
+        return Ec2LaunchTemplateInputs.launchMappings(template, devices);
     }
 
     private Instance findInstance(String region, String instanceId) {

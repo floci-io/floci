@@ -14,8 +14,12 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.BlockDeviceMapping;
 import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
+import software.amazon.awssdk.services.ec2.model.InstanceBlockDeviceMapping;
+import software.amazon.awssdk.services.ec2.model.Volume;
+import software.amazon.awssdk.services.ec2.model.VolumeType;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -51,6 +55,56 @@ class CloudFormationEc2InstanceIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/ap-southeast-2/ec2/aws4_request";
     private static final String IAM_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/iam/aws4_request";
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void extraEbsVolumeMatchesRunInstances(boolean viaStack) {
+        String stackName = "cfn-ec2-ebs-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
+                  "ImageId":"ami-12345678","InstanceType":"t3.micro",
+                  "BlockDeviceMappings":[{"DeviceName":"/dev/sdf","Ebs":{
+                    "VolumeSize":37,"VolumeType":"gp3","DeleteOnTermination":false}}]
+                }}}, "Outputs":{"InstanceId":{"Value":{"Ref":"Server"}}}}
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            String id = viaStack
+                    ? CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template, "CREATE_COMPLETE"),
+                            "InstanceId")
+                    : client.runInstances(r -> r.imageId("ami-12345678").instanceType("t3.micro").minCount(1).maxCount(1)
+                            .blockDeviceMappings(BlockDeviceMapping.builder().deviceName("/dev/sdf")
+                                    .ebs(e -> e.volumeSize(37).volumeType(VolumeType.GP3).deleteOnTermination(false))
+                                    .build())).instances().getFirst().instanceId();
+            String volumeId = null;
+            try {
+                List<InstanceBlockDeviceMapping> devices = client.describeInstances(r -> r.instanceIds(id))
+                        .reservations().getFirst().instances().getFirst().blockDeviceMappings();
+                assertEquals(2, devices.size(), devices.toString());
+                InstanceBlockDeviceMapping data = devices.stream().filter(d -> "/dev/sdf".equals(d.deviceName()))
+                        .findFirst().orElseThrow();
+                volumeId = data.ebs().volumeId();
+                assertFalse(data.ebs().deleteOnTermination());
+                Volume volume = client.describeVolumes(r -> r.volumeIds(data.ebs().volumeId())).volumes().getFirst();
+                assertEquals(37, volume.size());
+                assertEquals(VolumeType.GP3, volume.volumeType());
+                assertEquals(1, volume.attachments().size());
+                assertEquals(id, volume.attachments().getFirst().instanceId());
+                assertEquals("/dev/sdf", volume.attachments().getFirst().device());
+                assertFalse(volume.attachments().getFirst().deleteOnTermination());
+            } finally {
+                if (viaStack) {
+                    CfnStackWaits.deleteStack(cfn, stackName);
+                } else {
+                    client.terminateInstances(r -> r.instanceIds(id));
+                }
+                if (volumeId != null) {
+                    String retained = volumeId;
+                    client.deleteVolume(r -> r.volumeId(retained));
+                }
+            }
+        }
+    }
 
     @Test
     void tagUpdatesPreserveServiceOwnedInstanceAndSubnetTags() {
