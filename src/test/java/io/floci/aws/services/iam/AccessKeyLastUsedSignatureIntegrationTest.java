@@ -4,6 +4,7 @@ import io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.AccessKeyUploads;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;

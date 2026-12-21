@@ -1540,7 +1540,9 @@ public class IamConditionContextResolver {
      * key the guide says such a request does not carry is left out
      * ({@link IamGlobalConditionKeys#notCarriedThroughEndpoint}), and each it says only such a request carries, for the
      * action ({@link IamGlobalConditionKeys#carriedThroughEndpoint}), takes what the endpoint gives it
-     * ({@link IamGlobalConditionKeys#endpointKeys}), none when the endpoint gives nothing.
+     * ({@link IamGlobalConditionKeys#endpointKeys}), none when the endpoint gives nothing. Each S3 key the action takes
+     * that holds a property of how the request was signed or sent takes the one the connection gives it
+     * ({@link #putSigningKeys}).
      */
     public static void putConnectionKeys(Map<String, List<String>> conditions, RequestConnection connection,
                                          String action) {
@@ -1555,6 +1557,7 @@ public class IamConditionContextResolver {
         IamGlobalConditionKeys.sentOverTlsKeys().forEach(key ->
                 putConnectionKey(conditions, key, Boolean.toString(connection.secure()), viaService));
         connection.headerKeys().forEach((key, value) -> putConnectionKey(conditions, key, value, viaService));
+        putSigningKeys(conditions, connection.signing(), connection.tlsVersion(), action, viaService);
         if (endpoint == null) {
             return;
         }
@@ -1563,6 +1566,55 @@ public class IamConditionContextResolver {
                     .filter(key -> IamGlobalConditionKeys.carriedThroughEndpoint(key, action))
                     .forEach(key -> putConnectionKey(conditions, key, endpoint.value(value), viaService));
         }
+    }
+
+    /**
+     * Each S3 key {@code action} takes that AWS's pages say holds a property of how the request was signed or sent
+     * ({@link S3ControlTagConditionKeys#signingKeys}), with the value {@code signing} or {@code tlsVersion} gives
+     * it: the value the way of signing gives, the algorithm signed with where it is a signature version's value, the
+     * age of the signature in the unit the pages give, the value of the header the key holds, or the TLS version, for
+     * a key given for the way and version of the signing. A key a call a service makes for its caller has redacted is
+     * left out of one, and a value the context already holds is kept.
+     */
+    public static void putSigningKeys(Map<String, List<String>> conditions, RequestSigning signing, String tlsVersion,
+                                      String action, boolean viaService) {
+        if (action == null) {
+            return;
+        }
+        S3ControlTagConditionKeys.signingKeys().forEach((key, facts) -> {
+            if (!S3ControlTagConditionKeys.takes(action, key) || viaService && facts.redactedOnServiceCalls()) {
+                return;
+            }
+            String value = switch (facts.valueFrom()) {
+                case S3ControlTagConditionKeys.AUTHENTICATION_METHOD ->
+                        facts.givenFor(signing) ? facts.values().get(signing.method()) : null;
+                case S3ControlTagConditionKeys.SIGNATURE_VERSION ->
+                        facts.givenFor(signing) && facts.values().containsValue(signing.algorithm())
+                                ? signing.algorithm() : null;
+                case S3ControlTagConditionKeys.SIGNATURE_AGE ->
+                        facts.givenFor(signing) && signing.signatureAge() != null && facts.unit() != null
+                                ? Long.toString(facts.unit().convert(signing.signatureAge())) : null;
+                case S3ControlTagConditionKeys.HEADER ->
+                        facts.givenFor(signing) ? signing.headers().get(facts.header()) : null;
+                case S3ControlTagConditionKeys.TLS_VERSION -> tlsVersion;
+                default -> null;
+            };
+            if (value != null && !value.isBlank()) {
+                conditions.putIfAbsent(key, List.of(value));
+            }
+        });
+    }
+
+    /**
+     * {@code conditions} with the S3 keys {@code signing} gives each of {@code actions} ({@link #putSigningKeys}), for
+     * a request whose signing no connection shows: a browser POST, signed in its form.
+     */
+    public static Map<String, List<String>> withSigningKeys(Map<String, List<String>> conditions,
+                                                            RequestSigning signing, Collection<String> actions) {
+        Map<String, List<String>> context = conditions == null ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(conditions);
+        actions.forEach(action -> putSigningKeys(context, signing, null, action, false));
+        return context.isEmpty() ? conditions : context;
     }
 
     private static boolean isForwardedCall(Map<String, List<String>> conditions) {

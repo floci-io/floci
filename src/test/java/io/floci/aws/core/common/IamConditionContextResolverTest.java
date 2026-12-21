@@ -61,6 +61,7 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HashMap;
@@ -977,6 +978,55 @@ class IamConditionContextResolverTest {
         conditions = resolver.resolve("ec2", "ec2:ModifyInstanceAttribute", queryRequest("ec2", query));
         assertEquals(List.of("t3.large"), conditions.get("ec2:Attribute/InstanceType"));
         assertFalse(conditions.containsKey("ec2:Attribute"));
+    }
+
+    /**
+     * Each S3 key of how a request was signed or sent holds what AWS's pages say: "REST-QUERY-STRING is the
+     * s3:authType value for query strings", the age of X-Amz-Date "only for presigned requests", the
+     * x-amz-content-sha256 header of a Signature Version 4 or 4A request "that use[s] the Authorization header", the
+     * algorithm where it is a signature version's value, and the TLS version, for an action that takes each.
+     */
+    @Test
+    void theSigningKeysHoldHowTheRequestWasSignedAndSent() {
+        Map<String, String> unsignedPayload = Map.of("x-amz-content-sha256", "UNSIGNED-PAYLOAD");
+        Map<String, List<String>> presigned = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(presigned, new RequestConnection("10.0.0.1", true, Map.of(),
+                null, new RequestSigning(RequestSigning.QUERY_STRING, "AWS4-HMAC-SHA256", Duration.ofSeconds(90),
+                unsignedPayload), "1.3"), "s3:GetObject");
+        assertEquals(List.of("REST-QUERY-STRING"), presigned.get("s3:authType"));
+        assertEquals(List.of("90000"), presigned.get("s3:signatureAge"));
+        assertEquals(List.of("AWS4-HMAC-SHA256"), presigned.get("s3:signatureversion"));
+        assertEquals(List.of("1.3"), presigned.get("s3:TlsVersion"));
+        assertFalse(presigned.containsKey("s3:x-amz-content-sha256"));
+
+        Map<String, List<String>> header = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(header, new RequestConnection("10.0.0.1", false, Map.of(),
+                null, new RequestSigning(RequestSigning.AUTHORIZATION_HEADER, "AWS4-HMAC-SHA256",
+                Duration.ofSeconds(90), unsignedPayload), null), "s3:PutObject");
+        assertEquals(List.of("REST-HEADER"), header.get("s3:authType"));
+        assertEquals(List.of("UNSIGNED-PAYLOAD"), header.get("s3:x-amz-content-sha256"));
+        assertFalse(header.containsKey("s3:signatureAge"));
+        assertFalse(header.containsKey("s3:TlsVersion"));
+
+        Map<String, List<String>> asymmetric = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(asymmetric, new RequestConnection("10.0.0.1", false, Map.of(),
+                null, new RequestSigning(RequestSigning.AUTHORIZATION_HEADER, "AWS4-ECDSA-P256-SHA256", null,
+                unsignedPayload), null), "s3:PutObject");
+        assertEquals(List.of("REST-HEADER"), asymmetric.get("s3:authType"));
+        assertFalse(asymmetric.containsKey("s3:signatureversion"));
+        assertEquals(List.of("UNSIGNED-PAYLOAD"), asymmetric.get("s3:x-amz-content-sha256"));
+
+        Map<String, List<String>> notTaken = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(notTaken, new RequestConnection("10.0.0.1", true, Map.of(),
+                null, new RequestSigning(RequestSigning.QUERY_STRING, "AWS4-HMAC-SHA256", Duration.ofSeconds(90),
+                Map.of()), "1.3"), "s3:PutAccessPointPublicAccessBlock");
+        assertTrue(notTaken.keySet().stream().noneMatch(key -> key.startsWith("s3:")));
+
+        Map<String, List<String>> form = IamConditionContextResolver.withSigningKeys(null,
+                RequestSigning.postForm("AWS4-HMAC-SHA256", "20261221T115900Z", Instant.parse("2026-12-21T12:00:00Z")),
+                List.of("s3:PutObject"));
+        assertEquals(List.of("POST"), form.get("s3:authType"));
+        assertEquals(List.of("60000"), form.get("s3:signatureAge"));
     }
 
     /**
