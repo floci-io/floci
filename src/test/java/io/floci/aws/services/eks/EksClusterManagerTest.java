@@ -8652,4 +8652,129 @@ class EksClusterManagerTest {
                     anyInt());
         }
     }
+
+    /** The block storage driver's node part in Auto Mode's worker instances, whose kubelet registered a Ready node. */
+    @Nested
+    class ReconcileBlockStorageWorkers {
+
+        private EksClusterManager manager;
+        private Cluster cluster;
+        private Instance worker;
+        private Map<Instance, String> workers;
+
+        @BeforeEach
+        void setUp(@TempDir Path dataPath) {
+            EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+            // Where a cluster whose driver ran keeps its manifest; none here.
+            when(config.services().eks().dataPath()).thenReturn(dataPath.toString());
+            manager = Mockito.spy(EksClusterManagers.create(
+                    Mockito.mock(ContainerBuilder.class), Mockito.mock(ContainerLifecycleManager.class),
+                    Mockito.mock(ContainerDetector.class), Mockito.mock(PortAllocator.class),
+                    Mockito.mock(DockerHostResolver.class), Mockito.mock(EcrRegistryManager.class),
+                    config, Mockito.mock(RegionResolver.class), null));
+            cluster = new Cluster();
+            cluster.setName("ebs");
+            cluster.setContainerId("cid");
+            cluster.setStorageConfig(new StorageConfig(new BlockStorage(true)));
+            worker = new Instance();
+            worker.setInstanceId("i-0worker");
+            worker.setOwnerId("000000000000");
+            worker.setRegion("us-east-1");
+            worker.setDockerContainerId("worker-cid");
+            workers = Map.of(worker, "i-0worker.ec2.internal");
+        }
+
+        /** Reconciles the workers and waits for the task it queued, if any, to finish. */
+        private void reconcile() {
+            manager.reconcileBlockStorageWorkers(cluster, "us-east-1", workers);
+            await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(20))
+                    .until(() -> !manager.blockStorageWorkerTaskQueued(worker));
+        }
+
+        /** A worker gets the node part once in each boot: again after it starts again or reboots, not on every pass. */
+        @Test
+        void aWorkerGetsTheNodePartOnceInEachBoot() {
+            doReturn(true).when(manager).reconcileBlockStorageWorker(any(), anyString(), any(), anyString(),
+                    Mockito.anyBoolean());
+
+            reconcile();
+            reconcile();
+            verify(manager, times(1)).reconcileBlockStorageWorker(cluster, "us-east-1", worker,
+                    "i-0worker.ec2.internal", true);
+
+            manager.instanceNetworkGone(worker);
+            manager.instanceNetworkReady(worker, "10.0.0.1");
+            reconcile();
+            verify(manager, times(2)).reconcileBlockStorageWorker(cluster, "us-east-1", worker,
+                    "i-0worker.ec2.internal", true);
+        }
+
+        /** A start that failed is tried again on the next pass. */
+        @Test
+        void aStartThatFailedIsTriedAgain() {
+            doReturn(false).when(manager).reconcileBlockStorageWorker(any(), anyString(), any(), anyString(),
+                    Mockito.anyBoolean());
+
+            reconcile();
+            reconcile();
+
+            verify(manager, times(2)).reconcileBlockStorageWorker(cluster, "us-east-1", worker,
+                    "i-0worker.ec2.internal", true);
+        }
+
+        /** Block storage turned off stops the node part in a worker that ran it, and only once. */
+        @Test
+        void blockStorageTurnedOffStopsTheNodePart() {
+            doReturn(true).when(manager).reconcileBlockStorageWorker(any(), anyString(), any(), anyString(),
+                    Mockito.anyBoolean());
+            reconcile();
+            cluster.setStorageConfig(new StorageConfig(new BlockStorage(false)));
+
+            reconcile();
+            reconcile();
+
+            verify(manager, times(1)).reconcileBlockStorageWorker(cluster, "us-east-1", worker,
+                    "i-0worker.ec2.internal", false);
+        }
+
+        /** A cluster whose driver never ran asks no worker anything while block storage is off. */
+        @Test
+        void aClusterWhoseDriverNeverRanAsksNoWorker() {
+            cluster.setStorageConfig(new StorageConfig(new BlockStorage(false)));
+
+            reconcile();
+
+            verify(manager, never()).reconcileBlockStorageWorker(any(), anyString(), any(), anyString(),
+                    Mockito.anyBoolean());
+        }
+
+        /** A worker's start imports the driver's image and starts the node part alone, named as its node. */
+        @Test
+        void aWorkersStartRunsTheNodePartAlone() throws Exception {
+            doReturn("floci/ebs:local").when(manager).blockStorageDriverDockerImage();
+            doReturn("docker.io/floci/ebs:local").when(manager).importBlockStorageDriverImage("worker-cid",
+                    "floci/ebs:local");
+            Mockito.doReturn(new ContainerExec.Result(0, "", "", false))
+                    .when(manager).execInContainerForResult(anyString(), any(String[].class), anyInt());
+
+            assertTrue(manager.reconcileBlockStorageWorker(cluster, "us-east-1", worker, "i-0worker.ec2.internal",
+                    true));
+
+            verify(manager).execInContainerForResult(eq("worker-cid"), eq(EksAutoModeBlockStorageDriver
+                    .workerStartCommand("docker.io/floci/ebs:local", "us-east-1", "i-0worker.ec2.internal")), anyInt());
+        }
+
+        /** A stop asks the worker first, and stops nothing in one that runs none of the driver's containers. */
+        @Test
+        void aStopInAWorkerRunningNoneOfTheDriverStopsNothing() {
+            Mockito.doReturn(new ContainerExec.Result(1, "", "", false)).when(manager).execInContainerForResult(
+                    eq("worker-cid"), eq(EksAutoModeBlockStorageDriver.presentCommand()), anyInt());
+
+            assertTrue(manager.reconcileBlockStorageWorker(cluster, "us-east-1", worker, "i-0worker.ec2.internal",
+                    false));
+
+            verify(manager, never()).execInContainerForResult(eq("worker-cid"),
+                    eq(EksAutoModeBlockStorageDriver.stopCommand()), anyInt());
+        }
+    }
 }

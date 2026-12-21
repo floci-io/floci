@@ -126,6 +126,8 @@ final class EksAutoModeBlockStorageDriver {
     // Any Region Floci accepts, those it allows beyond its partitions' included.
     private static final Pattern REGION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]*");
     private static final Pattern URL = Pattern.compile("https?://([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+])(:[0-9]+)?");
+    // A Kubernetes node name, as Floci names an instance's node.
+    private static final Pattern NODE_NAME = Pattern.compile("[a-z0-9]([a-z0-9.-]*[a-z0-9])?");
 
     private EksAutoModeBlockStorageDriver() {
     }
@@ -140,13 +142,36 @@ final class EksAutoModeBlockStorageDriver {
         require(archive, Pattern.compile("/[A-Za-z0-9._/-]+"), "archive");
         require(imageId, Pattern.compile("sha256:[0-9a-f]{64}"), "imageId");
         require(image, IMAGE, "image");
-        return sh(List.of(
-                "set -eu",
-                "ctr -n " + NAMESPACE + " images import '" + archive + "' >/dev/null",
+        List<String> lines = new ArrayList<>();
+        lines.add("set -eu");
+        lines.addAll(runtimeLines());
+        lines.addAll(List.of(
+                // containerd's transfer service, which an import uses by default, unpacks only for the snapshotters
+                // its config names; a local import unpacks for the one set.
+                "ctr -n " + NAMESPACE + " images import ${CONTAINERD_SNAPSHOTTER:+--local} '" + archive + "' >/dev/null",
                 "rm -f '" + archive + "'",
                 "ctr -n " + NAMESPACE + " images ls -q | while read -r ref; do [ \"$ref\" = '" + image + "' ]"
                         + " || ctr -n " + NAMESPACE + " images rm \"$ref\" >/dev/null; done",
                 "echo '" + imageId + " " + image + "' > '" + IMAGE_ID_FILE + "'"));
+        return sh(lines);
+    }
+
+    /**
+     * Lines that set up {@code ctr} as the kubelet's runtime runs containers in a node with a containerd of its own (an
+     * Auto Mode worker): the snapshotter its CRI unpacks images with ({@code CONTAINERD_SNAPSHOTTER}), which a worker
+     * image sets where overlay can't stack on the instance container's own root, and {@code CG} set when its runc
+     * uses systemd's cgroups, under which a container gets a cgroup only through a systemd unit ({@code cg <name>}).
+     * Where {@code containerd config dump} gives neither, or ctr's own default snapshotter (the k3s node, whose
+     * containerd is k3s's), ctr's defaults stay.
+     */
+    private static List<String> runtimeLines() {
+        return List.of(
+                "CFG=$(containerd config dump 2>/dev/null || true)",
+                "S=$(printf '%s\\n' \"$CFG\" | sed -n \"/io.containerd.cri.v1.images'\\]/,/^ *\\[/s/^ *snapshotter ="
+                        + " '\\([A-Za-z0-9_.-]*\\)'.*/\\1/p\" | head -n 1)",
+                "[ -z \"$S\" ] || [ \"$S\" = overlayfs ] || export CONTAINERD_SNAPSHOTTER=\"$S\"",
+                "CG=''; if printf '%s\\n' \"$CFG\" | grep -q '^ *SystemdCgroup = true'; then CG=1; fi",
+                "cg() { [ -z \"$CG\" ] || echo \"--runc-systemd-cgroup --cgroup system.slice:" + NAMESPACE + ":$1\"; }");
     }
 
     /**
@@ -170,7 +195,6 @@ final class EksAutoModeBlockStorageDriver {
         String run = "ctr -n " + NAMESPACE + " run -d --net-host --label containerd.io/restart.status=running";
         String kubeconfig = mount(KUBECONFIG, "/kubeconfig", "rbind:ro");
         String controllerSocket = mount(STATE_DIR + "/controller", "/csi", "rbind:rw");
-        String nodeSocket = mount(PLUGIN_DIR, "/csi", "rbind:rw");
         String topology = autoModeNode ? "" : env(COMPUTE_TYPE_TOPOLOGY_ENV, "false");
         String sidecar = " --csi-address=/csi/csi.sock --kubeconfig=/kubeconfig --leader-election=true"
                 + " --leader-election-namespace=kube-system --timeout=60s";
@@ -205,16 +229,57 @@ final class EksAutoModeBlockStorageDriver {
             lines.add(run + controllerSocket + kubeconfig + log(sidecarName) + " '" + image + "' ebs-" + sidecarName
                     + " /bin/csi-" + sidecarName + sidecar);
         }
-        lines.add(run + " --privileged --rootfs-propagation rshared"
-                + mount("/var/lib/kubelet", "/var/lib/kubelet", "rbind:rshared:rw") + mount("/dev", "/dev", "rbind:rw")
-                + nodeSocket + kubeconfig + env("AWS_REGION", region) + topology + " --env CSI_NODE_NAME=\"$NODE\""
-                + log("node") + " '" + image + "' ebs-node /bin/aws-ebs-csi-driver node"
-                + " --endpoint=unix:///csi/csi.sock --kubeconfig=/kubeconfig --metadata-sources=kubernetes");
-        lines.add(waitForSocket(PLUGIN_DIR + "/csi.sock"));
-        lines.add(run + nodeSocket + mount("/var/lib/kubelet/plugins_registry", "/registration", "rbind:rw")
-                + log("registrar") + " '" + image + "' ebs-registrar /bin/csi-node-driver-registrar"
-                + " --csi-address=/csi/csi.sock --kubelet-registration-path=" + PLUGIN_DIR + "/csi.sock");
+        // The node part reads the node's instance from its Node, through the server's kubeconfig.
+        lines.addAll(nodeLines(run, image, region, topology + kubeconfig, "\"$NODE\"",
+                " --kubeconfig=/kubeconfig --metadata-sources=kubernetes", false));
         return sh(withPidFileRemoved(lines));
+    }
+
+    /**
+     * The command that starts the driver's node part alone, the node plugin and its registrar, in an Auto Mode worker
+     * instance whose kubelet registered the node {@code nodeName}, replacing containers an earlier start left:
+     * {@code image} as containerd names it, the cluster's {@code region}. The worker holds no kubeconfig of the cluster,
+     * so the plugin reads its instance from the instance metadata service, as on AWS; the volumes and the node carry
+     * Auto Mode's compute-type topology. Volumes it mounts reach the kubelet through the instance's root mount, made
+     * shared first.
+     */
+    static String[] workerStartCommand(String image, String region, String nodeName) {
+        require(image, IMAGE, "image");
+        require(region, REGION, "region");
+        require(nodeName, NODE_NAME, "nodeName");
+        String run = "mine; ctr -n " + NAMESPACE + " run -d --net-host --label containerd.io/restart.status=running";
+        List<String> lines = new ArrayList<>();
+        lines.add(START_MARKER);
+        lines.addAll(stopLines(true));
+        lines.add("mkdir -p '" + PLUGIN_DIR + "' /var/lib/kubelet/plugins_registry");
+        lines.add("mine() { [ \"$(cat '" + START_PID_FILE + "' 2>/dev/null)\" = \"$$\" ] || { echo 'start stopped' >&2;"
+                + " exit 1; }; }");
+        lines.add("mount --make-rshared /");
+        lines.addAll(runtimeLines());
+        lines.addAll(nodeLines(run, image, region, "", "'" + nodeName + "'", " --metadata-sources=imds", true));
+        return sh(withPidFileRemoved(lines));
+    }
+
+    /**
+     * The node plugin's and its registrar's starts, through {@code run}: the plugin with {@code options} (environment
+     * and mounts), named {@code nodeName} (a shell word), reading its instance as {@code metadata} says; in a node whose
+     * runtime {@link #runtimeLines} read ({@code worker}), each in the cgroup that runtime gives it.
+     */
+    private static List<String> nodeLines(String run, String image, String region, String options, String nodeName,
+                                          String metadata, boolean worker) {
+        String nodeSocket = mount(PLUGIN_DIR, "/csi", "rbind:rw");
+        String nodeCgroup = worker ? " $(cg ebs-node)" : "";
+        String registrarCgroup = worker ? " $(cg ebs-registrar)" : "";
+        return List.of(
+                run + nodeCgroup + " --privileged --rootfs-propagation rshared"
+                        + mount("/var/lib/kubelet", "/var/lib/kubelet", "rbind:rshared:rw") + mount("/dev", "/dev", "rbind:rw")
+                        + nodeSocket + options + env("AWS_REGION", region) + " --env CSI_NODE_NAME=" + nodeName
+                        + log("node") + " '" + image + "' ebs-node /bin/aws-ebs-csi-driver node"
+                        + " --endpoint=unix:///csi/csi.sock" + metadata,
+                waitForSocket(PLUGIN_DIR + "/csi.sock"),
+                run + registrarCgroup + nodeSocket + mount("/var/lib/kubelet/plugins_registry", "/registration", "rbind:rw")
+                        + log("registrar") + " '" + image + "' ebs-registrar /bin/csi-node-driver-registrar"
+                        + " --csi-address=/csi/csi.sock --kubelet-registration-path=" + PLUGIN_DIR + "/csi.sock");
     }
 
     /** {@code lines}, then the start's pid file removed, if it still names this start. */

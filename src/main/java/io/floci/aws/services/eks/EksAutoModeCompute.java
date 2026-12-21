@@ -202,6 +202,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         // Read before the pass may stop, so a pool whose last node went shows none.
         JsonNode poolList = read(cluster, "nodepools");
         updatePoolStatus(cluster, region, poolList, launched, nodesByName);
+        clusterManager.reconcileBlockStorageWorkers(cluster, region, readyWorkers(region, launched, nodesByName));
         // The cluster's node runs user pods only while Auto Mode's nodes can't, by the pools as they are now.
         Map<String, CatalogImage> workerImages = clusterManager.autoModeWorkerImages(cluster);
         clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId(), EksAutoModeNodes.nodePools(poolList),
@@ -1326,6 +1327,23 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     /** The cluster's Auto Mode instances in one of {@code states}, found by the tags they were launched with. */
+    /**
+     * Of {@code launched}, the instances whose own kubelet registered a node that is Ready, by the node's name: where the
+     * block storage driver's node part runs.
+     */
+    private Map<Instance, String> readyWorkers(String region, List<Instance> launched, Map<String, JsonNode> nodesByName) {
+        Map<Instance, String> ready = new LinkedHashMap<>();
+        for (Instance instance : launched) {
+            String nodeName = clusterManager.deriveInstanceNodeName(instance, region);
+            JsonNode node = nodesByName.get(nodeName);
+            if (node != null && "True".equals(EksAutoModeNodes.conditionStatus(node, "Ready"))
+                    && clusterManager.kubeletRegistersNode(instance)) {
+                ready.put(instance, nodeName);
+            }
+        }
+        return ready;
+    }
+
     List<Instance> instancesOf(Cluster cluster, String region, String... states) {
         Map<String, List<String>> filters = Map.of(
                 "tag:" + CLUSTER_TAG, List.of(cluster.getName()),

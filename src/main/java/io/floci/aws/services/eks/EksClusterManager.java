@@ -395,6 +395,19 @@ public class EksClusterManager
     /** Held to mint or revoke a cluster's block storage token, briefly, unlike {@link #blockStorageDriverLocks}. */
     private final StripedLocks blockStorageTokenLocks = new StripedLocks(256);
     /**
+     * By {@link #workerKey}: how many times the worker instance's namespace came up or went, so a start of the driver's
+     * node part done before the instance stopped, started again or rebooted isn't taken for one in the new boot.
+     */
+    private final Map<String, Long> workerBoots = new ConcurrentHashMap<>();
+    /** By {@link #workerKey}: whether the driver's node part runs in the worker, as known in the boot recorded. */
+    private final Map<String, WorkerDriver> blockStorageWorkerDrivers = new ConcurrentHashMap<>();
+    /** By {@link #workerKey}: the workers with a start or stop of the driver's node part queued or running. */
+    private final Set<String> blockStorageWorkerTasks = ConcurrentHashMap.newKeySet();
+
+    /** Whether the driver's node part runs in a worker ({@code running}), as known in the worker's boot {@code boot}. */
+    private record WorkerDriver(long boot, boolean running) {
+    }
+    /**
      * By account, Region and instance id: the running worker nodes, EC2 instances a cluster owns, whose namespace holds
      * the Pod Identity forward while the cluster runs with the add-on. Kept for a cluster not running yet, as when EC2
      * restores its instances before EKS adopts its clusters: they get the forward once its node starts or is adopted.
@@ -3890,6 +3903,94 @@ public class EksClusterManager
     }
 
     /**
+     * Brings the driver's node part in each of {@code workers}, the cluster's Auto Mode instances whose kubelet
+     * registered a Ready node, by the node's name, to what the cluster's block storage says: started in a worker that
+     * doesn't run it since its namespace last came up, stopped in one that does while block storage is off. In the
+     * background, one task per worker at a time; a worker already as it should be takes nothing. The cluster's own node
+     * is {@link #blockStorageDriverChanged}'s.
+     */
+    void reconcileBlockStorageWorkers(Cluster cluster, String region, Map<Instance, String> workers) {
+        if (config.services().eks().mock() || workers.isEmpty()) {
+            return;
+        }
+        boolean on = StorageConfig.blockStorageOn(cluster.getStorageConfig());
+        // Off in a cluster whose driver never ran, as this Floci or the manifest a run left knows: a worker has the node
+        // part only if this Floci started it there.
+        boolean driverRan = on || blockStorageDriversStarted.contains(clusterResourceName(cluster))
+                || Files.exists(localClusterFile(cluster, "auto-mode", BLOCK_STORAGE_MANIFEST_FILE));
+        workers.forEach((instance, nodeName) -> {
+            String key = workerKey(instance);
+            long boot = workerBoots.getOrDefault(key, 0L);
+            WorkerDriver known = blockStorageWorkerDrivers.get(key);
+            boolean upToDate = known != null && known.boot() == boot && known.running() == on;
+            boolean mayRun = driverRan || known != null && known.running();
+            if (instance.getDockerContainerId() == null || upToDate || !mayRun || !blockStorageWorkerTasks.add(key)) {
+                return;
+            }
+            guestSetupExecutor.execute(() -> {
+                try {
+                    if (reconcileBlockStorageWorker(cluster, region, instance, nodeName, on)) {
+                        // Recorded only for the boot it was done in.
+                        if (workerBoots.getOrDefault(key, 0L) == boot) {
+                            blockStorageWorkerDrivers.put(key, new WorkerDriver(boot, on));
+                        }
+                    }
+                } finally {
+                    blockStorageWorkerTasks.remove(key);
+                }
+            });
+        });
+    }
+
+    /** Whether a start or stop of the driver's node part in the worker {@code instance} is queued or running. */
+    boolean blockStorageWorkerTaskQueued(Instance instance) {
+        return blockStorageWorkerTasks.contains(workerKey(instance));
+    }
+
+    /**
+     * Starts ({@code on}) or stops the driver's node part in the worker {@code instance}, whose node is {@code nodeName};
+     * false when that failed, so the next reconcile tries again.
+     */
+    boolean reconcileBlockStorageWorker(Cluster cluster, String region, Instance instance, String nodeName,
+                                        boolean on) {
+        String containerId = instance.getDockerContainerId();
+        try {
+            if (!on) {
+                long present = execInContainerForResult(containerId, EksAutoModeBlockStorageDriver.presentCommand(),
+                        30).exitCode();
+                if (present == 1) {
+                    return true;
+                }
+                ContainerExec.Result stopped = present == 0 ? execInContainerForResult(containerId,
+                        EksAutoModeBlockStorageDriver.stopCommand(), EksAutoModeBlockStorageDriver.STOP_TIMEOUT_SECONDS)
+                        : null;
+                if (stopped == null || stopped.exitCode() != 0) {
+                    LOG.warnv("Could not stop the EKS Auto Mode block storage driver on node {0} of cluster {1}: {2}",
+                            nodeName, cluster.getName(), stopped == null ? "containerd can't be asked" : stopped.summary());
+                    return false;
+                }
+                return true;
+            }
+            String image = importBlockStorageDriverImage(containerId, blockStorageDriverDockerImage());
+            ContainerExec.Result started = execInContainerForResult(containerId,
+                    EksAutoModeBlockStorageDriver.workerStartCommand(image, region, nodeName),
+                    EksAutoModeBlockStorageDriver.START_TIMEOUT_SECONDS);
+            if (started.exitCode() != 0) {
+                LOG.warnv("Could not start the EKS Auto Mode block storage driver on node {0} of cluster {1}: {2}",
+                        nodeName, cluster.getName(), started.summary());
+                return false;
+            }
+            LOG.infov("Started the EKS Auto Mode block storage driver on node {0} of cluster {1}", nodeName,
+                    cluster.getName());
+            return true;
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not start or stop the EKS Auto Mode block storage driver on node {0} of cluster {1}",
+                    nodeName, cluster.getName());
+            return false;
+        }
+    }
+
+    /**
      * The driver's image as Docker names it, built the first time when Floci's own recipe is configured, pulled when
      * another image is and it is missing.
      */
@@ -3918,7 +4019,7 @@ public class EksClusterManager
      * The driver's {@code image} as the node's containerd names it, imported into the node unless the node already
      * holds the same image under that name.
      */
-    private String importBlockStorageDriverImage(String containerId, String image) throws Exception {
+    String importBlockStorageDriverImage(String containerId, String image) throws Exception {
         DockerClient docker = lifecycleManager.getDockerClient();
         String imageId = docker.inspectImageCmd(image).exec().getId();
         String containerdImage = containerdImageName(image);
@@ -4820,6 +4921,10 @@ public class EksClusterManager
      */
     @Override
     public void instanceNetworkReady(Instance instance, String flociHost) {
+        if (instance != null) {
+            // A new boot, in which reconcileBlockStorageWorkers starts the driver's node part again.
+            workerBoots.merge(workerKey(instance), 1L, Long::sum);
+        }
         if (!podIdentityForwardEnabled() || instance == null || instance.getDockerContainerId() == null) {
             return;
         }
@@ -4854,6 +4959,11 @@ public class EksClusterManager
             String state = instance.getState() == null ? null : instance.getState().getName();
             if (InstanceState.shuttingDown().getName().equals(state) || InstanceState.terminated().getName().equals(state)) {
                 terminatedWorkers.put(workerKey(instance), Boolean.TRUE);
+                // Gone for good, and the driver's node part with it.
+                blockStorageWorkerDrivers.remove(workerKey(instance));
+                workerBoots.remove(workerKey(instance));
+            } else {
+                workerBoots.merge(workerKey(instance), 1L, Long::sum);
             }
         }
     }

@@ -89,6 +89,37 @@ class EksAutoModeBlockStorageDriverTest {
     }
 
     /**
+     * In an Auto Mode worker the node part runs alone, the plugin and its registrar: no controller, no credentials, no
+     * kubeconfig of the cluster. The plugin is named as the worker's node, reads its instance from the instance metadata
+     * service as on AWS, and keeps Auto Mode's compute-type topology; the instance's root mount is made shared first.
+     */
+    @Test
+    void aWorkerRunsTheNodePartAloneReadingItsInstanceFromImds() {
+        List<String> lines = lines(EksAutoModeBlockStorageDriver.workerStartCommand(IMAGE, "eu-central-1",
+                "i-0123456789abcdef0.eu-central-1.compute.internal"));
+        String node = line(lines, "mine; ctr -n floci run", " ebs-node ");
+
+        assertTrue(node.contains(" --env CSI_NODE_NAME='i-0123456789abcdef0.eu-central-1.compute.internal'"), node);
+        assertTrue(node.endsWith(" --endpoint=unix:///csi/csi.sock --metadata-sources=imds"), node);
+        assertTrue(node.contains(" --rootfs-propagation rshared"
+                + " --mount type=bind,src=/var/lib/kubelet,dst=/var/lib/kubelet,options=rbind:rshared:rw"), node);
+        assertTrue(!node.contains("kubeconfig") && !node.contains("FLOCI_COMPUTE_TYPE_TOPOLOGY"), node);
+        line(lines, "mine; ctr -n floci run", " ebs-registrar ");
+        assertEquals(2, lines.stream().filter(l -> l.startsWith("mine; ctr -n floci run")).count(), lines.toString());
+        assertTrue(lines.indexOf("mount --make-rshared /") < lines.indexOf(node), lines.toString());
+        // As the kubelet's runtime runs containers there: its snapshotter, and its cgroups under systemd.
+        assertTrue(lines.contains("[ -z \"$S\" ] || [ \"$S\" = overlayfs ] || export CONTAINERD_SNAPSHOTTER=\"$S\""), lines.toString());
+        assertTrue(node.startsWith("mine; ctr -n floci run -d --net-host --label containerd.io/restart.status=running"
+                + " $(cg ebs-node) --privileged"), node);
+        assertTrue(line(lines, "mine; ctr -n floci run", " ebs-registrar ").contains(" $(cg ebs-registrar) "),
+                lines.toString());
+        assertTrue(lines.stream().noneMatch(l -> l.contains("kubectl") || l.contains("AWS_CONTAINER")
+                || l.contains("controller-token")), lines.toString());
+        // The same pid file guards it as the cluster node's start, so a stop ends it.
+        assertEquals("mine; rm -f '/var/lib/floci/ebs-csi/start.pid'", lines.get(lines.size() - 1));
+    }
+
+    /**
      * Volumes the local-path provisioner made under the driver's name are relabelled with its own name by a command of
      * their own, which Floci runs before it builds the driver's image, not by the driver's start.
      */
@@ -324,20 +355,30 @@ class EksAutoModeBlockStorageDriverTest {
                 "demo", "eu-central-1", "http://h:1/x'", true));
         assertThrows(IllegalArgumentException.class, () -> EksAutoModeBlockStorageDriver.importCommand(
                 "/var/lib/floci/ebs-csi/image.tar", "sha256:nothex", IMAGE));
+        assertThrows(IllegalArgumentException.class, () -> EksAutoModeBlockStorageDriver.workerStartCommand(IMAGE,
+                "eu-central-1", "node' x"));
+        assertThrows(IllegalArgumentException.class, () -> EksAutoModeBlockStorageDriver.workerStartCommand(IMAGE,
+                "eu-central-1", "Node-1"));
     }
 
     /** The import records the image's ID with its name, removes the archive, and the images earlier imports left. */
     @Test
     void theImportRecordsTheImagesIdAndRemovesTheArchiveAndOlderImages() {
         String id = "sha256:" + "a".repeat(64);
-        assertArrayEquals(new String[]{"sh", "-c", String.join("\n",
-                        "set -eu",
-                        "ctr -n floci images import '/var/lib/floci/ebs-csi/image.tar' >/dev/null",
+        List<String> lines = lines(EksAutoModeBlockStorageDriver.importCommand("/var/lib/floci/ebs-csi/image.tar", id,
+                IMAGE));
+
+        assertEquals("set -eu", lines.get(0));
+        // Unpacked with the snapshotter the node's kubelet runtime uses, where it names one (a worker's containerd).
+        assertTrue(lines.contains("[ -z \"$S\" ] || [ \"$S\" = overlayfs ] || export CONTAINERD_SNAPSHOTTER=\"$S\""), lines.toString());
+        assertEquals(List.of(
+                        "ctr -n floci images import ${CONTAINERD_SNAPSHOTTER:+--local} '/var/lib/floci/ebs-csi/image.tar'"
+                                + " >/dev/null",
                         "rm -f '/var/lib/floci/ebs-csi/image.tar'",
                         "ctr -n floci images ls -q | while read -r ref; do [ \"$ref\" = '" + IMAGE + "' ]"
                                 + " || ctr -n floci images rm \"$ref\" >/dev/null; done",
-                        "echo '" + id + " " + IMAGE + "' > '/var/lib/floci/ebs-csi/image-id'")},
-                EksAutoModeBlockStorageDriver.importCommand("/var/lib/floci/ebs-csi/image.tar", id, IMAGE));
+                        "echo '" + id + " " + IMAGE + "' > '/var/lib/floci/ebs-csi/image-id'"),
+                lines.subList(lines.size() - 4, lines.size()));
     }
 
     /** containerd names Docker's short image names with their registry and Docker Hub's library. */
