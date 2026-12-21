@@ -51,6 +51,9 @@ final class EksAutoModeBlockStorageDriver {
     static final String TOKEN_FILE_NAME = "controller-token";
     static final String TOKEN_FILE = STATE_DIR + "/" + TOKEN_FILE_NAME;
 
+    /** Set to {@code false}, the driver's plugin leaves Auto Mode's compute-type topology segment out. */
+    static final String COMPUTE_TYPE_TOPOLOGY_ENV = "FLOCI_COMPUTE_TYPE_TOPOLOGY";
+
     /** The containers, in the order they start; stopped in the reverse order. */
     static final List<String> CONTAINERS = List.of("ebs-controller", "ebs-provisioner", "ebs-attacher",
             "ebs-resizer", "ebs-node", "ebs-registrar");
@@ -151,13 +154,13 @@ final class EksAutoModeBlockStorageDriver {
      * containerd names it, the cluster's {@code clusterName} and {@code region}, the {@code flociEndpoint} the node
      * reaches Floci at. The controller reads the token that gets it the cluster role's credentials from
      * {@value #TOKEN_FILE}, which Floci writes before the start, so it is in neither the command nor the container's
-     * spec. The node part,
-     * which mounts volumes and labels the node with Auto Mode's {@code eks.amazonaws.com/compute-type: auto} topology,
-     * runs only with {@code nodePlugin}: on a node Floci keeps as an Auto Mode node, as on AWS, where only Auto Mode's
-     * nodes take its volumes.
+     * spec. The node part mounts volumes. On a node Floci keeps as an Auto Mode node ({@code autoModeNode}) the
+     * volumes and the node carry Auto Mode's {@code eks.amazonaws.com/compute-type: auto} topology, as on AWS; on the
+     * node of a cluster that turned Auto Mode on later neither does, so that node, which on AWS takes no such volume,
+     * keeps the volumes main gave it, and isn't relabelled an Auto Mode node.
      */
     static String[] startCommand(String image, String clusterName, String region, String flociEndpoint,
-                                 boolean nodePlugin) {
+                                 boolean autoModeNode) {
         require(image, IMAGE, "image");
         require(clusterName, CLUSTER_NAME, "clusterName");
         require(region, REGION, "region");
@@ -168,6 +171,7 @@ final class EksAutoModeBlockStorageDriver {
         String kubeconfig = mount(KUBECONFIG, "/kubeconfig", "rbind:ro");
         String controllerSocket = mount(STATE_DIR + "/controller", "/csi", "rbind:rw");
         String nodeSocket = mount(PLUGIN_DIR, "/csi", "rbind:rw");
+        String topology = autoModeNode ? "" : env(COMPUTE_TYPE_TOPOLOGY_ENV, "false");
         String sidecar = " --csi-address=/csi/csi.sock --kubeconfig=/kubeconfig --leader-election=true"
                 + " --leader-election-namespace=kube-system --timeout=60s";
 
@@ -189,7 +193,7 @@ final class EksAutoModeBlockStorageDriver {
                 + mount(TOKEN_FILE, "/var/run/floci/token", "rbind:ro")
                 // The node's names, so a Floci host given by name (host.docker.internal) resolves as in the node.
                 + mount("/etc/hosts", "/etc/hosts", "rbind:ro") + mount("/etc/resolv.conf", "/etc/resolv.conf", "rbind:ro")
-                + env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "/var/run/floci/token")
+                + env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "/var/run/floci/token") + topology
                 + log("controller") + " '" + image + "' ebs-controller /bin/aws-ebs-csi-driver controller"
                 + " --endpoint=unix:///csi/csi.sock --k8s-tag-cluster-id=" + clusterName
                 + " --extra-tags=eks:eks-cluster-name=" + clusterName);
@@ -201,12 +205,9 @@ final class EksAutoModeBlockStorageDriver {
             lines.add(run + controllerSocket + kubeconfig + log(sidecarName) + " '" + image + "' ebs-" + sidecarName
                     + " /bin/csi-" + sidecarName + sidecar);
         }
-        if (!nodePlugin) {
-            return sh(withPidFileRemoved(lines));
-        }
         lines.add(run + " --privileged --rootfs-propagation rshared"
                 + mount("/var/lib/kubelet", "/var/lib/kubelet", "rbind:rshared:rw") + mount("/dev", "/dev", "rbind:rw")
-                + nodeSocket + kubeconfig + env("AWS_REGION", region) + " --env CSI_NODE_NAME=\"$NODE\""
+                + nodeSocket + kubeconfig + env("AWS_REGION", region) + topology + " --env CSI_NODE_NAME=\"$NODE\""
                 + log("node") + " '" + image + "' ebs-node /bin/aws-ebs-csi-driver node"
                 + " --endpoint=unix:///csi/csi.sock --kubeconfig=/kubeconfig --metadata-sources=kubernetes");
         lines.add(waitForSocket(PLUGIN_DIR + "/csi.sock"));

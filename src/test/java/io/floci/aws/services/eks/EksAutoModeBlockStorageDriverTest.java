@@ -37,6 +37,11 @@ class EksAutoModeBlockStorageDriverTest {
                 .orElseThrow(() -> new AssertionError("no line starting " + start + " in " + lines));
     }
 
+    private static String line(List<String> lines, String start, String part) {
+        return lines.stream().filter(l -> l.startsWith(start) && l.contains(part)).findFirst()
+                .orElseThrow(() -> new AssertionError("no line starting " + start + " with " + part + " in " + lines));
+    }
+
     /**
      * The controller runs as AWS's does (measured): tagged for the cluster with {@code eks:eks-cluster-name}, reaching
      * EC2 at Floci and the cluster role's credentials at the EKS Pod Identity address with its token.
@@ -168,17 +173,24 @@ class EksAutoModeBlockStorageDriverTest {
     }
 
     /**
-     * On a node Floci doesn't keep as an Auto Mode node only the controller's part runs: the node part would label the
-     * node with Auto Mode's compute-type topology, and on AWS only Auto Mode's nodes take its volumes.
+     * On the node of a cluster that turned Auto Mode on later the node part runs too, and the controller and the node
+     * part both leave Auto Mode's compute-type topology out, so that node takes the volumes unrelabelled; on an Auto
+     * Mode node neither is told to, and both keep it, as on AWS.
      */
     @Test
-    void theNodePartRunsOnlyOnAnAutoModeNode() {
-        List<String> without = lines(EksAutoModeBlockStorageDriver.startCommand(IMAGE, "demo", "eu-central-1",
+    void aNodeThatIsntAnAutoModeNodeTakesVolumesWithoutTheComputeTypeTopology() {
+        List<String> other = lines(EksAutoModeBlockStorageDriver.startCommand(IMAGE, "demo", "eu-central-1",
                 "http://172.17.0.1:4566", false));
+        List<String> auto = lines(EksAutoModeBlockStorageDriver.startCommand(IMAGE, "demo", "eu-central-1",
+                "http://172.17.0.1:4566", true));
+        String off = " --env 'FLOCI_COMPUTE_TYPE_TOPOLOGY=false' ";
 
-        assertTrue(without.stream().anyMatch(l -> l.contains(" ebs-resizer /bin/csi-resizer")), without.toString());
-        assertTrue(without.stream().filter(l -> l.startsWith("mine; ctr -n floci run"))
-                .noneMatch(l -> l.contains(" ebs-node ") || l.contains(" ebs-registrar ")), without.toString());
+        for (String part : List.of(" ebs-controller ", " ebs-node ")) {
+            assertTrue(line(other, "mine; ctr -n floci run", part).contains(off), other.toString());
+            assertTrue(!line(auto, "mine; ctr -n floci run", part).contains("FLOCI_COMPUTE_TYPE_TOPOLOGY"),
+                    auto.toString());
+        }
+        assertTrue(other.stream().anyMatch(l -> l.contains(" ebs-registrar ")), other.toString());
     }
 
     /** A start that fails is tried again, waiting longer each time up to a minute, until it works or tries run out. */

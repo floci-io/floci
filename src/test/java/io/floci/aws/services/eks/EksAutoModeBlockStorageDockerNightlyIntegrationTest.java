@@ -48,6 +48,50 @@ class EksAutoModeBlockStorageDockerNightlyIntegrationTest {
     private static final Logger LOG = Logger.getLogger(EksAutoModeBlockStorageDockerNightlyIntegrationTest.class);
     private static final String ACCOUNT = "000000000000";
     private static final Duration DRIVER_START = Duration.ofMinutes(12);
+    /** A gp3 StorageClass of the driver, a claim of it and a pod on the cluster's node writing to that claim. */
+    private static final String WRITER_WITH_CLAIM = """
+                apiVersion: storage.k8s.io/v1
+                kind: StorageClass
+                metadata:
+                  name: auto-ebs-sc
+                provisioner: ebs.csi.eks.amazonaws.com
+                volumeBindingMode: WaitForFirstConsumer
+                parameters:
+                  type: gp3
+                ---
+                apiVersion: v1
+                kind: PersistentVolumeClaim
+                metadata:
+                  name: data
+                  namespace: default
+                spec:
+                  storageClassName: auto-ebs-sc
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: 1Gi
+                ---
+                apiVersion: v1
+                kind: Pod
+                metadata:
+                  name: writer
+                  namespace: default
+                spec:
+                  tolerations:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: Exists
+                    effect: NoSchedule
+                  containers:
+                  - name: writer
+                    image: rancher/mirrored-library-busybox:1.37.0
+                    command: ["sh", "-c", "echo stored > /data/file && sleep 3600"]
+                    volumeMounts:
+                    - name: data
+                      mountPath: /data
+                  volumes:
+                  - name: data
+                    persistentVolumeClaim:
+                      claimName: data""";
 
     @Inject
     DockerClient dockerClient;
@@ -101,51 +145,9 @@ class EksAutoModeBlockStorageDockerNightlyIntegrationTest {
 
     @Test
     void aClaimOfTheAutoModeDriverGetsAnEc2VolumeTaggedAsOnAwsAndDeletedWithIt() {
-        EksTestNode node = startWithBlockStorage("ebs-on-");
+        EksTestNode node = startWithBlockStorage("ebs-on-", true);
 
-        node.apply("""
-                apiVersion: storage.k8s.io/v1
-                kind: StorageClass
-                metadata:
-                  name: auto-ebs-sc
-                provisioner: ebs.csi.eks.amazonaws.com
-                volumeBindingMode: WaitForFirstConsumer
-                parameters:
-                  type: gp3
-                ---
-                apiVersion: v1
-                kind: PersistentVolumeClaim
-                metadata:
-                  name: data
-                  namespace: default
-                spec:
-                  storageClassName: auto-ebs-sc
-                  accessModes: ["ReadWriteOnce"]
-                  resources:
-                    requests:
-                      storage: 1Gi
-                ---
-                apiVersion: v1
-                kind: Pod
-                metadata:
-                  name: writer
-                  namespace: default
-                spec:
-                  tolerations:
-                  - key: node-role.kubernetes.io/control-plane
-                    operator: Exists
-                    effect: NoSchedule
-                  containers:
-                  - name: writer
-                    image: rancher/mirrored-library-busybox:1.37.0
-                    command: ["sh", "-c", "echo stored > /data/file && sleep 3600"]
-                    volumeMounts:
-                    - name: data
-                      mountPath: /data
-                  volumes:
-                  - name: data
-                    persistentVolumeClaim:
-                      claimName: data""");
+        node.apply(WRITER_WITH_CLAIM);
 
         await("pod wrote to the volume").atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(3))
                 .until(() -> node.kubectl("exec", "writer", "-n", "default", "--", "cat", "/data/file")
@@ -178,6 +180,28 @@ class EksAutoModeBlockStorageDockerNightlyIntegrationTest {
     }
 
     /**
+     * The node of a cluster that turned Auto Mode on after it was created isn't an Auto Mode node: it runs the
+     * driver's node part too and takes a claim's EC2 volume, which, like the node, leaves Auto Mode's compute-type
+     * topology out, so the node isn't relabelled.
+     */
+    @Test
+    void theNodeOfAClusterThatTurnedAutoModeOnLaterTakesAClaimsVolume() {
+        EksTestNode node = startWithBlockStorage("ebs-later-", false);
+
+        node.apply(WRITER_WITH_CLAIM);
+
+        await("pod wrote to the volume").atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(3))
+                .until(() -> node.kubectl("exec", "writer", "-n", "default", "--", "cat", "/data/file")
+                        .stdout().trim().equals("stored"));
+        String pv = node.kubectlOutput("get", "pvc", "data", "-n", "default", "-o", "jsonpath={.spec.volumeName}");
+        assertEquals("topology.ebs.csi.eks.amazonaws.com/zone", node.kubectlOutput("get", "pv", pv, "-o",
+                "jsonpath={.spec.nodeAffinity.required.nodeSelectorTerms[*].matchExpressions[*].key}"));
+        assertEquals("", node.kubectlOutput("get", "nodes", "-o",
+                "jsonpath={.items[*].metadata.labels.eks\\.amazonaws\\.com/compute-type}"));
+        node.kubectlOutput("delete", "pod", "writer", "-n", "default", "--grace-period=1", "--wait=false");
+    }
+
+    /**
      * A volume the local-path provisioner made from the node's disk under the driver's name, before Floci ran the
      * driver, is relabelled with that provisioner's own name when the driver starts, and the provisioner runs under
      * that name: what this checks. That is what keeps the volume with the provisioner, which serves and deletes it,
@@ -185,7 +209,7 @@ class EksAutoModeBlockStorageDockerNightlyIntegrationTest {
      */
     @Test
     void aVolumeFromBeforeTheDriverIsLeftToTheProvisionerThatMadeIt() {
-        EksTestNode node = startWithBlockStorage("ebs-old-");
+        EksTestNode node = startWithBlockStorage("ebs-old-", true);
         node.apply("""
                 apiVersion: v1
                 kind: PersistentVolume
@@ -227,15 +251,16 @@ class EksAutoModeBlockStorageDockerNightlyIntegrationTest {
      * A cluster with block storage on, stored as the EKS API stores it with a cluster role that exists, so the driver's
      * controller gets that role's credentials, once its driver runs: every container of it started.
      */
-    private EksTestNode startWithBlockStorage(String prefix) {
+    private EksTestNode startWithBlockStorage(String prefix, boolean createdWithAutoModeCompute) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         roleName = "ebs-cluster-role-" + suffix;
         iamService.createRole(roleName, "/", "{\"Version\":\"2012-10-17\",\"Statement\":[]}", null, 3600, null);
         cluster = EksTestNode.cluster(ACCOUNT, prefix + suffix);
         cluster.setRoleArn("arn:aws:iam::" + ACCOUNT + ":role/" + roleName);
-        // As on AWS, block storage comes with compute, which makes the node an Auto Mode node, where the driver's node
-        // part runs.
+        // As on AWS, block storage comes with compute, which makes the node an Auto Mode node unless the cluster turned
+        // Auto Mode on after it was created.
         cluster.setComputeConfig(new ComputeConfig(true, List.of(), null));
+        cluster.setCreatedWithAutoModeCompute(createdWithAutoModeCompute);
         cluster.setStorageConfig(new StorageConfig(new BlockStorage(true)));
         cluster.setVersion(EksService.DEFAULT_K8S_VERSION);
         // Stored before the node starts, as the API stores it: the node's guest setup reads it to start the driver.
