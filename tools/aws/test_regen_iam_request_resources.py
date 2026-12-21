@@ -2223,9 +2223,15 @@ def test_the_vendored_file_is_well_formed():
                                              "lambda": {"layerVersion": ["LayerVersion"]}}
     # Lambda is read whole: a partial ARN names a function, a provisioned concurrency config acts on the version or
     # alias its Qualifier names, the action the reference gives it, and AddPermission's SourceAccount is its source's.
+    # An invoke acts on the version or alias its Qualifier names, which the guide's page on policies says, and on the
+    # function when it gives none.
     assert "lambda" in document["namespaces"]
     assert without_apis(operations["lambda:Invoke"]["resources"]) == [
-        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True}]
+        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True,
+         "when": {"Qualifier": [None]}},
+        *({"type": kind, "fill": {"FunctionName": "FunctionName", variable: "Qualifier"},
+           "arnOf": {"FunctionName": "function"}, "partialArn": True, "unless": {"Qualifier": [None]}}
+          for kind, variable in (("function alias", "Alias"), ("function version", "Version")))]
     assert without_apis(operations["lambda:PublishVersion"]["resources"]) == [
         {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True}]
     assert without_apis(operations["lambda:GetProvisionedConcurrencyConfig"]["resources"]) == [
@@ -7718,3 +7724,58 @@ def test_a_routed_create_makes_its_own_api_s_form_of_what_it_names_filled_as_eac
     # A route of no heading makes the plain form, read for each client that has its members.
     assert r.routed_makes("svc:CreateStage", [], routed[1:], STAGES, {"svc": v1, "svcv2": v2}, None) == [
         {"type": "Stage", "fill": {"ApiId": "ApiId", "StageName": "StageName"}, "apis": ["rest-json/2018-11-29"]}]
+
+
+
+GUIDE_TABLE = {"qualifiedResources": [
+    {"row": "Invoke (Permission: svc:InvokeFunction) Function version Function alias N/A",
+     "operations": [{"operation": "Invoke", "action": "svc:InvokeFunction"},
+                    {"operation": "ListAliases", "action": "svc:ListAliases"}],
+     "resources": ["Function version", "Function alias"]},
+    {"row": "UpdateFunctionConfiguration N/A svc:CodeSigningConfigArn",
+     "operations": [{"operation": "GetConfig", "action": "svc:GetConfig"}], "resources": []}]}
+FUNCTION_ROW = {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True,
+                "apis": ["rest-json/2015-03-31"]}
+
+
+def test_an_action_the_guide_restricts_to_a_version_or_alias_is_checked_on_the_one_its_qualifier_names():
+    members = {"FunctionName": "FunctionName", "Qualifier": "Qualifier"}
+    assert r.qualified_resources("svc:Invoke", "svc:InvokeFunction", [FUNCTION_ROW], GUIDE_TABLE, QUALIFIED_FORMATS,
+                                 members, {"svc": _qualified_model()}) == [
+        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True,
+         "when": {"Qualifier": [None]}, "apis": ["rest-json/2015-03-31"]},
+        *({"type": kind, "fill": {"FunctionName": "FunctionName", variable: "Qualifier"},
+           "arnOf": {"FunctionName": "function"}, "partialArn": True, "unless": {"Qualifier": [None]},
+           "apis": ["rest-json/2015-03-31"]}
+          for kind, variable in (("function alias", "Alias"), ("function version", "Version")))]
+
+
+def test_an_action_the_guide_does_not_restrict_or_no_member_naming_its_qualifier_keeps_its_reading():
+    models = {"svc": _qualified_model()}
+    members = {"FunctionName": "FunctionName", "Qualifier": "Qualifier"}
+    # A row of no version or alias, and an action of no row.
+    for operation, action in (("svc:GetConfig", "svc:GetConfig"), ("svc:Publish", "svc:Publish")):
+        assert r.qualified_resources(operation, action, [FUNCTION_ROW], GUIDE_TABLE, QUALIFIED_FORMATS, members,
+                                     models) == [FUNCTION_ROW]
+    # A member botocore documents as a filter names no version or alias of the request's function.
+    assert r.qualified_resources("svc:ListAliases", "svc:ListAliases", [FUNCTION_ROW], GUIDE_TABLE, QUALIFIED_FORMATS,
+                                 {"FunctionName": "FunctionName", "FunctionVersion": "FunctionVersion"},
+                                 models) == [FUNCTION_ROW]
+
+
+@pytest.mark.parametrize("resources, message", [
+    ([], "beside 0 unconditioned rows of the ['function']"),
+    ([FUNCTION_ROW, FUNCTION_ROW], "beside 2 unconditioned rows"),
+    ([{**FUNCTION_ROW, "when": {"Qualifier": [None]}}], "beside 1 unconditioned rows"),
+])
+def test_a_qualified_reading_beside_no_single_row_of_the_function_is_refused(resources, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        r.qualified_resources("svc:Invoke", "svc:InvokeFunction", resources, GUIDE_TABLE, QUALIFIED_FORMATS,
+                              {"FunctionName": "FunctionName", "Qualifier": "Qualifier"}, {"svc": _qualified_model()})
+
+
+def test_the_vendored_lambda_guide_restricts_invoke_to_its_version_and_alias():
+    assert r._qualified_kinds("lambda", "lambda:InvokeFunction") == {"function version", "function alias"}
+    assert r._qualified_kinds("lambda", "lambda:GetFunctionUrlConfig") == {"function alias"}
+    assert r._qualified_kinds("lambda", "lambda:GetFunction") == set()
+    assert r._qualified_kinds("kms", "kms:Decrypt") == set()

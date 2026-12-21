@@ -673,7 +673,10 @@ PATH_SOURCES: dict[str, Path] = {
 # function to a specific runtime version"); tools/aws/fetch_lambda_permissions.py vendors both pages and
 # `api_permission_resources` checks each action, where the Service Reference lists it as authorizing an operation
 # (CreateFunction, UpdateFunctionConfiguration; PutRuntimeManagementConfig) the page checks it on, on each value of the
-# request's member holding botocore's ARN shape for the type (`LayerVersionArn`, `Layers`; `RuntimeVersionArn`). The
+# request's member holding botocore's ARN shape for the type (`LayerVersionArn`, `Layers`; `RuntimeVersionArn`). Its
+# page on fine-tuning policies lists the actions a version or alias ARN restricts, where the Service Reference gives the
+# function alone ("Invoke (Permission: lambda:InvokeFunction)": "Function version", "Function alias"); the same script
+# vendors the table and `qualified_resources` reads it. The
 # Aurora User Guide's IAM page for database cluster groups gives what each group action is authorized against
 # ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), where the
 # Service Reference lists cluster-group for the create and a group's ARN holds a resource ID its service mints;
@@ -5259,6 +5262,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             authorized = set(upstream.get("authorized") or known)
             resources, actions = api_permission_resources(operation, upstream["action"], resources, source, known,
                                                           authorized, models)
+        if source is not None and "qualifiedResources" in source:
+            resources = qualified_resources(operation, upstream["action"], resources, source, formats, members,
+                                            models)
         clauses = documented_clauses(models, operation.split(":", 1)[1])
         if clauses:
             if actions is not None:
@@ -6495,6 +6501,45 @@ def _arn_shape_paths(models: dict[str, dict], operation: str, kind: str) -> list
             if path not in found:
                 found.append(path)
     return found
+
+
+def _qualified_kinds(namespace: str, action: str, source: dict | None = None) -> set[str]:
+    """The types the namespace's vendored guide restricts the action to by a version or alias (`qualifiedResources`)."""
+    source = load_permission_source(namespace) if source is None else source
+    return {said.lower() for row in (source or {}).get("qualifiedResources", [])
+            if any(listed["action"] == action for listed in row["operations"]) for said in row["resources"]}
+
+
+def qualified_resources(operation: str, checked_as: str, resources: list[dict], source: dict, formats: dict[str, str],
+                        members: dict[str, str], models: dict[str, dict]) -> list[dict]:
+    """The resources of an operation checked as an action the namespace's vendored guide restricts to a version or
+    alias (`qualifiedResources`, by the action each row's operation is checked as: Invoke's `lambda:InvokeFunction`,
+    which InvokeWithResponseStream is checked as too), named by the request's member documented as naming them, as an
+    action the Service Reference gives them is (`with_qualifier`: Lambda's `Qualifier`, "Specify a version or alias to
+    invoke a published version of the function"): the rules' function, named only when the request leaves that member
+    out, then each type the row lists, named only when the request gives it. The resources as they are for any other
+    operation, and for a request no member of which botocore documents as naming them (ListDurableExecutionJobs'
+    `Qualifier`, "Return only the jobs that you started for this function version", filters)."""
+    kinds = sorted(_qualified_kinds(namespace_of(operation), checked_as, source))
+    qualified = with_qualifier([], kinds, formats, members, models, operation.split(":", 1)[1]) if kinds else []
+    if not qualified:
+        return resources
+    arn_of = qualified[0]["arnOf"]
+    named = [resource for resource in resources if resource.get("type") in arn_of.values()
+             and resource.get("fill") == {member: member for member in arn_of}]
+    if len(named) != 1 or "when" in named[0] or "unless" in named[0]:
+        raise ValueError(f"{operation}: the vendored guide restricts it to {kinds}, beside {len(named)} unconditioned "
+                         f"rows of the {sorted(set(arn_of.values()))} its request names, not one")
+    qualifiers = {member for row in qualified for member in row["fill"].values() if member not in arn_of}
+    if len(qualifiers) != 1:
+        raise ValueError(f"{operation}: the vendored guide restricts it to {kinds}, named by {sorted(qualifiers)}, "
+                         f"not one member")
+    unnamed = {qualifiers.pop(): [None]}
+    apis = {"apis": named[0]["apis"]} if "apis" in named[0] else {}
+    partial = {"partialArn": True} if named[0].get("partialArn") else {}
+    unqualified = {**{key: value for key, value in named[0].items() if key != "apis"}, "when": unnamed, **apis}
+    return ([unqualified if resource is named[0] else resource for resource in resources]
+            + [{**row, **partial, "unless": unnamed, **apis} for row in qualified])
 
 
 def api_permission_resources(operation: str, checked_as: str, resources: list[dict], source: dict,
@@ -9461,20 +9506,24 @@ def validate(document: dict) -> list[str]:
                     continue
                 acting = set(several[resource["action"]])
                 resource = {key: value for key, value in resource.items() if key != "action"}
-            # Only a measured entry names a type the reference omits for the action; MEASURED's admission checks
+            # A measured entry may name a type the reference omits for the action; MEASURED's admission checks
             # (see `measured_resources`) say when it may.
             measured = set(_kinds(resource)) if isinstance(resource, dict) and operation in MEASURED else set()
             # A route authorized by its method names the type of its path, which its action may not list (`--check`
             # says whether it is the one its path is).
             routed = set(formats.get(namespace, {})) if namespace in PATH_SOURCES else set()
+            allowed = acting | measured | routed
+            # A version or alias the namespace's vendored guide restricts the action to is a type the reference may
+            # omit for it (`--check` says whether the row is the one `qualified_resources` reads).
+            if isinstance(resource, dict) and not set(_kinds(resource)) <= allowed:
+                allowed |= _qualified_kinds(namespace, entry["action"])
             # A row of the vendored routes of an endpoint whose page gives no API version names none; every other
             # row does, botocore's own beside them (an action the routes share with botocore's operation) too.
             problems += [] if _routed_row(resource, versionless.get(operation), shared) else _apis_problems(operation,
                                                                                                            resource)
             if isinstance(resource, dict):
                 resource = {key: value for key, value in resource.items() if key != "apis"}
-            problems += _resource_problems(operation, resource, acting | measured | routed,
-                                           formats.get(namespace, {}))
+            problems += _resource_problems(operation, resource, allowed, formats.get(namespace, {}))
         for created in entry.get("creates", []) if isinstance(entry.get("creates", []), list) else [None]:
             problems += _created_problems(operation, created, set(types), formats.get(namespace, {}))
         for made in entry.get("makes", []) if isinstance(entry.get("makes", []), list) else [None]:
