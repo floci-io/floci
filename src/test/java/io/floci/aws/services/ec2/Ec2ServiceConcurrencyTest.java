@@ -438,12 +438,15 @@ class Ec2ServiceConcurrencyTest {
                 return null;
             }));
         }
-        start.countDown();
-        for (Future<?> f : futures) {
-            f.get(30, TimeUnit.SECONDS);
+        try {
+            start.countDown();
+            for (Future<?> f : futures) {
+                f.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
         }
-        pool.shutdownNow();
-        assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
     }
 
     /** Runs N indexed mutations across THREADS with a common start gate; returns their results. */
