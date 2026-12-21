@@ -5670,6 +5670,21 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * RDS stores a subnet group's name in lower case, so a Deny on {@code subgrp:prod} refuses a delete naming it
+     * {@code PROD}, which the group's handler would otherwise find as {@code prod}.
+     */
+    @Test
+    void aDenyOnAnRdsSubnetGroupHoldsWhateverCaseTheRequestNamesItIn() {
+        User user = user("res-rds-case");
+        user.policy(allowOn("rds:DeleteDBSubnetGroup", "*") + "," + denyOn("rds:DeleteDBSubnetGroup",
+                "arn:aws:rds:" + REGION + ":" + ACCOUNT + ":subgrp:prod"));
+        for (String name : List.of("prod", "PROD", "Prod")) {
+            refused(user.query("rds", "DeleteDBSubnetGroup").formParam("Version", "2014-10-31")
+                    .formParam("DBSubnetGroupName", name).post("/").then(), "rds:DeleteDBSubnetGroup");
+        }
+    }
+
+    /**
      * An Elastic Beanstalk application, application version or configuration template is checked on its own ARN, which
      * the members of the request naming it fill: the application's name, and the version's label or the template's
      * name after it.

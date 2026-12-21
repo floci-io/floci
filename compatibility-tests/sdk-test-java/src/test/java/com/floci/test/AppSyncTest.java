@@ -1123,8 +1123,10 @@ class AppSyncTest {
                         .apiId(apiId)
                         .typeName("NonExistentType")
                         .build()))
-                .isInstanceOf(NotFoundException.class)
-                .hasMessageContaining("Type not found:");
+                .isInstanceOfSatisfying(NotFoundException.class, error -> {
+                    assertThat(error.statusCode()).isEqualTo(404);
+                    assertThat(error.awsErrorDetails().errorMessage()).isEqualTo("Type not found.");
+                });
     }
 
     @Test

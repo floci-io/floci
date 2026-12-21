@@ -1323,6 +1323,7 @@ floci:
     organizations:
       enabled: true
       # management-account-email: ""  # When set, overrides the management-account email reported by DescribeOrganization and account listings.
+      post-closure-period-days: 90  # Days a closed account stays in its organization before it is permanently closed and its resources are deleted. 0 ends the period at the next sweep.
     rum:
       enabled: true
     networkfirewall:

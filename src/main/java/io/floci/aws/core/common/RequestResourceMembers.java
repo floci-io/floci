@@ -178,13 +178,15 @@ final class RequestResourceMembers {
      * secret's {@code -??????}), or null; {@code narrower} the types of its namespace whose formats lie within it, an
      * ARN of which fits it too and is theirs (an accelerator's endpoint groups and listeners); {@code
      * withoutLeadingSlash} the variables a request's value fills without one leading {@code /} (an SSM service
-     * setting's {@code /ssm/x} is {@code servicesetting/ssm/x}).
+     * setting's {@code /ssm/x} is {@code servicesetting/ssm/x}); {@code lowercased} the variables a request's name
+     * fills in lower case, as its service stores the value (an RDS subnet group {@code PROD} is {@code prod}).
      */
     record ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted, Pattern integers,
-                     String mintedSuffix, Set<String> narrower, Set<String> withoutLeadingSlash) {
+                     String mintedSuffix, Set<String> narrower, Set<String> withoutLeadingSlash,
+                     Set<String> lowercased) {
 
         ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted) {
-            this(format, pattern, unqualified, minted, null, null, Set.of(), Set.of());
+            this(format, pattern, unqualified, minted, null, null, Set.of(), Set.of(), Set.of());
         }
 
         ArnFormat(String format, Pattern pattern, boolean unqualified) {
@@ -829,6 +831,7 @@ final class RequestResourceMembers {
         Set<String> namespaces = Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList());
         validateVariables("integerVariables", document.path("integerVariables"), document.path("arnFormats"));
         validateVariables("withoutLeadingSlash", document.path("withoutLeadingSlash"), document.path("arnFormats"));
+        validateVariables("lowercasedVariables", document.path("lowercasedVariables"), document.path("arnFormats"));
         Map<String, Map<String, ArnFormat>> formats = new LinkedHashMap<>();
         // A route type the developer guide gives a path of is a resource type as the Service Reference's are.
         for (String section : List.of("arnFormats", "pathFormats")) {
@@ -852,7 +855,9 @@ final class RequestResourceMembers {
                             integers.isEmpty() ? null : pattern(format, integers),
                             JsonNodes.asText(suffixes.path(type.getKey()), null),
                             names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey())),
-                            names(document.path("withoutLeadingSlash").path(namespace.getKey()).path(type.getKey()))));
+                            names(document.path("withoutLeadingSlash").path(namespace.getKey()).path(type.getKey())),
+                            names(document.path("lowercasedVariables").path(namespace.getKey())
+                                    .path(type.getKey()))));
                 });
                 formats.put(namespace.getKey(), Map.copyOf(types));
             });
