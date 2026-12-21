@@ -11,6 +11,8 @@ import io.floci.aws.services.appconfig.AppConfigDataController;
 import io.floci.aws.services.appintegrations.AppIntegrationsController;
 import io.floci.aws.services.appsync.AppSyncController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
+import io.floci.aws.services.aps.ApsAnomalyDetectorController;
+import io.floci.aws.services.aps.ApsAnomalyDetectorPreviewController;
 import io.floci.aws.services.aps.ApsController;
 import io.floci.aws.services.aps.ApsDataPlaneController;
 import io.floci.aws.services.aps.ApsScraperController;
@@ -889,7 +891,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         config.storage().services().aps().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("aps"), Set.of(),
-                        Set.of(ApsController.class, ApsDataPlaneController.class, ApsScraperController.class)),
+                        Set.of(ApsController.class, ApsDataPlaneController.class, ApsScraperController.class,
+                                ApsAnomalyDetectorController.class, ApsAnomalyDetectorPreviewController.class)),
                 descriptor("lakeformation", "lakeformation", config.services().lakeformation().enabled(), true,
                         "lakeformation",
                         storageMode(config.storage().services().lakeformation().mode(), config.storage().mode()),

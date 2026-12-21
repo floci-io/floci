@@ -1,13 +1,11 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
+import io.floci.aws.core.common.PrometheusForm;
 import io.floci.aws.core.common.PrometheusTimes;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
 
-import java.io.IOException;
 import java.io.InputStream;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,8 +33,8 @@ final class PromQlParameters {
      * does not read holds nothing.
      */
     static final Set<String> NAMES = Set.of(MATCH, START, END, LIMIT, QUERY, TIME, STEP);
-    /** The longest form body Go's form parser reads: "10 MB is a lot of text". */
-    static final int MAX_FORM_BYTES = 10 << 20;
+    /** The longest form body Go's form parser reads (see {@link PrometheusForm}). */
+    static final int MAX_FORM_BYTES = PrometheusForm.MAX_FORM_BYTES;
 
     private final Map<String, List<String>> values;
 
@@ -51,21 +49,10 @@ final class PromQlParameters {
     /** A request's parameters: its form-encoded body's, where it has one, then its URL query string's. */
     static PromQlParameters of(MultivaluedMap<String, String> query, MediaType contentType, InputStream body) {
         Map<String, List<String>> values = new LinkedHashMap<>();
-        if (body != null && contentType != null
-                && contentType.isCompatible(MediaType.APPLICATION_FORM_URLENCODED_TYPE)) {
-            String form = new String(read(body), StandardCharsets.UTF_8);
-            int start = 0;
-            while (start < form.length()) {
-                int end = form.indexOf('&', start);
-                String field = form.substring(start, end < 0 ? form.length() : end);
-                int equals = field.indexOf('=');
-                String key = decode(equals < 0 ? field : field.substring(0, equals));
-                if (!field.isEmpty() && NAMES.contains(key)) {
-                    String value = equals < 0 ? "" : decode(field.substring(equals + 1));
-                    values.computeIfAbsent(key, ignored -> new ArrayList<>()).add(value);
-                }
-                start = end < 0 ? form.length() : end + 1;
-            }
+        try {
+            PrometheusForm.addBody(contentType, body, NAMES, values);
+        } catch (PrometheusForm.InvalidException e) {
+            throw PromQlException.badData(e.getMessage());
         }
         if (query != null) {
             query.forEach((key, given) -> {
@@ -75,26 +62,6 @@ final class PromQlParameters {
             });
         }
         return new PromQlParameters(values);
-    }
-
-    private static byte[] read(InputStream body) {
-        try {
-            byte[] bytes = body.readNBytes(MAX_FORM_BYTES + 1);
-            if (bytes.length > MAX_FORM_BYTES) {
-                throw PromQlException.badData("error parsing form values: http: POST too large");
-            }
-            return bytes;
-        } catch (IOException e) {
-            throw PromQlException.badData("error parsing form values: " + e.getMessage());
-        }
-    }
-
-    private static String decode(String encoded) {
-        try {
-            return URLDecoder.decode(encoded, StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
-            throw PromQlException.badData("error parsing form values: invalid URL escape in " + quote(encoded));
-        }
     }
 
     /** The first value of a parameter, null when the request does not give it or gives it empty. */
@@ -214,6 +181,6 @@ final class PromQlParameters {
     }
 
     static String quote(String value) {
-        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+        return PrometheusForm.quote(value);
     }
 }

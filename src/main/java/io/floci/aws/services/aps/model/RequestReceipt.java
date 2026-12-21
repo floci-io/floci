@@ -3,9 +3,11 @@ package io.floci.aws.services.aps.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.Map;
+
 /**
- * What a workspace or scraper request answered: the status, its reason, the revision it made and the resource it
- * created, as far as the operation answers them. Kept under the request's client token, with what it asked, so a retry
+ * What a workspace, scraper or anomaly detector request answered: the status, its reason, the revision it made, the
+ * resource it created and the tags it answered, as far as the operation answers them. Kept under the request's client token, with what it asked, so a retry
  * of it answers the same and changes nothing, however late it comes.
  */
 @RegisterForReflection
@@ -17,6 +19,7 @@ public class RequestReceipt {
     private String statusReason;
     private String revisionId;
     private String resourceId;
+    private Map<String, String> tags;
 
     public RequestReceipt() {
     }
@@ -43,4 +46,8 @@ public class RequestReceipt {
     /** The ID of the resource the request created, for a create. */
     public String getResourceId() { return resourceId; }
     public void setResourceId(String resourceId) { this.resourceId = resourceId; }
+
+    /** The tags the request answered, for an operation whose answer has them. */
+    public Map<String, String> getTags() { return tags; }
+    public void setTags(Map<String, String> tags) { this.tags = tags; }
 }

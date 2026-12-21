@@ -1409,6 +1409,9 @@ floci:
       cortex-image: "quay.io/cortexproject/cortex:v1.22.0"
       # The Prometheus each scraper's collector runs in agent mode; exact version for the same reason.
       scraper-image: "prom/prometheus:v3.17.0"   # FLOCI_SERVICES_APS_SCRAPER_IMAGE
+      # rcf-url: http://floci-rcf:8182  # set to skip Random Cut Forest sidecar container management
+      # The Random Cut Forest sidecar that scores anomaly detectors; exact version for the same reason.
+      rcf-image: "floci/floci-sidecar-rcf:0.2.0"   # FLOCI_SERVICES_APS_RCF_IMAGE
       # prometheusEndpoint shape. floci is http://aps-workspaces.<region>.<hostname or localhost.floci.io>:<port>/workspaces/<id>/,
       # aws is https://aps-workspaces.<region>.<partition dns suffix>/workspaces/<id>/
       endpoint-strategy: floci   # FLOCI_SERVICES_APS_ENDPOINT_STRATEGY
