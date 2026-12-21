@@ -4,7 +4,9 @@ import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DbClusterNotFoundException;
 import software.amazon.awssdk.services.rds.model.DbInstanceNotFoundException;
@@ -41,24 +43,19 @@ class RdsClusterMemberEngineVersionIntegrationTest {
         }
     }
 
-    @Test
-    void memberWithoutEngineVersionReportsItsClusterVersion() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "16.3")
+    void memberReportsItsClusterVersionWhateverIsRequested(String requestedVersion) {
         try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
             cluster(rds);
-            rds.createDBInstance(request -> request.dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
-                    .engine("aurora-postgresql").dbInstanceClass("db.t3.medium"));
-
-            assertEquals(VERSION, rds.describeDBInstances(request -> request.dbInstanceIdentifier(MEMBER))
-                    .dbInstances().getFirst().engineVersion());
-        }
-    }
-
-    @Test
-    void memberIgnoresARequestedEngineVersion() {
-        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
-            cluster(rds);
-            rds.createDBInstance(request -> request.dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
-                    .engine("aurora-postgresql").engineVersion("16.3").dbInstanceClass("db.t3.medium"));
+            rds.createDBInstance(request -> {
+                request.dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
+                        .engine("aurora-postgresql").dbInstanceClass("db.t3.medium");
+                if (requestedVersion != null) {
+                    request.engineVersion(requestedVersion);
+                }
+            });
 
             assertEquals(VERSION, rds.describeDBInstances(request -> request.dbInstanceIdentifier(MEMBER))
                     .dbInstances().getFirst().engineVersion());
