@@ -19882,8 +19882,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * {@code ami}, the root device without {@code /dev/}; {@code ebs1} and on, the device of each other EBS volume
      * attached when the instance last launched or started, as named then, without {@code /dev/}; and {@code root}, the
      * root device's full name. The list is the one recorded at that launch or start: a volume attached or detached
-     * since changes it only at the next start, as on AWS. An instance with no record (an EKS cluster node, or one stored
-     * before Floci recorded it) lists only {@code ami} and {@code root}.
+     * since changes it only at the next start, as on AWS. An instance with no record (an EKS cluster or EMR node, or one
+     * stored before Floci recorded it, until its next start) lists only {@code ami} and {@code root}.
      */
     public Map<String, String> blockDeviceMetadata(Instance registered) {
         // The instance as stored now: the one the metadata server registered may predate the last start.
