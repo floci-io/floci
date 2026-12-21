@@ -523,6 +523,80 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * A number names no boolean, so IAM gives it no {@code ssm:Overwrite} and Parameter Store refuses it before reading
+     * it, where reading it as true would overwrite past a deny on true. {@code "TRUE"} is true to both.
+     */
+    @Test
+    void aParameterStoreOverwriteDenyIsNotPassedByANumber() {
+        UserCredentials user = deniedWhen("ssm:PutParameter", "{\"Bool\":{\"ssm:Overwrite\":\"true\"}}");
+        String name = "/named-keys/" + suffix();
+        String put = "{\"Name\":\"" + name + "\",\"Type\":\"String\",\"Value\":\"v\",\"Overwrite\":%s}";
+
+        json("ssm", "AmazonSSM.PutParameter", user.accessKeyId(), put.formatted("false")).statusCode(200);
+        cleanup.register(() -> json("ssm", "AmazonSSM.DeleteParameter", ACCOUNT, "{\"Name\":\"" + name + "\"}"));
+        json("ssm", "AmazonSSM.PutParameter", user.accessKeyId(), put.formatted("true")).statusCode(400)
+                .body(containsString("AccessDenied"));
+        json("ssm", "AmazonSSM.PutParameter", user.accessKeyId(), put.formatted("\"TRUE\"")).statusCode(400)
+                .body(containsString("AccessDenied"));
+        json("ssm", "AmazonSSM.PutParameter", user.accessKeyId(), put.formatted("1")).statusCode(400)
+                .body(containsString("SerializationException"))
+                .body(containsString("NUMBER_VALUE can not be converted to a Boolean"));
+        json("ssm", "AmazonSSM.GetParameter", ACCOUNT, "{\"Name\":\"" + name + "\"}").statusCode(200)
+                .body(containsString("\"Version\":1"));
+        json("ssm", "AmazonSSM.PutParameter", ACCOUNT, put.formatted("\"TRUE\"")).statusCode(200)
+                .body(containsString("\"Version\":2"));
+    }
+
+    /**
+     * A number names no boolean, so IAM gives it no {@code secretsmanager:ForceDeleteWithoutRecovery} and Secrets
+     * Manager refuses it before reading it, where reading it as true would delete past a deny on true.
+     */
+    @Test
+    void aSecretsManagerForceDeleteDenyIsNotPassedByANumber() {
+        UserCredentials user = deniedWhen("secretsmanager:DeleteSecret",
+                "{\"Bool\":{\"secretsmanager:ForceDeleteWithoutRecovery\":\"true\"}}");
+        String name = "named-keys-" + suffix();
+        String delete = "{\"SecretId\":\"" + name + "\",\"ForceDeleteWithoutRecovery\":%s}";
+        json("secretsmanager", "secretsmanager.CreateSecret", ACCOUNT,
+                "{\"Name\":\"" + name + "\",\"SecretString\":\"s\"}").statusCode(200);
+        cleanup.register(() -> json("secretsmanager", "secretsmanager.DeleteSecret", ACCOUNT,
+                delete.formatted("true")));
+
+        json("secretsmanager", "secretsmanager.DeleteSecret", user.accessKeyId(), delete.formatted("true"))
+                .statusCode(400).body(containsString("AccessDenied"));
+        json("secretsmanager", "secretsmanager.DeleteSecret", user.accessKeyId(), delete.formatted("\"TRUE\""))
+                .statusCode(400).body(containsString("AccessDenied"));
+        json("secretsmanager", "secretsmanager.DeleteSecret", user.accessKeyId(), delete.formatted("1"))
+                .statusCode(400)
+                .body(containsString("SerializationException"))
+                .body(containsString("NUMBER_VALUE can not be converted to a Boolean"));
+        json("secretsmanager", "secretsmanager.DescribeSecret", ACCOUNT, "{\"SecretId\":\"" + name + "\"}")
+                .statusCode(200).body(not(containsString("DeletedDate")));
+        json("secretsmanager", "secretsmanager.DeleteSecret", ACCOUNT, delete.formatted("\"TRUE\""))
+                .statusCode(200);
+        json("secretsmanager", "secretsmanager.DescribeSecret", ACCOUNT, "{\"SecretId\":\"" + name + "\"}")
+                .statusCode(400).body(containsString("ResourceNotFoundException"));
+    }
+
+    /**
+     * A number names no boolean, so IAM gives it no {@code memorydb:TLSEnabled} and MemoryDB refuses it before
+     * reading it, where reading it as true would create a cluster past a deny on true.
+     */
+    @Test
+    void aMemoryDbTlsDenyIsNotPassedByANumber() {
+        UserCredentials user = deniedWhen("memorydb:CreateCluster", "{\"Bool\":{\"memorydb:TLSEnabled\":\"true\"}}");
+        String create = "{\"ClusterName\":\"named-keys-" + suffix() + "\",\"NodeType\":\"db.t4g.small\","
+                + "\"ACLName\":\"open-access\",\"TLSEnabled\":%s}";
+
+        json("memorydb", "AmazonMemoryDB.CreateCluster", user.accessKeyId(), create.formatted("true"))
+                .statusCode(400).body(containsString("AccessDenied"));
+        json("memorydb", "AmazonMemoryDB.CreateCluster", user.accessKeyId(), create.formatted("1"))
+                .statusCode(400)
+                .body(containsString("SerializationException"))
+                .body(containsString("NUMBER_VALUE can not be converted to a Boolean"));
+    }
+
+    /**
      * {@code kms:EncryptionContext:${EncryptionContextKey}} is read once for each pair of the request's encryption
      * context, under its key, which a policy names letter case aside, as KMS's guide says: "The key name is not case
      * sensitive."

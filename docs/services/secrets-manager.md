@@ -250,6 +250,17 @@ aws secretsmanager validate-resource-policy \
   Region, gets `InvalidParameterException` (HTTP 400), the error `RotateSecret` declares for an
   invalid parameter, with Lambda's reason in the message. The secret is left as it was. AWS does not
   document which error a function in another Region gets.
+- **Request bodies are checked before they are read.** Every request body of an operation Floci
+  serves, including those Step Functions SDK integrations send, is checked against botocore's
+  Secrets Manager request shapes, vendored by `tools/aws/regen_secretsmanager_shapes.py`; an
+  operation Floci does not serve is answered with `UnsupportedOperation` whatever its body holds. A
+  boolean member given anything but a JSON boolean or the text `true` or `false` in any case, such
+  as `"ForceDeleteWithoutRecovery": 1`, is refused with `SerializationException`, so it cannot
+  delete, replace a replica or skip the public policy block as `true` while its condition key, such
+  as `secretsmanager:ForceDeleteWithoutRecovery`, carries no value. A structure, list or map of the
+  wrong kind is refused the same way. Secrets Manager's own wording for this error has not been
+  measured; Floci answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be
+  converted to a Boolean` for a number.
 - **Replication is synchronous.** Real AWS reports `InProgress` first; floci copies the secret
   immediately, so a replica is `InSync` by the time the call returns. Replicas are read-only and
   track later writes to the primary.
