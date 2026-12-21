@@ -77,6 +77,8 @@ class Ec2BlockDeviceMetadataIntegrationTest {
         String first = client.describeVolumes(r -> r.filters(f -> f.name("attachment.device").values("/dev/sdf"),
                 f -> f.name("attachment.instance-id").values(id))).volumes().getFirst().volumeId();
         client.detachVolume(r -> r.volumeId(first));
+        // Detached, it no longer goes with the instance at termination.
+        cleanup.register(() -> client.deleteVolume(r -> r.volumeId(first)));
         assertMapping(id, "ami\nebs1\nebs2\nroot", "xvda", "sdf", "/dev/xvda");
         assertEbs2(id, "sdg");
     }
