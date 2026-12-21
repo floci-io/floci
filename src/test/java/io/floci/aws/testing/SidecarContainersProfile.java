@@ -84,6 +84,9 @@ import java.util.Map;
  *   disk, in {@code rekognition-collections.json} under the test default
  *   {@code floci.storage.persistent-path}. {@code RekognitionCollectionIntegrationTest} relies on
  *   it.</li>
+ *   <li>{@code floci.storage.services.aps.mode=persistent} keeps AMP's records on disk, and so
+ *   Cortex's data on a volume in this run's namespace, which the next run removes with the others.
+ *   {@code ApsCortexDockerNightlyIntegrationTest} relies on it.</li>
  * </ul>
  *
  * <p>Each of these is inert for the other classes: each is read by a single service, Bedrock
@@ -139,7 +142,8 @@ public class SidecarContainersProfile implements QuarkusTestProfile {
                 Map.entry("floci.services.iot.rule-sql-strict", "true"),
                 Map.entry("floci.partitions.allow-unknown-regions", "true"),
                 Map.entry("floci.services.ec2instanceconnect.enabled", "false"),
-                Map.entry("floci.storage.services.rekognition.mode", "persistent")));
+                Map.entry("floci.storage.services.rekognition.mode", "persistent"),
+                Map.entry("floci.storage.services.aps.mode", "persistent")));
         return overrides;
     }
 

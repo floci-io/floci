@@ -30,7 +30,10 @@ import java.util.function.Supplier;
  * or another's: with no resource policy, a caller of the API's account needs its own policies' allow, and a caller of
  * another account is refused. An HTTP API route and a WebSocket API's route are always checked so, as neither API
  * holds a resource policy. A method that authenticates nobody is called by an anonymous principal, which only the
- * API's policy can allow, and which an API without a policy lets through. Nothing is checked with IAM enforcement off.
+ * API's policy can allow, and which an API without a policy lets through. A call to a WebSocket API's
+ * {@code @connections} API is checked for the action the table gives that API
+ * ({@link IamAuthorizedActions#executeApiConnections}, {@code execute-api:ManageConnections}) on the ARN of the call
+ * in the REST format, the signing caller's own policies alone deciding. Nothing is checked with IAM enforcement off.
  *
  * <p>A refusal is worded as API Gateway words it: the caller, the action and the method's ARN with all but the last
  * four digits of its account masked, then the policy type that refused it.
@@ -139,6 +142,55 @@ public class ExecuteApiResourcePolicy {
             return Optional.empty();
         }
         return RequestResources.namedArn(format, route, partition, region, accountId);
+    }
+
+    /** Whether calls are checked at all: with IAM enforcement off, none is. */
+    public boolean enforces() {
+        return iamEnforcement.enforces();
+    }
+
+    /**
+     * The message a call to a WebSocket API's {@code @connections} API is refused with, or null when it may run.
+     * {@code verifiedCaller} is the credential the call's signature check verified, as for {@link #refusal}: the
+     * developer guide says these requests use IAM authorization. The call is checked for the action the table gives
+     * that API on the call's ARN in the format it gives ({@link #connectionsArn}): the API, the stage, the request's
+     * {@code method} and its {@code resourcePath} after the stage ({@code @connections/<id>}), in the API's
+     * {@code partition}, {@code region} and {@code accountId}. A WebSocket API holds no resource policy, so the
+     * caller's own policies alone decide, within the API's account.
+     */
+    public String connectionsRefusal(String partition, String region, String accountId, String apiId,
+                                     String stageName, String method, String resourcePath, String verifiedCaller) {
+        if (!iamEnforcement.enforces()) {
+            return null;
+        }
+        Optional<String> callArn = connectionsArn(partition, region, accountId, apiId, stageName, method,
+                resourcePath);
+        if (callArn.isEmpty()) {
+            return "The generated IAM tables give the @connections API an ARN format naming other than its API, "
+                    + "stage, method and path.";
+        }
+        String manage = IamAuthorizedActions.executeApiConnections().action();
+        return callerRefusal(AwsArnUtils.parse(callArn.get()), callArn.get(), manage, () -> iamEnforcement
+                .signedCallerRefusalWithoutResourcePolicy(verifiedCaller, manage, callArn.get(), Map.of()));
+    }
+
+    /**
+     * The ARN of a call to a WebSocket API's {@code @connections} API, in the format the generated authorized-actions
+     * table gives that API ({@link IamAuthorizedActions#executeApiConnections}, the Service Reference's format of
+     * REST APIs, {@code ...:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}}, which the developer guide says
+     * the {@code @connections} API uses): the API, the stage, the request's method and its path after the stage, in
+     * the API's partition, Region and account. Empty unless the table's format names each of the four and nothing
+     * else past the partition, Region and account: a format Floci cannot fill whole names no call.
+     */
+    static Optional<String> connectionsArn(String partition, String region, String accountId, String apiId,
+                                           String stageName, String method, String resourcePath) {
+        String format = IamAuthorizedActions.executeApiConnections().resource();
+        Map<String, String> call = Map.of("ApiId", apiId, "Stage", stageName, "Method", method,
+                "ApiSpecificResourcePath", resourcePath);
+        if (!call.keySet().stream().allMatch(variable -> format.contains("${" + variable + "}"))) {
+            return Optional.empty();
+        }
+        return RequestResources.namedArn(format, call, partition, region, accountId);
     }
 
     /**

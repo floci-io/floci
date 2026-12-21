@@ -25,9 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
- * A request is checked on what a structure of each element of its lists names, where nothing else in it names that
- * type: a launch on the snapshot each of its block device mappings makes a volume from, as the Service Reference has
- * {@code ec2:RunInstances} act on a {@code snapshot}.
+ * A request is checked on what a structure of each element of its lists names, and what each element of a list inside
+ * it names, where nothing else in it names that type: a launch on the snapshot each of its block device mappings makes
+ * a volume from, as the Service Reference has {@code ec2:RunInstances} act on a {@code snapshot}, and an application
+ * status check on the subnet of each destination of each of its paths.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -135,6 +136,36 @@ class Ec2HeldResourceIamIntegrationTest {
         assertNotEquals(DENIED, code(group, ec2 -> ec2.modifyApplicationStatusCheck(r -> r.dryRun(true)
                 .applicationStatusCheckId("asc-0123456789abcdef0")
                 .healthCheckPaths(from(s -> s.securityGroupId("sg-0allowed"))))));
+    }
+
+    @Test
+    void anApplicationStatusCheckIsCheckedOnEachDestinationOfEachPath() throws Exception {
+        String subnet = allowAllBut("ec2:CreateApplicationStatusCheck", PREFIX + "subnet/subnet-0denied");
+        // The second destination's subnet, as each destination is a subnet of its own.
+        assertEquals(DENIED, code(subnet, ec2 -> ec2.createApplicationStatusCheck(r -> r.dryRun(true)
+                .protocol("http").port(80).healthCheckPaths(p -> p.destinations(
+                        d -> d.subnetId("subnet-0allowed"), d -> d.subnetId("subnet-0denied"))))));
+        assertNotEquals(DENIED, code(subnet, ec2 -> ec2.createApplicationStatusCheck(r -> r.dryRun(true)
+                .protocol("http").port(80).healthCheckPaths(p -> p.destinations(
+                        d -> d.subnetId("subnet-0allowed"))))));
+        String group = allowAllBut("ec2:ModifyApplicationStatusCheck", PREFIX + "security-group/sg-0denied");
+        assertEquals(DENIED, code(group, ec2 -> ec2.modifyApplicationStatusCheck(r -> r.dryRun(true)
+                .applicationStatusCheckId("asc-0123456789abcdef0")
+                .healthCheckPaths(p -> p.destinations(d -> d.securityGroupId("sg-0denied"))))));
+        assertNotEquals(DENIED, code(group, ec2 -> ec2.modifyApplicationStatusCheck(r -> r.dryRun(true)
+                .applicationStatusCheckId("asc-0123456789abcdef0")
+                .healthCheckPaths(p -> p.destinations(d -> d.securityGroupId("sg-0allowed"))))));
+    }
+
+    @Test
+    void aSpotRequestIsCheckedOnTheNetworkInterfaceItsLaunchSpecificationAttaches() throws Exception {
+        String policy = allowAllBut("ec2:RequestSpotInstances", PREFIX + "network-interface/eni-0denied");
+        assertEquals(DENIED, code(policy, ec2 -> ec2.requestSpotInstances(r -> r.dryRun(true)
+                .launchSpecification(l -> l.imageId(IMAGE).instanceType("t3.micro")
+                        .networkInterfaces(n -> n.deviceIndex(0).networkInterfaceId("eni-0denied"))))));
+        assertNotEquals(DENIED, code(policy, ec2 -> ec2.requestSpotInstances(r -> r.dryRun(true)
+                .launchSpecification(l -> l.imageId(IMAGE).instanceType("t3.micro")
+                        .networkInterfaces(n -> n.deviceIndex(0).networkInterfaceId("eni-0allowed"))))));
     }
 
     /** The error code {@code call} gets as a caller holding {@code policy}, or {@code OK} where it succeeds. */

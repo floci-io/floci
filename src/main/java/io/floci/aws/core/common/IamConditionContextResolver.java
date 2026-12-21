@@ -466,6 +466,31 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * {@code context} without each key the request gives that the Service Reference lists for {@code action} on other
+     * resource types than {@code resource}'s alone ({@link RequestConditionKeys#keyResourceTypes}), "Pay close
+     * attention to whether the key is in the same row as a specific resource type": a check on a security group
+     * ModifyInstanceAttribute names holds none of the {@code ec2:Attribute} keys of its instance. A resource of no type
+     * of the action's namespace the request resources table knows, or {@code *}, keeps every key; {@code context}
+     * itself when none goes.
+     */
+    public static Map<String, List<String>> withoutKeysOfOtherTypes(Map<String, List<String>> context, String action,
+                                                                    String resource) {
+        int colon = action == null ? -1 : action.indexOf(':');
+        Map<String, List<String>> listed = colon < 0 ? Map.of() : RequestConditionKeys.keyResourceTypes(action);
+        String type = listed.isEmpty() || context == null ? null : resourceType(action.substring(0, colon), resource);
+        if (type == null) {
+            return context;
+        }
+        Map<String, List<String>> result = new LinkedHashMap<>(context);
+        listed.forEach((key, types) -> {
+            if (!types.contains(type)) {
+                result.keySet().removeIf(key::equalsIgnoreCase);
+            }
+        });
+        return result.size() == context.size() ? context : result;
+    }
+
+    /**
      * {@code context} with the condition keys read from a resource itself, its stored tags through
      * {@link #resourceTags} or its record through {@link #resourceKeys}, each in place of
      * any key of the same name, case aside, the context held; {@code context} itself when there are none.

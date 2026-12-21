@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -43,6 +44,10 @@ class ExecuteApiResourcePolicyTest {
     private static final String CONNECT_ARN = "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + API
             + "/v1/$connect";
     private static final RequestConnection UPGRADE = new RequestConnection("203.0.113.7", true, Map.of());
+    private static final String MANAGE = "execute-api:ManageConnections";
+    /** A POST to a connection, on its ARN in the format of REST APIs: the API, the stage, the verb and the path. */
+    private static final String CONNECTION_ARN = "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + API
+            + "/v1/POST/@connections/R0oXAdfD0kwCH6w=";
 
     private IamEnforcementFilter enforcement;
     private ApiGatewayService apiGatewayService;
@@ -246,6 +251,57 @@ class ExecuteApiResourcePolicyTest {
         assertSame(failure, assertThrows(AwsException.class, () -> connectRefusal("aws", REGION)));
     }
 
+    /**
+     * A call to the {@code @connections} API is checked for {@code execute-api:ManageConnections} on its ARN in the
+     * format of REST APIs, by the caller's own policies alone: a WebSocket API holds no resource policy.
+     */
+    @Test
+    void aConnectionsCallIsCheckedForManageConnectionsOnItsArnByTheCallersOwnPoliciesAlone() {
+        String reason = "because no identity-based policy allows the execute-api:ManageConnections action";
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(VERIFIED_CALLER, MANAGE, CONNECTION_ARN, Map.of()))
+                .thenReturn(Optional.of(new CallerRefusal(ROLE_SESSION, reason, "unused")));
+
+        assertEquals("User: " + ROLE_SESSION + " is not authorized to perform: execute-api:ManageConnections on "
+                + "resource: arn:aws:execute-api:" + REGION + ":********3333:" + API
+                + "/v1/POST/@connections/R0oXAdfD0kwCH6w= " + reason, connectionsRefusal("aws", REGION));
+        verify(enforcement, never()).signedCallerRefusal(any(), any(), any(), any());
+        verify(apiGatewayService, never()).findRestApiPolicy(any(), any(), any());
+    }
+
+    @Test
+    void aConnectionsCallTheCallersPoliciesAllowIsNotRefused() {
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(VERIFIED_CALLER, MANAGE, CONNECTION_ARN, Map.of()))
+                .thenReturn(Optional.empty());
+
+        assertNull(connectionsRefusal("aws", REGION));
+    }
+
+    @Test
+    void aConnectionsCallIsNamedInThePartitionAndRegionOfItsApi() {
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+
+        assertNull(connectionsRefusal("aws-cn", "cn-north-1"));
+        verify(enforcement).signedCallerRefusalWithoutResourcePolicy(VERIFIED_CALLER, MANAGE,
+                "arn:aws-cn:execute-api:cn-north-1:" + ACCOUNT + ":" + API + "/v1/POST/@connections/R0oXAdfD0kwCH6w=",
+                Map.of());
+    }
+
+    @Test
+    void aFailureInsideFlociOnAConnectionsCallIsNotARefusal() {
+        AwsException failure = new AwsException("InternalFailure", "storage is gone", 500);
+        when(enforcement.signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any())).thenThrow(failure);
+
+        assertSame(failure, assertThrows(AwsException.class, () -> connectionsRefusal("aws", REGION)));
+    }
+
+    /** The shipped table's format of REST APIs, filled with the call's verb and its path after the stage. */
+    @Test
+    void aConnectionsCallsArnIsTheTablesFormatFilled() {
+        assertEquals(Optional.of(CONNECTION_ARN), ExecuteApiResourcePolicy.connectionsArn("aws", REGION, ACCOUNT,
+                API, "v1", "POST", "@connections/R0oXAdfD0kwCH6w="));
+    }
+
     /** The shipped table's format, filled: the route's key kept as it is, {@code $connect} with its dollar sign. */
     @Test
     void aWebSocketRoutesArnIsTheTablesFormatFilled() {
@@ -261,6 +317,8 @@ class ExecuteApiResourcePolicyTest {
         assertNull(refusal(null));
         assertNull(resourcePolicy.routeRefusal(METHOD_ARN, VERIFIED_CALLER));
         assertNull(connectRefusal("aws", REGION));
+        assertNull(connectionsRefusal("aws", REGION));
+        assertFalse(resourcePolicy.enforces());
         verify(enforcement, never()).signedCallerRefusalWithoutResourcePolicy(any(), any(), any(), any(), any());
         verify(apiGatewayService, never()).findRestApiPolicy(any(), any(), any());
         verify(enforcement, never()).signedCallerRefusal(any(), any(), any(), any());
@@ -300,6 +358,11 @@ class ExecuteApiResourcePolicyTest {
 
     private String refusal(String verifiedCaller) {
         return resourcePolicy.refusal(METHOD_ARN, verifiedCaller);
+    }
+
+    private String connectionsRefusal(String partition, String region) {
+        return resourcePolicy.connectionsRefusal(partition, region, ACCOUNT, API, "v1", "POST",
+                "@connections/R0oXAdfD0kwCH6w=", VERIFIED_CALLER);
     }
 
     private String connectRefusal(String partition, String region) {

@@ -12,8 +12,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Checks delivery and saved-query requests against the constraints vendored in
- * {@code aws/logs-delivery-request-shapes.json} by {@code tools/aws/regen_logs_delivery_shapes.py},
+ * Checks delivery and saved-query requests, and reads event/query limits, from the constraints
+ * vendored in {@code aws/logs-delivery-request-shapes.json} by {@code tools/aws/regen_logs_delivery_shapes.py},
  * answering {@code InvalidParameterException} for saved queries and {@code ValidationException}
  * for deliveries, in the shared constraint-message form:
  * {@code 1 validation error detected: Value at 'limit' failed to satisfy constraint: Member must have
@@ -62,6 +62,21 @@ final class CloudWatchLogsRequestShapes {
 
     static void check(String operation, JsonNode request) {
         CHECK.check(operation, request);
+    }
+
+    /** Bounds for the limit member of an event read or StartQuery, from the generated model. */
+    static LimitBounds limitBounds(String operation) {
+        JsonNode shapes = MODEL.path("shapes");
+        String input = JsonNodes.asText(MODEL.path("operations").path(operation), "");
+        String member = JsonNodes.asText(shapes.path(input).path("members").path("limit"), "");
+        JsonNode shape = shapes.path(member);
+        if (!shape.path("min").isIntegralNumber() || !shape.path("max").isIntegralNumber()) {
+            throw new IllegalStateException("No modeled limit bounds for Logs " + operation);
+        }
+        return new LimitBounds(JsonNodes.intValue(shape.path("min")), JsonNodes.intValue(shape.path("max")));
+    }
+
+    record LimitBounds(int min, int max) {
     }
 
     /** The member's path without the operation name the check starts it with. */

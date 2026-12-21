@@ -105,9 +105,10 @@ public final class IamAuthorizedActions {
      * claims are read as, the claims it names, limits and authorizes its session with, null where the file gives
      * none, the namespace each name a client signs or is routed under that is no namespace is authorized under, the
      * actions invoking a function URL needs, the action calling an API Gateway API under IAM authorization is checked
-     * for with the ARN format of a WebSocket route it is checked on, null where the file gives none, what an IAM
-     * authentication token needs and carries to connect, keyed by
-     * its namespace, and what a call made with a bearer token is checked for, keyed by its namespace, and what an
+     * for with the ARN format of a WebSocket route it is checked on, null where the file gives none, what an event
+     * source mapping's execution role needs on the resource it reads, keyed by that resource's namespace, what an IAM
+     * authentication token needs and carries to connect, keyed by its namespace, and what a call made with a bearer
+     * token is checked for, keyed by its namespace, and what an
      * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}, what a read of a parameter
      * referencing another service's resource needs on it, keyed by {@code <namespace>:<Operation>}, what a bucket
      * policy grants Elastic Load Balancing for access logs, and what an EventBridge V2 subscriber's delivery role is
@@ -120,7 +121,7 @@ public final class IamAuthorizedActions {
                  WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
-                 Map<String, AuthToken> authTokens,
+                 Map<String, List<String>> eventSourceMappingRoleActions, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
                  Map<String, List<SettingHeaders>> settingHeaders,
@@ -318,10 +319,22 @@ public final class IamAuthorizedActions {
 
     /**
      * What calling a deployed API Gateway API under IAM authorization is checked for, as the API Gateway developer
-     * guide gives it: the {@code action}, and the ARN format of a WebSocket API's route it is checked on ("WebSocket
-     * routes use a different ARN format"), in the Service Reference's form ({@code webSocketRoute}).
+     * guide gives it: the {@code action}, the ARN format of a WebSocket API's route it is checked on ("WebSocket
+     * routes use a different ARN format"), in the Service Reference's form ({@code webSocketRoute}), and the action a
+     * Lambda authorizer's returned policy is checked for ({@code authorizerPolicy}), its statement's verb as the
+     * guide's action format names it, and what a call to a WebSocket API's {@code @connections} API is checked for
+     * ({@code connections}).
      */
-    public record ExecuteApiInvocation(String action, String webSocketRoute) {
+    public record ExecuteApiInvocation(String action, String webSocketRoute, String authorizerPolicy,
+                                       ConnectionsAccess connections) {
+    }
+
+    /**
+     * The action the API Gateway developer guide says controls access to a WebSocket API's {@code @connections} API
+     * ("ManageConnections controls access to the @connections API"), and the ARN format a call to it is checked on,
+     * the Service Reference's format of REST APIs ("The @connections API uses the same ARN format as REST APIs").
+     */
+    public record ConnectionsAccess(String action, String resource) {
     }
 
     /**
@@ -661,8 +674,9 @@ public final class IamAuthorizedActions {
      * The vendored file's entries, which must give the names clients sign under that are no namespace: without them a
      * request signed {@code iotdata} would be checked under a namespace no action is listed under, and let through.
      * They must also give the actions invoking a function URL needs, without which every invocation would be, the
-     * action calling an API under IAM authorization is checked for, without which every such call would be, and the
-     * action an IAM authentication token needs, without which every token connection would be.
+     * action calling an API under IAM authorization is checked for, without which every such call would be, what an
+     * event source mapping's execution role needs on the resource it reads, without which every mapping would be
+     * created, and the action an IAM authentication token needs, without which every token connection would be.
      */
     static Table vendored(InputStream in) throws IOException {
         Table table = parse(in);
@@ -674,6 +688,9 @@ public final class IamAuthorizedActions {
         }
         if (table.executeApiInvocation() == null) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no executeApiInvocation");
+        }
+        if (table.eventSourceMappingRoleActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no eventSourceMappingRoleActions");
         }
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
@@ -986,6 +1003,33 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The action a Lambda authorizer's returned policy is checked for, as the API Gateway developer guide gives it:
+     * its statement's verb ({@code invoke}) in the guide's action format, the action its examples allow.
+     */
+    public static String executeApiAuthorizerPolicy() {
+        return Holder.TABLE.executeApiInvocation().authorizerPolicy();
+    }
+
+    /**
+     * The actions an event source mapping's execution role must be allowed on a resource of {@code namespace} for the
+     * mapping to read it, in the order Lambda checks them: those the AWS managed policy the Lambda developer guide
+     * names allows on it ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda
+     * needs to read from your Amazon SQS queue"). None where the file gives none.
+     */
+    public static List<String> eventSourceMappingRoleActions(String namespace) {
+        return Holder.TABLE.eventSourceMappingRoleActions().getOrDefault(namespace, List.of());
+    }
+
+    /**
+     * What a call to a WebSocket API's {@code @connections} API is checked for, as the API Gateway developer guide
+     * gives it: {@code execute-api:ManageConnections}, on the ARN format of REST APIs, in the Service Reference's form
+     * ({@code arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/...}).
+     */
+    public static ConnectionsAccess executeApiConnections() {
+        return Holder.TABLE.executeApiInvocation().connections();
+    }
+
+    /**
      * The actions a package manager's read of a repository's endpoint of {@code namespace} is checked for, each with
      * the resource type it is checked on; none where the file gives none.
      */
@@ -1166,7 +1210,9 @@ public final class IamAuthorizedActions {
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
-                executeApiInvocation(document.path("executeApiInvocation")), authTokens(document.path("authTokens")),
+                executeApiInvocation(document.path("executeApiInvocation")),
+                eventSourceMappingRoleActions(document.path("eventSourceMappingRoleActions")),
+                authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
                 conditionallyRequired(document.path("conditionallyRequired")),
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
@@ -1637,7 +1683,9 @@ public final class IamAuthorizedActions {
 
     /**
      * The action calling an API Gateway API under IAM authorization is checked for, with the ARN format of a
-     * WebSocket route in its namespace it is checked on; null where the file gives none.
+     * WebSocket route in its namespace it is checked on, the action in its namespace a Lambda authorizer's policy is
+     * checked for, and the action in its namespace controlling the {@code @connections} API with the ARN format in it
+     * a call to that API is checked on; null where the file gives none.
      */
     private static ExecuteApiInvocation executeApiInvocation(JsonNode invocation) {
         if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
@@ -1645,13 +1693,57 @@ public final class IamAuthorizedActions {
         }
         String action = JsonNodes.asText(invocation.path("action"), "");
         String route = JsonNodes.asText(invocation.path("webSocketRoute"), "");
+        String authorizerPolicy = JsonNodes.asText(invocation.path("authorizerPolicy"), "");
+        JsonNode connections = invocation.path("connections");
+        String manage = JsonNodes.asText(connections.path("action"), "");
+        String connectionsResource = JsonNodes.asText(connections.path("resource"), "");
         Matcher format = REFERENCE_ARN_FORMAT.matcher(route);
-        if (!invocation.isObject() || invocation.size() != 2 || !ACTION.matcher(action).matches()
-                || !format.matches() || !action.startsWith(format.group(1) + ":")) {
-            throw new IllegalStateException(RESOURCE_NAME + " gives executeApiInvocation " + invocation
-                    + ", which is no one action with the ARN format of a WebSocket route in its namespace");
+        Matcher connectionsFormat = REFERENCE_ARN_FORMAT.matcher(connectionsResource);
+        if (!invocation.isObject() || invocation.size() != 4 || !connections.isObject() || connections.size() != 2
+                || !ACTION.matcher(action).matches() || !ACTION.matcher(authorizerPolicy).matches()
+                || !ACTION.matcher(manage).matches() || !format.matches() || !connectionsFormat.matches()) {
+            throw malformedApiInvocation(invocation);
         }
-        return new ExecuteApiInvocation(action, route);
+        String namespace = format.group(1) + ":";
+        if (!action.startsWith(namespace) || !authorizerPolicy.startsWith(namespace) || !manage.startsWith(namespace)
+                || !connectionsFormat.group(1).equals(format.group(1))) {
+            throw malformedApiInvocation(invocation);
+        }
+        return new ExecuteApiInvocation(action, route, authorizerPolicy,
+                new ConnectionsAccess(manage, connectionsResource));
+    }
+
+    private static IllegalStateException malformedApiInvocation(JsonNode invocation) {
+        return new IllegalStateException(RESOURCE_NAME + " gives executeApiInvocation " + invocation
+                + ", which is no one action with the ARN format of a WebSocket route, the action of a Lambda"
+                + " authorizer's policy, and the action and ARN format of the @connections API, in its namespace");
+    }
+
+    /**
+     * The actions an event source mapping's execution role needs on the resource it reads, by that resource's
+     * namespace, each an action of that namespace named once.
+     */
+    private static Map<String, List<String>> eventSourceMappingRoleActions(JsonNode namespaces) {
+        if (namespaces.isMissingNode()) {
+            return Map.of();
+        }
+        if (!namespaces.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has eventSourceMappingRoleActions as something other "
+                    + "than a map");
+        }
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            List<String> actions = texts(namespace.getValue());
+            String prefix = namespace.getKey() + ":";
+            if (actions.isEmpty() || new HashSet<>(actions).size() != actions.size() || actions.stream()
+                    .anyMatch(action -> !action.startsWith(prefix) || !ACTION.matcher(action).matches())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives eventSourceMappingRoleActions."
+                        + namespace.getKey() + " " + namespace.getValue()
+                        + ", which is not actions of its own namespace, each named once");
+            }
+            found.put(namespace.getKey(), actions);
+        });
+        return Map.copyOf(found);
     }
 
     /** Each name a client signs or is routed under that is no namespace, with the namespace it is authorized under. */

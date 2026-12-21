@@ -4540,7 +4540,19 @@
   },
   "executeApiInvocation": {
     "action": "execute-api:Invoke",
-    "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}"
+    "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}",
+    "connections": {
+      "action": "execute-api:ManageConnections",
+      "resource": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}"
+    },
+    "authorizerPolicy": "execute-api:Invoke"
+  },
+  "eventSourceMappingRoleActions": {
+    "sqs": [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes"
+    ]
   },
   "authTokens": {
     "dsql": {

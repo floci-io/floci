@@ -979,6 +979,31 @@ class IamConditionContextResolverTest {
         assertFalse(conditions.containsKey("ec2:Attribute"));
     }
 
+    /**
+     * A key the Service Reference lists in some of an action's resource rows is in the checks of those resources
+     * alone: ModifyInstanceAttribute's ec2:Attribute keys, in its instance row, are in no check of a security group or
+     * a volume it names, whatever their letter case. A resource of no type the table knows, or {@code *}, keeps them,
+     * and so does every other key.
+     */
+    @Test
+    void aKeyListedInOneResourceRowIsInTheChecksOfThatResourceAlone() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        Map<String, List<String>> context = Map.of("ec2:attribute", List.of("groupSet"),
+                "ec2:Attribute/InstanceType", List.of("t3.large"), "aws:SourceIp", List.of("10.0.0.1"));
+        assertSame(context, IamConditionContextResolver.withoutKeysOfOtherTypes(context,
+                "ec2:ModifyInstanceAttribute", prefix + "instance/i-target"));
+        for (String other : List.of("security-group/sg-other", "volume/vol-other")) {
+            assertEquals(Map.of("aws:SourceIp", List.of("10.0.0.1")), IamConditionContextResolver
+                    .withoutKeysOfOtherTypes(context, "ec2:ModifyInstanceAttribute", prefix + other), other);
+        }
+        for (String unknown : List.of("*", "arn:aws:s3:::bucket")) {
+            assertSame(context, IamConditionContextResolver.withoutKeysOfOtherTypes(context,
+                    "ec2:ModifyInstanceAttribute", unknown), unknown);
+        }
+        assertSame(context, IamConditionContextResolver.withoutKeysOfOtherTypes(context, "ec2:ModifyVpcAttribute",
+                prefix + "security-group/sg-other"));
+    }
+
     private static ContainerRequestContext queryRequest(String service, MultivaluedMap<String, String> query) {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         UriInfo uri = mock(UriInfo.class);

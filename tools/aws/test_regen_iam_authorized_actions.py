@@ -43,6 +43,8 @@ EXECUTE_API = {"Name": "execute-api", "Operations": [], "Actions": [
      "ARNFormats": ["arn:${Partition}:execute-api:${Region}:${Account}:/domainnames/${DomainName}+${DomainIdentifier}"]},
     {"Name": "execute-api-general", "ARNFormats": [EXECUTE_API_GENERAL]}]}
 WEB_SOCKET_ROUTE = "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}"
+# The action controlling the @connections API, on the ARN format of REST APIs the reference puts it on.
+CONNECTIONS = {"action": "execute-api:ManageConnections", "resource": EXECUTE_API_GENERAL}
 LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
     {"Name": "InvokeFunction", "ActionConditionKeys": ["lambda:EventSourceToken", "lambda:InvokedViaFunctionUrl"]},
     {"Name": "InvokeFunctionUrl", "ActionConditionKeys": ["aws:ResourceTag/${TagKey}", "lambda:EventSourceToken",
@@ -154,12 +156,26 @@ def with_resource(document: dict, action: str, kind: str, arn_format: str) -> di
     return document
 
 
+def acting_on(document: dict, actions: list[str], kind: str) -> dict:
+    """`document` with each of `actions` acting on the resource type `kind`, which it already lists."""
+    for each in document["Actions"]:
+        if each["Name"] in actions:
+            each["Resources"] = [{"Name": kind}]
+    return document
+
+
+# The reads of a queue an SQS event source mapping's execution role needs, as the reference lists them on a queue.
+QUEUE_READS = ["ReceiveMessage", "DeleteMessage", "GetQueueAttributes"]
+
+
 ANCHOR_SERVICES = [
-    with_resource(service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
-                                  "DeleteMessageBatch": ["sqs:DeleteMessage"],
-                                  "ChangeMessageVisibilityBatch": ["sqs:ChangeMessageVisibility"]},
-                          ["SendMessage", "DeleteMessage", "ChangeMessageVisibility"]),
-                  "SendMessage", "queue", "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"),
+    acting_on(with_resource(service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
+                                            "DeleteMessageBatch": ["sqs:DeleteMessage"],
+                                            "ChangeMessageVisibilityBatch": ["sqs:ChangeMessageVisibility"]},
+                                    ["SendMessage", "DeleteMessage", "ChangeMessageVisibility", "ReceiveMessage",
+                                     "GetQueueAttributes"]),
+                            "SendMessage", "queue", "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"),
+              QUEUE_READS, "queue"),
     with_resource(service("sns", {"PublishBatch": ["sns:Publish"]}, ["Publish"]),
                   "Publish", "topic", "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"),
     service("dynamodb", {"TransactGetItems": ["dynamodb:GetItem"]}, ["GetItem"]),
@@ -1827,7 +1843,11 @@ def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = No
                             like: str = "REST APIs", existing: list[str] | None = None,
                             websocket_namespace: str = "execute-api",
                             route_format: str = "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
-                                                "{route-key}") -> dict:
+                                                "{route-key}",
+                            connections_format: str = "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                      "POST/@connections",
+                            authorizer_verb: str = "invoke", examples: dict[str, list[str]] | None = None,
+                            authorizer_like: str = "REST APIs", exceptions: list[str] | None = None) -> dict:
     listed = {"*": "which represents all of the following actions.",
               "Invoke": "used to invoke an API upon a client request.",
               "InvalidateCache": "used to invalidate API cache upon a client request."} if uses is None else uses
@@ -1845,20 +1865,66 @@ def execute_api_permissions(verb: str = "invoke", actions: list[str] | None = No
                           "routeFormat": {"item": "WebSocket routes use a different ARN format:",
                                           "format": route_format},
                           "connectionsFormat": {"item": "The @connections API uses the same ARN format as REST APIs:",
-                                                "format": "arn:aws:execute-api:{region}:{account-id}:{api-id}/"
-                                                          "{stage-name}/POST/@connections"},
-                          "signing": "When you use IAM authorization, you must sign requests with ..."}}
+                                                "format": connections_format},
+                          "signing": "When you use IAM authorization, you must sign requests with ..."},
+            "lambdaAuthorizers": {
+                "rest": {"sentence": f"... the API Gateway execution service to {authorizer_verb} (Action) ...",
+                         "verb": authorizer_verb,
+                         "exampleActions": (examples or {}).get("rest", ["execute-api:Invoke"])},
+                "http": {"sentence": "If you choose the 1.0 format version, ...", "formatVersion": "1.0",
+                         "exampleActions": (examples or {}).get("http", ["execute-api:Invoke"])},
+                "webSocket": {"paragraph": f"... is similar to that for {authorizer_like}, ...", "like": authorizer_like,
+                              "exceptions": ["You can only use a Lambda authorizer function for the $connect route.",
+                                             'In the case of $connect, methodArn ends with "$connect": '
+                                             "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/$connect"]
+                              if exceptions is None else exceptions,
+                              "exampleActions": (examples or {}).get("webSocket", ["execute-api:Invoke"])}}}
 
 
 def test_calling_an_api_needs_the_action_the_guide_says_is_used_to_invoke_it_on_a_websocket_route_as_the_guide_writes():
     assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions()) == {
-        "action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE}
+        "action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "connections": CONNECTIONS,
+        "authorizerPolicy": "execute-api:Invoke"}
+
+
+def test_a_lambda_authorizers_policy_is_checked_for_the_action_its_statement_stands_for():
+    # The verb the REST authorizer page gives a returned statement's Action names the action through the format.
+    uses = {"Invoke": "used to invoke an API upon a client request.",
+            "InvalidateCache": "used to invalidate API cache upon a client request."}
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions(
+        uses=uses, authorizer_verb="invalidate",
+        examples={kind: ["execute-api:InvalidateCache"] for kind in ("rest", "http", "webSocket")}))[
+        "authorizerPolicy"] == "execute-api:InvalidateCache"
+
+
+def test_the_connections_api_is_checked_for_the_action_the_websocket_page_adds_on_the_format_of_rest_apis():
+    # The reference puts ManageConnections on the REST format Invoke is on too; the page's format fits it.
+    assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions())["connections"] == CONNECTIONS
 
 
 def test_a_websocket_routes_placeholders_are_named_from_their_words_in_their_order():
     assert r.execute_api_invocation([EXECUTE_API], execute_api_permissions(
         route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{route-key}/{stage-name}"))[
         "webSocketRoute"] == "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${RouteKey}/${StageName}"
+
+
+@pytest.mark.parametrize(("document", "message"), [
+    # The reference does not list the action the WebSocket page adds.
+    ({**EXECUTE_API, "Actions": EXECUTE_API["Actions"][:2]},
+     "says execute-api:ManageConnections controls access to the @connections API, which the reference does not list"),
+    # The reference puts it on a format no resource of Invoke's has, or on two.
+    ({**EXECUTE_API, "Actions": EXECUTE_API["Actions"][:2] + [
+        {"Name": "ManageConnections", "Resources": [{"Name": "connection"}]}],
+      "Resources": EXECUTE_API["Resources"] + [
+          {"Name": "connection", "ARNFormats": ["arn:${Partition}:execute-api:${Region}:${Account}:${ConnectionId}"]}]},
+     "not one of execute-api:Invoke's"),
+    ({**EXECUTE_API, "Actions": EXECUTE_API["Actions"][:2] + [
+        {"Name": "ManageConnections", "Resources": [{"Name": "execute-api-domain"}, {"Name": "execute-api-general"}]}]},
+     "not one of execute-api:Invoke's"),
+])
+def test_a_reference_that_no_longer_says_one_thing_of_the_connections_api_fails_the_generation(document, message):
+    with pytest.raises(ValueError, match=message):
+        r.execute_api_invocation([document], execute_api_permissions())
 
 
 def test_no_guide_or_no_execute_api_reference_gives_no_api_invocation():
@@ -1897,6 +1963,36 @@ def test_no_guide_or_no_execute_api_reference_gives_no_api_invocation():
      "whose resource is not its placeholders alone, each once"),
     (execute_api_permissions(route_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{api-id}"),
      "whose resource is not its placeholders alone, each once"),
+    # The action the WebSocket page adds is not in the reference, or on no format of Invoke's, or the page's format
+    # of the @connections API does not fit the reference's.
+    (execute_api_permissions(connections_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "POST/@connections/{connection-id}"),
+     "does not fit the reference's .* segment for segment"),
+    (execute_api_permissions(connections_format="arn:aws:apigateway:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "POST/@connections"),
+     "not both of execute-api with a partition, Region and account in their places"),
+    (execute_api_permissions(connections_format="arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/"
+                                                "POST/@connections?"),
+     "does not fit the reference's .* segment for segment"),
+    # The authorizer page's verb names no action the format lists, or one the reference does not.
+    (execute_api_permissions(authorizer_verb="allow"), "names 0 actions used to allow an API, which a Lambda"),
+    (execute_api_permissions(uses={"Invoke": "used to invoke an API upon a client request.",
+                                   "Call": "used to call an API."}, authorizer_verb="call"),
+     "check a Lambda authorizer's policy for execute-api:Call, which the reference does not list"),
+    # An example returning another action, on any of the three pages.
+    (execute_api_permissions(examples={"http": ["execute-api:Invoke", "execute-api:InvalidateCache"]}),
+     r"examples return \['execute-api:InvalidateCache', 'execute-api:Invoke'\], not execute-api:Invoke alone"),
+    (execute_api_permissions(examples={"webSocket": ["execute-api:ManageConnections"]}),
+     "examples return .*ManageConnections"),
+    # The WebSocket authorizer page likens its authorizers to another API's, or an exception names an action.
+    (execute_api_permissions(authorizer_like="HTTP APIs"), "likens its authorizers to those of HTTP APIs"),
+    (execute_api_permissions(exceptions=["The returned statement's Action is execute-api:Connect."]),
+     "likens its authorizers to those of REST APIs, with the exceptions"),
+    # An exception naming one of the reference's actions without the word.
+    (execute_api_permissions(exceptions=["The returned policy must allow execute-api:ManageConnections."]),
+     "likens its authorizers to those of REST APIs, with the exceptions"),
+    (execute_api_permissions(exceptions=["Returned policies are checked for InvalidateCache."]),
+     "likens its authorizers to those of REST APIs, with the exceptions"),
 ])
 def test_execute_api_permissions_that_no_longer_say_one_thing_fail_the_generation(permissions, message):
     with pytest.raises(ValueError, match=message):
@@ -1910,17 +2006,120 @@ def test_execute_api_permissions_that_no_longer_say_one_thing_fail_the_generatio
     {"action": "Invoke"},
     {"action": "execute-api:Invoke", "keys": {}},
     {"actions": ["execute-api:Invoke"]},
-    # Floci refuses an action without the ARN format of the WebSocket route it is checked on.
+    # Floci refuses an action without the ARN format of the WebSocket route it is checked on, or without the action a
+    # Lambda authorizer's policy is checked for, in its namespace.
     {"action": "execute-api:Invoke"},
-    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("execute-api", "apigateway")},
-    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${Partition}", "aws")},
-    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}")},
-    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE + " "},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "connections": CONNECTIONS,
+     "authorizerPolicy": "Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "connections": CONNECTIONS,
+     "authorizerPolicy": "apigateway:Invoke"},
+    # The @connections API's action and format: missing, of another namespace, or not one action and one format.
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": {"action": "apigateway:ManageConnections", "resource": EXECUTE_API_GENERAL}},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": {"action": "execute-api:ManageConnections",
+                     "resource": EXECUTE_API_GENERAL.replace("execute-api", "apigateway")}},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": {"action": "execute-api:ManageConnections"}},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE, "authorizerPolicy": "execute-api:Invoke",
+     "connections": ["execute-api:ManageConnections", EXECUTE_API_GENERAL]},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("execute-api", "apigateway"),
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${Partition}", "aws"),
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE.replace("${RouteKey}", "{route-key}"),
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
+    {"action": "execute-api:Invoke", "webSocketRoute": WEB_SOCKET_ROUTE + " ",
+     "connections": CONNECTIONS, "authorizerPolicy": "execute-api:Invoke"},
 ])
 def test_a_malformed_api_invocation_is_rejected(invocation):
     document = anchored()
     document["executeApiInvocation"] = invocation
     assert any(problem.startswith("executeApiInvocation") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# event_source_mapping_role_actions: what an event source mapping's execution role needs on the queue it reads
+# --------------------------------------------------------------------------- #
+SQS_ANCHOR = ANCHOR_SERVICES[0]
+LOGS = with_resource(service("logs", {}, ["CreateLogGroup", "PutLogEvents"]), "CreateLogGroup", "log-group",
+                     "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}")
+
+
+def sqs_mapping_permissions(policy: str = "AWSLambdaSQSQueueExecutionRole", resource: str = "queue") -> dict:
+    return {"executionRole": {"sentence": f"The {policy} AWS managed policy includes the permissions that Lambda needs "
+                                          f"to read from your Amazon SQS {resource}.",
+                              "policy": policy, "service": "Amazon SQS", "resource": resource}}
+
+
+def execution_policy(*actions: str, effect: str = "Allow") -> dict:
+    return {"AWSLambdaSQSQueueExecutionRole": {"Version": "2012-10-17", "Statement": [
+        {"Effect": effect, "Action": list(actions), "Resource": "*"}]}}
+
+
+def test_a_mapping_role_needs_the_named_policys_actions_on_the_queue_in_its_order():
+    policies = execution_policy("sqs:GetQueueAttributes", "logs:CreateLogGroup", "sqs:ReceiveMessage",
+                                "sqs:DeleteMessage", "logs:PutLogEvents")
+    assert r.event_source_mapping_role_actions([SQS_ANCHOR, LOGS], sqs_mapping_permissions(), policies) == {
+        "sqs": ["sqs:GetQueueAttributes", "sqs:ReceiveMessage", "sqs:DeleteMessage"]}
+
+
+def test_a_statement_given_as_one_action_counts_and_a_denying_one_does_not():
+    policies = {"AWSLambdaSQSQueueExecutionRole": {"Statement": [
+        {"Effect": "Allow", "Action": "sqs:ReceiveMessage", "Resource": "*"},
+        {"Effect": "Deny", "Action": ["sqs:DeleteMessage"], "Resource": "*"}]}}
+    assert r.event_source_mapping_role_actions([SQS_ANCHOR], sqs_mapping_permissions(), policies) == {
+        "sqs": ["sqs:ReceiveMessage"]}
+
+
+def test_no_guide_gives_no_mapping_role_actions():
+    assert r.event_source_mapping_role_actions([SQS_ANCHOR], None, execution_policy("sqs:ReceiveMessage")) == {}
+
+
+@pytest.mark.parametrize(("permissions", "policies", "message"), [
+    # The page names a policy the catalog does not hold.
+    (sqs_mapping_permissions(policy="AWSLambdaSQSExecutionRole"), execution_policy("sqs:ReceiveMessage"),
+     "names AWSLambdaSQSExecutionRole, which the managed policy catalog does not hold"),
+    # A wildcard names no one action to check.
+    (sqs_mapping_permissions(), execution_policy("sqs:*"), "allows \\['sqs:\\*'\\], which name no one action"),
+    # The policy allows nothing on the resource the sentence reads, or the sentence names a resource no action is on.
+    (sqs_mapping_permissions(), execution_policy("logs:CreateLogGroup"), "on a queue of \\[\\], not of one"),
+    (sqs_mapping_permissions(resource="stream"), execution_policy("sqs:ReceiveMessage"), "on a stream of \\[\\]"),
+])
+def test_mapping_role_sources_that_no_longer_say_one_thing_fail_the_generation(permissions, policies, message):
+    with pytest.raises(ValueError, match=message):
+        r.event_source_mapping_role_actions([SQS_ANCHOR, LOGS], permissions, policies)
+
+
+def test_actions_on_the_resource_of_several_namespaces_fail_the_generation():
+    elsewhere = acting_on(service("sns", {}, ["ReceiveMessage"]), ["ReceiveMessage"], "queue")
+    with pytest.raises(ValueError, match="of \\['sns', 'sqs'\\], not of one namespace"):
+        r.event_source_mapping_role_actions([SQS_ANCHOR, elsewhere], sqs_mapping_permissions(),
+                                            execution_policy("sqs:ReceiveMessage", "sns:ReceiveMessage"))
+
+
+def test_the_vendored_sources_give_what_was_measured():
+    assert r.event_source_mapping_role_actions(ANCHOR_SERVICES, r.load_sqs_mapping_permissions(),
+                                               r.load_managed_policy_documents()) == {
+        "sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]}
+
+
+@pytest.mark.parametrize("roles", [
+    None,
+    # The server refuses a table without the actions, so a missing guide is no table.
+    {},
+    {"sqs": []},
+    {"sqs": "sqs:ReceiveMessage"},
+    {"sqs": ["ReceiveMessage"]},
+    {"sqs": ["sns:Publish"]},
+    {"sqs": ["sqs:ReceiveMessage", "sqs:ReceiveMessage"]},
+])
+def test_malformed_mapping_role_actions_are_rejected(roles):
+    document = anchored()
+    document["eventSourceMappingRoleActions"] = roles
+    assert any(problem.startswith("eventSourceMappingRoleActions") for problem in r.validate(document, []))
 
 
 # --------------------------------------------------------------------------- #

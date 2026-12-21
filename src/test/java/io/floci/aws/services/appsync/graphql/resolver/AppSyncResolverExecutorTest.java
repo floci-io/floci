@@ -22,6 +22,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
@@ -484,18 +485,19 @@ class AppSyncResolverExecutorTest {
         assertEquals(List.of(request), noneInvoker.requests);
     }
 
-    @Test
-    void vtlUnitResolverUsesArgumentsSourceStashAndResult() {
+    @ParameterizedTest
+    @ValueSource(strings = {"2017-02-28", "2018-05-29"})
+    void vtlUnitResolverUsesArgumentsSourceStashAndResult(String version) {
         when(appSync.getDataSource(API_ID, "local")).thenReturn(dataSource("local", DataSourceType.NONE));
         Resolver resolver = resolver(ResolverKind.UNIT, null);
         resolver.setDataSourceName("local");
         resolver.setRequestMappingTemplate("""
                 #set($discard = $ctx.stash.put("prefix", $ctx.source.prefix))
-                {"version":"2018-05-29","payload":{
+                {"version":"%s","payload":{
                   "id":$util.toJson($ctx.args.id),
                   "source":$util.toJson($ctx.source.prefix)
                 }}
-                """);
+                """.formatted(version));
         resolver.setResponseMappingTemplate("""
                 {"id":$util.toJson($ctx.result.id),
                  "source":$util.toJson($ctx.result.source),
@@ -508,7 +510,7 @@ class AppSyncResolverExecutorTest {
         assertTrue(result.errors().isEmpty());
         assertEquals(Map.of("id", "42", "source", "parent", "stash", "parent"), result.data());
         assertEquals(1, noneInvoker.requests.size());
-        assertEquals("2018-05-29", ((Map<?, ?>) noneInvoker.requests.get(0)).get("version"));
+        assertEquals(version, ((Map<?, ?>) noneInvoker.requests.get(0)).get("version"));
     }
 
     @Test
@@ -557,6 +559,45 @@ class AppSyncResolverExecutorTest {
     }
 
     @Test
+    void vtl2017SkipsTheResponseTemplateWhenNoneHasNoPayload() {
+        when(appSync.getDataSource(API_ID, "local")).thenReturn(dataSource("local", DataSourceType.NONE));
+        Resolver resolver = resolver(ResolverKind.UNIT, null);
+        resolver.setDataSourceName("local");
+        resolver.setRequestMappingTemplate("{\"version\":\"2017-02-28\"}");
+        resolver.setResponseMappingTemplate("$util.error(\"response should not run\")");
+
+        ResolverOutcome result = executor.execute(resolver, invocation(Map.of()));
+
+        assertNull(result.data());
+        assertTrue(result.errors().isEmpty());
+        assertEquals(1, noneInvoker.requests.size());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            NONE                | {}
+            NONE                | {"version":"2017-02-27"}
+            NONE                | {"version":2017}
+            HTTP                | {"version":"2017-02-28","method":"GET","resourcePath":"/"}
+            RELATIONAL_DATABASE | {"version":"2017-02-28","statements":["SELECT 1"]}
+            """)
+    void invalidVtlUnitVersionFailsBeforeInvocation(DataSourceType type, String template) {
+        when(appSync.getDataSource(API_ID, "source")).thenReturn(dataSource("source", type));
+        Resolver resolver = resolver(ResolverKind.UNIT, null);
+        resolver.setDataSourceName("source");
+        resolver.setRequestMappingTemplate(template);
+        resolver.setResponseMappingTemplate("\"response ran\"");
+
+        ResolverOutcome result = executor.execute(resolver, invocation(Map.of()));
+
+        assertNull(result.data());
+        assertEquals("MappingTemplate", result.error().errorType());
+        assertTrue(noneInvoker.requests.isEmpty());
+        assertTrue(httpInvoker.requests.isEmpty());
+        assertTrue(invoker.requests.isEmpty());
+    }
+
+    @Test
     void vtlNoneRequestRejectsUnsupportedMembers() {
         when(appSync.getDataSource(API_ID, "local")).thenReturn(dataSource("local", DataSourceType.NONE));
         Resolver resolver = resolver(ResolverKind.UNIT, null);
@@ -572,17 +613,18 @@ class AppSyncResolverExecutorTest {
         assertTrue(noneInvoker.requests.isEmpty());
     }
 
-    @Test
-    void vtlDynamoDbResolverUsesTheExistingDataSourceInvoker() {
+    @ParameterizedTest
+    @ValueSource(strings = {"2017-02-28", "2018-05-29"})
+    void vtlDynamoDbResolverUsesTheExistingDataSourceInvoker(String version) {
         when(appSync.getDataSource(API_ID, "accountTable"))
                 .thenReturn(dataSource("accountTable", DataSourceType.AMAZON_DYNAMODB));
         dynamoDbInvoker.answer = Map.of("id", "42", "name", "Acme");
         Resolver resolver = resolver(ResolverKind.UNIT, null);
         resolver.setDataSourceName("accountTable");
         resolver.setRequestMappingTemplate("""
-                {"version":"2018-05-29","operation":"GetItem",
+                {"version":"%s","operation":"GetItem",
                  "key":{"id":{"S":$util.toJson($ctx.args.id)}}}
-                """);
+                """.formatted(version));
         resolver.setResponseMappingTemplate("$util.toJson($ctx.result)");
 
         ResolverOutcome result = executor.execute(resolver, invocation(Map.of("id", "42")));
@@ -591,7 +633,7 @@ class AppSyncResolverExecutorTest {
         assertTrue(result.errors().isEmpty());
         assertEquals(1, dynamoDbInvoker.requests.size());
         Map<?, ?> request = (Map<?, ?>) dynamoDbInvoker.requests.get(0);
-        assertEquals("2018-05-29", request.get("version"));
+        assertEquals(version, request.get("version"));
         assertEquals("GetItem", request.get("operation"));
     }
 
@@ -891,20 +933,43 @@ class AppSyncResolverExecutorTest {
     }
 
     @Test
-    void unsupportedVtlDynamoDbOperationFailsBeforeInvocation() {
+    void vtl2017MapsTheLambdaResponseIntoTheOriginalErrorData() {
+        when(appSync.getDataSource(API_ID, "accountFunction"))
+                .thenReturn(dataSource("accountFunction", DataSourceType.AWS_LAMBDA));
+        lambdaInvoker.failure = new AwsException("Lambda:Unhandled", "function failed", 400);
+        Resolver resolver = resolver(ResolverKind.UNIT, null);
+        resolver.setDataSourceName("accountFunction");
+        resolver.setRequestMappingTemplate("""
+                {"version":"2017-02-28","operation":"Invoke","payload":{}}
+                """);
+        resolver.setResponseMappingTemplate("$util.toJson({\"handled\":$ctx.error.type})");
+
+        ResolverOutcome result = executor.execute(resolver, invocation(Map.of()));
+
+        assertNull(result.data());
+        assertEquals(new AppSyncResolverError("function failed", "Lambda:Unhandled",
+                Map.of("handled", "Lambda:Unhandled"), null, List.of("getThing")), result.error());
+        assertTrue(result.appendedErrors().isEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2017-02-28, BatchGetItem", "2017-02-28, BatchPutItem", "2017-02-28, BatchDeleteItem",
+            "2018-05-29, TransactWriteItems"})
+    void unsupportedVtlDynamoDbOperationFailsBeforeInvocation(String version, String operation) {
         when(appSync.getDataSource(API_ID, "accountTable"))
                 .thenReturn(dataSource("accountTable", DataSourceType.AMAZON_DYNAMODB));
         Resolver resolver = resolver(ResolverKind.UNIT, null);
         resolver.setDataSourceName("accountTable");
-        resolver.setRequestMappingTemplate(
-                "{\"version\":\"2018-05-29\",\"operation\":\"TransactWriteItems\"}");
+        resolver.setRequestMappingTemplate("""
+                {"version":"%s","operation":"%s"}
+                """.formatted(version, operation));
         resolver.setResponseMappingTemplate("$util.toJson($ctx.result)");
 
         ResolverOutcome result = executor.execute(resolver, invocation(Map.of()));
 
         assertEquals(1, result.errors().size());
         assertEquals("UnsupportedOperation", result.errors().get(0).errorType());
-        assertTrue(result.errors().get(0).message().contains("TransactWriteItems"));
+        assertTrue(result.errors().get(0).message().contains(operation));
         assertTrue(dynamoDbInvoker.requests.isEmpty());
     }
 
@@ -927,16 +992,17 @@ class AppSyncResolverExecutorTest {
         assertTrue(lambdaInvoker.requests.isEmpty());
     }
 
-    @Test
-    void batchLambdaInvocationDoesNotRunAsAnIndependentFieldCall() {
+    @ParameterizedTest
+    @ValueSource(strings = {"2017-02-28", "2018-05-29"})
+    void batchLambdaInvocationDoesNotRunAsAnIndependentFieldCall(String version) {
         when(appSync.getDataSource(API_ID, "accountFunction"))
                 .thenReturn(dataSource("accountFunction", DataSourceType.AWS_LAMBDA));
         Resolver resolver = resolver(ResolverKind.UNIT, null);
         resolver.setDataSourceName("accountFunction");
         resolver.setRequestMappingTemplate("""
-                {"version":"2018-05-29","operation":"BatchInvoke",
+                {"version":"%s","operation":"BatchInvoke",
                  "payload":[{"id":"42"}]}
-                """);
+                """.formatted(version));
         resolver.setResponseMappingTemplate("$util.toJson($ctx.result)");
 
         ResolverOutcome result = executor.execute(resolver, invocation(Map.of()));
@@ -1251,12 +1317,13 @@ class AppSyncResolverExecutorTest {
         assertTrue(noneInvoker.requests.isEmpty());
     }
 
-    @Test
-    void vtlFunctionRequestWithoutVersionFailsBeforeDataSourceInvocation() {
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"payload\":null}", "{\"version\":\"2017-02-28\",\"payload\":null}"})
+    void vtlFunctionUsesItsConfiguredVersionEvenWhenTheTemplateSpecifiesAnother(String template) {
         when(appSync.getDataSource(API_ID, "local"))
                 .thenReturn(dataSource("local", DataSourceType.NONE));
         when(appSync.getFunction(API_ID, "fn1")).thenReturn(vtlFunction("fn1", "local",
-                "{\"payload\":{}}", "$util.toJson($ctx.result)"));
+                template, "\"response ran\""));
         Resolver resolver = resolver(ResolverKind.PIPELINE, null);
         resolver.setRequestMappingTemplate("{}");
         resolver.setResponseMappingTemplate("$util.toJson($ctx.result)");
@@ -1264,9 +1331,10 @@ class AppSyncResolverExecutorTest {
 
         ResolverOutcome result = executor.execute(resolver, invocation(Map.of()));
 
-        assertEquals(1, result.errors().size());
-        assertEquals("MappingTemplate", result.errors().get(0).errorType());
-        assertTrue(noneInvoker.requests.isEmpty());
+        assertTrue(result.errors().isEmpty(), () -> result.errors().toString());
+        assertEquals("response ran", result.data());
+        assertEquals(1, noneInvoker.requests.size());
+        assertEquals("2018-05-29", ((Map<?, ?>) noneInvoker.requests.getFirst()).get("version"));
     }
 
     @Test
