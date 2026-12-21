@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.lifecycle.EmulatorInfoController;
@@ -111,7 +112,7 @@ class CloudWatchLogsQueryDefinitionResetTest {
             store.clear();
             tokens.clear();
             return null;
-        }).when(factory).clearAll();
+        }).when(factory).clearAll(anySet());
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<?> write = pool.submit(() -> {
@@ -125,7 +126,7 @@ class CloudWatchLogsQueryDefinitionResetTest {
             assertTrue(writing.await(5, TimeUnit.SECONDS));
             Future<?> reset = pool.submit(controller(List.of(resettable))::reset);
             assertTrue(resetting.await(5, TimeUnit.SECONDS));
-            verify(factory, never()).clearAll();
+            verify(factory, never()).clearAll(anySet());
             finishWrite.countDown();
             write.get(5, TimeUnit.SECONDS);
             reset.get(5, TimeUnit.SECONDS);
@@ -142,7 +143,7 @@ class CloudWatchLogsQueryDefinitionResetTest {
     void failedStorageResetStillResumesWrites() {
         String id = service.putQueryDefinition(new QueryDefinition(null, "saved", "fields @message", List.of(),
                 null, List.of(), 0, null), REGION);
-        doThrow(new IllegalStateException("wipe failed")).when(factory).clearAll();
+        doThrow(new IllegalStateException("wipe failed")).when(factory).clearAll(anySet());
 
         assertThrows(IllegalStateException.class, () -> controller(List.of(service)).reset());
         assertTrue(service.deleteQueryDefinition(id, REGION));
@@ -154,7 +155,9 @@ class CloudWatchLogsQueryDefinitionResetTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        return new EmulatorInfoController(null, null, factory, resettables, teardowns, null, null, null);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn("data");
+        return new EmulatorInfoController(null, null, factory, resettables, teardowns, null, config, null);
     }
 
     private static void await(CountDownLatch latch) {

@@ -45,8 +45,9 @@ curl -s http://localhost:4566/_floci/health
 
 `POST /_floci/state/reset` clears every service's state, stops the containers Floci started, and runs each service's bootstrap again, so the emulator looks freshly started. It answers 409 and changes nothing when a service cannot be reset, such as DynamoDB with the DynamoDB Local backend.
 
-Reset also removes persisted JSON stores and WAL files for services not used since startup. The local CA
-stays intact; there is no need to replace the data volume or trust a new CA.
+Reset also removes persisted JSON stores and WAL files for services not used since startup. It keeps the local CA,
+cached AWS price lists under `<persistent-path>/pricing`, and the files set in `AI_MOCK_CONFIG`, `SFN_MOCK_CONFIG`
+and the Pricing snapshot path, so there is no need to replace the data volume or trust a new CA.
 
 ## TLS certificate
 

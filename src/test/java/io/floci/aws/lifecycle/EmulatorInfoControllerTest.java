@@ -19,6 +19,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Answers;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockMakers;
@@ -32,11 +33,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -57,7 +60,7 @@ class EmulatorInfoControllerTest {
     @Mock private Instance<Resettable> resettables;
     @Mock private Instance<ContainerTeardown> containerTeardowns;
     @Mock(mockMaker = MockMakers.INLINE) private FlociCertificateAuthority certificateAuthority;
-    @Mock private EmulatorConfig config;
+    @Mock(answer = Answers.RETURNS_DEEP_STUBS) private EmulatorConfig config;
     @Mock private Instance<InfoContributor> infoContributors;
     @Mock private DynamoDbBackendSelector dynamoDbBackendSelector;
     @Mock private ContainerTeardown sageMakerTeardown;
@@ -71,6 +74,7 @@ class EmulatorInfoControllerTest {
 
     @BeforeEach
     void setUp() {
+        lenient().when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         controller = new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
                 resettables, containerTeardowns, certificateAuthority, config, infoContributors);
     }
@@ -206,7 +210,7 @@ class EmulatorInfoControllerTest {
         InOrder order = inOrder(sageMakerTeardown, batchTeardown, storageFactory, resettable);
         order.verify(sageMakerTeardown).stopManagedContainers();
         order.verify(batchTeardown).stopManagedContainers();
-        order.verify(storageFactory).clearAll(Set.of());
+        order.verify(storageFactory).clearAll(anySet());
         order.verify(resettable).clear();
     }
 
@@ -221,7 +225,7 @@ class EmulatorInfoControllerTest {
         controller.reset();
 
         verify(batchTeardown).stopManagedContainers();
-        verify(storageFactory).clearAll(Set.of());
+        verify(storageFactory).clearAll(anySet());
     }
 
     @Test
@@ -236,7 +240,7 @@ class EmulatorInfoControllerTest {
         InOrder order = inOrder(storageFactory, resettable, second);
         order.verify(resettable).beforeReset();
         order.verify(second).beforeReset();
-        order.verify(storageFactory).clearAll(Set.of());
+        order.verify(storageFactory).clearAll(anySet());
         order.verify(resettable).clear();
         order.verify(second).clear();
         order.verify(second).afterReset();
@@ -246,7 +250,7 @@ class EmulatorInfoControllerTest {
     @Test
     @DisplayName("Should still call afterReset when the storage wipe fails, then rethrow")
     void reset_runsAfterResetWhenTheWipeFails() {
-        doThrow(new IllegalStateException("wipe failed")).when(storageFactory).clearAll(Set.of());
+        doThrow(new IllegalStateException("wipe failed")).when(storageFactory).clearAll(anySet());
         when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
         when(resettables.iterator()).thenReturn(List.of(resettable).iterator());
 
@@ -279,17 +283,14 @@ class EmulatorInfoControllerTest {
         order.verify(failing).afterReset();
         order.verify(resettable).afterReset();
         verify(later, never()).beforeReset();
-        verify(storageFactory, never()).clearAll(Set.of());
+        verify(storageFactory, never()).clearAll(anySet());
         verify(resettable, never()).clear();
         verify(later, never()).clear();
     }
 
     @Test
     void resetBeforeFirstServiceUseClearsPersistedStoresAndPreservesTls() throws IOException {
-        StorageSettings settings = mock(StorageSettings.class);
-        when(settings.persistentPath()).thenReturn(tempDir.toString());
-        when(settings.configPrefix()).thenReturn("floci");
-        when(settings.mode()).thenReturn("persistent");
+        StorageSettings settings = persistentSettings();
         TypeReference<Map<String, String>> type = new TypeReference<>() {};
         StorageFactory first = new StorageFactory(settings);
         try {
@@ -314,6 +315,38 @@ class EmulatorInfoControllerTest {
         } finally {
             second.shutdownAll();
         }
+    }
+
+    @Test
+    void resetKeepsCachedPriceListsAndConfiguredFixtures() throws IOException {
+        Path unopenedStore = Files.writeString(Files.createDirectories(tempDir.resolve("ssm"))
+                .resolve("ssm-parameters.json"), "{}");
+        Path priceList = Files.writeString(Files.createDirectories(tempDir.resolve("pricing/AmazonEC2"))
+                .resolve("us-east-1.json"), "{}");
+        Path fixture = Files.writeString(tempDir.resolve("ai-mock-config.json"), "{}");
+        when(config.aiMockConfigFile()).thenReturn(Optional.of(fixture.toString()));
+        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
+        when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
+
+        StorageFactory factory = new StorageFactory(persistentSettings());
+        try {
+            new EmulatorInfoController(serviceRegistry, initLifecycleState, factory,
+                    resettables, containerTeardowns, certificateAuthority, config, infoContributors).reset();
+        } finally {
+            factory.shutdownAll();
+        }
+
+        assertFalse(Files.exists(unopenedStore));
+        assertTrue(Files.exists(priceList));
+        assertTrue(Files.exists(fixture));
+    }
+
+    private StorageSettings persistentSettings() {
+        StorageSettings settings = mock(StorageSettings.class);
+        when(settings.persistentPath()).thenReturn(tempDir.toString());
+        when(settings.configPrefix()).thenReturn("floci");
+        lenient().when(settings.mode()).thenReturn("persistent");
+        return settings;
     }
 
     @Test

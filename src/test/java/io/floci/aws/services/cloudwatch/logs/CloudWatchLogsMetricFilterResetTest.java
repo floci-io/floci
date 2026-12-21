@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.lifecycle.EmulatorInfoController;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
@@ -121,7 +122,9 @@ class CloudWatchLogsMetricFilterResetTest {
         doAnswer(call -> {
             f.factory.clearAll();
             return null;
-        }).when(storage).clearAll();
-        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null, null);
+        }).when(storage).clearAll(anySet());
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn("data");
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, null);
     }
 }

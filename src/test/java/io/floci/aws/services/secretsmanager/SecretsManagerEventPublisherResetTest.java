@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.lifecycle.EmulatorInfoController;
@@ -100,7 +101,7 @@ class SecretsManagerEventPublisherResetTest {
                     "both active deliveries must finish before storage is cleared");
             stored.clear();
             return null;
-        }).when(storage).clearAll();
+        }).when(storage).clearAll(anySet());
         ExecutorService resets = Executors.newSingleThreadExecutor();
         try {
             write("active-first");
@@ -111,7 +112,7 @@ class SecretsManagerEventPublisherResetTest {
 
             Future<?> reset = resets.submit(() -> controller().reset());
             await("reset to discard the queued delivery").atMost(5, TimeUnit.SECONDS).until(pending::isEmpty);
-            verify(storage, never()).clearAll();
+            verify(storage, never()).clearAll(anySet());
             release.countDown();
             reset.get(5, TimeUnit.SECONDS);
             assertTrue(stored.isEmpty(), "active deliveries must finish before their state is wiped");
@@ -135,7 +136,7 @@ class SecretsManagerEventPublisherResetTest {
             wiping.countDown();
             assertTrue(finishWipe.await(5, TimeUnit.SECONDS));
             return null;
-        }).when(storage).clearAll();
+        }).when(storage).clearAll(anySet());
         ExecutorService resets = Executors.newSingleThreadExecutor();
         try {
             Future<?> reset = resets.submit(() -> controller().reset());
@@ -159,7 +160,7 @@ class SecretsManagerEventPublisherResetTest {
     void failedStorageWipeStillDiscardsOldEventsAndResumesNotifications() {
         write("before-reset");
         Runnable oldDelivery = queued.removeFirst();
-        doThrow(new IllegalStateException("example storage failure")).when(storage).clearAll();
+        doThrow(new IllegalStateException("example storage failure")).when(storage).clearAll(anySet());
 
         assertThrows(IllegalStateException.class, () -> controller().reset());
         oldDelivery.run();
@@ -191,7 +192,7 @@ class SecretsManagerEventPublisherResetTest {
             IllegalStateException failure = assertThrows(IllegalStateException.class, () -> controller().reset());
             assertInstanceOf(InterruptedException.class, failure.getCause());
             assertTrue(Thread.currentThread().isInterrupted());
-            verify(storage, never()).clearAll();
+            verify(storage, never()).clearAll(anySet());
         } finally {
             Thread.interrupted();
             release.countDown();
@@ -224,6 +225,8 @@ class SecretsManagerEventPublisherResetTest {
                 ? List.of(Resettable.class.cast(publisher)).iterator() : List.<Resettable>of().iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        return new EmulatorInfoController(null, null, storage, services, teardowns, null, null, null);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn("data");
+        return new EmulatorInfoController(null, null, storage, services, teardowns, null, config, null);
     }
 }
