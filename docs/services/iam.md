@@ -5040,8 +5040,11 @@ floci populates:
   its `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds` names, one for each value of a list
   there. `tools/aws/regen_iam_request_resources.py` reads a field of a structure inside a top-level structure as it
   reads one of a top-level structure, leaving out a field naming an ARN, one botocore documents as another type's, and
-  a bare field such as an `Identifier`; a list one structure down names nothing, as CreateSnapshots'
-  `InstanceSpecification.ExcludeDataVolumeIds` are the volumes it leaves out. Floci's fleet reads its configs under
+  a bare field such as an `Identifier`. A list one structure down names one resource for each of its values, as
+  `ImportInstance` is checked on each security group its `LaunchSpecification.GroupIds` names, unless botocore names or
+  documents it as what the operation leaves out (CreateSnapshots' `InstanceSpecification.ExcludeDataVolumeIds`, "to
+  exclude from the multi-volume snapshot set") or as ARNs (Aurora DSQL's `multiRegionProperties.clusters`, checked as
+  `dsql:AddPeerCluster`). Floci's fleet reads its configs under
   the EC2 Query name the table gives the list from botocore, `LaunchTemplateConfigs.N`, so it launches from no config
   the check has not read; configs sent as `LaunchTemplateConfig.N`, ModifyFleet's name for its list, are not read,
   and the request is refused with `MissingParameter`.

@@ -878,15 +878,19 @@ class RequestResourceMembersTest {
                     + "{\"resources\":[],\"creates\":[{\"type\":\"part\",\"parent\":\"thing\",\"arn\":\"ThingArn\"}]}}}"),
                     part);
         }
-        // An ARN member past one structure, a member filling a variable past two, or one filling it from a list in a
-        // structure or past a structure of a list's structure's list.
+        // An ARN member past one structure, a member filling a variable past two, or one filling it past a structure
+        // of a list's structure's list.
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"A[].B.ThingArn\"}")));
-        for (String bad : List.of("A.Names[]", "A[].Names[].Value.Item.Name", "A[].Names[].Values[]", "A[].B.C.Name")) {
+        for (String bad : List.of("A[].Names[].Value.Item.Name", "A[].Names[].Values[]", "A[].B.C.Name")) {
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
         }
-        // A list of strings in a structure inside a top-level structure fills one for each of its values (CreateFleet's
+        // A list of strings in a top-level structure fills one for each of its values (ImportInstance's
+        // `LaunchSpecification.GroupIds[]`), and so does one in a structure inside it (CreateFleet's
         // `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), past it none.
+        assertEquals(Map.of("ThingName", new Member("A", false, new Member("Names", true))),
+                parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.Names[]\"}}"))
+                        .operations().get("a:Op").getFirst().fill());
         assertEquals(Map.of("ThingName", new Member("A", false, new Member("B", false, new Member("Names", true)))),
                 parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A.B.Names[]\"}}"))
                         .operations().get("a:Op").getFirst().fill());
