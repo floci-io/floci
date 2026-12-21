@@ -30,6 +30,23 @@ class RequestChecksTest {
                 checks("emr-serverless:CreateApplication", "{}"));
     }
 
+    /**
+     * A Data API request also needs reading the secret it names, as the Aurora user guide says the Data API reads it as
+     * its caller ("Data API transparently calls Secrets Manager, which allows (or denies) the user's request for the
+     * secret"); a secret named by no ARN of a secret needs nothing more.
+     */
+    @Test
+    void aDataApiRequestAlsoNeedsReadingTheSecretItNames() throws Exception {
+        String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:orders";
+        String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:db-AbCdEf";
+        assertEquals(List.of(new RequestChecks.Check("rds-data:ExecuteStatement", cluster, Map.of()),
+                        new RequestChecks.Check("secretsmanager:GetSecretValue", secret, Map.of())),
+                checks("rds-data:ExecuteStatement",
+                        "{\"resourceArn\":\"" + cluster + "\",\"secretArn\":\"" + secret + "\",\"sql\":\"select 1\"}"));
+        assertEquals(List.of(new RequestChecks.Check("rds-data:BeginTransaction", cluster, Map.of())),
+                checks("rds-data:BeginTransaction", "{\"resourceArn\":\"" + cluster + "\",\"secretArn\":\"db\"}"));
+    }
+
     /** A request naming none of the resources its operation acts on is checked on {@code *}, as the filter does. */
     @Test
     void aRequestNamingNoneOfItsResourcesIsCheckedOnAnyResource() throws Exception {

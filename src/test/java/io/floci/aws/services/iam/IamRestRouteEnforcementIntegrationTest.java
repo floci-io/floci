@@ -2556,7 +2556,8 @@ class IamRestRouteEnforcementIntegrationTest {
      * resources read: a grant on one cluster lets the caller run a statement against it and not against another, and
      * the secret the request names is no cluster. Floci also runs statements on a DB instance, which AWS's Data API
      * does not serve and gives no resource type: one names no resource the check reads, so it is checked on
-     * {@code *}, and a grant on a cluster does not cover it.
+     * {@code *}, and a grant on a cluster does not cover it. The secret it names needs
+     * {@code secretsmanager:GetSecretValue} as well, which the Data API reads as its caller.
      */
     @Test
     void anRdsDataStatementIsCheckedOnTheClusterItsBodyNames() {
@@ -2573,7 +2574,13 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(as(user, "rds-data").body(statement.formatted("arn:aws:rds:us-east-1:" + ACCOUNT + ":db:route-db"))
                 .post("/Execute").then(), "rds-data:ExecuteStatement");
         as(user, "rds-data").body(statement.formatted(allowed)).post("/Execute").then()
-                .body(not(containsString("rds-data:ExecuteStatement")));
+                .body(not(containsString("rds-data:ExecuteStatement")))
+                .body(not(containsString("secretsmanager:GetSecretValue")));
+
+        // The Data API reads the secret the request names as its caller, as the Aurora user guide says.
+        policy(user, allow("rds-data:ExecuteStatement", allowed));
+        refused(as(user, "rds-data").body(statement.formatted(allowed)).post("/Execute").then(),
+                "secretsmanager:GetSecretValue");
     }
 
     /**

@@ -60,6 +60,40 @@ class RequestResourcesTest {
     };
 
     /**
+     * A batch whose request names its tables by the keys of {@code RequestItems}, each entry a table's request, is
+     * one the table fills a resource's name from a map's keys for; a request naming its resources in a field of a map's
+     * values (Fault Injection Service's {@code actions{}.actionId}), or in a member of its own, is not.
+     */
+    @Test
+    void anOperationNamingItsResourcesByAMapsKeysIsOneEachEntryOfWhichIsARequest() {
+        assertTrue(RequestResources.namedByMapKeys("dynamodb:BatchGetItem"));
+        assertTrue(RequestResources.namedByMapKeys("dynamodb:BatchWriteItem"));
+        assertFalse(RequestResources.namedByMapKeys("fis:CreateExperimentTemplate"));
+        assertFalse(RequestResources.namedByMapKeys("dynamodb:GetItem"));
+        assertFalse(RequestResources.namedByMapKeys("es:CreateDomain"));
+        assertFalse(RequestResources.namedByMapKeys("dynamodb:NoSuchOperation"));
+    }
+
+    /** A namespace gives the types the Service Reference gives it an ARN format for, and no other's. */
+    @Test
+    void aNamespaceGivesTheTypesItHasArnFormatsFor() {
+        assertTrue(RequestResources.hasTypes("secretsmanager", List.of("Secret")));
+        assertTrue(RequestResources.hasTypes("states", List.of("statemachine", "execution")));
+        assertFalse(RequestResources.hasTypes("secretsmanager", List.of("Secret", "statemachine")));
+        assertFalse(RequestResources.hasTypes("nosuchnamespace", List.of("Secret")));
+    }
+
+    /** An ARN is of a type when it fits the type's format; another namespace's, or no type's, it is not. */
+    @Test
+    void anArnIsOfATypeItsFormatFits() {
+        String machine = "arn:aws:states:us-east-1:123456789012:stateMachine:orders";
+        assertTrue(RequestResources.isOfType("states", "statemachine", machine));
+        assertFalse(RequestResources.isOfType("states", "activity", machine));
+        assertFalse(RequestResources.isOfType("lambda", "statemachine", machine));
+        assertFalse(RequestResources.isOfType("states", "statemachine", null));
+    }
+
+    /**
      * A member's EC2 Query wire name is the one botocore gives it in that operation: CreateFleet's configs are
      * {@code LaunchTemplateConfigs}, ModifyFleet's, the same list, {@code LaunchTemplateConfig}; none for a member the
      * table reads nothing of.
