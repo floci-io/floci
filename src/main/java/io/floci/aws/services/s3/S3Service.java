@@ -8700,6 +8700,15 @@ public class S3Service implements Resettable, ResourceProvider {
                 .build();
     }
 
+    private boolean mayDeliverNotification(String namespace, String destinationArn, String bucketArn, String owner) {
+        if (!enforceIam) {
+            return true;
+        }
+        List<String> actions = IamAuthorizedActions.grantedTo("s3", namespace);
+        return !actions.isEmpty() && actions.stream().allMatch(action ->
+                serviceCalls.authorize("s3", action, destinationArn, bucketArn, owner) == Decision.ALLOW);
+    }
+
     private void fireNotifications(String bucketName, String key, String eventName, S3Object obj) {
         fireNotifications(bucketName, key, eventName, obj, eventSequencer(eventName, obj));
     }
@@ -8737,8 +8746,7 @@ public class S3Service implements Resettable, ResourceProvider {
         for (QueueNotification qn : config.getQueueConfigurations()) {
             if (qn.events().stream().anyMatch(p -> matchesEvent(p, eventName)) && qn.matchesKey(key)) {
                 try {
-                    if (enforceIam && serviceCalls.authorize("s3", "sqs:SendMessage", qn.queueArn(),
-                            bucketArn, ownedBucket.account()) != Decision.ALLOW) {
+                    if (!mayDeliverNotification("sqs", qn.queueArn(), bucketArn, ownedBucket.account())) {
                         continue;
                     }
                     String eventJson = notificationEventJson(event, qn.id());
@@ -8754,8 +8762,7 @@ public class S3Service implements Resettable, ResourceProvider {
         for (TopicNotification tn : config.getTopicConfigurations()) {
             if (tn.events().stream().anyMatch(p -> matchesEvent(p, eventName)) && tn.matchesKey(key)) {
                 try {
-                    if (enforceIam && serviceCalls.authorize("s3", "sns:Publish", tn.topicArn(),
-                            bucketArn, ownedBucket.account()) != Decision.ALLOW) {
+                    if (!mayDeliverNotification("sns", tn.topicArn(), bucketArn, ownedBucket.account())) {
                         continue;
                     }
                     String eventJson = notificationEventJson(event, tn.id());
@@ -8778,8 +8785,7 @@ public class S3Service implements Resettable, ResourceProvider {
                             throw new AwsException("InvalidParameterValueException",
                                     "Invalid Lambda function ARN: " + ln.functionArn(), 400);
                         }
-                        if (enforceIam && serviceCalls.authorize("s3", "lambda:InvokeFunction", ln.functionArn(),
-                                bucketArn, ownedBucket.account()) != Decision.ALLOW) {
+                        if (!mayDeliverNotification("lambda", ln.functionArn(), bucketArn, ownedBucket.account())) {
                             continue;
                         }
                         String eventJson = notificationEventJson(event, ln.id());
