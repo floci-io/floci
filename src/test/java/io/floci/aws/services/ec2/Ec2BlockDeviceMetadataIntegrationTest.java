@@ -25,7 +25,7 @@ import static org.mockito.Mockito.mock;
  * An instance's {@code block-device-mapping/} metadata, as measured on AWS (AL2023, 12-2026): {@code ami} is the root
  * device without {@code /dev/}, {@code root} its full name, and {@code ebs1} and on the devices of the other EBS
  * volumes attached when the instance launched or last started, as named then, without {@code /dev/}. A volume
- * attached later appears only once the instance starts again.
+ * attached or detached later changes the list only once the instance starts again.
  *
  * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-metadata.html">Instance metadata categories</a>
  */
@@ -57,8 +57,8 @@ class Ec2BlockDeviceMetadataIntegrationTest {
                 .getFirst().placement().availabilityZone();
         String late = client.createVolume(r -> r.availabilityZone(zone).size(1).volumeType(VolumeType.GP3))
                 .volumeId();
-        client.attachVolume(r -> r.volumeId(late).instanceId(id).device("/dev/sdg"));
         cleanup.register(() -> client.deleteVolume(r -> r.volumeId(late)));
+        client.attachVolume(r -> r.volumeId(late).instanceId(id).device("/dev/sdg"));
         cleanup.register(() -> client.detachVolume(r -> r.volumeId(late).force(true)));
 
         // Attached after the launch: not in the metadata until the instance starts again.
@@ -71,9 +71,20 @@ class Ec2BlockDeviceMetadataIntegrationTest {
                 .matched().response().orElseThrow().reservations().getFirst().instances().getFirst().state().name());
 
         assertMapping(id, "ami\nebs1\nebs2\nroot", "xvda", "sdf", "/dev/xvda");
+        assertEbs2(id, "sdg");
+
+        // Detached while running: the list stays the one of the last start, entries not renumbered.
+        String first = client.describeVolumes(r -> r.filters(f -> f.name("attachment.device").values("/dev/sdf"),
+                f -> f.name("attachment.instance-id").values(id))).volumes().getFirst().volumeId();
+        client.detachVolume(r -> r.volumeId(first));
+        assertMapping(id, "ami\nebs1\nebs2\nroot", "xvda", "sdf", "/dev/xvda");
+        assertEbs2(id, "sdg");
+    }
+
+    private void assertEbs2(String id, String device) throws Exception {
         try (Ec2MetadataTestFixture fixture = fixture(id)) {
             String token = fixture.putToken("60").body();
-            assertEquals("sdg", fixture.get(PREFIX + "/ebs2", token).body());
+            assertEquals(device, fixture.get(PREFIX + "/ebs2", token).body());
         }
     }
 
