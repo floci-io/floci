@@ -24,8 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -140,6 +140,41 @@ class AslExecutorNestedStartExecutionTest {
                 "{\"s\":\"hello\"}");
         assertTrue(mapper.readTree(captured[1]).isString(), "a plain string Input must not be turned into an object");
         assertEquals("hello", mapper.readTree(captured[1]).asString());
+    }
+
+    private static String jsonataParent(String inputExpression) {
+        return "{\"QueryLanguage\":\"JSONata\",\"StartAt\":\"Nest\",\"States\":{\"Nest\":{\"Type\":\"Task\","
+                + "\"Resource\":\"arn:aws:states:::states:startExecution\","
+                + "\"Arguments\":{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":" + inputExpression + "},"
+                + "\"End\":true}}}";
+    }
+
+    @Test
+    void jsonataStringOfAnObjectReachesTheChildAsThatObject() throws Exception {
+        String[] captured = captureChildStart(jsonataParent("\"{% $string($states.input) %}\""), "{\"a\":1}");
+        assertTrue(mapper.readTree(captured[1]).isObject(), "$string of the input must reach the child as an object");
+        assertEquals(1, mapper.readTree(captured[1]).get("a").asInt());
+    }
+
+    @Test
+    void jsonataObjectInputStaysObject() throws Exception {
+        String[] captured = captureChildStart(jsonataParent("\"{% $states.input %}\""), "{\"a\":1}");
+        assertTrue(mapper.readTree(captured[1]).isObject());
+    }
+
+    @Test
+    void jsonataStringThatIsNotJsonStaysString() throws Exception {
+        String[] captured = captureChildStart(jsonataParent("\"hello\""), "{}");
+        assertEquals("hello", mapper.readTree(captured[1]).asString());
+    }
+
+    @Test
+    void jsonataBlankAndTrailingTextStringsStayStrings() throws Exception {
+        for (String text : new String[]{"", "   ", "{} {}"}) {
+            String[] captured = captureChildStart(jsonataParent("\"{% '" + text + "' %}\""), "{}");
+            assertEquals(text, mapper.readTree(captured[1]).asString(), "'" + text + "' stays a JSON string");
+            clearInvocations(childSfn);
+        }
     }
 
     @Test
@@ -364,10 +399,10 @@ class AslExecutorNestedStartExecutionTest {
         assertEquals("The execution reached the maximum number of history events (25000).", exec.getCause());
         assertEquals("TaskStarted", history.get(24_998).getType());
         assertFalse(types().contains("TaskSubmitted"), "the event that hit the limit is not recorded");
-        verify(childSfn).stopExecution(eq("arn:aws:states:us-east-1:000000000000:execution:child:e1"),
+        verify(childSfn).stopChildExecution(eq("arn:aws:states:us-east-1:000000000000:execution:child:e1"),
                 eq("The Task state in AWS Step Functions execution "
                         + "[arn:aws:states:us-east-1:000000000000:execution:parent:pe]"
-                        + " which was managing this resource was aborted"), isNull());
+                        + " which was managing this resource was aborted"));
     }
 
     @Test

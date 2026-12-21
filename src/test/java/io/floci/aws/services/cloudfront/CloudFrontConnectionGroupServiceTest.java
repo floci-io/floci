@@ -267,17 +267,15 @@ class CloudFrontConnectionGroupServiceTest {
     }
 
     @Test
-    void updatingADistributionToTenantOnlyMintsTheDefaultGroup() {
+    void aRefusedSwitchToTenantOnlyMintsNoDefaultGroup() {
         CloudFrontService service = service();
         Distribution created = service.createDistribution(distributionWithConnectionMode("direct"), Map.of());
+
+        AwsException refusal = assertThrows(AwsException.class, () -> service.updateDistribution(created.getId(),
+                created.getEtag(), distributionWithConnectionMode("tenant-only")));
+
+        assertEquals("IllegalUpdate", refusal.getErrorCode());
         assertEquals(0, service.listConnectionGroups(null, 100, null).size());
-
-        created.getConfig().setConnectionMode("tenant-only");
-        service.updateDistribution(created.getId(), created.getEtag(), created);
-
-        List<ConnectionGroup> groups = service.listConnectionGroups(null, 100, null);
-        assertEquals(1, groups.size());
-        assertTrue(groups.getFirst().getIsDefault());
     }
 
     @Test

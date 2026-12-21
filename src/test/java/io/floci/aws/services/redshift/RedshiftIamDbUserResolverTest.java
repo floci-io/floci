@@ -82,4 +82,19 @@ class RedshiftIamDbUserResolverTest {
 
         assertEquals("IAMR:AnalyticsRole", resolver.resolveDbUserForAccessKey("ASIA999"));
     }
+
+    @Test
+    void aRoleArnMapsToTheNameItsSessionsHave() {
+        assertEquals("IAMR:EventBridgeRedshiftRole", resolver.resolveDbUserForPrincipal(
+                "arn:aws:iam::000000000000:role/service/EventBridgeRedshiftRole"));
+        assertEquals("IAMR:EventBridgeRedshiftRole", resolver.resolveDbUserForPrincipal(
+                "arn:aws:sts::000000000000:assumed-role/EventBridgeRedshiftRole/session-1"));
+        assertEquals("IAM:alice", resolver.resolveDbUserForPrincipal("arn:aws:iam::000000000000:user/team/alice"));
+    }
+
+    @Test
+    void anIdentityThatIsNotAnArnFallsBack() {
+        assertEquals("IAMR:floci", resolver.resolveDbUserForPrincipal("EventBridgeRedshiftRole"));
+        assertEquals("IAMR:floci", resolver.resolveDbUserForPrincipal("arn:aws:iam::000000000000:group/analysts"));
+    }
 }

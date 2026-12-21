@@ -9,7 +9,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -21,7 +20,9 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
+import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamService;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -1808,8 +1809,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     private String createdBy() {
         String accessKeyId = requestContext != null ? requestContext.getAccessKeyId() : null;
-        return iamService.resolveCallerArn(accessKeyId)
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", regionResolver.getAccountId(), "root"));
+        return CallerIdentityArn.of(iamService, regionResolver, accessKeyId, regionResolver.getAccountId());
     }
 
     private Instant now() {

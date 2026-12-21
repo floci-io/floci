@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -323,6 +324,31 @@ class CodeArtifactNpmUpstreamRepositoryImporterTest {
         assertEquals(BASE_URL + PACKAGE_NAME + "/-/" + ASSET_NAME, versionDoc.path("dist").path("tarball").asString());
         assertEquals(VERSION, merged.get().path("dist-tags").path("latest").asString());
         verify(verdaccio).endUse(UPSTREAM_REPO_ID);
+    }
+
+    /**
+     * A version the upstream marked Unlisted is still downloadable there, but its list leaves it out (the User
+     * Guide's "is not included in the list of versions returned to package managers"), so this one does too, and a
+     * dist-tag naming it is not carried over.
+     */
+    @Test
+    void mergedPackumentLeavesOutAVersionTheUpstreamUnlisted() {
+        ObjectNode upstream = (ObjectNode) upstreamDocument("");
+        ObjectNode listed = ((ObjectNode) upstream.path("versions")).putObject("2.0.0");
+        listed.put("version", "2.0.0");
+        listed.putObject("dist").put("tarball", UPSTREAM_BASE_URL + PACKAGE_NAME + "/-/widget-2.0.0.tgz");
+        when(verdaccio.fetchPackageDocument(UPSTREAM_BASE_URL, null, PACKAGE_NAME)).thenReturn(Optional.of(upstream));
+        when(verdaccio.fetchPackageDocument(BASE_URL, null, PACKAGE_NAME)).thenReturn(Optional.empty());
+        when(service.containerBackedVersionsLeftOffPackageLists(OWNER, REGION, DOMAIN, UPSTREAM, "npm", null,
+                PACKAGE_NAME)).thenReturn(Set.of(VERSION));
+
+        Optional<ObjectNode> merged = importer.mergedPackument(REGION, DOMAIN, OWNER, REPOSITORY, REPO_ID, null,
+                PACKAGE_NAME, false);
+
+        assertTrue(merged.isPresent());
+        assertTrue(merged.get().path("versions").has("2.0.0"));
+        assertFalse(merged.get().path("versions").has(VERSION));
+        assertFalse(merged.get().path("dist-tags").has("latest"));
     }
 
     /**

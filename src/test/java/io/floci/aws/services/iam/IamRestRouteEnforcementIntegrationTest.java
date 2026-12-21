@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.eks.model.ResourceNotFoundException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -35,8 +36,11 @@ import java.util.function.UnaryOperator;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -44,6 +48,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * REST requests whose route mapped to no IAM action were let through under enforcement
  * unchecked. These routes are mapped now, and a caller needs the action AWS checks for them.
+ * A request signed under a name that is no IAM namespace (the IoT data plane's {@code iotdata})
+ * is checked under the namespace AWS authorizes it under.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -278,9 +284,8 @@ class IamRestRouteEnforcementIntegrationTest {
 
     /**
      * An AppSync route is checked on the GraphQL API or the custom domain name it names, by the id or the name in its
-     * path, as the Service Reference gives their own operations; one on an API's data sources on {@code *}, as AWS
-     * checks an action with no resource type; and an {@code aws:ResourceTag} condition reads the tags AppSync holds on
-     * the API or the domain name.
+     * path, as the Service Reference gives their own operations and the listing of an API's data sources; and an
+     * {@code aws:ResourceTag} condition reads the tags AppSync holds on the API or the domain name.
      */
     @Test
     void anAppSyncRouteIsCheckedOnTheGraphqlApiOrDomainNameItNames() {
@@ -293,11 +298,11 @@ class IamRestRouteEnforcementIntegrationTest {
         request(user, "appsync", "GET", "/v1/apis/" + tagged, null).statusCode(200);
         refused(request(user, "appsync", "GET", "/v1/apis/" + other, null), "appsync:GetGraphqlApi");
 
-        // Listing an API's data sources acts on no resource type, so only a grant on every resource covers it.
-        policy(user, allow("appsync:ListDataSources", prefix + "apis/" + tagged));
+        // Listing an API's data sources is checked on that API.
+        policy(user, allow("appsync:ListDataSources", prefix + "apis/" + other));
         refused(request(user, "appsync", "GET", "/v1/apis/" + tagged + "/datasources", null),
                 "appsync:ListDataSources");
-        policy(user, allow("appsync:ListDataSources", "*"));
+        policy(user, allow("appsync:ListDataSources", prefix + "apis/" + tagged));
         request(user, "appsync", "GET", "/v1/apis/" + tagged + "/datasources", null).statusCode(200);
 
         policy(user, onTeam("Allow", "appsync:GetGraphqlApi", "data"));
@@ -591,6 +596,36 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     @Test
+    void updatingAnEksAccessEntryIsCheckedAsUpdateAccessEntryOnTheClustersEntries() {
+        // The update shares its path with DescribeAccessEntry and its method with AssociateAccessPolicy, so a grant
+        // of either must not cover it, and a grant of it on another cluster's entries must not either.
+        String user = user("route-eks-update");
+        String name = "route-update-" + suffix();
+        String base = "/clusters/" + name + "/access-entries";
+        eksCluster(name);
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[" + allow("s3:*", "*") + "]}";
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "route-update-" + suffix(),
+                trust);
+        String entry = eks().body("{\"principalArn\":\"" + role + "\"}").post(base).then().statusCode(200)
+                .extract().path("accessEntry.accessEntryArn");
+        String entries = entry.substring(0, entry.indexOf(":access-entry/")) + ":access-entry/" + name + "/*";
+        String other = entries.replace("/" + name + "/", "/" + name + "-other/");
+        String update = "{\"kubernetesGroups\":[\"writers\"]}";
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":[\"eks:DescribeAccessEntry\",\"eks:AssociateAccessPolicy\"],"
+                + "\"Resource\":\"" + entries + "\"}");
+        refused(as(user, "eks").urlEncodingEnabled(false).body(update).post(base + "/" + encoded(role)).then(),
+                "eks:UpdateAccessEntry");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"eks:UpdateAccessEntry\",\"Resource\":\"" + other + "\"}");
+        refused(as(user, "eks").urlEncodingEnabled(false).body(update).post(base + "/" + encoded(role)).then(),
+                "eks:UpdateAccessEntry");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"eks:UpdateAccessEntry\",\"Resource\":\"" + entries + "\"}");
+        as(user, "eks").urlEncodingEnabled(false).body(update).post(base + "/" + encoded(role)).then().statusCode(200)
+                .body("accessEntry.kubernetesGroups[0]", equalTo("writers"));
+    }
+
+    @Test
     void eksTaggingIsCheckedOnTheArnItCarriesAndTagsOnlyThatResource() {
         // A tagging request is checked on the ARN its modeled route carries, and on the caller's resource of that name
         // when the ARN names another account. That account's cluster is another account's resource, which EKS holds no
@@ -766,6 +801,10 @@ class IamRestRouteEnforcementIntegrationTest {
             {"GET", "/2019-09-30/functions/" + name + "/concurrency", "lambda:GetFunctionConcurrency"},
             {"PUT", "/2024-08-31/functions/" + name + "/recursion-config", "lambda:PutFunctionRecursionConfig"},
             {"GET", "/2024-08-31/functions/" + name + "/recursion-config", "lambda:GetFunctionRecursionConfig"},
+            {"PUT", "/2021-07-20/functions/" + name + "/runtime-management-config",
+                "lambda:PutRuntimeManagementConfig"},
+            {"GET", "/2021-07-20/functions/" + name + "/runtime-management-config",
+                "lambda:GetRuntimeManagementConfig"},
             {"PUT", "/2019-09-25/functions/" + name + "/event-invoke-config", "lambda:PutFunctionEventInvokeConfig"},
             {"GET", "/2020-06-30/functions/" + name + "/code-signing-config", "lambda:GetFunctionCodeSigningConfig"},
         };
@@ -808,6 +847,7 @@ class IamRestRouteEnforcementIntegrationTest {
             {"GET", "/2018-10-31/layers/" + layerName + "/versions/1", "lambda:GetLayerVersion", layer + ":1"},
             {"DELETE", "/2018-10-31/layers/" + layerName + "/versions/1", "lambda:DeleteLayerVersion", layer + ":1"},
             {"POST", "/2018-10-31/layers/" + layerName + "/versions", "lambda:PublishLayerVersion", layer},
+            {"GET", "/2018-10-31/layers/" + layerName + "/versions", "lambda:ListLayerVersions", layer},
         };
         for (String[] route : routes) {
             policy(user, allow(route[2], route[3].replace(ACCOUNT, "111122223333")));
@@ -1063,6 +1103,133 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + otherApplication
                 + "\",\"EnvironmentIdentifier\":\"e\",\"ConfigurationProfileIdentifier\":\"p\"}")
                 .post("/configurationsessions").then(), "appconfig:StartConfigurationSession");
+    }
+
+    /**
+     * AppConfig's {@code GetDeployment} and {@code StopDeployment} are checked on the deployment their path names by
+     * number, besides its application and environment, as the Service Reference gives the deployment's ARN
+     * ({@code deployment/${DeploymentNumber}}). A grant on deployment 1 lets a request for it through, written with
+     * leading zeroes too, which name the same number, and refuses one for deployment 2; a deny on deployment 1 under a
+     * grant on everything refuses a request for it either way and lets one for deployment 2 through.
+     */
+    @Test
+    void deploymentCallsAreCheckedOnTheDeploymentTheirPathNumbers() {
+        String application = adminOf("appconfig").body("{\"Name\":\"route-deployment-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String environment = adminOf("appconfig").body("{\"Name\":\"route-deployment-env\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String environmentArn = applicationArn + "/environment/" + environment;
+        String deployments = "/applications/" + application + "/environments/" + environment + "/deployments/";
+        String granted = user("route-deployment-granted");
+        String denied = user("route-deployment-denied");
+        List<String> grants = new ArrayList<>();
+        List<String> denies = new ArrayList<>();
+        for (String action : new String[] {"appconfig:GetDeployment", "appconfig:StopDeployment"}) {
+            grants.add(allow(action, applicationArn));
+            grants.add(allow(action, environmentArn));
+            grants.add(allow(action, environmentArn + "/deployment/1"));
+            denies.add("{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"" + environmentArn
+                    + "/deployment/1\"}");
+        }
+        policy(granted, String.join(",", grants));
+        policy(denied, allow("appconfig:*", "*") + "," + String.join(",", denies));
+
+        // Past the check, AppConfig answers that the environment has no such deployment.
+        for (String number : new String[] {"1", "01"}) {
+            as(granted, "appconfig").get(deployments + number).then().statusCode(404);
+            as(granted, "appconfig").delete(deployments + number).then().statusCode(404);
+            refused(as(denied, "appconfig").get(deployments + number).then(), "appconfig:GetDeployment");
+            refused(as(denied, "appconfig").delete(deployments + number).then(), "appconfig:StopDeployment");
+        }
+        refused(as(granted, "appconfig").get(deployments + "2").then(), "appconfig:GetDeployment");
+        refused(as(granted, "appconfig").delete(deployments + "2").then(), "appconfig:StopDeployment");
+        as(denied, "appconfig").get(deployments + "2").then().statusCode(404);
+        as(denied, "appconfig").delete(deployments + "2").then().statusCode(404);
+    }
+
+    /**
+     * AppConfig's {@code GetHostedConfigurationVersion} and {@code DeleteHostedConfigurationVersion} are checked on the
+     * configuration profile their path names, besides its application, as the Service Reference gives the hosted
+     * version the profile's own ARN
+     * ({@code application/${ApplicationId}/configurationprofile/${ConfigurationProfileId}}): a grant on that profile
+     * lets a request for its version through, and refuses one for another profile's.
+     */
+    @Test
+    void hostedConfigurationVersionCallsAreCheckedOnTheirConfigurationProfile() {
+        String application = adminOf("appconfig").body("{\"Name\":\"route-hosted-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String profile = hostedProfile(application, "route-hosted-profile");
+        String otherProfile = hostedProfile(application, "route-hosted-other");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String granted = user("route-hosted-granted");
+        List<String> grants = new ArrayList<>();
+        for (String action : new String[] {"appconfig:GetHostedConfigurationVersion",
+                "appconfig:DeleteHostedConfigurationVersion"}) {
+            grants.add(allow(action, applicationArn));
+            grants.add(allow(action, applicationArn + "/configurationprofile/" + profile));
+        }
+        policy(granted, String.join(",", grants));
+
+        refused(as(granted, "appconfig").get(hostedVersion(application, otherProfile)).then(),
+                "appconfig:GetHostedConfigurationVersion");
+        refused(as(granted, "appconfig").delete(hostedVersion(application, otherProfile)).then(),
+                "appconfig:DeleteHostedConfigurationVersion");
+        as(granted, "appconfig").get(hostedVersion(application, profile)).then().statusCode(200);
+        as(granted, "appconfig").delete(hostedVersion(application, profile)).then().statusCode(204);
+    }
+
+    /**
+     * AppConfig's deprecated {@code GetConfiguration} is checked on the configuration profile its path names, by its
+     * name or its id, besides the application and the environment: its route spells the configuration's ARN, whose
+     * last segment is the profile's id ({@code configuration/${ConfigurationProfileId}}). A grant on that profile lets
+     * a request naming everything by id or by name through, and refuses one naming another profile.
+     */
+    @Test
+    void getConfigurationIsCheckedOnTheConfigurationProfileItNames() {
+        String applicationName = "route-legacy-" + suffix();
+        String application = adminOf("appconfig").body("{\"Name\":\"" + applicationName + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String environment = adminOf("appconfig").body("{\"Name\":\"route-legacy-env\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String profile = hostedProfile(application, "route-legacy-profile");
+        String otherProfile = hostedProfile(application, "route-legacy-other");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String user = user("route-legacy-config");
+        policy(user, String.join(",", allow("appconfig:GetConfiguration", applicationArn),
+                allow("appconfig:GetConfiguration", applicationArn + "/environment/" + environment),
+                allow("appconfig:GetConfiguration", applicationArn + "/configurationprofile/" + profile)));
+
+        // Past the check, AppConfig answers that nothing is deployed to the environment.
+        for (String path : new String[] {legacyConfiguration(application, environment, profile),
+                legacyConfiguration(applicationName, "route-legacy-env", "route-legacy-profile")}) {
+            as(user, "appconfig").queryParam("client_id", "client").get(path).then().statusCode(400);
+        }
+        refused(as(user, "appconfig").queryParam("client_id", "client")
+                .get(legacyConfiguration(application, environment, otherProfile)).then(), "appconfig:GetConfiguration");
+    }
+
+    /** A hosted configuration profile of {@code application} named {@code name}, holding one version. */
+    private String hostedProfile(String application, String name) {
+        String profile = adminOf("appconfig")
+                .body("{\"Name\":\"" + name + "\",\"LocationUri\":\"hosted\",\"Type\":\"AWS.Freeform\"}")
+                .post("/applications/" + application + "/configurationprofiles").then().statusCode(201)
+                .extract().path("Id");
+        adminOf("appconfig").body("{\"enabled\":true}")
+                .post("/applications/" + application + "/configurationprofiles/" + profile
+                        + "/hostedconfigurationversions").then().statusCode(201);
+        return profile;
+    }
+
+    private static String hostedVersion(String application, String profile) {
+        return "/applications/" + application + "/configurationprofiles/" + profile + "/hostedconfigurationversions/1";
+    }
+
+    private static String legacyConfiguration(String application, String environment, String profile) {
+        return "/applications/" + application + "/environments/" + environment + "/configurations/" + profile;
     }
 
     private String createFileSystem() {
@@ -1711,6 +1878,9 @@ class IamRestRouteEnforcementIntegrationTest {
                 "account:GetAlternateContact");
         checkedAs(user, "account", "POST", "/getContactInformation", "{}", "account:GetContactInformation");
         checkedAs(user, "account", "POST", "/putContactInformation", "{}", "account:PutContactInformation");
+        checkedAs(user, "account", "POST", "/sendPhoneNumberVerification", "{}",
+                "account:SendPhoneNumberVerification");
+        checkedAs(user, "account", "POST", "/verifyPhoneNumber", "{\"Otp\":\"123456\"}", "account:VerifyPhoneNumber");
         checkedAs(user, "account", "POST", "/getAccountInformation", "{}", "account:GetAccountInformation");
         checkedAs(user, "account", "POST", "/putAccountName", "{}", "account:PutAccountName");
         checkedAs(user, "controlcatalog", "POST", "/list-controls", "{}", "controlcatalog:ListControls");
@@ -2157,6 +2327,29 @@ class IamRestRouteEnforcementIntegrationTest {
                 "resource-explorer-2:GetView");
     }
 
+    /**
+     * BatchGetView needs resource-explorer-2:GetView on each view it names, as its API reference's minimum permissions
+     * say ("Resource: the ARN of each view you want to retrieve"), beside its own action on {@code *}.
+     */
+    @Test
+    void batchGetViewIsCheckedAsGetViewOnEachViewItNames() {
+        String service = "resource-explorer-2";
+        String view = adminOf(service).body("{\"ViewName\":\"route-batch-" + suffix() + "\"}").post("/CreateView")
+                .then().statusCode(200).extract().path("View.ViewArn");
+        cleanup.register(() -> adminOf(service).body("{\"ViewArn\":\"" + view + "\"}").post("/DeleteView"));
+        String other = "arn:aws:resource-explorer-2:us-east-1:" + ACCOUNT + ":view/other/1";
+        String user = user("route-re2-batch");
+
+        policy(user, allow("resource-explorer-2:BatchGetView", "*"));
+        refused(request(user, service, "POST", "/BatchGetView", "{\"ViewArns\":[\"" + view + "\"]}"),
+                "resource-explorer-2:GetView");
+        policy(user, allow("resource-explorer-2:BatchGetView", "*") + "," + allow("resource-explorer-2:GetView", view));
+        request(user, service, "POST", "/BatchGetView", "{\"ViewArns\":[\"" + view + "\"]}")
+                .statusCode(200).body("Views[0].ViewArn", equalTo(view));
+        refused(request(user, service, "POST", "/BatchGetView",
+                "{\"ViewArns\":[\"" + view + "\",\"" + other + "\"]}"), "resource-explorer-2:GetView");
+    }
+
     @Test
     void createsActingOnNoResourceTypeAreCheckedForTheirTagsOnWhatTheyMake() {
         String service = "resource-explorer-2";
@@ -2451,6 +2644,364 @@ class IamRestRouteEnforcementIntegrationTest {
         cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", taggedCluster));
     }
 
+    /**
+     * An IoT route is checked on the resource its path names, read by the generated table: with no grant a policy's
+     * read is refused, a grant on one policy reads it and refuses another, an {@code aws:ResourceTag} condition reads
+     * the tags IoT holds on a topic rule, a domain configuration a request names by its name alone is checked on the
+     * ARN IoT minted for it, and a topic rule whose action names a role needs {@code iam:PassRole} on that role, its
+     * payload sent as the body or wrapped under {@code topicRulePayload}.
+     */
+    @Test
+    void anIotRouteIsCheckedOnTheResourceItsPathNames() {
+        String user = user("route-iot");
+        String iot = "arn:aws:iot:us-east-1:" + ACCOUNT + ":";
+        String mine = iotPolicy("route_iot_" + suffix());
+        String other = iotPolicy("route_iot_other_" + suffix());
+
+        refused(as(user, "iot").get("/policies/{name}", mine).then(), "iot:GetPolicy");
+        policy(user, allow("iot:GetPolicy", iot + "policy/" + mine));
+        as(user, "iot").get("/policies/{name}", mine).then().statusCode(200);
+        refused(as(user, "iot").get("/policies/{name}", other).then(), "iot:GetPolicy");
+
+        String data = iotRule("route_iot_data_" + suffix(), "data");
+        String web = iotRule("route_iot_web_" + suffix(), "web");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"iot:GetTopicRule\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "iot").get("/rules/{name}", data).then().statusCode(200);
+        refused(as(user, "iot").get("/rules/{name}", web).then(), "iot:GetTopicRule");
+
+        // DescribeDomainConfiguration names a configuration by its name alone; its ARN carries an id IoT mints.
+        String configuration = "route-iot-" + suffix();
+        String configurationArn = adminOf("iot").body("{}").post("/domainConfigurations/{name}", configuration)
+                .then().statusCode(200).extract().path("domainConfigurationArn");
+        cleanup.register(() -> {
+            adminOf("iot").body("{\"domainConfigurationStatus\":\"DISABLED\"}")
+                    .put("/domainConfigurations/{name}", configuration);
+            adminOf("iot").delete("/domainConfigurations/{name}", configuration);
+        });
+        policy(user, allow("iot:DescribeDomainConfiguration", configurationArn));
+        as(user, "iot").get("/domainConfigurations/{name}", configuration).then().statusCode(200);
+        policy(user, allow("iot:DescribeDomainConfiguration", iot + "domainconfiguration/" + configuration + "/other"));
+        refused(as(user, "iot").get("/domainConfigurations/{name}", configuration).then(),
+                "iot:DescribeDomainConfiguration");
+
+        // A topic rule's republish action names the role IoT assumes, passed to IoT, read from the payload however
+        // the body carries it.
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/route-iot-rule";
+        String payload = "{\"sql\":\"SELECT * FROM 'route/iot'\",\"actions\":[{\"republish\":{\"roleArn\":\"" + role
+                + "\",\"topic\":\"route/out\"}}]}";
+        String wrapped = "{\"topicRulePayload\":" + payload + "}";
+        String create = allow("iot:CreateTopicRule", "*");
+        policy(user, create);
+        for (String body : List.of(payload, wrapped)) {
+            as(user, "iot").body(body).post("/rules/{name}", "route_iot_role_" + suffix()).then().statusCode(403)
+                    .body(containsString("iam:PassRole"));
+        }
+        policy(user, create + "," + allow("iam:PassRole", role));
+        String rule = "route_iot_role_" + suffix();
+        as(user, "iot").body(wrapped).post("/rules/{name}", rule).then().statusCode(200);
+        cleanup.register(() -> adminOf("iot").delete("/rules/{name}", rule));
+    }
+
+    /**
+     * A route Floci serves under a method AWS IoT does not give it is no operation, so nothing a caller's policies
+     * allow covers it: it is refused and does nothing, signed, unsigned, or carrying a credential that cannot be read.
+     */
+    @Test
+    void aMethodIotDoesNotGiveOnItsPathIsRefusedWhateverTheCallerIsAllowed() {
+        String user = user("route-iot-alias");
+        policy(user, allow("*", "*"));
+        String rule = "route_iot_alias_" + suffix();
+        String path = "/rules/" + rule;
+        String body = "{\"sql\":\"SELECT * FROM 'route/iot'\",\"actions\":[]}";
+        String malformed = "AWS4-HMAC-SHA256 Credential=" + keys.get(user) + "/20260101/us-east-1/iot, "
+                + "SignedHeaders=host, Signature=not-a-real-signature";
+
+        methodNotAllowed(as(user, "iot").body(body).put(path).then());
+        // Whatever service it is signed for, S3 too, whose PutObject takes the same path: IoT is the one that would run it.
+        methodNotAllowed(as(user, "ec2").body(body).put(path).then());
+        methodNotAllowed(as(user, "s3").body(body).put(path).then());
+        given().contentType("application/json").body(body).put(path).then().statusCode(403)
+                .header("x-amzn-ErrorType", equalTo("MissingAuthenticationTokenException"));
+        for (String authorization : List.of(malformed, "Bearer not-an-aws-credential")) {
+            given().header("Authorization", authorization).contentType("application/json").body(body).put(path)
+                    .then().statusCode(400).body(containsString("IncompleteSignatureException"));
+        }
+        as(user, "iot").get(path).then().statusCode(not(equalTo(200)));
+
+        String policy = iotPolicy("route_iot_alias_" + suffix());
+        methodNotAllowed(as(user, "iot").get("/policy-targets/" + policy).then());
+        methodNotAllowed(as(user, "iot").get("/attached-policies/arn:aws:iot:us-east-1:" + ACCOUNT + ":cert/abc")
+                .then());
+
+        // AWS's own method is checked as the operation it is, and runs.
+        as(user, "iot").post("/policy-targets/" + policy).then().statusCode(200);
+        as(user, "iot").body(body).post(path).then().statusCode(200);
+        cleanup.register(() -> adminOf("iot").delete(path));
+    }
+
+    private static void methodNotAllowed(ValidatableResponse response) {
+        response.statusCode(405).header("x-amzn-ErrorType", equalTo("MethodNotAllowedException"))
+                .body("message", equalTo("The specified combination of HTTP verb and URI is not supported."));
+    }
+
+    /**
+     * A route GuardDuty, Macie and Security Hub share is refused unsigned as any of theirs is, and checked as the
+     * service it is signed for.
+     */
+    @Test
+    void aRouteSeveralSecurityServicesShareIsRefusedUnsignedAndCheckedAsTheSignedOne() {
+        String user = user("route-security");
+        for (String path : List.of("/admin", "/members")) {
+            given().get(path).then().statusCode(403)
+                    .header("x-amzn-ErrorType", equalTo("MissingAuthenticationTokenException"));
+        }
+        given().contentType("application/json").body("{}").post("/members").then().statusCode(403)
+                .header("x-amzn-ErrorType", equalTo("MissingAuthenticationTokenException"));
+
+        refused(as(user, "macie2").get("/admin").then(), "macie2:ListOrganizationAdminAccounts");
+        refused(as(user, "guardduty").get("/admin").then(), "guardduty:ListOrganizationAdminAccounts");
+        refused(as(user, "securityhub").get("/members").then(), "securityhub:ListMembers");
+    }
+
+    /** Creates an IoT policy as the account's admin, removed afterwards, and returns its name. */
+    private String iotPolicy(String name) {
+        adminOf("iot").body("{\"policyDocument\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{"
+                        + "\\\"Effect\\\":\\\"Allow\\\",\\\"Action\\\":\\\"iot:Connect\\\",\\\"Resource\\\":\\\"*\\\"}]}\"}")
+                .post("/policies/{name}", name).then().statusCode(200);
+        cleanup.register(() -> adminOf("iot").delete("/policies/{name}", name));
+        return name;
+    }
+
+    /** Creates an IoT topic rule as the account's admin, tagged with {@code team}, removed afterwards; its name. */
+    private String iotRule(String name, String team) {
+        String arn = adminOf("iot").body("{\"sql\":\"SELECT * FROM 'route/iot'\",\"actions\":[]}")
+                .post("/rules/{name}", name).then().statusCode(200).extract().path("ruleArn");
+        cleanup.register(() -> adminOf("iot").delete("/rules/{name}", name));
+        adminOf("iot").body("{\"resourceArn\":\"" + arn + "\",\"tags\":[{\"Key\":\"team\",\"Value\":\"" + team + "\"}]}")
+                .post("/tags").then().statusCode(200);
+        return name;
+    }
+
+    /**
+     * An AWS Marketplace route is checked on the resource its path or query string names, read by the generated table:
+     * with no grant a change set's description is refused, a grant on one change set reads it and refuses another, an
+     * {@code aws:ResourceTag} condition reads the tags the catalog keeps on a change set, an entity its query string
+     * names by its catalog and id alone is checked under the ARN the catalog minted it with, and a deployment parameter
+     * is checked under the product its path names.
+     */
+    @Test
+    void aMarketplaceRouteIsCheckedOnTheResourceItsPathNames() {
+        String user = user("route-marketplace");
+        String changeSets = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":AWSMarketplace/ChangeSet/";
+        String mine = marketplaceChangeSet("data");
+        String other = marketplaceChangeSet("web");
+        String describe = "/DescribeChangeSet?catalog=AWSMarketplace&changeSetId=";
+
+        refused(as(user, "aws-marketplace").get(describe + mine).then(), "aws-marketplace:DescribeChangeSet");
+        policy(user, allow("aws-marketplace:DescribeChangeSet", changeSets + mine));
+        as(user, "aws-marketplace").get(describe + mine).then().statusCode(200);
+        refused(as(user, "aws-marketplace").get(describe + other).then(), "aws-marketplace:DescribeChangeSet");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:DescribeChangeSet\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "aws-marketplace").get(describe + mine).then().statusCode(200);
+        refused(as(user, "aws-marketplace").get(describe + other).then(), "aws-marketplace:DescribeChangeSet");
+
+        String describeEntity = "/DescribeEntity?catalog=AWSMarketplace&entityId=";
+        String mineEntity = marketplaceEntity(mine);
+        String otherEntity = marketplaceEntity(other);
+        policy(user, allow("aws-marketplace:DescribeEntity", "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT
+                + ":AWSMarketplace/SaaSProduct/" + mineEntity));
+        as(user, "aws-marketplace").get(describeEntity + mineEntity).then().statusCode(200);
+        refused(as(user, "aws-marketplace").get(describeEntity + otherEntity).then(), "aws-marketplace:DescribeEntity");
+
+        // The parameter's id is one the service mints, so a grant names the product the path gives.
+        policy(user, allow("aws-marketplace:PutDeploymentParameter", "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT
+                + ":DeploymentParameter:catalogs/AWSMarketplace/products/route-mine/*"));
+        String parameter = "{\"agreementId\":\"agr-route\",\"deploymentParameter\":{\"name\":\"Key" + suffix()
+                + "\",\"secretString\":\"one\"}}";
+        as(user, "aws-marketplace").body(parameter)
+                .post("/catalogs/AWSMarketplace/products/route-mine/deployment-parameters").then().statusCode(200);
+        refused(as(user, "aws-marketplace").body(parameter)
+                .post("/catalogs/AWSMarketplace/products/route-other/deployment-parameters").then(),
+                "aws-marketplace:PutDeploymentParameter");
+    }
+
+    /**
+     * A Marketplace change adding an AMI product's delivery options passes the role each AMI source's
+     * {@code AccessRoleArn} names to AWS Marketplace, read from the change's details whether they come as a JSON value
+     * or as a string, so it needs {@code iam:PassRole} on that role.
+     */
+    @Test
+    void aMarketplaceChangeAddingDeliveryOptionsNeedsPassRoleOnEachAmiSourceRole() {
+        String user = user("route-marketplace-ami");
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/route-marketplace-ingestion";
+        String details = "{\"Version\":{\"VersionTitle\":\"1.0\",\"ReleaseNotes\":\"First\"},\"DeliveryOptions\":[{"
+                + "\"Details\":{\"AmiDeliveryOptionDetails\":{\"AmiSource\":{\"AmiId\":\"ami-1234567890abcdef0\","
+                + "\"AccessRoleArn\":\"" + role + "\",\"UserName\":\"ec2-user\"}}}}]}";
+        String change = "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"AddDeliveryOptions\","
+                + "\"Entity\":{\"Type\":\"AmiProduct@1.0\",\"Identifier\":\"prod-route-ami\"},";
+        List<String> bodies = List.of(change + "\"DetailsDocument\":" + details + "}]}",
+                change + "\"Details\":\"" + details.replace("\"", "\\\"") + "\"}]}");
+        String start = allow("aws-marketplace:StartChangeSet", "*");
+        policy(user, start);
+        for (String body : bodies) {
+            as(user, "aws-marketplace").body(body).post("/StartChangeSet").then().statusCode(403)
+                    .body(containsString("iam:PassRole"));
+        }
+        policy(user, start + "," + allow("iam:PassRole", role));
+        for (String body : bodies) {
+            as(user, "aws-marketplace").body(body).post("/StartChangeSet").then().statusCode(200);
+        }
+    }
+
+    /**
+     * A Marketplace change set is checked once for each change, with {@code catalog:ChangeType}, a key AWS types as one
+     * value, holding that change's type: an allow limited to {@code UpdateInformation} does not let a second change of
+     * another type through, and a deny on {@code ReleaseProduct} refuses it wherever it is listed.
+     */
+    @Test
+    void aMarketplaceChangeSetIsCheckedWithEachChangesType() {
+        String user = user("route-marketplace-change-type");
+        String update = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                + "\"Identifier\":\"prod-route-type\"},\"DetailsDocument\":{}}";
+        String release = update.replace("UpdateInformation", "ReleaseProduct");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"catalog:ChangeType\":\"UpdateInformation\"}}}");
+        as(user, "aws-marketplace").body(changes(update)).post("/StartChangeSet").then().statusCode(200);
+        refused(as(user, "aws-marketplace").body(changes(update, release)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+
+        policy(user, allow("aws-marketplace:StartChangeSet", "*") + ",{\"Effect\":\"Deny\",\"Action\":"
+                + "\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"catalog:ChangeType\":\"ReleaseProduct\"}}}");
+        refused(as(user, "aws-marketplace").body(changes(update, release)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        refused(as(user, "aws-marketplace").body(changes(release, update)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        as(user, "aws-marketplace").body(changes(update)).post("/StartChangeSet").then().statusCode(200);
+    }
+
+    /** A StartChangeSet body on the AWSMarketplace catalog making the {@code changes} given. */
+    private static String changes(String... changes) {
+        return changeSet("", changes);
+    }
+
+    /**
+     * A StartChangeSet body on the AWSMarketplace catalog making the {@code changes} given, followed by the
+     * {@code more} members, each led by its comma.
+     */
+    private static String changeSet(String more, String... changes) {
+        return "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + String.join(",", changes) + "]" + more + "}";
+    }
+
+    /** Starts a change set creating a product as the account's admin, tagged with {@code team}, and returns its id. */
+    private String marketplaceChangeSet(String team) {
+        return adminOf("aws-marketplace").body(changeSet(",\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team
+                        + "\"}]", "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                        + "\"Identifier\":\"@1\"},\"DetailsDocument\":{}}"))
+                .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
+    }
+
+    /** The id of the product a change set creates, read back as the account's admin once the change set is applied. */
+    private String marketplaceEntity(String changeSet) {
+        String arn = adminOf("aws-marketplace").get("/DescribeChangeSet?catalog=AWSMarketplace&changeSetId=" + changeSet)
+                .then().statusCode(200).extract().path("ChangeSet[0].EntityArn");
+        String id = arn.substring(arn.lastIndexOf('/') + 1);
+        adminOf("aws-marketplace").get("/DescribeEntity?catalog=AWSMarketplace&entityId=" + id).then().statusCode(200);
+        return id;
+    }
+
+    /**
+     * IAM Identity Center OIDC and AWS Sign-In routes are checked as the action AWS checks for their operation, read by
+     * the generated tables: a signed CreateTokenWithIAM is refused with no grant and reaches the service with
+     * {@code sso-oauth:CreateTokenWithIAM} granted, a signed Sign-In IAM token request likewise with
+     * {@code signin:CreateOAuth2Token} on its two public clients, each refusal a 400 as both API references give it,
+     * and the operations AWS serves without credentials are served unsigned as before.
+     */
+    @Test
+    void anSsoOidcOrSigninRouteIsCheckedAsItsOperation() {
+        String user = user("route-sso-oidc");
+        String token = "{\"clientId\":\"arn:aws:sso::" + ACCOUNT + ":application/ssoins-route/apl-route\","
+                + "\"grantType\":\"authorization_code\",\"code\":\"route\",\"redirectUri\":\"http://127.0.0.1/cb\"}";
+        String exchange = "{\"clientId\":\"route\",\"grantType\":\"password\"}";
+        as(user, "sso-oauth").body(token).post("/token?aws_iam=t").then().statusCode(400)
+                .body(containsString("sso-oauth:CreateTokenWithIAM"));
+        as(user, "signin").body(exchange).post("/v1/token?x-amz-client-auth-method=iam").then().statusCode(400)
+                .body(containsString("signin:CreateOAuth2Token"));
+
+        String clients = "arn:aws:signin:us-east-1:" + ACCOUNT + ":oauth2/public-client/";
+        policy(user, allow("sso-oauth:CreateTokenWithIAM", "*") + ",{\"Effect\":\"Allow\",\"Action\":"
+                + "\"signin:CreateOAuth2Token\",\"Resource\":[\"" + clients + "localhost\",\"" + clients + "remote\"]}");
+        as(user, "sso-oauth").body(token).post("/token?aws_iam=t").then().statusCode(401)
+                .body("error", equalTo("invalid_client"));
+        as(user, "signin").body(exchange).post("/v1/token?x-amz-client-auth-method=iam").then().statusCode(400)
+                .body(not(containsString("signin:CreateOAuth2Token")));
+
+        given().contentType("application/json").body("{\"clientName\":\"route\",\"clientType\":\"public\"}")
+                .post("/client/register").then().statusCode(200);
+        given().contentType("application/json").body(exchange).post("/v1/token").then().statusCode(400)
+                .body(not(containsString("signin:CreateOAuth2Token")));
+    }
+
+    /**
+     * SageMaker Runtime's InvokeEndpoint is checked as {@code sagemaker:InvokeEndpoint} on the endpoint its path names,
+     * read by the generated tables: refused with no grant and with a grant on another endpoint, and reaching the
+     * service with the grant on its own, which answers that no such endpoint exists.
+     */
+    @Test
+    void aSageMakerRuntimeInvocationIsCheckedOnTheEndpointItsPathNames() {
+        String user = user("route-sagemaker");
+        String endpoint = "route-endpoint-" + suffix();
+        String endpoints = "arn:aws:sagemaker:us-east-1:" + ACCOUNT + ":endpoint/";
+        refused(invokeEndpoint(user, endpoint), "sagemaker:InvokeEndpoint");
+
+        policy(user, allow("sagemaker:InvokeEndpoint", endpoints + "route-other"));
+        refused(invokeEndpoint(user, endpoint), "sagemaker:InvokeEndpoint");
+
+        policy(user, allow("sagemaker:InvokeEndpoint", endpoints + endpoint));
+        invokeEndpoint(user, endpoint).statusCode(400)
+                .body(containsString("Endpoint " + endpoint + " of account " + ACCOUNT + " not found."));
+    }
+
+    /**
+     * An invocation naming an inference component in its {@code X-Amzn-SageMaker-Inference-Component} header is
+     * checked on that component too, and one naming a model of a multi-model endpoint in its
+     * {@code X-Amzn-SageMaker-Target-Model} header carries it as {@code sagemaker:TargetModel}, which the SageMaker
+     * guide's policy matches with {@code StringLike}.
+     */
+    @Test
+    void aSageMakerRuntimeInvocationIsCheckedOnTheComponentAndModelItsHeadersName() {
+        String user = user("route-sagemaker-headers");
+        String endpoint = "route-endpoint-" + suffix();
+        String region = "arn:aws:sagemaker:us-east-1:" + ACCOUNT;
+        policy(user, allow("sagemaker:InvokeEndpoint", region + ":endpoint/" + endpoint));
+        refused(invokeEndpoint(user, endpoint, Map.of("X-Amzn-SageMaker-Inference-Component", "route-component")),
+                "inference-component/route-component");
+        policy(user, allow("sagemaker:InvokeEndpoint", region + ":endpoint/" + endpoint) + ","
+                + allow("sagemaker:InvokeEndpoint", region + ":inference-component/route-component"));
+        invokeEndpoint(user, endpoint, Map.of("X-Amzn-SageMaker-Inference-Component", "route-component"))
+                .statusCode(400);
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"sagemaker:InvokeEndpoint\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringLike\":{\"sagemaker:TargetModel\":[\"company_a/*\",\"common/*\"]}}}");
+        invokeEndpoint(user, endpoint, Map.of("X-Amzn-SageMaker-Target-Model", "company_a/model.tar.gz"))
+                .statusCode(400);
+        refused(invokeEndpoint(user, endpoint, Map.of("X-Amzn-SageMaker-Target-Model", "company_b/model.tar.gz")),
+                "sagemaker:InvokeEndpoint");
+        refused(invokeEndpoint(user, endpoint), "sagemaker:InvokeEndpoint");
+    }
+
+    private ValidatableResponse invokeEndpoint(String user, String endpoint) {
+        return invokeEndpoint(user, endpoint, Map.of());
+    }
+
+    private ValidatableResponse invokeEndpoint(String user, String endpoint, Map<String, String> headers) {
+        return as(user, "sagemaker").headers(headers).body("{}").post("/endpoints/{name}/invocations", endpoint)
+                .then();
+    }
+
     /** Creates an MSK configuration as the admin, removed afterwards, and returns its ARN. */
     private String mskConfiguration(String name) {
         String arn = adminOf("kafka").body(mskConfigurationBody("\"name\":\"" + name + "\""))
@@ -2473,6 +3024,141 @@ class IamRestRouteEnforcementIntegrationTest {
                 .post("/v1/clusters").then().statusCode(200).extract().path("clusterArn");
         cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", arn));
         return arn;
+    }
+
+    /**
+     * An Amazon MQ route is checked on the broker its path names by its id alone, whose whole ARN MQ gives, as a
+     * broker's ARN also carries the name it was created with ({@code broker:<name>:<id>}): with no grant a
+     * broker's read is refused, a grant on one broker's ARN reads it and refuses another, a deny on one broker's ARN
+     * refuses it and leaves another, an {@code aws:ResourceTag} condition reads the tags MQ holds on a broker, and a
+     * create carrying tags needs {@code mq:CreateTags} on the broker of the name it gives.
+     */
+    @Test
+    void anAmazonMqRouteIsCheckedOnTheBrokerItsPathNames() {
+        String user = user("route-mq");
+        ExtractableResponse<Response> data = mqBroker("route-mq-data-" + suffix(), "data");
+        ExtractableResponse<Response> web = mqBroker("route-mq-web-" + suffix(), "web");
+        String dataId = data.path("brokerId");
+        String dataArn = data.path("brokerArn");
+        String webId = web.path("brokerId");
+        String action = "mq:DescribeBroker";
+
+        refused(as(user, "mq").get("/v1/brokers/{id}", dataId).then(), action);
+        policy(user, allow(action, dataArn));
+        as(user, "mq").get("/v1/brokers/{id}", dataId).then().statusCode(200);
+        refused(as(user, "mq").get("/v1/brokers/{id}", webId).then(), action);
+
+        policy(user, allow(action, "*") + "," + deny(action, dataArn));
+        refused(as(user, "mq").get("/v1/brokers/{id}", dataId).then(), action);
+        as(user, "mq").get("/v1/brokers/{id}", webId).then().statusCode(200);
+
+        policy(user, onTeam("Allow", action, "data"));
+        as(user, "mq").get("/v1/brokers/{id}", dataId).then().statusCode(200);
+        refused(as(user, "mq").get("/v1/brokers/{id}", webId).then(), action);
+
+        String name = "route-mq-made-" + suffix();
+        policy(user, allow("mq:CreateBroker", "*"));
+        refused(as(user, "mq").body(mqBrokerBody(name, "data")).post("/v1/brokers").then(), "mq:CreateTags");
+        policy(user, allow("mq:CreateBroker", "*") + ","
+                + allow("mq:CreateTags", "arn:aws:mq:us-east-1:" + ACCOUNT + ":broker:" + name + ":*"));
+        String made = as(user, "mq").body(mqBrokerBody(name, "data")).post("/v1/brokers").then().statusCode(200)
+                .extract().path("brokerId");
+        cleanup.register(() -> adminOf("mq").delete("/v1/brokers/{id}", made));
+    }
+
+    /** Creates an Amazon MQ broker tagged with the team as the admin, removed afterwards, and returns its answer. */
+    private ExtractableResponse<Response> mqBroker(String name, String team) {
+        ExtractableResponse<Response> broker = adminOf("mq").body(mqBrokerBody(name, team)).post("/v1/brokers")
+                .then().statusCode(200).extract();
+        String id = broker.path("brokerId");
+        cleanup.register(() -> adminOf("mq").delete("/v1/brokers/{id}", id));
+        return broker;
+    }
+
+    /** The body of a create of a RabbitMQ broker of the name, tagged with the team. */
+    private static String mqBrokerBody(String name, String team) {
+        return "{\"brokerName\":\"" + name + "\",\"engineType\":\"RABBITMQ\",\"deploymentMode\":\"SINGLE_INSTANCE\","
+                + "\"hostInstanceType\":\"mq.t3.micro\",\"publiclyAccessible\":false,"
+                + "\"users\":[{\"username\":\"admin\",\"password\":\"AdminPass123\"}],"
+                + "\"tags\":{\"team\":\"" + team + "\"}}";
+    }
+
+    /**
+     * A DLM route is checked as the generated table reads it: a tag route on the lifecycle policy its path names,
+     * with no grant refused, a grant on one policy's ARN reading it and refusing another, a deny on one policy's ARN
+     * refusing it and leaving another, and an {@code aws:ResourceTag} condition reading the tags DLM holds on a
+     * policy; a route naming a policy by its {@code PolicyId} on {@code *}, as the table fills no policy from that id.
+     */
+    @Test
+    void aDlmRouteIsCheckedOnThePolicyItsPathNames() {
+        String user = user("route-dlm");
+        String policies = "arn:aws:dlm:us-east-1:" + ACCOUNT + ":policy/";
+        String data = policies + dlmPolicy("data");
+        String web = policies + dlmPolicy("web");
+        String action = "dlm:ListTagsForResource";
+
+        refused(dlmTags(user, data), action);
+        policy(user, allow(action, data));
+        dlmTags(user, data).statusCode(200);
+        refused(dlmTags(user, web), action);
+
+        policy(user, allow(action, "*") + "," + deny(action, data));
+        refused(dlmTags(user, data), action);
+        dlmTags(user, web).statusCode(200);
+
+        policy(user, onTeam("Allow", action, "data"));
+        dlmTags(user, data).statusCode(200);
+        refused(dlmTags(user, web), action);
+
+        String id = data.substring(policies.length());
+        refused(as(user, "dlm").get("/policies/{id}", id).then(), "dlm:GetLifecyclePolicy");
+        policy(user, allow("dlm:GetLifecyclePolicy", "*"));
+        as(user, "dlm").get("/policies/{id}", id).then().statusCode(200);
+    }
+
+    /**
+     * A DLM create passes the role its {@code ExecutionRoleArn} names to DLM, which needs {@code iam:PassRole} on that
+     * role, and the tags it carries need {@code dlm:TagResource} beside {@code dlm:CreateLifecyclePolicy}, checked on
+     * {@code *}: the generated table names the policy a create makes by its {@code DefaultPolicy}, which this request
+     * leaves out.
+     */
+    @Test
+    void aDlmCreateNeedsItsRolePassedAndTagResource() {
+        String user = user("route-dlm-create");
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/route-dlm";
+        String policies = "arn:aws:dlm:us-east-1:" + ACCOUNT + ":policy/";
+        String body = dlmPolicyBody(role, "data");
+        String create = allow("dlm:CreateLifecyclePolicy", "*");
+
+        policy(user, create + "," + allow("dlm:TagResource", "*"));
+        as(user, "dlm").body(body).post("/policies").then().statusCode(403).body(containsString("iam:PassRole"));
+        policy(user, create + "," + allow("iam:PassRole", role) + "," + allow("dlm:TagResource", policies + "other"));
+        refused(as(user, "dlm").body(body).post("/policies").then(), "dlm:TagResource");
+        policy(user, create + "," + allow("iam:PassRole", role) + "," + allow("dlm:TagResource", "*"));
+        String id = as(user, "dlm").body(body).post("/policies").then().statusCode(200).extract().path("PolicyId");
+        cleanup.register(() -> adminOf("dlm").delete("/policies/{id}", id));
+    }
+
+    /** Lists the tags of the DLM lifecycle policy of the ARN as the user, its ARN encoded in the path as SDKs do. */
+    private ValidatableResponse dlmTags(String user, String arn) {
+        return as(user, "dlm").get("/tags/{arn}", arn).then();
+    }
+
+    /** Creates a DLM lifecycle policy tagged with the team as the admin, removed afterwards, and returns its id. */
+    private String dlmPolicy(String team) {
+        String id = adminOf("dlm").body(dlmPolicyBody("arn:aws:iam::" + ACCOUNT + ":role/route-dlm", team))
+                .post("/policies").then().statusCode(200).extract().path("PolicyId");
+        cleanup.register(() -> adminOf("dlm").delete("/policies/{id}", id));
+        return id;
+    }
+
+    /** The body of a create of an EBS snapshot lifecycle policy run by the role, tagged with the team. */
+    private static String dlmPolicyBody(String role, String team) {
+        return "{\"ExecutionRoleArn\":\"" + role + "\",\"Description\":\"route-dlm\",\"State\":\"ENABLED\","
+                + "\"Tags\":{\"team\":\"" + team + "\"},\"PolicyDetails\":{\"PolicyType\":\"EBS_SNAPSHOT_MANAGEMENT\","
+                + "\"ResourceTypes\":[\"VOLUME\"],\"TargetTags\":[{\"Key\":\"backup\",\"Value\":\"true\"}],"
+                + "\"Schedules\":[{\"Name\":\"daily\",\"CreateRule\":{\"Interval\":24,\"IntervalUnit\":\"HOURS\"},"
+                + "\"RetainRule\":{\"Count\":7}}]}}";
     }
 
     /**
@@ -2540,6 +3226,52 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * A CloudWatch RUM route is checked on the app monitor its path names, read by the generated table: with no grant
+     * the read is refused, a grant on one monitor reads it and refuses another, and an {@code aws:ResourceTag}
+     * condition reads the tags RUM holds on it. A create is checked on the monitor its {@code Name} makes, and the
+     * guest role its configuration names, an IAM role's ARN, is not taken for a monitor; the tags a create carries
+     * need {@code rum:TagResource} on the monitor it makes.
+     */
+    @Test
+    void aRumRouteIsCheckedOnTheAppMonitorItsPathNames() {
+        String user = user("route-rum");
+        String data = rumAppMonitor("route-rum-data-" + suffix(), "data");
+        String web = rumAppMonitor("route-rum-web-" + suffix(), "web");
+        String arn = "arn:aws:rum:us-east-1:" + ACCOUNT + ":appmonitor/";
+
+        refused(as(user, "rum").get("/appmonitor/" + data).then(), "rum:GetAppMonitor");
+        policy(user, allow("rum:GetAppMonitor", arn + data));
+        as(user, "rum").get("/appmonitor/" + data).then().statusCode(200);
+        refused(as(user, "rum").get("/appmonitor/" + web).then(), "rum:GetAppMonitor");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"rum:GetAppMonitor\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "rum").get("/appmonitor/" + data).then().statusCode(200);
+        refused(as(user, "rum").get("/appmonitor/" + web).then(), "rum:GetAppMonitor");
+
+        String plain = "route-rum-made-" + suffix();
+        String tagged = "route-rum-tagged-" + suffix();
+        policy(user, allow("rum:CreateAppMonitor", arn + plain) + "," + allow("rum:CreateAppMonitor", arn + tagged));
+        as(user, "rum").body("{\"Name\":\"" + plain + "\",\"Domain\":\"localhost\",\"AppMonitorConfiguration\":{"
+                + "\"GuestRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/rum-guest\"}}").post("/appmonitor").then()
+                .statusCode(200);
+        cleanup.register(() -> adminOf("rum").delete("/appmonitor/" + plain));
+        String taggedBody = "{\"Name\":\"" + tagged + "\",\"Domain\":\"localhost\",\"Tags\":{\"team\":\"data\"}}";
+        refused(as(user, "rum").body(taggedBody).post("/appmonitor").then(), "rum:TagResource");
+        policy(user, allow("rum:CreateAppMonitor", arn + tagged) + "," + allow("rum:TagResource", arn + tagged));
+        as(user, "rum").body(taggedBody).post("/appmonitor").then().statusCode(200);
+        cleanup.register(() -> adminOf("rum").delete("/appmonitor/" + tagged));
+    }
+
+    /** Creates a RUM app monitor tagged with the team as the admin, removed afterwards, and returns its name. */
+    private String rumAppMonitor(String name, String team) {
+        adminOf("rum").body("{\"Name\":\"" + name + "\",\"Domain\":\"localhost\",\"Tags\":{\"team\":\"" + team
+                + "\"}}").post("/appmonitor").then().statusCode(200);
+        cleanup.register(() -> adminOf("rum").delete("/appmonitor/" + name));
+        return name;
+    }
+
+    /**
      * A Detective route is checked on the behavior graph its body names by its ARN, read by the generated table: with
      * no grant listing its members is refused, as it is under a grant on another graph, and a grant on the graph lets
      * the request through to Detective, which has no graph enabled here to answer for. An operation the Service
@@ -2563,6 +3295,333 @@ class IamRestRouteEnforcementIntegrationTest {
                 "detective:ListOrganizationAdminAccount");
         policy(user, allow("detective:ListOrganizationAdminAccount", "*"));
         as(user, "detective").body("{}").post("/orgs/adminAccountslist").then().statusCode(200);
+    }
+
+    /**
+     * An AppIntegrations route is checked on the integration its request names, read by the generated table: an event
+     * integration by the name its path gives, an {@code aws:ResourceTag} condition reading the tags AppIntegrations
+     * holds on it, the tags a create carries needing {@code app-integrations:TagResource} on the event integration it
+     * makes, the data integration a create names, found by its name, as its ARN carries the id it mints, and the one a
+     * request names by its id, by that id alone.
+     */
+    @Test
+    void anAppIntegrationsRouteIsCheckedOnTheIntegrationItsRequestNames() {
+        String user = user("route-appintegrations");
+        String data = appEventIntegration("route-ai-data-" + suffix(), "data");
+        String web = appEventIntegration("route-ai-web-" + suffix(), "web");
+        String arn = "arn:aws:app-integrations:us-east-1:" + ACCOUNT + ":";
+        String get = "app-integrations:GetEventIntegration";
+
+        refused(as(user, "app-integrations").get("/eventIntegrations/" + data).then(), get);
+        policy(user, allow(get, arn + "event-integration/" + data));
+        as(user, "app-integrations").get("/eventIntegrations/" + data).then().statusCode(200);
+        refused(as(user, "app-integrations").get("/eventIntegrations/" + web).then(), get);
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"" + get + "\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "app-integrations").get("/eventIntegrations/" + data).then().statusCode(200);
+        refused(as(user, "app-integrations").get("/eventIntegrations/" + web).then(), get);
+
+        String tagged = "route-ai-tagged-" + suffix();
+        String made = arn + "event-integration/" + tagged;
+        String createEvent = "app-integrations:CreateEventIntegration";
+        String taggedBody = "{\"Name\":\"" + tagged + "\",\"EventBridgeBus\":\"default\","
+                + "\"EventFilter\":{\"Source\":\"aws.partner/example.com/1\"},\"Tags\":{\"team\":\"data\"}}";
+        policy(user, allow(createEvent, made));
+        refused(as(user, "app-integrations").body(taggedBody).post("/eventIntegrations").then(),
+                "app-integrations:TagResource");
+        policy(user, allow(createEvent, made) + "," + allow("app-integrations:TagResource", made));
+        as(user, "app-integrations").body(taggedBody).post("/eventIntegrations").then().statusCode(200);
+        cleanup.register(() -> adminOf("app-integrations").delete("/eventIntegrations/" + tagged));
+
+        String name = "route-ai-dataset-" + suffix();
+        String create = "{\"Name\":\"" + name + "\",\"KmsKey\":\"arn:aws:kms:us-east-1:" + ACCOUNT + ":key/route\","
+                + "\"SourceURI\":\"Salesforce://AppFlow/route\"}";
+        String existing = adminOf("app-integrations").body(create).post("/dataIntegrations").then().statusCode(200)
+                .extract().path("Arn");
+        String id = existing.substring(existing.lastIndexOf('/') + 1);
+        cleanup.register(() -> adminOf("app-integrations").delete("/dataIntegrations/" + id));
+        String createAction = "app-integrations:CreateDataIntegration";
+        policy(user, allow(createAction, arn + "data-integration/other"));
+        refused(as(user, "app-integrations").body(create).post("/dataIntegrations").then(), createAction);
+        policy(user, allow(createAction, existing));
+        as(user, "app-integrations").body(create).post("/dataIntegrations").then().statusCode(409);
+
+        // A request naming a data integration by its id is checked on that one, never on another whose name is the id.
+        String namedLikeTheId = adminOf("app-integrations").body(create.replace(name, id)).post("/dataIntegrations")
+                .then().statusCode(200).extract().path("Arn");
+        String other = namedLikeTheId.substring(namedLikeTheId.lastIndexOf('/') + 1);
+        cleanup.register(() -> adminOf("app-integrations").delete("/dataIntegrations/" + other));
+        String getData = "app-integrations:GetDataIntegration";
+        policy(user, allow(getData, namedLikeTheId));
+        refused(as(user, "app-integrations").get("/dataIntegrations/" + id).then(), getData);
+        policy(user, allow(getData, existing));
+        as(user, "app-integrations").get("/dataIntegrations/" + id).then().statusCode(200);
+    }
+
+    /** Creates an AppIntegrations event integration tagged with the team as the admin, removed afterwards. */
+    private String appEventIntegration(String name, String team) {
+        adminOf("app-integrations").body("{\"Name\":\"" + name + "\",\"EventBridgeBus\":\"default\","
+                + "\"EventFilter\":{\"Source\":\"aws.partner/example.com/1\"},\"Tags\":{\"team\":\"" + team
+                + "\"}}").post("/eventIntegrations").then().statusCode(200);
+        cleanup.register(() -> adminOf("app-integrations").delete("/eventIntegrations/" + name));
+        return name;
+    }
+
+    /**
+     * An Amazon Connect route is checked on the instance its path names, read by the generated table: with no grant the
+     * read is refused, a grant on one instance reads it and refuses another, and an {@code aws:ResourceTag} condition
+     * reads the tags Connect holds on it.
+     */
+    @Test
+    void aConnectRouteIsCheckedOnTheInstanceItsPathNames() {
+        String user = user("route-connect");
+        String data = connectInstance("route-connect-data-" + suffix(), "data");
+        String web = connectInstance("route-connect-web-" + suffix(), "web");
+        String arn = "arn:aws:connect:us-east-1:" + ACCOUNT + ":instance/";
+
+        refused(as(user, "connect").get("/instance/" + data).then(), "connect:DescribeInstance");
+        policy(user, allow("connect:DescribeInstance", arn + data));
+        as(user, "connect").get("/instance/" + data).then().statusCode(200);
+        refused(as(user, "connect").get("/instance/" + web).then(), "connect:DescribeInstance");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"connect:DescribeInstance\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "connect").get("/instance/" + data).then().statusCode(200);
+        refused(as(user, "connect").get("/instance/" + web).then(), "connect:DescribeInstance");
+    }
+
+    /**
+     * An instance-specific deny on Amazon Connect holds whichever form the path gives the instance in: by its id, by
+     * its own ARN, which names it, by an ARN of another shape, which Connect refuses rather than read for the id after
+     * its first slash, and by its ARN in another Region, which is checked on the request's instance of that id too.
+     */
+    @Test
+    void aConnectInstanceDenyHoldsWhateverFormThePathGivesIt() {
+        String user = user("route-connect-deny");
+        String id = connectInstance("route-connect-deny-" + suffix(), "data");
+        String arn = "arn:aws:connect:us-east-1:" + ACCOUNT + ":instance/" + id;
+        policy(user, allow("connect:DescribeInstance", "*") + "," + deny("connect:DescribeInstance", arn));
+
+        refused(as(user, "connect").get("/instance/" + id).then(), "connect:DescribeInstance");
+        refused(as(user, "connect").urlEncodingEnabled(false).get("/instance/" + encoded(arn)).then(),
+                "connect:DescribeInstance");
+        as(user, "connect").urlEncodingEnabled(false).get("/instance/" + encoded("arn:aws:connect:us-east-1::other/"
+                + id)).then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        refused(as(user, "connect").urlEncodingEnabled(false).get("/instance/" + encoded(arn.replace(":us-east-1:",
+                ":us-west-2:"))).then(), "connect:DescribeInstance");
+    }
+
+    /**
+     * A Connect instance create carrying tags needs {@code connect:TagResource} on the instance it makes, whose id
+     * Connect mints, beside {@code connect:CreateInstance}.
+     */
+    @Test
+    void aTaggedConnectInstanceCreateNeedsTagResource() {
+        String user = user("route-connect-create");
+        String instances = "arn:aws:connect:us-east-1:" + ACCOUNT + ":instance/";
+        String body = "{\"IdentityManagementType\":\"CONNECT_MANAGED\",\"InstanceAlias\":\"route-connect-made-"
+                + suffix() + "\",\"InboundCallsEnabled\":true,\"OutboundCallsEnabled\":false,"
+                + "\"Tags\":{\"team\":\"data\"}}";
+
+        policy(user, allow("connect:CreateInstance", "*") + "," + allow("connect:TagResource", instances + "other"));
+        refused(as(user, "connect").body(body).put("/instance").then(), "connect:TagResource");
+        policy(user, allow("connect:CreateInstance", "*") + "," + allow("connect:TagResource", instances + "*"));
+        String id = as(user, "connect").body(body).put("/instance").then().statusCode(200).extract().path("Id");
+        cleanup.register(() -> adminOf("connect").delete("/instance/" + id));
+    }
+
+    /** Creates an Amazon Connect instance tagged with the team as the admin, removed afterwards, and returns its id. */
+    private String connectInstance(String alias, String team) {
+        String id = adminOf("connect").body("{\"IdentityManagementType\":\"CONNECT_MANAGED\",\"InstanceAlias\":\""
+                        + alias + "\",\"InboundCallsEnabled\":true,\"OutboundCallsEnabled\":false,"
+                        + "\"Tags\":{\"team\":\"" + team + "\"}}")
+                .put("/instance").then().statusCode(200).extract().path("Id");
+        cleanup.register(() -> adminOf("connect").delete("/instance/" + id));
+        return id;
+    }
+
+    /**
+     * A Bedrock AgentCore control route is checked on the gateway its path names, read by the generated table: with no
+     * grant the read is refused, a grant on one gateway reads it and refuses another, and an {@code aws:ResourceTag}
+     * condition reads the tags AgentCore holds on it.
+     */
+    @Test
+    void aBedrockAgentCoreRouteIsCheckedOnTheGatewayItsPathNames() {
+        String user = user("route-agentcore");
+        String data = agentCoreGateway("route-agentcore-data-" + suffix(), "data");
+        String web = agentCoreGateway("route-agentcore-web-" + suffix(), "web");
+        String arn = "arn:aws:bedrock-agentcore:us-east-1:" + ACCOUNT + ":gateway/";
+        String action = "bedrock-agentcore:GetGateway";
+
+        refused(as(user, "bedrock-agentcore").get("/gateways/" + data + "/").then(), action);
+        policy(user, allow(action, arn + data));
+        as(user, "bedrock-agentcore").get("/gateways/" + data + "/").then().statusCode(200);
+        refused(as(user, "bedrock-agentcore").get("/gateways/" + web + "/").then(), action);
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "bedrock-agentcore").get("/gateways/" + data + "/").then().statusCode(200);
+        refused(as(user, "bedrock-agentcore").get("/gateways/" + web + "/").then(), action);
+    }
+
+    /**
+     * An AgentCore gateway create passes the role its {@code roleArn} names to AgentCore, which needs
+     * {@code iam:PassRole} on that role, and the tags it carries need {@code bedrock-agentcore:TagResource} on the
+     * gateway it makes, whose id AgentCore mints, beside {@code bedrock-agentcore:CreateGateway}.
+     */
+    @Test
+    void aBedrockAgentCoreGatewayCreateNeedsItsRolePassedAndTagResource() {
+        String user = user("route-agentcore-create");
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/route-agentcore-gateway";
+        String gateways = "arn:aws:bedrock-agentcore:us-east-1:" + ACCOUNT + ":gateway/";
+        String body = "{\"name\":\"route-agentcore-made-" + suffix() + "\",\"authorizerType\":\"AWS_IAM\","
+                + "\"roleArn\":\"" + role + "\",\"tags\":{\"team\":\"data\"}}";
+        String create = allow("bedrock-agentcore:CreateGateway", "*");
+
+        policy(user, create + "," + allow("bedrock-agentcore:TagResource", gateways + "*"));
+        as(user, "bedrock-agentcore").body(body).post("/gateways/").then().statusCode(403)
+                .body(containsString("iam:PassRole"));
+        policy(user, create + "," + allow("iam:PassRole", role) + ","
+                + allow("bedrock-agentcore:TagResource", gateways + "other"));
+        refused(as(user, "bedrock-agentcore").body(body).post("/gateways/").then(), "bedrock-agentcore:TagResource");
+        policy(user, create + "," + allow("iam:PassRole", role) + ","
+                + allow("bedrock-agentcore:TagResource", gateways + "*"));
+        String id = as(user, "bedrock-agentcore").body(body).post("/gateways/").then().statusCode(202)
+                .extract().path("gatewayId");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/gateways/" + id + "/"));
+    }
+
+    /**
+     * A Bedrock AgentCore data plane route is checked on the memory its path names: an event is written to a memory
+     * only under a grant on that memory.
+     */
+    @Test
+    void aBedrockAgentCoreEventIsCheckedOnTheMemoryItsPathNames() {
+        String user = user("route-agentcore-event");
+        String memory = adminOf("bedrock-agentcore").body("{\"name\":\"routeAgentCoreMemory" + suffix()
+                        + "\",\"eventExpiryDuration\":30}")
+                .post("/memories/create").then().statusCode(202).extract().path("memory.id");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/memories/" + memory + "/delete"));
+        String memories = "arn:aws:bedrock-agentcore:us-east-1:" + ACCOUNT + ":memory/";
+        String event = "{\"actorId\":\"actor-1\",\"eventTimestamp\":1789300800,\"payload\":[]}";
+        String action = "bedrock-agentcore:CreateEvent";
+
+        refused(as(user, "bedrock-agentcore").body(event).post("/memories/" + memory + "/events").then(), action);
+        policy(user, allow(action, memories + "other"));
+        refused(as(user, "bedrock-agentcore").body(event).post("/memories/" + memory + "/events").then(), action);
+        policy(user, allow(action, memories + memory));
+        as(user, "bedrock-agentcore").body(event).post("/memories/" + memory + "/events").then().statusCode(201);
+    }
+
+    /**
+     * An AgentCore tool keeps its tags with the tool, which an {@code aws:ResourceTag} condition reads: a grant on the
+     * browsers of one team reads that team's browser and refuses another's.
+     */
+    @Test
+    void aBedrockAgentCoreBrowserIsCheckedOnTheTagsItHolds() {
+        String user = user("route-agentcore-browser");
+        String data = agentCoreBrowser("routeAgentCoreData" + suffix(), "data");
+        String web = agentCoreBrowser("routeAgentCoreWeb" + suffix(), "web");
+        String action = "bedrock-agentcore:GetBrowser";
+
+        refused(as(user, "bedrock-agentcore").get("/browsers/" + data).then(), action);
+        policy(user, onTeam("Allow", action, "data"));
+        as(user, "bedrock-agentcore").get("/browsers/" + data).then().statusCode(200);
+        refused(as(user, "bedrock-agentcore").get("/browsers/" + web).then(), action);
+    }
+
+    /**
+     * A deny on a runtime's tags holds whichever spelling of the runtime a tag route is sent: its ARN, or its ARN with
+     * a qualifier, which the tag routes read as the runtime. The {@code agentEndpoint/<uuid>} form Floci minted before
+     * AgentCore's own names no AWS resource, so the tag routes refuse it rather than reach the endpoint past the deny.
+     */
+    @Test
+    void aBedrockAgentCoreTagDenyHoldsForEverySpellingOfTheRuntime() {
+        String user = user("route-agentcore-spelling");
+        ExtractableResponse<Response> runtime = adminOf("bedrock-agentcore").body("{\"agentRuntimeName\":"
+                        + "\"routeAgentCoreRuntime" + suffix() + "\",\"agentRuntimeArtifact\":"
+                        + "{\"containerConfiguration\":{\"containerUri\":\"x:latest\"}},"
+                        + "\"networkConfiguration\":{\"networkMode\":\"PUBLIC\"},"
+                        + "\"roleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/route-agentcore-runtime\","
+                        + "\"tags\":{\"team\":\"data\"}}")
+                .put("/runtimes/").then().statusCode(202).extract();
+        String id = runtime.path("agentRuntimeId");
+        String arn = runtime.path("agentRuntimeArn");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/runtimes/" + id + "/"));
+        adminOf("bedrock-agentcore").body("{\"name\":\"prod\",\"tags\":{\"team\":\"data\"}}")
+                .put("/runtimes/" + id + "/runtime-endpoints/").then().statusCode(202);
+        String endpoint = adminOf("bedrock-agentcore").get("/runtimes/" + id + "/runtime-endpoints/prod/")
+                .then().statusCode(200).extract().path("id");
+        String action = "bedrock-agentcore:ListTagsForResource";
+
+        policy(user, allow(action, "*") + "," + onTeam("Deny", action, "data"));
+        refused(as(user, "bedrock-agentcore").get("/tags/{arn}", arn).then(), action);
+        refused(as(user, "bedrock-agentcore").get("/tags/{arn}", arn + ":DEFAULT").then(), action);
+        as(user, "bedrock-agentcore").get("/tags/{arn}", "arn:aws:bedrock-agentcore:us-east-1:" + ACCOUNT
+                + ":agentEndpoint/" + endpoint).then().statusCode(400).body(containsString("ValidationException"));
+    }
+
+    /**
+     * Bedrock AgentCore's {@code GetAgentRuntimeEndpoint}, {@code UpdateAgentRuntimeEndpoint} and
+     * {@code DeleteAgentRuntimeEndpoint} are checked on the endpoint their {@code endpointName} names, besides its
+     * runtime, as the Service Reference gives the endpoint's ARN
+     * ({@code runtime/${RuntimeId}/runtime-endpoint/${Name}}): a grant on one endpoint of a runtime lets requests for
+     * it through, and refuses them for the runtime's other one.
+     */
+    @Test
+    void agentRuntimeEndpointCallsAreCheckedOnTheEndpointTheyName() {
+        ExtractableResponse<Response> runtime = adminOf("bedrock-agentcore").body("{\"agentRuntimeName\":"
+                        + "\"routeAgentCoreEndpoints" + suffix() + "\",\"agentRuntimeArtifact\":"
+                        + "{\"containerConfiguration\":{\"containerUri\":\"x:latest\"}},"
+                        + "\"networkConfiguration\":{\"networkMode\":\"PUBLIC\"},"
+                        + "\"roleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/route-agentcore-runtime\"}")
+                .put("/runtimes/").then().statusCode(202).extract();
+        String id = runtime.path("agentRuntimeId");
+        String runtimeArn = runtime.path("agentRuntimeArn");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/runtimes/" + id + "/"));
+        for (String name : new String[] {"granted", "other"}) {
+            adminOf("bedrock-agentcore").body("{\"name\":\"" + name + "\"}")
+                    .put("/runtimes/" + id + "/runtime-endpoints/").then().statusCode(202);
+        }
+        String user = user("route-agentcore-endpoints");
+        List<String> grants = new ArrayList<>();
+        for (String action : new String[] {"bedrock-agentcore:GetAgentRuntimeEndpoint",
+                "bedrock-agentcore:UpdateAgentRuntimeEndpoint", "bedrock-agentcore:DeleteAgentRuntimeEndpoint"}) {
+            grants.add(allow(action, runtimeArn));
+            grants.add(allow(action, runtimeArn + "/runtime-endpoint/granted"));
+        }
+        policy(user, String.join(",", grants));
+        String endpoints = "/runtimes/" + id + "/runtime-endpoints/";
+
+        refused(as(user, "bedrock-agentcore").get(endpoints + "other/").then(),
+                "bedrock-agentcore:GetAgentRuntimeEndpoint");
+        refused(as(user, "bedrock-agentcore").body("{}").put(endpoints + "other/").then(),
+                "bedrock-agentcore:UpdateAgentRuntimeEndpoint");
+        refused(as(user, "bedrock-agentcore").delete(endpoints + "other/").then(),
+                "bedrock-agentcore:DeleteAgentRuntimeEndpoint");
+        as(user, "bedrock-agentcore").get(endpoints + "granted/").then().statusCode(200);
+        as(user, "bedrock-agentcore").body("{}").put(endpoints + "granted/").then().statusCode(202);
+        as(user, "bedrock-agentcore").delete(endpoints + "granted/").then().statusCode(202);
+    }
+
+    /** Creates an AgentCore browser tagged with the team as the admin, removed afterwards, and returns its id. */
+    private String agentCoreBrowser(String name, String team) {
+        String id = adminOf("bedrock-agentcore").body("{\"name\":\"" + name + "\","
+                        + "\"networkConfiguration\":{\"networkMode\":\"PUBLIC\"},\"tags\":{\"team\":\"" + team + "\"}}")
+                .put("/browsers").then().statusCode(202).extract().path("browserId");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/browsers/" + id));
+        return id;
+    }
+
+    /** Creates an AgentCore gateway tagged with the team as the admin, removed afterwards, and returns its id. */
+    private String agentCoreGateway(String name, String team) {
+        String id = adminOf("bedrock-agentcore").body("{\"name\":\"" + name + "\",\"authorizerType\":\"AWS_IAM\","
+                        + "\"roleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/route-agentcore-gateway\","
+                        + "\"tags\":{\"team\":\"" + team + "\"}}")
+                .post("/gateways/").then().statusCode(202).extract().path("gatewayId");
+        cleanup.register(() -> adminOf("bedrock-agentcore").delete("/gateways/" + id + "/"));
+        return id;
     }
 
     /**
@@ -2621,6 +3680,16 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, queues + "," + allow("batch:SubmitJob", prefix + "job-definition/" + definition + ":2"));
         as(user, "batch").body(job).post("/v1/submitjob").then().statusCode(not(403));
 
+        // Its tags are checked on the job it makes alone, not on the queue and definition it names.
+        String tagged = "{\"jobName\":\"route-tagged\",\"jobQueue\":\"" + queue + "\",\"jobDefinition\":\""
+                + definition + "\",\"tags\":{\"team\":\"data\"}}";
+        String submits = queues + "," + allow("batch:SubmitJob", prefix + "job-definition/" + definition + ":2");
+        policy(user, submits + "," + allow("batch:TagResource", prefix + "job/*"));
+        as(user, "batch").body(tagged).post("/v1/submitjob").then().statusCode(not(403));
+        policy(user, submits + "," + allow("batch:TagResource", "*") + ","
+                + deny("batch:TagResource", prefix + "job/*"));
+        refused(as(user, "batch").body(tagged).post("/v1/submitjob").then(), "batch:TagResource");
+
         policy(user, allow("batch:DeregisterJobDefinition", prefix + "job-definition/" + definition + ":1"));
         refused(as(user, "batch").body("{\"jobDefinition\":\"" + definition + ":2\"}")
                 .post("/v1/deregisterjobdefinition").then(), "batch:DeregisterJobDefinition");
@@ -2676,6 +3745,147 @@ class IamRestRouteEnforcementIntegrationTest {
         return as(user, "macie2")
                 .body("{\"account\":{\"accountId\":\"" + accountId + "\",\"email\":\"m@example.com\"}" + tags + "}")
                 .post("/members").then();
+    }
+
+    @Test
+    void iotDataPlaneRequestsAreCheckedAsIotActions() {
+        String user = user("route-iotdata");
+        String topic = "route-sensors-" + suffix();
+
+        policy(user, allow("iot:Subscribe", "*"));
+        refused(as(user, "iotdata").body("{}").post("/topics/" + topic).then(), "iot:Publish");
+
+        policy(user, allow("iot:Publish", "arn:aws:iot:us-east-1:" + ACCOUNT + ":topic/" + topic));
+        as(user, "iotdata").body("{}").post("/topics/" + topic).then().statusCode(200);
+        refused(as(user, "iotdata").body("{}").post("/topics/other-" + topic).then(), "iot:Publish");
+    }
+
+    @Test
+    void iotJobsDataPlaneRequestsAreCheckedUnderItsOwnNamespaceWithTheirJobId() {
+        String user = user("route-iotjobs");
+        String thing = "route-thing-" + suffix();
+        String path = "/things/" + thing + "/jobs/";
+
+        // The control plane's action of the same name does not authorize the data plane's request.
+        policy(user, allow("iot:DescribeJobExecution", "*"));
+        refused(as(user, "iot-jobs-data").get(path + "route-job").then(), "iotjobsdata:DescribeJobExecution");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"iotjobsdata:DescribeJobExecution\",\"Resource\":"
+                + "\"arn:aws:iot:us-east-1:" + ACCOUNT + ":thing/" + thing + "\",\"Condition\":{\"StringEquals\":"
+                + "{\"iot:JobId\":\"route-job\"}}}");
+        // Allowed for that job, the request reaches the data plane, which has no such job execution.
+        as(user, "iot-jobs-data").get(path + "route-job").then().statusCode(404);
+        refused(as(user, "iot-jobs-data").get(path + "other-job").then(), "iotjobsdata:DescribeJobExecution");
+    }
+
+    /**
+     * The Jobs data plane's StartNextPendingJobExecution is the same request whether its {@code $next} is sent as
+     * itself or percent-encoded, as the router decodes it either way.
+     */
+    @Test
+    void iotJobsDataPlanesNextIsCheckedHoweverItIsEncoded() {
+        String user = user("route-iotnext");
+        String path = "/things/route-thing-" + suffix() + "/jobs/";
+        policy(user, allow("iotjobsdata:DescribeJobExecution", "*"));
+        for (String next : List.of("$next", "%24next")) {
+            refused(as(user, "iot-jobs-data").urlEncodingEnabled(false).body("{}").put(path + next).then(),
+                    "iotjobsdata:StartNextPendingJobExecution");
+        }
+    }
+
+    /**
+     * IoT's ListJobExecutionsForThing and the Jobs data plane's GetPendingJobExecutions share a path, as do the two
+     * DescribeJobExecution: each answers only its own members, so the data plane's action lists no finished
+     * execution, and the control plane's execution carries no job document.
+     */
+    @Test
+    void iotJobsPlanesSharingAPathAnswerOnlyTheirOwnMembers() {
+        String user = user("route-iotplanes");
+        String thing = "route-thing-" + suffix();
+        String thingArn = adminOf("iot").body("{}").post("/things/{thing}", thing).then().statusCode(200)
+                .extract().path("thingArn");
+        cleanup.register(() -> adminOf("iot").delete("/things/{thing}", thing));
+        String done = "route-done-" + suffix();
+        String queued = "route-queued-" + suffix();
+        for (String job : List.of(done, queued)) {
+            adminOf("iot").body("{\"targets\":[\"" + thingArn + "\"],\"document\":\"{}\"}")
+                    .put("/jobs/{job}", job).then().statusCode(200);
+        }
+        adminOf("iot-jobs-data").body("{\"status\":\"SUCCEEDED\"}")
+                .post("/things/{thing}/jobs/{job}", thing, done).then().statusCode(200);
+
+        policy(user, allow("iotjobsdata:GetPendingJobExecutions", "*") + ","
+                + allow("iotjobsdata:DescribeJobExecution", "*") + "," + allow("iot:DescribeJobExecution", "*"));
+        as(user, "iot-jobs-data").get("/things/{thing}/jobs", thing).then().statusCode(200)
+                .body("queuedJobs.jobId", contains(queued))
+                .body("inProgressJobs", empty())
+                .body("$", not(hasKey("executionSummaries")));
+        // Signed for another IoT name, the request is checked as the control plane's action and answered as it.
+        for (String signedFor : List.of("iot", "iotdata")) {
+            as(user, signedFor).get("/things/{thing}/jobs/{job}", thing, queued).then().statusCode(200)
+                    .body("execution.jobId", equalTo(queued))
+                    .body("execution", not(hasKey("jobDocument")));
+        }
+        as(user, "iot-jobs-data").get("/things/{thing}/jobs/{job}", thing, queued).then().statusCode(200)
+                .body("execution.jobDocument", equalTo("{}"));
+    }
+
+    /**
+     * The IoT Jobs data plane's StartCommandExecution is {@code iot:StartCommandExecution}, on the command and the
+     * thing its request names; the same request signed for the control plane lists command executions.
+     */
+    @Test
+    void iotJobsDataPlanesStartCommandExecutionIsCheckedAsIotsActionOnItsCommandAndThing() {
+        String user = user("route-iotcmd");
+        String commandArn = "arn:aws:iot:us-east-1:" + ACCOUNT + ":command/route-cmd-" + suffix();
+        String thingArn = "arn:aws:iot:us-east-1:" + ACCOUNT + ":thing/route-thing-" + suffix();
+        String body = "{\"commandArn\":\"" + commandArn + "\",\"targetArn\":\"" + thingArn + "\"}";
+
+        policy(user, allow("iotjobsdata:*", "*") + "," + allow("iot:ListCommandExecutions", "*"));
+        refused(as(user, "iot-jobs-data").body(body).post("/command-executions").then(),
+                "iot:StartCommandExecution");
+
+        policy(user, allow("iot:StartCommandExecution", commandArn));
+        refused(as(user, "iot-jobs-data").body(body).post("/command-executions").then(),
+                "iot:StartCommandExecution");
+
+        policy(user, allow("iot:StartCommandExecution", commandArn) + ","
+                + allow("iot:StartCommandExecution", thingArn));
+        // Allowed on both, the request reaches the data plane, which has no such command.
+        as(user, "iot-jobs-data").body(body).post("/command-executions").then().statusCode(400)
+                .body(containsString("was not found"));
+    }
+
+    @Test
+    void resourceGroupsTaggingApiRequestsAreCheckedAsTagActions() {
+        String user = user("route-tagging");
+
+        // A JSON protocol request is refused with a 400 AccessDeniedException.
+        policy(user, allow("tagging:GetResources", "*"));
+        as(user, "tagging").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "ResourceGroupsTaggingAPI_20170126.GetResources").body("{}")
+                .post("/").then().statusCode(400).body(containsString("tag:GetResources"));
+
+        policy(user, allow("tag:GetResources", "*"));
+        as(user, "tagging").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "ResourceGroupsTaggingAPI_20170126.GetResources").body("{}")
+                .post("/").then().statusCode(200);
+    }
+
+    @Test
+    void cloudControlRequestsAreCheckedAsCloudFormationActions() {
+        String user = user("route-cloudcontrol");
+        String body = "{\"TypeName\":\"AWS::S3::Bucket\"}";
+
+        policy(user, allow("cloudcontrolapi:ListResources", "*"));
+        as(user, "cloudcontrolapi").contentType("application/x-amz-json-1.0")
+                .header("X-Amz-Target", "CloudApiService.ListResources").body(body).post("/").then()
+                .statusCode(400).body(containsString("cloudformation:ListResources"));
+
+        policy(user, allow("cloudformation:ListResources", "*"));
+        as(user, "cloudcontrolapi").contentType("application/x-amz-json-1.0")
+                .header("X-Amz-Target", "CloudApiService.ListResources").body(body).post("/").then()
+                .statusCode(200);
     }
 
     private static String deny(String action, String resource) {

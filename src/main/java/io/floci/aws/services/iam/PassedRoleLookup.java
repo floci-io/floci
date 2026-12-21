@@ -9,7 +9,8 @@ import java.util.Optional;
  * definition runs with the definition's roles, a self-managed StackSet that names no
  * administration role uses the default one, an Auto Scaling group launches its instances with
  * the instance profile of its launch template, or of the instance its launch configuration was made from,
- * and a Service Catalog constraint update names no type, which says whether it sets a launch role.
+ * a Service Catalog constraint update names no type, which says whether it sets a launch role, and an automation
+ * passes the role its Automation runbook's {@code assumeRole} gives.
  *
  * <p>Implemented by the services that own those resources, each answering for its own and leaving
  * the default for the rest; consumed lazily by {@code IamEnforcementFilter} via
@@ -23,12 +24,24 @@ public interface PassedRoleLookup {
      * {@code region}, a family, a {@code family:revision} or an ARN, as the definition stores them;
      * empty when there is no such definition or it names neither.
      */
-    default List<String> taskDefinitionRoles(String reference, String region) {
+    default List<String> taskDefinitionRoles(String kind, String reference, String region) {
         return List.of();
     }
 
-    /** The permission model of the StackSet named {@code stackSetName}; empty when there is none. */
-    default Optional<String> stackSetPermissionModel(String stackSetName) {
+    /**
+     * The content, JSON or YAML, of the Automation runbook {@code name} (its name or ARN) at {@code version} (its
+     * default for null) in {@code region}, as the service holding it stores it; empty when it holds no such runbook.
+     */
+    default Optional<String> runbook(String name, String version, String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * What the member {@code member} of the resource a request for {@code operation} names {@code resource} holds in
+     * {@code region}, as a Service Catalog constraint holds its type and a StackSet its permission model; empty when
+     * there is no such resource of the service's, or it holds nothing there.
+     */
+    default Optional<String> held(String operation, String resource, String member, String region) {
         return Optional.empty();
     }
 
@@ -60,11 +73,6 @@ public interface PassedRoleLookup {
      */
     default Optional<String> instanceRefreshInstanceProfile(String groupName, String templateId, String templateName,
                                                             String version, String region) {
-        return Optional.empty();
-    }
-
-    /** The type of the Service Catalog constraint {@code constraintId}; empty when there is none. */
-    default Optional<String> serviceCatalogConstraintType(String constraintId) {
         return Optional.empty();
     }
 

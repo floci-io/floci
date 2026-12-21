@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -279,7 +280,7 @@ class ApiGatewayV2DomainCfnIntegrationTest {
         getDomain(renamed).statusCode(404);
         given().when().get("/v2/apis/" + apiId).then().statusCode(404);
         awsAction("CertificateManager", "DescribeCertificate", "{\"CertificateArn\": \"" + certificateArn + "\"}")
-            .then().statusCode(404);
+            .then().statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
     }
 
     @Test
@@ -348,11 +349,17 @@ class ApiGatewayV2DomainCfnIntegrationTest {
         getMappings(domain).statusCode(200).body("items.size()", equalTo(0));
         getDomain(renamed).statusCode(200);
 
+        // The retained domain still serves the stack's certificate, so ACM refuses to delete it.
         cloudFormation(stack, "DeleteStack", null, Map.of());
-        CfnStackWaits.awaitStackDeleted(stack);
+        CfnStackWaits.StackState failed = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+        assertEquals("DELETE_FAILED", failed.status(), failed.reason());
+        assertThat(failed.reason(), containsString("[Cert]"));
         getDomain(renamed).statusCode(404);
         getDomain(domain).statusCode(200);
+
         given().when().delete("/v2/domainnames/" + domain).then().statusCode(204);
+        cloudFormation(stack, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(stack);
     }
 
     @Test

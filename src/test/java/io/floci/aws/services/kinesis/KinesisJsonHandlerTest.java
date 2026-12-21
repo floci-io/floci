@@ -1,13 +1,14 @@
 package io.floci.aws.services.kinesis;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -438,6 +439,31 @@ class KinesisJsonHandlerTest {
         assertTrue(service.listStreamConsumers(STREAM_ARN, REGION).isEmpty());
     }
 
+    @Test
+    void streamArnOfARegionNoPartitionHoldsIsReadInTheDeploymentPartition() {
+        String customRegion = "polygondwanaland-west-1";
+        service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver("cn-north-1", ACCOUNT));
+        handler = new KinesisJsonHandler(service, MAPPER, 300_000);
+        handler.handle("CreateStream",
+                MAPPER.createObjectNode().put("StreamName", "custom-stream").put("ShardCount", 1), customRegion);
+        String minted = responseEntity(handler.handle("DescribeStreamSummary",
+                MAPPER.createObjectNode().put("StreamName", "custom-stream"), customRegion))
+                .path("StreamDescriptionSummary").path("StreamARN").asString();
+        AwsArnUtils.Arn own = AwsArnUtils.parse(minted);
+        assertEquals("aws-cn", own.partition());
+
+        Response byArn = handler.handle("DescribeStreamSummary",
+                MAPPER.createObjectNode().put("StreamARN", minted), customRegion);
+        assertEquals(200, byArn.getStatus());
+
+        String respelled = new AwsArnUtils.Arn("aws", own.service(), own.region(), own.accountId(), own.resource())
+                .toString();
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("DescribeStreamSummary",
+                MAPPER.createObjectNode().put("StreamARN", respelled), customRegion));
+        assertEquals("InvalidArgumentException", refused.getErrorCode());
+    }
+
     private String tagValue(JsonNode tags, String key) {
         for (JsonNode tag : tags) {
             if (key.equals(tag.path("Key").asString())) {
@@ -670,6 +696,34 @@ class KinesisJsonHandlerTest {
         assertThat(resp.getStatus(), is(200));
         ObjectNode desc = (ObjectNode) responseEntity(resp).get("StreamDescription");
         assertEquals("test-stream", desc.get("StreamName").asString());
+    }
+
+    /** The model patterns StreamARN {@code arn:aws.*:kinesis:.*:\\d{12}:stream/\\S+}: none of these names a stream. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "test-stream",
+            "junk:stream/test-stream",
+            "arn:aws:kinesis:us-east-1:stream/test-stream",
+            "arn:aws:dynamodb:us-east-1:123456789012:stream/test-stream",
+            "arn:aws:kinesis:us-east-1:123456789012:stream/"})
+    void aStreamArnThatIsNotAKinesisStreamArnNamesNoStream(String streamArn) {
+        createStream("test-stream");
+
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("StreamARN", streamArn);
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("DescribeStream", req, REGION));
+        assertEquals("InvalidArgumentException", error.getErrorCode());
+    }
+
+    @Test
+    void aConsumerArnNamesItsStream() {
+        createStream("test-stream");
+
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("StreamARN", STREAM_ARN + "/consumer/reader:1700000000");
+        Response resp = handler.handle("DescribeStreamSummary", req, REGION);
+        assertThat(resp.getStatus(), is(200));
     }
 
     @Test

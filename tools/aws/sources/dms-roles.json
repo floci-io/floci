@@ -1,0 +1,21 @@
+{
+  "_source": {
+    "namespace": "dms",
+    "pages": [
+      "https://docs.aws.amazon.com/dms/latest/APIReference/API_KerberosAuthenticationSettings.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "KerberosAuthenticationSettings",
+      "member": "KeyCacheSecretIamArn",
+      "page": "https://docs.aws.amazon.com/dms/latest/APIReference/API_KerberosAuthenticationSettings.html",
+      "description": "Specifies the Amazon Resource Name (ARN) of the IAM role that grants AWS DMS access to the secret containing key cache file for the kerberos authentication.",
+      "sentence": "Specifies the Amazon Resource Name (ARN) of the IAM role that grants AWS DMS access to the secret containing key cache file for the kerberos authentication.",
+      "namesRole": true
+    }
+  ]
+}

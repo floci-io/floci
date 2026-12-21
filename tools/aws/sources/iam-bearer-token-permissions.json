@@ -1,0 +1,38 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-permissions.html"
+    ],
+    "fetcher": "tools/aws/fetch_iam_bearer_token_permissions.py",
+    "retrieved": "2026-12-11",
+    "note": "For each page saying what using a bearer token needs, its sentence pairing each action that controls the use of a key with its condition key, and its sentences giving the values that condition key takes for short-term and long-term keys, copied as they stand."
+  },
+  "bearerTokens": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-permissions.html",
+      "sentence": "Use bedrock:bearerTokenType with bedrock:CallWithBearerToken and bedrock-mantle:bearerTokenType with bedrock-mantle:CallWithBearerToken.",
+      "pairs": [
+        {
+          "action": "bedrock:CallWithBearerToken",
+          "conditionKey": "bedrock:bearerTokenType"
+        },
+        {
+          "action": "bedrock-mantle:CallWithBearerToken",
+          "conditionKey": "bedrock-mantle:bearerTokenType"
+        }
+      ],
+      "values": [
+        {
+          "sentence": "SHORT_TERM \u2013 Specifies short-term Amazon Bedrock API keys in the condition.",
+          "value": "SHORT_TERM",
+          "term": "short-term"
+        },
+        {
+          "sentence": "LONG_TERM \u2013 Specifies long-term Amazon Bedrock API keys in the condition.",
+          "value": "LONG_TERM",
+          "term": "long-term"
+        }
+      ]
+    }
+  ]
+}

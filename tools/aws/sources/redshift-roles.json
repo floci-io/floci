@@ -1,0 +1,69 @@
+{
+  "_source": {
+    "namespace": "redshift",
+    "pages": [
+      "https://docs.aws.amazon.com/redshift/latest/APIReference/API_CreateCluster.html",
+      "https://docs.aws.amazon.com/redshift/latest/mgmt/default-iam-role.html",
+      "https://docs.aws.amazon.com/redshift/latest/APIReference/API_ModifyClusterIamRoles.html",
+      "https://docs.aws.amazon.com/redshift/latest/APIReference/API_RestoreFromClusterSnapshot.html",
+      "https://docs.aws.amazon.com/redshift/latest/mgmt/copy-unload-iam-role-associating-with-clusters.html",
+      "https://docs.aws.amazon.com/redshift/latest/APIReference/API_SystemRolesFederationSetting.html",
+      "https://docs.aws.amazon.com/redshift/latest/dg/r_roles-default.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "operation": "CreateCluster",
+      "member": "DefaultIamRoleArn",
+      "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_CreateCluster.html",
+      "description": "The Amazon Resource Name (ARN) for the IAM role that was set as default for the cluster when the cluster was created.",
+      "sentence": "The Amazon Resource Name (ARN) for the IAM role that was set as default for the cluster when the cluster was created.",
+      "guidePage": "https://docs.aws.amazon.com/redshift/latest/mgmt/default-iam-role.html",
+      "guideSentence": "The following AWS CLI command adds myrole2 to the Amazon Redshift cluster and sets it as the default for the cluster.",
+      "passesNone": true
+    },
+    {
+      "operation": "ModifyClusterIamRoles",
+      "member": "DefaultIamRoleArn",
+      "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_ModifyClusterIamRoles.html",
+      "description": "The Amazon Resource Name (ARN) for the IAM role that was set as default for the cluster when the cluster was last modified.",
+      "sentence": "The Amazon Resource Name (ARN) for the IAM role that was set as default for the cluster when the cluster was last modified.",
+      "guidePage": "https://docs.aws.amazon.com/redshift/latest/mgmt/default-iam-role.html",
+      "guideSentence": "The following AWS CLI command adds myrole2 to the Amazon Redshift cluster and sets it as the default for the cluster.",
+      "passesNone": true
+    },
+    {
+      "operation": "RestoreFromClusterSnapshot",
+      "member": "DefaultIamRoleArn",
+      "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_RestoreFromClusterSnapshot.html",
+      "description": "The Amazon Resource Name (ARN) for the IAM role that was set as default for the cluster when the cluster was last modified while it was restored from a snapshot.",
+      "sentence": "The Amazon Resource Name (ARN) for the IAM role that was set as default for the cluster when the cluster was last modified while it was restored from a snapshot.",
+      "guidePage": "https://docs.aws.amazon.com/redshift/latest/mgmt/default-iam-role.html",
+      "guideSentence": "The following AWS CLI command adds myrole2 to the Amazon Redshift cluster and sets it as the default for the cluster.",
+      "passesNone": true
+    },
+    {
+      "operation": "ModifyClusterIamRoles",
+      "member": "RemoveIamRoles",
+      "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_ModifyClusterIamRoles.html",
+      "description": "Zero or more IAM roles in ARN format to disassociate from the cluster.",
+      "sentence": "Zero or more IAM roles in ARN format to disassociate from the cluster.",
+      "guidePage": "https://docs.aws.amazon.com/redshift/latest/mgmt/copy-unload-iam-role-associating-with-clusters.html",
+      "guideSentence": "To associate an IAM role with a cluster, a user must have iam:PassRole permission for that IAM role.",
+      "passesNone": true
+    },
+    {
+      "type": "SystemRolesFederationSetting",
+      "member": "Roles",
+      "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_SystemRolesFederationSetting.html",
+      "description": "The Amazon Redshift system-defined roles that an IdP group can grant to a TIP for IAM federated user with groups. An empty list means no system-defined roles. For the available roles, see System-defined roles in the Amazon Redshift Database Developer Guide.",
+      "sentence": "The Amazon Redshift system-defined roles that an IdP group can grant to a TIP for IAM federated user with groups.",
+      "guidePage": "https://docs.aws.amazon.com/redshift/latest/dg/r_roles-default.html",
+      "guideSentence": "System-specific roles start with a sys: prefix.",
+      "passesNone": true
+    }
+  ]
+}

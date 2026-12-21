@@ -45,4 +45,13 @@ public record ServiceDescriptor(
     public boolean supportsProtocol(ServiceProtocol protocol) {
         return supportedProtocols.contains(protocol);
     }
+
+    /**
+     * The credential scopes this service's routes are read under: those it registers, or its own key where it
+     * registers none because another service holds its signing name, as Bedrock Runtime holds {@code bedrock}, which
+     * Bedrock's control plane signs as too.
+     */
+    public Set<String> routeScopes() {
+        return credentialScopes.isEmpty() ? Set.of(externalKey) : credentialScopes;
+    }
 }

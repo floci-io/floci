@@ -3,14 +3,14 @@ package io.floci.aws.services.configservice;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.configservice.model.ConfigRule;
 import io.floci.aws.services.configservice.model.ConfigRuleSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import io.floci.aws.services.configservice.model.ConformancePack;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 

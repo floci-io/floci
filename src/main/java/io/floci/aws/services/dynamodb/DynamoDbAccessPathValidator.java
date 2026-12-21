@@ -89,6 +89,17 @@ final class DynamoDbAccessPathValidator {
                     + accessPath.indexName() + " because its projection type is not ALL");
         }
 
+        Set<String> requestedAttributes = requestedAttributes(
+                projectionExpression, attributesToGet, expressionAttributeNames);
+        Set<String> projectedAttributes = accessPath.projectedAttributeNames(table);
+        requestedAttributes.removeAll(projectedAttributes);
+        if (!requestedAttributes.isEmpty()) {
+            throw unprojectedGsiAttributes(accessPath.indexName(), requestedAttributes);
+        }
+    }
+
+    static Set<String> requestedAttributes(String projectionExpression, JsonNode attributesToGet,
+                                           JsonNode expressionAttributeNames) {
         Set<String> requestedAttributes = new LinkedHashSet<>();
         if (ProjectionEvaluator.hasProjection(projectionExpression)) {
             requestedAttributes.addAll(ProjectionEvaluator.topLevelAttributes(
@@ -97,12 +108,7 @@ final class DynamoDbAccessPathValidator {
         if (attributesToGet != null) {
             attributesToGet.forEach(attribute -> requestedAttributes.add(JsonNodes.asText(attribute)));
         }
-
-        Set<String> projectedAttributes = accessPath.projectedAttributeNames(table);
-        requestedAttributes.removeAll(projectedAttributes);
-        if (!requestedAttributes.isEmpty()) {
-            throw unprojectedGsiAttributes(accessPath.indexName(), requestedAttributes);
-        }
+        return requestedAttributes;
     }
 
     // Query refuses a filter on attributes the index does not project, for GSIs and LSIs alike.
@@ -608,7 +614,8 @@ final class DynamoDbAccessPathValidator {
     private static List<String> secondaryIndexNames(TableDefinition table) {
         List<String> names = new ArrayList<>();
         if (table.getGlobalSecondaryIndexes() != null) {
-            table.getGlobalSecondaryIndexes().forEach(gsi -> names.add(gsi.getIndexName()));
+            table.getGlobalSecondaryIndexes().stream().filter(gsi -> !gsi.creating())
+                    .forEach(gsi -> names.add(gsi.getIndexName()));
         }
         if (table.getLocalSecondaryIndexes() != null) {
             table.getLocalSecondaryIndexes().forEach(lsi -> names.add(lsi.getIndexName()));

@@ -6,7 +6,14 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.UUID;
+
+import static io.floci.aws.testing.LocaleTestSupport.withTurkishLocale;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,6 +42,20 @@ class S3VirtualHostIntegrationTest {
         .then()
             .statusCode(200)
             .header("Location", equalTo("/" + BUCKET));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"S3-FIPS.us-east-1.LOCALHOST.FLOCI.IO", "S3-FIPS.dualstack.us-east-1.example.test"})
+    @ResourceLock(Resources.LOCALE)
+    void createBucketViaFipsHostUnderTurkishLocale(String endpoint) {
+        String bucket = "vhost-fips-" + UUID.randomUUID();
+        try {
+            withTurkishLocale(() -> given().header("Host", bucket + "." + endpoint)
+                    .when().put("/")
+                    .then().statusCode(200).header("Location", equalTo("/" + bucket)));
+        } finally {
+            given().delete("/" + bucket);
+        }
     }
 
     @Test

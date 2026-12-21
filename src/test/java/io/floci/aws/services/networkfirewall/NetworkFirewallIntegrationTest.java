@@ -2,9 +2,12 @@ package io.floci.aws.services.networkfirewall;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.aMapWithSize;
@@ -20,6 +23,10 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class NetworkFirewallIntegrationTest {
@@ -1152,6 +1159,145 @@ class NetworkFirewallIntegrationTest {
             .statusCode(200)
             .body("Tags.size()", equalTo(1))
             .body("Tags[0].Key", equalTo("b"));
+    }
+
+    @Test
+    void listTagsResources_withMaxResults_pagesThenResumesOnTheToken() {
+        String arn = ruleGroupWithTags("paged-tags-rg", 5);
+        JsonPath first = tagPage(arn, 2, null);
+        JsonPath second = tagPage(arn, 2, first.getString("NextToken"));
+        JsonPath third = tagPage(arn, 2, second.getString("NextToken"));
+
+        assertAll(
+            () -> assertEquals(List.of("k0", "k1"), first.getList("Tags.Key", String.class)),
+            () -> assertEquals(List.of("k2", "k3"), second.getList("Tags.Key", String.class)),
+            () -> assertEquals(List.of("k4"), third.getList("Tags.Key", String.class)),
+            () -> assertTrue(first.getMap("$").containsKey("NextToken")),
+            () -> assertTrue(second.getMap("$").containsKey("NextToken")),
+            () -> assertFalse(third.getMap("$").containsKey("NextToken")));
+    }
+
+    @Test
+    void listTagsResources_withoutMaxResultsOrWithZeroAnswersEveryTagOnOnePage() {
+        String arn = ruleGroupWithTags("unpaged-tags-rg", 5);
+        JsonPath omitted = tagPage(arn, null, null);
+        JsonPath zero = tagPage(arn, 0, null);
+
+        assertAll(
+            () -> assertEquals(5, omitted.getList("Tags").size()),
+            () -> assertEquals(5, zero.getList("Tags").size()),
+            () -> assertFalse(omitted.getMap("$").containsKey("NextToken")),
+            () -> assertFalse(zero.getMap("$").containsKey("NextToken")));
+    }
+
+    @Test
+    void listTagsResources_withMaxResultsOutsideTheModeledRange_isAValidationError() {
+        String arn = ruleGroupWithTags("tag-page-size-rg", 5);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":101}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'maxResults' failed to "
+                    + "satisfy constraint: Member must have value less than or equal to 100"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":-1}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'maxResults' failed to "
+                    + "satisfy constraint: Member must have value greater than or equal to 0"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":100}")
+            .statusCode(200).body("Tags.size()", equalTo(5));
+    }
+
+    @Test
+    void listTagsResources_withMaxResultsOutsideTheModeledRangeOnAnUnknownArn_isStillAValidationError() {
+        // AWS validates the request before the operation runs, so the page size is refused even for an
+        // ARN whose tags the service could never find.
+        call("ListTagsForResource", "{\"ResourceArn\":\"arn:aws:network-firewall:us-east-1:"
+                + "723679240095:stateful-rulegroup/no-such-rg\",\"MaxResults\":101}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"arn:aws:network-firewall:us-east-1:"
+                + "723679240095:stateful-rulegroup/no-such-rg\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void listTagsResources_withAnotherListingsToken_isRefused() {
+        String arn = ruleGroupWithTags("tag-token-rg", 5);
+        String other = ruleGroupWithTags("tag-token-other-rg", 5);
+        String token = tagPage(arn, 2, null).getString("NextToken");
+
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + other + "\",\"MaxResults\":2,"
+                + "\"NextToken\":\"" + token + "\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        // AWS's PaginationToken alphabet excludes the '-' and '_' this listing's base64url cursors use,
+        // so the shape only carries its lengths and a well-sized junk token reaches the pager.
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":2,"
+                + "\"NextToken\":\"not-a-token\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(5));
+    }
+
+    @Test
+    void listTagsResources_withARepeatedTagKey_pagesEveryEntry() {
+        String name = "repeated-key-tags-rg";
+        call("CreateRuleGroup", "{\"RuleGroupName\":\"" + name + "\",\"Type\":\"STATEFUL\","
+                + "\"Capacity\":100,\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}},"
+                + "\"Tags\":[{\"Key\":\"k0\",\"Value\":\"first\"},{\"Key\":\"k0\",\"Value\":\"second\"},"
+                + "{\"Key\":\"k1\",\"Value\":\"third\"}]}")
+            .statusCode(200);
+        String arn = "arn:aws:network-firewall:us-east-1:723679240095:stateful-rulegroup/" + name;
+        JsonPath first = tagPage(arn, 1, null);
+        JsonPath second = tagPage(arn, 1, first.getString("NextToken"));
+        JsonPath third = tagPage(arn, 1, second.getString("NextToken"));
+
+        assertAll(
+            () -> assertEquals(List.of("k0", "k0", "k1"),
+                    List.of(first.getString("Tags[0].Key"), second.getString("Tags[0].Key"),
+                            third.getString("Tags[0].Key"))),
+            () -> assertEquals(List.of("first", "second", "third"),
+                    List.of(first.getString("Tags[0].Value"), second.getString("Tags[0].Value"),
+                            third.getString("Tags[0].Value"))),
+            () -> assertTrue(first.getMap("$").containsKey("NextToken")),
+            () -> assertTrue(second.getMap("$").containsKey("NextToken")),
+            () -> assertFalse(third.getMap("$").containsKey("NextToken")));
+    }
+
+    @Test
+    void listTagsResources_withAnEmptyOrOverlongToken_isAValidationError() {
+        String arn = ruleGroupWithTags("tag-token-length-rg", 5);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\"\"}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'nextToken' failed to "
+                    + "satisfy constraint: Member must have length greater than or equal to 1"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\""
+                + "t".repeat(4097) + "\"}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'nextToken' failed to "
+                    + "satisfy constraint: Member must have length less than or equal to 4096"));
+        // A token inside the modeled lengths but not one this listing minted is the operation's own
+        // refusal, which is the code this action documents for an unsupported value.
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\""
+                + "t".repeat(4096) + "\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(5));
+    }
+
+    private static String ruleGroupWithTags(String name, int tagCount) {
+        String arn = createRuleGroupArn(name);
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":" + manyTags(tagCount) + "}")
+            .statusCode(200);
+        return arn;
+    }
+
+    private static JsonPath tagPage(String arn, Integer maxResults, String token) {
+        String body = "{\"ResourceArn\":\"" + arn + "\""
+                + (maxResults == null ? "" : ",\"MaxResults\":" + maxResults)
+                + (token == null ? "" : ",\"NextToken\":\"" + token + "\"") + "}";
+        return call("ListTagsForResource", body).statusCode(200).extract().jsonPath();
     }
 
     @Test

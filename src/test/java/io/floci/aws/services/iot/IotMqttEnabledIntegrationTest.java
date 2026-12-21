@@ -49,6 +49,7 @@ import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 import static io.restassured.RestAssured.given;
@@ -110,7 +111,7 @@ class IotMqttEnabledIntegrationTest {
             .then()
                 .statusCode(200);
 
-            client.awaitDisconnected();
+            awaitDisconnected(client::isConnected);
         }
 
         given()
@@ -119,6 +120,53 @@ class IotMqttEnabledIntegrationTest {
         .then()
             .statusCode(404)
             .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void aSubscriberReceivesTheWillWhenADeviceDropsWithoutDisconnect() throws Exception {
+        String clientId = uniqueClientId("lost");
+        String topic = "devices/" + clientId + "/status";
+        byte[] payload = json("offline");
+
+        try (MqttTestClient subscriber = connectMqtt("will-sub")) {
+            subscriber.subscribe(topic);
+            MqttTestClient device = MqttTestClient.connect(clientId, topic, payload);
+            device.closeWithoutDisconnect();
+
+            subscriber.assertNextPublish(topic, payload);
+        }
+    }
+
+    @Test
+    void deleteConnectionDeliversTheWillUnlessPreventWillMessageIsTrue() throws Exception {
+        String clientId = uniqueClientId("will");
+        String topic = "devices/" + clientId + "/status";
+        byte[] payload = json("offline");
+        List<UserProperty> sent = List.of(new UserProperty("device", clientId));
+        MqttProperties properties = new MqttProperties();
+        properties.setUserProperties(sent);
+
+        try (Mqtt5TestClient subscriber = connectMqtt5("will-sub");
+             IotDataPlaneClient iotData = IotDataRequests.iotDataClient("test")) {
+            subscriber.subscribe(topic, 1);
+            try (Mqtt5TestClient device = Mqtt5TestClient.connect(clientId, topic, payload, properties)) {
+                iotData.deleteConnection(request -> request.clientId(clientId));
+                awaitDisconnected(device::isConnected);
+                MqttPublish received = subscriber.takePublish();
+                assertEquals(topic, received.topic());
+                assertArrayEquals(payload, received.payload());
+                assertEquals(1, received.qos());
+                assertEquals(sent, received.userProperties());
+            }
+
+            try (Mqtt5TestClient device = Mqtt5TestClient.connect(clientId, topic, payload, properties)) {
+                iotData.deleteConnection(request -> request.clientId(clientId).preventWillMessage(true));
+                awaitDisconnected(device::isConnected);
+                awaitSessionsEnded(clientId, 2);
+                subscriber.publish(topic, json("after"));
+                assertArrayEquals(json("after"), subscriber.takePublish().payload());
+            }
+        }
     }
 
     @Test
@@ -377,7 +425,7 @@ class IotMqttEnabledIntegrationTest {
             subscriber.subscribe(topic, 1);
             try (MqttTestClient publisher = connectMqtt("over-limit-pub")) {
                 assertThrows(MqttException.class, () -> publisher.publish(topic, randomPayload(AWS_MAX_PAYLOAD + 1), 1));
-                publisher.awaitDisconnected();
+                awaitDisconnected(publisher::isConnected);
             }
             try (MqttTestClient next = connectMqtt("over-limit-next")) {
                 next.publish(topic, after);
@@ -932,6 +980,27 @@ class IotMqttEnabledIntegrationTest {
     }
 
     @Test
+    void persistentSessionDeliversAStoredMessageCarryingAnExpiryInterval() throws Exception {
+        String clientId = uniqueClientId("persistent-expiry");
+        String topic = "devices/" + clientId + "/commands";
+        try (MqttTestClient device = MqttTestClient.connect(clientId, false)) {
+            device.subscribe(topic, 1);
+        }
+        awaitSessionsEnded(clientId, 1);
+
+        MqttProperties properties = new MqttProperties();
+        properties.setMessageExpiryInterval(60L);
+        try (Mqtt5TestClient publisher = connectMqtt5("persistent-expiry-pub")) {
+            publisher.publish(topic, json("{\"seq\":1}"), 1, properties);
+        }
+
+        try (MqttTestClient device = MqttTestClient.connect(clientId, false)) {
+            assertTrue(device.sessionPresent());
+            device.assertNextPublish(topic, json("{\"seq\":1}"));
+        }
+    }
+
+    @Test
     void cleanSessionConnectDiscardsThePersistentSession() throws Exception {
         String clientId = uniqueClientId("persistent-discarded");
         String topic = "devices/" + clientId + "/commands";
@@ -1025,6 +1094,17 @@ class IotMqttEnabledIntegrationTest {
         try (Mqtt5TestClient device = Mqtt5TestClient.connect(clientId, false, null)) {
             assertFalse(device.sessionPresent());
         }
+    }
+
+    private static void awaitDisconnected(BooleanSupplier connected) throws InterruptedException {
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(2));
+        while (Instant.now().isBefore(deadline)) {
+            if (!connected.getAsBoolean()) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("MQTT connection stayed open");
     }
 
     private void awaitSessionsEnded(String clientId, int count) throws InterruptedException {
@@ -1226,6 +1306,16 @@ class IotMqttEnabledIntegrationTest {
         }
 
         static MqttTestClient connect(String clientId, boolean cleanSession) throws MqttException {
+            return connect(clientId, connectOptions(cleanSession));
+        }
+
+        static MqttTestClient connect(String clientId, String willTopic, byte[] willPayload) throws MqttException {
+            MqttConnectOptions options = connectOptions(true);
+            options.setWill(willTopic, willPayload, 0, false);
+            return connect(clientId, options);
+        }
+
+        private static MqttTestClient connect(String clientId, MqttConnectOptions options) throws MqttException {
             MqttClient client = new MqttClient(BROKER_URI, clientId, new MemoryPersistence());
             client.setTimeToWait(10_000);
             MqttTestClient testClient = new MqttTestClient(client);
@@ -1243,7 +1333,7 @@ class IotMqttEnabledIntegrationTest {
                 public void deliveryComplete(IMqttDeliveryToken token) {
                 }
             });
-            testClient.sessionPresent = client.connectWithResult(connectOptions(cleanSession)).getSessionPresent();
+            testClient.sessionPresent = client.connectWithResult(options).getSessionPresent();
             return testClient;
         }
 
@@ -1292,17 +1382,6 @@ class IotMqttEnabledIntegrationTest {
             assertArrayEquals(payload, next.payload());
         }
 
-        void awaitDisconnected() throws InterruptedException {
-            Instant deadline = Instant.now().plus(Duration.ofSeconds(2));
-            while (Instant.now().isBefore(deadline)) {
-                if (!client.isConnected()) {
-                    return;
-                }
-                Thread.sleep(25);
-            }
-            throw new AssertionError("MQTT connection stayed open");
-        }
-
         /** Drops the TCP connection without sending DISCONNECT, as a crashed device would. */
         void closeWithoutDisconnect() throws MqttException {
             client.disconnectForcibly(0, 0, false);
@@ -1342,6 +1421,20 @@ class IotMqttEnabledIntegrationTest {
 
         static Mqtt5TestClient connect(String clientId, boolean cleanStart, Long sessionExpiryInterval)
                 throws org.eclipse.paho.mqttv5.common.MqttException {
+            return connect(clientId, connectOptions(cleanStart, sessionExpiryInterval));
+        }
+
+        // The MQTT 3 and MQTT 5 clients both define MqttMessage and MqttException.
+        static Mqtt5TestClient connect(String clientId, String willTopic, byte[] willPayload, MqttProperties willProperties)
+                throws org.eclipse.paho.mqttv5.common.MqttException {
+            MqttConnectionOptions options = connectOptions(true, null);
+            options.setWill(willTopic, new org.eclipse.paho.mqttv5.common.MqttMessage(willPayload));
+            options.setWillMessageProperties(willProperties);
+            return connect(clientId, options);
+        }
+
+        private static Mqtt5TestClient connect(String clientId, MqttConnectionOptions options)
+                throws org.eclipse.paho.mqttv5.common.MqttException {
             org.eclipse.paho.mqttv5.client.MqttClient client =
                     new org.eclipse.paho.mqttv5.client.MqttClient(BROKER_URI, clientId, null);
             Mqtt5TestClient testClient = new Mqtt5TestClient(client);
@@ -1373,8 +1466,7 @@ class IotMqttEnabledIntegrationTest {
                 }
             });
             client.setTimeToWait(10_000);
-            testClient.sessionPresent = client.connectWithResult(connectOptions(cleanStart, sessionExpiryInterval))
-                    .getSessionPresent();
+            testClient.sessionPresent = client.connectWithResult(options).getSessionPresent();
             return testClient;
         }
 

@@ -1,12 +1,15 @@
 package io.floci.aws.testing;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Totp;
+import io.floci.aws.testutil.ExecuteApiRequestSigner;
 import io.restassured.filter.Filter;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -14,7 +17,10 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 import static io.restassured.RestAssured.given;
@@ -168,6 +174,38 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Creates a symmetric KMS key named {@code alias} and returns the key's ARN.
+     *
+     * @param authorization a KMS-scoped header for the account and Region the key belongs to
+     */
+    public static String createKmsKeyNamed(int port, String authorization, String alias) {
+        String arn = kms(port, authorization, "CreateKey", "{}").extract().jsonPath().getString("KeyMetadata.Arn");
+        kms(port, authorization, "CreateAlias", JsonNodeFactory.instance.objectNode().put("AliasName", alias)
+                .put("TargetKeyId", arn.substring(arn.lastIndexOf('/') + 1)).toString());
+        return arn;
+    }
+
+    /**
+     * The ARN of the KMS key {@code keyId} names (a key ID, key ARN, alias name or alias ARN), as DescribeKey answers.
+     *
+     * @param authorization a KMS-scoped header for the account and Region the key belongs to
+     */
+    public static String kmsKeyArn(int port, String authorization, String keyId) {
+        return kms(port, authorization, "DescribeKey", JsonNodeFactory.instance.objectNode().put("KeyId", keyId)
+                .toString()).extract().jsonPath().getString("KeyMetadata.Arn");
+    }
+
+    private static ValidatableResponse kms(int port, String authorization, String action, String body) {
+        return given().port(port)
+                .header("Authorization", authorization)
+                .header("X-Amz-Target", "TrentService." + action)
+                .contentType("application/x-amz-json-1.1")
+                .body(body.getBytes(StandardCharsets.UTF_8))
+                .when().post("/")
+                .then().statusCode(200);
+    }
+
+    /**
      * Puts {@code policyDocument} inline on a user, as {@code policyName}, replacing any policy of that
      * name. The user's removal deletes it with the user.
      *
@@ -217,12 +255,56 @@ public final class EnforcementFixtures {
      * admit the caller.
      */
     public static Session assumeRole(int port, String callerAccessKeyId, String roleArn) {
+        SignedSession session = assumeRoleForSigning(port, callerAccessKeyId, roleArn, SESSION_NAME);
+        return new Session(session.accessKeyId(), session.sessionToken());
+    }
+
+    /** A role session's credentials with their secret, for a request that has to carry a real signature. */
+    public record SignedSession(String accessKeyId, String secretAccessKey, String sessionToken) {
+    }
+
+    /**
+     * Assumes {@code roleArn} as {@link #assumeRole} does, in a session named {@code sessionName}, keeping the secret
+     * the session signs with.
+     */
+    public static SignedSession assumeRoleForSigning(int port, String callerAccessKeyId, String roleArn,
+                                                     String sessionName) {
         XmlPath credentials = query(port, auth(callerAccessKeyId, "sts"), "AssumeRole",
-                "RoleArn", roleArn, "RoleSessionName", SESSION_NAME)
+                "RoleArn", roleArn, "RoleSessionName", sessionName)
                 .statusCode(200).extract().xmlPath();
-        return new Session(
-                credentials.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId"),
-                credentials.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.SessionToken"));
+        String prefix = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
+        return new SignedSession(credentials.getString(prefix + "AccessKeyId"),
+                credentials.getString(prefix + "SecretAccessKey"), credentials.getString(prefix + "SessionToken"));
+    }
+
+    /** As above, assumed by the root of the role's own account. */
+    public static SignedSession assumeRoleForSigning(int port, String roleArn, String sessionName) {
+        return assumeRoleForSigning(port, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName);
+    }
+
+    /**
+     * A GET of {@code path} on an API Gateway execute endpoint, signed for {@code execute-api} in {@code region} by
+     * {@code session} for real, with its session token.
+     */
+    public static ValidatableResponse executeApiGet(int port, String path, SignedSession session, String region)
+            throws Exception {
+        return given().headers(executeApiHeaders("localhost:" + port, path, session, region)).when().get(path).then();
+    }
+
+    /** As above, on the execute-api host {@code host}, which the request names in its {@code Host} header. */
+    public static ValidatableResponse executeApiGetOnHost(String host, String path, SignedSession session,
+                                                          String region) throws Exception {
+        return given().headers(executeApiHeaders(host, path, session, region)).header("Host", host)
+                .when().get(path).then();
+    }
+
+    /** The headers a GET of {@code path} sent to {@code host} carries, signed by {@code session} for real. */
+    private static Map<String, String> executeApiHeaders(String host, String path, SignedSession session,
+                                                         String region) throws Exception {
+        Map<String, String> headers = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders("GET", path, Map.of(),
+                host, null, session.accessKeyId(), session.secretAccessKey(), region, Instant.now()));
+        headers.put("X-Amz-Security-Token", session.sessionToken());
+        return headers;
     }
 
     /**
@@ -435,6 +517,29 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Creates a versioned bucket holding {@code present.txt}, and {@code deleted.txt} under a delete
+     * marker, registering its removal with {@code cleanup} as soon as it exists, and returns its name.
+     * Both objects hold a two-line CSV body, so SelectObjectContent can read {@code present.txt}.
+     *
+     * @param signer a request signer, such as {@code S3RequestSigner}, for an identity allowed to
+     *               create, version, write to and remove the bucket
+     */
+    public static String createBucketWithDeleteMarker(PartitionCleanup cleanup, int port, Filter signer) {
+        String bucket = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
+        given().port(port).filter(signer).when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> removeBucket(port, signer, bucket));
+        given().port(port).filter(signer).contentType("application/xml")
+                .body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+        for (String key : new String[] {"present.txt", "deleted.txt"}) {
+            given().port(port).filter(signer).contentType("text/plain").body("a,b\n1,2\n")
+                    .when().put("/" + bucket + "/" + key).then().statusCode(200);
+        }
+        given().port(port).filter(signer).when().delete("/" + bucket + "/deleted.txt").then().statusCode(204);
+        return bucket;
+    }
+
+    /**
      * Creates an SNS topic in the account {@code authorization} signs for, registering its deletion
      * with {@code cleanup} as soon as it exists, and returns its ARN.
      *
@@ -457,6 +562,71 @@ public final class EnforcementFixtures {
                 "AttributeName", "Policy", "AttributeValue", policy).statusCode(200);
     }
 
+    /**
+     * Creates an SQS queue in the account {@code authorization} signs for, registering its deletion
+     * with {@code cleanup} as soon as it exists, and returns its URL.
+     *
+     * @param authorization an SQS-scoped header for the account the queue belongs to
+     */
+    public static String createQueue(PartitionCleanup cleanup, int port, String authorization, String name) {
+        String queueUrl = query(port, authorization, "CreateQueue", "QueueName", name)
+                .statusCode(200).extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> query(port, authorization, "DeleteQueue", "QueueUrl", queueUrl).statusCode(200));
+        return queueUrl;
+    }
+
+    /**
+     * Replaces a queue's access policy.
+     *
+     * @param authorization an SQS-scoped header for the queue's owner
+     */
+    public static void setQueuePolicy(int port, String authorization, String queueUrl, String policy) {
+        query(port, authorization, "SetQueueAttributes", "QueueUrl", queueUrl,
+                "Attribute.1.Name", "Policy", "Attribute.1.Value", policy).statusCode(200);
+    }
+
+    /**
+     * A queue policy that lets SNS send {@code topicArn}'s notifications, which AWS requires of every queue a topic
+     * delivers to, and IAM enforcement checks.
+     */
+    public static String snsDeliveryPolicy(String topicArn) {
+        return queueSendPolicy("{\"Service\":\"sns.amazonaws.com\"}",
+                condition("ArnEquals", "aws:SourceArn", topicArn));
+    }
+
+    /**
+     * A queue policy allowing {@code principal}, a statement's Principal as JSON, to send to the queue under
+     * {@code condition}, a Condition block as JSON, or unconditionally when it is null.
+     */
+    public static String queueSendPolicy(String principal, String condition) {
+        return policyOf("{\"Effect\":\"Allow\",\"Principal\":" + principal + ",\"Action\":\"sqs:SendMessage\","
+                + "\"Resource\":\"*\"" + (condition == null ? "" : ",\"Condition\":" + condition) + "}");
+    }
+
+    /** A policy Condition block in which {@code operator} tests {@code key} against {@code value}. */
+    public static String condition(String operator, String key, String value) {
+        return "{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}";
+    }
+
+    /** The ARN of the queue {@code queueUrl} names in {@code region}: its path ends with the account and the name. */
+    public static String queueArn(String region, String queueUrl) {
+        String[] path = URI.create(queueUrl).getPath().split("/");
+        return AwsArnUtils.Arn.of("sqs", region, path[path.length - 2], path[path.length - 1]).toString();
+    }
+
+    /**
+     * Receives one message from a queue, waiting up to {@code waitSeconds} for it, and returns its
+     * body, or an empty string when none arrives.
+     *
+     * @param authorization an SQS-scoped header for the queue's owner
+     */
+    public static String receiveMessageBody(int port, String authorization, String queueUrl, int waitSeconds) {
+        return query(port, authorization, "ReceiveMessage", "QueueUrl", queueUrl,
+                "WaitTimeSeconds", String.valueOf(waitSeconds))
+                .statusCode(200).extract().xmlPath()
+                .getString("ReceiveMessageResponse.ReceiveMessageResult.Message.Body");
+    }
+
     private static void addVersions(List<ObjectVersion> page, XmlPath listing, String element) {
         List<String> keys = listing.getList("ListVersionsResult." + element + ".Key", String.class);
         List<String> versionIds = listing.getList("ListVersionsResult." + element + ".VersionId", String.class);
@@ -474,7 +644,7 @@ public final class EnforcementFixtures {
     }
 
     /** A Query-protocol request: the action and its parameters as form fields. */
-    private static ValidatableResponse query(int port, String authorization, String action,
+    public static ValidatableResponse query(int port, String authorization, String action,
                                              String... params) {
         RequestSpecification request = given().port(port)
                 .contentType("application/x-www-form-urlencoded")
@@ -484,6 +654,16 @@ public final class EnforcementFixtures {
             request = request.formParam(params[i], params[i + 1]);
         }
         return request.when().post("/").then();
+    }
+
+    /** A name for one test's resource or user: {@code prefix} and eight characters of a random UUID. */
+    public static String uniqueName(String prefix) {
+        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    /** An IAM policy document of {@code statements}, each as {@link #statement} gives one, joined by commas. */
+    public static String policyOf(String statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
     }
 
     /** A single-action, single-resource IAM statement, ready to place in a policy's Statement array. */

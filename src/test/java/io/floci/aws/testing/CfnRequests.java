@@ -6,15 +6,12 @@ import io.restassured.specification.RequestSpecification;
 
 import java.util.Map;
 
-import static io.restassured.RestAssured.given;
-
 public final class CfnRequests {
     private CfnRequests() {}
 
     /** A CloudFormation Query request; a null {@code stackName} leaves {@code StackName} out. */
     public static RequestSpecification cfn(String action, String stackName) {
-        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action);
+        RequestSpecification request = QueryRequests.formRequest().formParam("Action", action);
         return stackName == null ? request : request.formParam("StackName", stackName);
     }
 
@@ -50,9 +47,11 @@ public final class CfnRequests {
 
     /** Returns the parsed DescribeStacks response for {@code stackName}. */
     public static XmlPath describe(String stackName, String authorization) {
-        return cfn("DescribeStacks", stackName)
-                .header("Authorization", authorization)
-                .when().post("/")
+        RequestSpecification request = cfn("DescribeStacks", stackName);
+        if (authorization != null) {
+            request.header("Authorization", authorization);
+        }
+        return request.when().post("/")
                 .then().statusCode(200)
                 .extract().xmlPath();
     }

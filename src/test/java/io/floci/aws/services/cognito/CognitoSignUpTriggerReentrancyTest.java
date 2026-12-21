@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -18,6 +17,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,7 +80,7 @@ class CognitoSignUpTriggerReentrancyTest {
         InMemoryStorageFactory storageFactory = new InMemoryStorageFactory("000000000000");
         EmulatorConfig config = new SmallRyeConfigBuilder().withMapping(EmulatorConfig.class)
                 .build().getConfigMapping(EmulatorConfig.class);
-        sns = new SnsService(storageFactory, config, regionResolver, null, null, null, MAPPER, null);
+        sns = new SnsService(storageFactory, config, regionResolver, null, null, null, MAPPER, null, null);
         codes = new VerificationCodeService(storageFactory, Clock.systemUTC());
         service = serviceWithSns(sns);
         callbackExecutor = Executors.newSingleThreadExecutor();

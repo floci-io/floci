@@ -2,8 +2,6 @@ package io.floci.aws.services.codebuild;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codebuild.model.Project;
@@ -12,6 +10,8 @@ import io.floci.aws.services.codebuild.model.ProjectEnvironment;
 import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import io.floci.aws.services.codebuild.model.SourceCredential;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 
@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
@@ -190,7 +191,7 @@ class CodeBuildServicePersistenceTest {
 
     private static CodeBuildService serviceWithStorage(StorageFactory storage, CodeBuildRunner runner) {
         CodeBuildService service = new CodeBuildService(
-                runner, mock(EmulatorConfig.class), storage);
+                runner, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), storage);
         service.initializeStorage();
         return service;
     }

@@ -2,9 +2,9 @@ package io.floci.aws.services.bcmpricingcalculator;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.bcmpricingcalculator.model.WorkloadEstimate;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;

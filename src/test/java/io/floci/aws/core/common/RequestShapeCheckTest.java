@@ -3,8 +3,10 @@ package io.floci.aws.core.common;
 import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -27,9 +29,10 @@ class RequestShapeCheckTest {
               "shapes": {
                 "Request": {"type": "structure", "members": {
                   "Name": "Text", "Count": "Number", "On": "Flag", "Data": "Bytes", "When": "Time", "Rate": "Fraction",
-                  "Nested": "Request", "Items": "Requests", "Names": "Texts", "Labels": "Labelled"}},
+                  "Nested": "Request", "Items": "Requests", "Names": "Texts", "Labels": "Labelled", "Blobs": "Blobs"}},
                 "Requests": {"type": "list", "member": "Request"},
                 "Texts": {"type": "list", "member": "Text"},
+                "Blobs": {"type": "list", "member": "Bytes"},
                 "Labelled": {"type": "map", "value": "Request"},
                 "Text": {"type": "string"},
                 "Number": {"type": "integer"},
@@ -86,6 +89,26 @@ class RequestShapeCheckTest {
         assertAccepted("{\"When\": \"not a number\", \"Nested\": {\"When\": {}}}");
     }
 
+    /**
+     * A service whose handler answers an operation its model lacks checks only the ones it has, with the unmeasured
+     * wording; a whole-body check takes an operation the model lacks as Floci's wiring defect.
+     */
+    @Test
+    void onlyAnOperationTheModelHasIsCheckedWhereTheHandlerAnswersTheRest() throws Exception {
+        RequestShapeCheck.Operations shapes = new RequestShapeCheck.Operations("aws/codebuild-request-shapes.json",
+                "CodeBuild request shapes", RequestShapeCheck.UNMEASURED_WORDING);
+        JsonNode privileged = MAPPER.readTree("{\"environment\": {\"privilegedMode\": 1}}");
+
+        AwsException refused = assertThrows(AwsException.class, () -> shapes.checkKnown("CreateProject", privileged));
+        assertEquals("SerializationException", refused.getErrorCode());
+        assertEquals("NUMBER_VALUE can not be converted to a Boolean", refused.getMessage());
+        assertEquals("Start of list found where not expected", assertThrows(AwsException.class,
+                () -> shapes.checkKnown("CreateProject", MAPPER.readTree("{\"environment\": []}"))).getMessage());
+        assertDoesNotThrow(() -> shapes.checkKnown("NotAnOperation", privileged));
+        assertEquals("InternalFailure", assertThrows(AwsException.class,
+                () -> shapes.check("NotAnOperation", privileged)).getErrorCode());
+    }
+
     @Test
     void aMessageLeftOutAnswersWithTheCodeAlone() {
         RequestShapeCheck.Messages silent = new RequestShapeCheck.Messages("Refused", "object", null,
@@ -98,6 +121,39 @@ class RequestShapeCheckTest {
         AwsException blob = assertThrows(AwsException.class,
                 () -> RequestShapeCheck.check(MODEL, "Request", MAPPER.readTree("{\"Data\": 5}"), silent));
         assertEquals("NUMBER_VALUE as Blob", blob.getMessage());
+    }
+
+    @Test
+    void aBlobSentAsTextGoesThroughTheServicesOwnCheckInBodyOrder() {
+        RequestShapeCheck.Messages checked = new RequestShapeCheck.Messages("Refused", "object", "list",
+                ByPosition.same("structure"), ByPosition.same("list"), ByPosition.same("map"), "%s as %s", false,
+                "boolean text", "blob", Set.of("string", "blob"), Map.of(), Map.of(), false, text -> {
+                    if (!text.startsWith("ok")) {
+                        throw new AwsException("Refused", "blob text " + text, 400);
+                    }
+                    return text;
+                });
+        assertAccepted("{\"Data\": \"ok\", \"Items\": [{\"Data\": \"ok too\"}]}", checked);
+        assertRefused("{\"Items\": [{\"Data\": \"ok\"}, {\"Data\": \"bad\"}]}", checked, "blob text bad");
+        assertRefused("{\"Name\": 5, \"Data\": \"bad\"}", checked, "NUMBER_VALUE as String");
+        assertRefused("{\"Data\": \"bad\", \"Name\": 5}", checked, "blob text bad");
+        assertAccepted("{\"Data\": \"bad\"}");
+    }
+
+    @Test
+    void theTextABlobHookReturnsIsReadInPlaceOfTheBlob() throws Exception {
+        for (boolean sortedMembers : List.of(false, true)) {
+            RequestShapeCheck.Messages rewriting = new RequestShapeCheck.Messages("Refused", "object", "list",
+                    ByPosition.same("structure"), ByPosition.same("list"), ByPosition.same("map"), "%s as %s", false,
+                    "boolean text", "blob", Set.of("string", "blob"), Map.of(), Map.of(), sortedMembers,
+                    text -> text.endsWith("=") ? text : text + "=");
+            JsonNode body = MAPPER.readTree("{\"Data\": \"a\", \"Name\": \"n\", \"Items\": [{\"Data\": \"b=\"}, "
+                    + "{\"Data\": \"c\"}], \"Labels\": {\"x\": {\"Data\": \"d\"}}, \"Blobs\": [\"e\", \"f=\"]}");
+            RequestShapeCheck.check(MODEL, "Request", body, rewriting);
+            assertEquals(MAPPER.readTree("{\"Data\": \"a=\", \"Name\": \"n\", \"Items\": [{\"Data\": \"b=\"}, "
+                    + "{\"Data\": \"c=\"}], \"Labels\": {\"x\": {\"Data\": \"d=\"}}, \"Blobs\": [\"e=\", \"f=\"]}"), body);
+            assertEquals(List.of("Data", "Name", "Items", "Labels", "Blobs"), List.copyOf(body.propertyNames()));
+        }
     }
 
     @Test

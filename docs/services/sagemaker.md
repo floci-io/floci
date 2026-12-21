@@ -10,6 +10,8 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | Endpoint configs | `CreateEndpointConfig`, `DescribeEndpointConfig`, `DeleteEndpointConfig`, `ListEndpointConfigs` |
 | Endpoints | `CreateEndpoint`, `DescribeEndpoint`, `UpdateEndpoint`, `DeleteEndpoint`, `ListEndpoints` |
 | Training | `CreateTrainingJob`, `DescribeTrainingJob`, `ListTrainingJobs`, `StopTrainingJob` |
+| Studio domains | `CreateDomain`, `DescribeDomain`, `ListDomains`, `UpdateDomain`, `DeleteDomain` |
+| User profiles | `CreateUserProfile`, `DescribeUserProfile`, `ListUserProfiles`, `UpdateUserProfile`, `DeleteUserProfile` |
 | Tags | `AddTags`, `ListTags`, `DeleteTags` |
 | Runtime | `POST /endpoints/{EndpointName}/invocations` |
 
@@ -19,7 +21,12 @@ training job by its name, as `arn:aws:sagemaker:<region>:<account>:<type>/<name>
 mints, and a tag call on its `ResourceArn`. `CreateEndpoint` and `UpdateEndpoint` are checked on the
 endpoint their `EndpointName` names and the configuration their `EndpointConfigName` names, and
 `ListTags` on the resource its `ResourceArn` names; the other list actions name no resource and are
-checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`.
+checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`. A runtime invocation is
+checked as `sagemaker:InvokeEndpoint` on the endpoint its path names, by the route botocore's
+SageMaker Runtime model gives it, and on the inference component its
+`X-Amzn-SageMaker-Inference-Component` header names. The model of a multi-model endpoint its
+`X-Amzn-SageMaker-Target-Model` header names is its `sagemaker:TargetModel` condition key, so a
+policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 
 ## Supported Actions
 
@@ -43,10 +50,24 @@ checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`.
 | `DescribeTrainingJob` | Returns a training job's status, scoped to the calling region. |
 | `ListTrainingJobs` | Lists training jobs for the calling region; supports `NameContains`, `StatusEquals`, `MaxResults`, and `NextToken`. |
 | `StopTrainingJob` | Stops a training job that is `InProgress` or `Stopping`; a no-op against a job already in a terminal state. |
-| `AddTags` | Adds tags to a model, endpoint config, endpoint, or training job identified by ARN. |
-| `ListTags` | Lists tags for a model, endpoint config, endpoint, or training job identified by ARN. |
-| `DeleteTags` | Removes tags by key from a model, endpoint config, endpoint, or training job identified by ARN. |
+| `CreateDomain` | Creates an in-service Studio domain with its settings, VPC fields and tags. |
+| `DescribeDomain` | Returns a domain by ID in the caller's account and region. |
+| `ListDomains` | Lists domains in the caller's account and region with `MaxResults` and `NextToken`. |
+| `UpdateDomain` | Updates supplied domain settings and network fields. |
+| `DeleteDomain` | Deletes a domain after its user profiles have been removed. |
+| `CreateUserProfile` | Creates a profile in an existing domain with its own user settings. |
+| `DescribeUserProfile` | Returns a profile by domain ID and name. |
+| `ListUserProfiles` | Lists profiles with domain and name filters, sorting and pagination. |
+| `UpdateUserProfile` | Updates supplied user settings on an existing profile. |
+| `DeleteUserProfile` | Deletes a profile by domain ID and name. |
+| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, domain or user profile identified by ARN. |
+| `ListTags` | Lists tags on a SageMaker resource identified by ARN. |
+| `DeleteTags` | Removes tags by key from a SageMaker resource identified by ARN. |
 <!-- floci:actions:end -->
+
+Studio domains and user profiles are control-plane records. This emulation does not create EFS storage,
+Studio applications, or an IAM Identity Center user. Domain and profile operations return `InService`
+without waiting for those resources.
 
 ## Training contract
 
@@ -73,7 +94,9 @@ floci:
 | --- | --- |
 | `enabled` | Off by default. While off, every training container is CPU-only, exactly as before. |
 | `mode` | How the request reaches the daemon. `cdi` names [Container Device Interface](https://github.com/cncf-tags/container-device-interface) devices, `device-ids` uses daemon device ids, and `count` asks for a number and lets the daemon choose. |
-| `devices` | The devices Floci may use, for `cdi` and `device-ids`. Unset allows none, so a shared machine does not hand over every GPU by default. Ignored by `count`. |
+| `devices` | The devices Floci may use, for `cdi` and `device-ids`. Unset allows none, so a shared machine does not hand over every GPU by default. Name every device the same way, all by index or all by GPU UUID: a list that mixes them could name one card twice, which would count it as two, and is refused, as is one that mixes whole cards with slices of cards (`MIG-` UUIDs) or writes one index two ways (`0` and `00`). Ignored by `count`. |
+
+EC2 instances have settings of their own under `floci.services.ec2.gpu`, so enabling one service never hands GPUs to the other (see [EC2 GPU instance types](ec2.md#gpu-instance-types)).
 
 `mode` defaults to `cdi` because daemons differ: Podman resolves only CDI and will accept a count request while attaching no device ([containers/podman#22645](https://github.com/containers/podman/issues/22645)). Choosing CDI means a misconfiguration fails the container start rather than quietly training on CPU. Use `count` or `device-ids` against Docker.
 
@@ -84,6 +107,7 @@ A training job fails with an explanatory `FailureReason`, rather than running on
 - the instance type belongs to a GPU family (`ml.g*`, `ml.p*`, `ml.inf*`, `ml.trn*`) that the catalog does not list, so its accelerator count is unknown
 - fewer devices are allowed than the instance type needs
 - `cdi` or `device-ids` is selected with no `devices` configured
+- `devices` names its devices in more than one way
 - `InstanceCount` is above one, since Floci runs a job as a single container
 
 Only the accelerator is substituted. An instance type also implies vCPU and memory, which Floci does not emulate for any service: EC2 instance types are metadata for `DescribeInstanceTypes` and do not size containers, and RDS records `DBInstanceClass` without acting on it. Resource limits are applied only where an API supplies an explicit number, as Lambda's `MemorySize` does.

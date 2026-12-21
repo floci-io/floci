@@ -8,6 +8,9 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.Set;
+import java.util.stream.Collectors;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -110,6 +113,9 @@ class ServiceCatalogRoutingIntegrationTest {
     @Test
     void sharedSecurityAdminRouteResolvesOnlyBySigningScope() {
         assertTrue(catalog.byResourceClass(SecurityAdminController.class).isEmpty());
+        assertEquals(Set.of("guardduty", "macie2", "securityhub"),
+                catalog.servicesOf(SecurityAdminController.class).stream().map(ServiceDescriptor::externalKey)
+                        .collect(Collectors.toSet()));
         assertEquals("macie2", catalog.byCredentialScope("macie2").orElseThrow().externalKey());
         assertEquals("guardduty", catalog.byCredentialScope("guardduty").orElseThrow().externalKey());
     }

@@ -4,18 +4,24 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.batch.model.BatchComputeEnvironment;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchJobDefinition;
 import io.floci.aws.services.batch.model.BatchJobQueue;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
 import io.floci.aws.services.batch.model.BatchRunResult;
+import io.floci.aws.services.batch.model.BatchSchedulingPolicy;
 import io.floci.aws.services.batch.model.BatchStatus;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -29,8 +35,10 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -51,6 +59,8 @@ class BatchServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    private static final List<String> COMMON_INVALID_MAX_RESULTS =
+            List.of("0", "-1", "-2147483649", "2147483648", "4294967297");
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
@@ -204,8 +214,13 @@ class BatchServiceTest {
         verify(runner, times(2)).run(any(BatchJob.class), anyInt(), nullable(String.class));
     }
 
-    @Test
-    void listJobsUsesStableJobIdTiebreakerForSameCreatedAt() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+            "123, 123, a-job, b-job",
+            "123, 124, b-job, a-job"
+    })
+    void listJobsOrdersPagesByNewestCreationTimeThenJobId(long firstCreatedAt, long secondCreatedAt,
+                                                          String expectedFirstId, String expectedLastId) throws Exception {
         ReverseScanJobStorage jobStore = new ReverseScanJobStorage();
         BatchService service = immediateService(jobStore);
 
@@ -238,20 +253,20 @@ class BatchServiceTest {
         assertEquals(2, jobs.size());
         BatchJob secondInserted = jobs.get(0);
         BatchJob firstInserted = jobs.get(1);
-        secondInserted.setCreatedAt(123L);
+        secondInserted.setCreatedAt(secondCreatedAt);
         secondInserted.setJobId("b-job");
-        firstInserted.setCreatedAt(123L);
+        firstInserted.setCreatedAt(firstCreatedAt);
         firstInserted.setJobId("a-job");
 
         JsonNode firstPage = service.listJobs(json("""
                 {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1}
                 """.formatted(queueArn)));
-        assertEquals("a-job", firstPage.path("jobSummaryList").get(0).path("jobId").asString());
+        assertEquals(expectedFirstId, firstPage.path("jobSummaryList").get(0).path("jobId").asString());
 
         JsonNode secondPage = service.listJobs(json("""
                 {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1,"nextToken":"%s"}
                 """.formatted(queueArn, firstPage.path("nextToken").asString())));
-        assertEquals("b-job", secondPage.path("jobSummaryList").get(0).path("jobId").asString());
+        assertEquals(expectedLastId, secondPage.path("jobSummaryList").get(0).path("jobId").asString());
     }
 
     @Test
@@ -354,6 +369,57 @@ class BatchServiceTest {
                 {"jobQueue":"delete-queue"}
                 """));
         assertEquals(0, repeated.size());
+    }
+
+    @Test
+    void describeResourcesRejectInvalidMaxResults() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        List<Executable> checks = new ArrayList<>();
+        List<String> rawValues = new ArrayList<>(COMMON_INVALID_MAX_RESULTS);
+        rawValues.addAll(List.of("101", "\"1\"", "1.5", "true"));
+
+        for (String resultField : List.of("computeEnvironments", "jobQueues", "jobDefinitions")) {
+            for (String rawValue : rawValues) {
+                ObjectNode request = json("{\"maxResults\":" + rawValue + "}");
+                checks.add(() -> {
+                    AwsException error = assertThrows(AwsException.class,
+                            () -> describeResources(service, resultField, request),
+                            resultField + " maxResults=" + rawValue);
+                    assertEquals("ClientException", error.getErrorCode());
+                });
+            }
+        }
+        assertAll(checks);
+    }
+
+    @Test
+    void describeResourcesDefaultToOneHundredResults() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        for (int index = 0; index < 101; index++) {
+            String computeArn = service.createComputeEnvironment(json("""
+                    {"computeEnvironmentName":"describe-ce-%d","type":"UNMANAGED"}
+                    """.formatted(index)), REGION).path("computeEnvironmentArn").asString();
+            service.createJobQueue(json("""
+                    {"jobQueueName":"describe-queue-%d","priority":1,
+                     "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]}
+                    """.formatted(index, computeArn)), REGION);
+            service.registerJobDefinition(json("""
+                    {"jobDefinitionName":"describe-definition-%d","type":"container",
+                     "containerProperties":{"image":"public.ecr.aws/example/job:latest"}}
+                    """.formatted(index)), REGION);
+        }
+
+        for (String resultField : List.of("computeEnvironments", "jobQueues", "jobDefinitions")) {
+            ObjectNode first = describeResources(service, resultField, objectMapper.createObjectNode());
+            assertEquals(100, first.path(resultField).size(), resultField);
+            assertEquals("100", first.path("nextToken").asString(), resultField);
+
+            ObjectNode continuation = objectMapper.createObjectNode();
+            continuation.put("nextToken", first.path("nextToken").asString());
+            ObjectNode second = describeResources(service, resultField, continuation);
+            assertEquals(1, second.path(resultField).size(), resultField);
+            assertTrue(second.path("nextToken").isMissingNode(), resultField);
+        }
     }
 
     @Test
@@ -596,6 +662,28 @@ class BatchServiceTest {
                 {"jobQueue":"%s","arrayJobId":"some-id"}
                 """.formatted(queueArn))));
         assertEquals("ClientException", both.getErrorCode());
+    }
+
+    @Test
+    void listJobsRejectsInvalidMaxResultsForEverySelector() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String queueArn = arrayReadyQueue(service);
+        List<Executable> checks = new ArrayList<>();
+
+        for (String selector : List.of("jobQueue", "arrayJobId", "multiNodeJobId")) {
+            String value = "jobQueue".equals(selector) ? queueArn : "missing-job";
+            for (String rawValue : COMMON_INVALID_MAX_RESULTS) {
+                ObjectNode request = json("{\"maxResults\":" + rawValue + "}");
+                request.put(selector, value);
+
+                checks.add(() -> {
+                    AwsException error = assertThrows(AwsException.class, () -> service.listJobs(request),
+                            selector + " maxResults=" + rawValue);
+                    assertEquals("ClientException", error.getErrorCode());
+                });
+            }
+        }
+        assertAll(checks);
     }
 
     @Test
@@ -1234,6 +1322,364 @@ class BatchServiceTest {
         assertThrows(AwsException.class, () -> service.untagResource(queueArn, List.of()));
     }
 
+    private static final String POLICY_ARN_PREFIX = "arn:aws:batch:us-east-1:000000000000:scheduling-policy/";
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"name\":\"bad name\"}|Scheduling policy name should match a valid pattern.",
+            "{}|Scheduling policy name should match a valid pattern.",
+            "{\"name\":\"p\",\"fairsharePolicy\":{},\"quotaSharePolicy\":{\"idleResourceAssignmentStrategy\":\"FIFO\"}}"
+                    + "|A scheduling policy can have either fairsharePolicy or quotaSharePolicy, but not both.",
+            "{\"name\":\"p\",\"quotaSharePolicy\":{\"idleResourceAssignmentStrategy\":\"LIFO\"}}"
+                    + "|Idle resource assignment strategy must be one of [FIFO].",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDecaySeconds\":604801}}"
+                    + "|Share decay seconds must be within valid range [0, 604800].",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"computeReservation\":100}}"
+                    + "|Scheduling policy compute reservation must be within valid range [0, 99].",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":[{\"shareIdentifier\":\"a_b\"}]}}"
+                    + "|ShareIdentifier name should match a valid pattern.",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":[{\"shareIdentifier\":\"a\",\"weightFactor\":0}]}}"
+                    + "|Weight factor should be between 0.0001 and 999.9999.",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":[{\"shareIdentifier\":\"a\",\"weightFactor\":1000}]}}"
+                    + "|Weight factor should be between 0.0001 and 999.9999.",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":[{\"shareIdentifier\":\"a\"},"
+                    + "{\"shareIdentifier\":\"a\"}]}}|Cannot have two or more identical shareIdentifiers.",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":[{\"shareIdentifier\":\"UserA*\"},"
+                    + "{\"shareIdentifier\":\"UserA1\"}]}}|Share identifier UserA1 matches another share identifier UserA*.",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":[{\"shareIdentifier\":\"UserA1\"},"
+                    + "{\"shareIdentifier\":\"UserA*\"}]}}|Share identifier UserA* matches another share identifier UserA1."
+    })
+    void createSchedulingPolicyRefusalsUseTheEnvelope(String body, String reason) {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        assertEnvelope(reason, () -> service.createSchedulingPolicy(json(body), REGION));
+    }
+
+    @Test
+    void createSchedulingPolicyRefusesMoreThan500Shares() {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        ObjectNode request = objectMapper.createObjectNode().put("name", "p");
+        ArrayNode shares = request.putObject("fairsharePolicy").putArray("shareDistribution");
+        for (int i = 0; i < 501; i++) {
+            shares.addObject().put("shareIdentifier", "s" + i);
+        }
+        assertEnvelope("ShareDistribution size cannot be greater than 500.",
+                () -> service.createSchedulingPolicy(request, REGION));
+    }
+
+    @Test
+    void createSchedulingPolicyRefusesADuplicateNameAfterTheInputChecks() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        service.createSchedulingPolicy(json("{\"name\":\"dup\"}"), REGION);
+        assertPlain("ClientException", "Object already exists", 409,
+                () -> service.createSchedulingPolicy(json("{\"name\":\"dup\"}"), REGION));
+        assertEnvelope("Share decay seconds must be within valid range [0, 604800].", () ->
+                service.createSchedulingPolicy(json(
+                        "{\"name\":\"dup\",\"fairsharePolicy\":{\"shareDecaySeconds\":-1}}"), REGION));
+    }
+
+    @Test
+    void aNameOnlyPolicyIsAFairSharePolicyWithDefaults() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        ObjectNode created = service.createSchedulingPolicy(json("{\"name\":\"plain\"}"), REGION);
+        assertEquals("plain", created.path("name").asString());
+        assertEquals(POLICY_ARN_PREFIX + "plain", created.path("arn").asString());
+        service.createSchedulingPolicy(json("{\"name\":\"empty\",\"fairsharePolicy\":{}}"), REGION);
+
+        JsonNode described = service.describeSchedulingPolicies(json(
+                "{\"arns\":[\"" + POLICY_ARN_PREFIX + "plain\",\"" + POLICY_ARN_PREFIX + "empty\"]}"));
+        assertEquals(2, described.path("schedulingPolicies").size());
+        for (JsonNode policy : described.path("schedulingPolicies")) {
+            assertEquals(0, policy.path("fairsharePolicy").path("shareDecaySeconds").asInt(-1));
+            assertEquals(0, policy.path("fairsharePolicy").path("computeReservation").asInt(-1));
+            assertTrue(policy.path("fairsharePolicy").path("shareDistribution").isArray());
+            assertEquals(0, policy.path("fairsharePolicy").path("shareDistribution").size());
+            assertTrue(policy.path("quotaSharePolicy").isMissingNode());
+            assertTrue(policy.path("tags").isObject());
+            assertEquals(0, policy.path("tags").size());
+        }
+        assertEquals("plain", described.path("schedulingPolicies").get(0).path("name").asString());
+    }
+
+    @Test
+    void describeShowsSharesWithAndWithoutWeightFactor() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = service.createSchedulingPolicy(json("""
+                {"name":"fair","tags":{"team":"a"},
+                 "fairsharePolicy":{"shareDecaySeconds":3600,"computeReservation":10,
+                  "shareDistribution":[{"shareIdentifier":"A","weightFactor":0.5},{"shareIdentifier":"B*"}]}}
+                """), REGION).path("arn").asString();
+        JsonNode policy = service.describeSchedulingPolicies(json("{\"arns\":[\"" + arn + "\"]}"))
+                .path("schedulingPolicies").get(0);
+        JsonNode fair = policy.path("fairsharePolicy");
+        assertEquals(3600, fair.path("shareDecaySeconds").asInt());
+        assertEquals(10, fair.path("computeReservation").asInt());
+        assertEquals(0.5, fair.path("shareDistribution").get(0).path("weightFactor").asDouble());
+        assertTrue(fair.path("shareDistribution").get(1).path("weightFactor").isMissingNode());
+        assertEquals("B*", fair.path("shareDistribution").get(1).path("shareIdentifier").asString());
+        assertEquals("a", policy.path("tags").path("team").asString());
+        assertEquals("a", service.listTagsForResource(arn).get("team"));
+    }
+
+    @Test
+    void aQuotaSharePolicyHasNoFairSharePolicyMember() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = service.createSchedulingPolicy(json(
+                "{\"name\":\"quota\",\"quotaSharePolicy\":{\"idleResourceAssignmentStrategy\":\"FIFO\"}}"), REGION)
+                .path("arn").asString();
+        JsonNode policy = service.describeSchedulingPolicies(json("{\"arns\":[\"" + arn + "\"]}"))
+                .path("schedulingPolicies").get(0);
+        assertTrue(policy.path("fairsharePolicy").isMissingNode());
+        assertEquals("FIFO", policy.path("quotaSharePolicy").path("idleResourceAssignmentStrategy").asString());
+    }
+
+    @Test
+    void describeSchedulingPoliciesRefusals() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = POLICY_ARN_PREFIX + "x";
+        assertEnvelope("Arns should not be empty", () -> service.describeSchedulingPolicies(json("{}")));
+        assertEnvelope("Arns should not be empty", () -> service.describeSchedulingPolicies(json("{\"arns\":[]}")));
+        assertEnvelope("Only scheduling policy Arn is allowed.",
+                () -> service.describeSchedulingPolicies(json("{\"arns\":[\"garbage\"]}")));
+        assertEnvelope("Only scheduling policy Arn is allowed.",
+                () -> service.describeSchedulingPolicies(json("{\"arns\":[\"name\"]}")));
+        assertEnvelope("Scheduling policies contains duplicates.",
+                () -> service.describeSchedulingPolicies(json("{\"arns\":[\"" + arn + "\",\"" + arn + "\"]}")));
+        assertEquals(0, service.describeSchedulingPolicies(json("{\"arns\":[\"" + arn + "\"]}"))
+                .path("schedulingPolicies").size());
+    }
+
+    @Test
+    void listSchedulingPoliciesIsSortedByArnAndPaged() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        for (String name : List.of("c", "a", "b")) {
+            service.createSchedulingPolicy(json("{\"name\":\"" + name + "\"}"), REGION);
+        }
+        JsonNode first = service.listSchedulingPolicies(json("{\"maxResults\":2}"));
+        assertEquals(POLICY_ARN_PREFIX + "a", first.path("schedulingPolicies").get(0).path("arn").asString());
+        assertEquals(POLICY_ARN_PREFIX + "b", first.path("schedulingPolicies").get(1).path("arn").asString());
+        String token = first.path("nextToken").asString();
+        JsonNode second = service.listSchedulingPolicies(json("{\"maxResults\":2,\"nextToken\":\"" + token + "\"}"));
+        assertEquals(1, second.path("schedulingPolicies").size());
+        assertEquals(POLICY_ARN_PREFIX + "c", second.path("schedulingPolicies").get(0).path("arn").asString());
+        assertTrue(second.path("nextToken").isMissingNode());
+        for (String bad : List.of("0", "101")) {
+            assertEnvelope("Max Results should be greater than 1 and less than 100.",
+                    () -> service.listSchedulingPolicies(json("{\"maxResults\":" + bad + "}")));
+        }
+    }
+
+    @Test
+    void updateSchedulingPolicyReplacesTheFairSharePolicy() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = service.createSchedulingPolicy(json("""
+                {"name":"fair","fairsharePolicy":{"shareDecaySeconds":60,"computeReservation":5,
+                 "shareDistribution":[{"shareIdentifier":"A","weightFactor":2}]}}
+                """), REGION).path("arn").asString();
+        service.updateSchedulingPolicy(json("{\"arn\":\"" + arn + "\"}"));
+        assertEquals(60, fairShare(service, arn).path("shareDecaySeconds").asInt());
+
+        service.updateSchedulingPolicy(json("{\"arn\":\"" + arn + "\",\"fairsharePolicy\":{\"shareDecaySeconds\":7}}"));
+        JsonNode fair = fairShare(service, arn);
+        assertEquals(7, fair.path("shareDecaySeconds").asInt());
+        assertEquals(0, fair.path("computeReservation").asInt());
+        assertEquals(0, fair.path("shareDistribution").size());
+    }
+
+    @Test
+    void updateSchedulingPolicyRefusals() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String fair = service.createSchedulingPolicy(json("{\"name\":\"fair\"}"), REGION).path("arn").asString();
+        String quota = service.createSchedulingPolicy(json(
+                "{\"name\":\"quota\",\"quotaSharePolicy\":{\"idleResourceAssignmentStrategy\":\"FIFO\"}}"), REGION)
+                .path("arn").asString();
+        assertEnvelope("Only scheduling policy Arn is allowed",
+                () -> service.updateSchedulingPolicy(json("{\"arn\":\"fair\"}")));
+        assertEnvelope("A scheduling policy can have either fairsharePolicy or quotaSharePolicy, but not both.",
+                () -> service.updateSchedulingPolicy(json("{\"arn\":\"" + fair + "\",\"fairsharePolicy\":{},"
+                        + "\"quotaSharePolicy\":{\"idleResourceAssignmentStrategy\":\"FIFO\"}}")));
+        assertEnvelope("Share decay seconds must be within valid range [0, 604800].",
+                () -> service.updateSchedulingPolicy(json("{\"arn\":\"" + fair
+                        + "\",\"fairsharePolicy\":{\"shareDecaySeconds\":-1}}")));
+        String missing = POLICY_ARN_PREFIX + "missing";
+        assertPlain("ClientException", missing + " does not exist.", 400,
+                () -> service.updateSchedulingPolicy(json("{\"arn\":\"" + missing + "\"}")));
+        assertPlain("ClientException", "Cannot change scheduling policy type from fairsharePolicy to quotaSharePolicy. "
+                        + "Create a new scheduling policy instead.", 400,
+                () -> service.updateSchedulingPolicy(json("{\"arn\":\"" + fair
+                        + "\",\"quotaSharePolicy\":{\"idleResourceAssignmentStrategy\":\"FIFO\"}}")));
+        assertPlain("ClientException", "Cannot change scheduling policy type from quotaSharePolicy to fairsharePolicy. "
+                        + "Create a new scheduling policy instead.", 400,
+                () -> service.updateSchedulingPolicy(json("{\"arn\":\"" + quota + "\",\"fairsharePolicy\":{}}")));
+    }
+
+    @Test
+    void deleteSchedulingPolicyRules() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = service.createSchedulingPolicy(json("{\"name\":\"p\"}"), REGION).path("arn").asString();
+        assertEnvelope("Only scheduling policy Arn is allowed",
+                () -> service.deleteSchedulingPolicy(json("{\"arn\":\"p\"}")));
+        assertEquals(0, service.deleteSchedulingPolicy(json("{\"arn\":\"" + POLICY_ARN_PREFIX + "none\"}")).size());
+
+        service.createComputeEnvironment(json("{\"computeEnvironmentName\":\"ce\",\"type\":\"UNMANAGED\"}"), REGION);
+        service.createJobQueue(json("""
+                {"jobQueueName":"q","priority":1,"schedulingPolicyArn":"%s",
+                 "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"ce"}]}
+                """.formatted(arn)), REGION);
+        assertPlain("ClientException", "Cannot delete, found existing JobQueue relationship", 400,
+                () -> service.deleteSchedulingPolicy(json("{\"arn\":\"" + arn + "\"}")));
+
+        service.updateJobQueue(json("{\"jobQueue\":\"q\",\"state\":\"DISABLED\"}"));
+        service.deleteJobQueue(json("{\"jobQueue\":\"q\"}"));
+        service.deleteSchedulingPolicy(json("{\"arn\":\"" + arn + "\"}"));
+        assertEquals(0, service.describeSchedulingPolicies(json("{\"arns\":[\"" + arn + "\"]}"))
+                .path("schedulingPolicies").size());
+    }
+
+    @Test
+    void aJobQueueLinksToASchedulingPolicy() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = service.createSchedulingPolicy(json("{\"name\":\"p\"}"), REGION).path("arn").asString();
+        String missing = POLICY_ARN_PREFIX + "missing";
+        service.createComputeEnvironment(json("{\"computeEnvironmentName\":\"ce\",\"type\":\"UNMANAGED\"}"), REGION);
+        String order = "\"computeEnvironmentOrder\":[{\"order\":1,\"computeEnvironment\":\"ce\"}]";
+
+        assertPlain("ClientException", "SchedulingPolicy " + missing + " not found.", 400,
+                () -> service.createJobQueue(json("{\"jobQueueName\":\"q\",\"priority\":1,"
+                        + "\"schedulingPolicyArn\":\"" + missing + "\"," + order + "}"), REGION));
+        service.createJobQueue(json("{\"jobQueueName\":\"q\",\"priority\":1,\"schedulingPolicyArn\":\"" + arn
+                + "\"," + order + "}"), REGION);
+        service.createJobQueue(json("{\"jobQueueName\":\"plain\",\"priority\":1," + order + "}"), REGION);
+
+        JsonNode queues = service.describeJobQueues(json("{\"jobQueues\":[\"q\",\"plain\"]}")).path("jobQueues");
+        assertEquals(arn, queues.get(0).path("schedulingPolicyArn").asString());
+        assertTrue(queues.get(1).path("schedulingPolicyArn").isMissingNode());
+
+        assertPlain("ClientException", "FIFO job queues cannot have a scheduling policy.", 400,
+                () -> service.updateJobQueue(json("{\"jobQueue\":\"plain\",\"state\":\"DISABLED\",\"priority\":9,"
+                        + "\"schedulingPolicyArn\":\"" + arn + "\"}")));
+        JsonNode refused = service.describeJobQueues(json("{\"jobQueues\":[\"plain\"]}")).path("jobQueues").get(0);
+        assertEquals("ENABLED", refused.path("state").asString());
+        assertEquals(1, refused.path("priority").asInt());
+        assertTrue(refused.path("schedulingPolicyArn").isMissingNode());
+
+        String other = service.createSchedulingPolicy(json("{\"name\":\"other\"}"), REGION).path("arn").asString();
+        String quota = service.createSchedulingPolicy(json("{\"name\":\"quota\","
+                + "\"quotaSharePolicy\":{\"idleResourceAssignmentStrategy\":\"FIFO\"}}"), REGION).path("arn").asString();
+        assertPlain("ClientException", "SchedulingPolicy " + missing + " not found.", 400,
+                () -> service.updateJobQueue(json("{\"jobQueue\":\"q\",\"priority\":9,\"schedulingPolicyArn\":\""
+                        + missing + "\"}")));
+        assertPlain("ClientException", "Only scheduling policy Arn is allowed.", 400,
+                () -> service.updateJobQueue(json("{\"jobQueue\":\"q\",\"schedulingPolicyArn\":\"\"}")));
+        assertPlain("ClientException", "Cannot change from fairshare to quota management scheduling policy.", 400,
+                () -> service.updateJobQueue(json("{\"jobQueue\":\"q\",\"schedulingPolicyArn\":\"" + quota + "\"}")));
+        assertEquals(1, service.describeJobQueues(json("{\"jobQueues\":[\"q\"]}"))
+                .path("jobQueues").get(0).path("priority").asInt());
+        service.updateJobQueue(json("{\"jobQueue\":\"q\",\"schedulingPolicyArn\":\"" + other + "\"}"));
+        assertEquals(other, service.describeJobQueues(json("{\"jobQueues\":[\"q\"]}"))
+                .path("jobQueues").get(0).path("schedulingPolicyArn").asString());
+
+        assertPlain("ClientException", "Only scheduling policy Arn can be allowed.", 400,
+                () -> service.createJobQueue(json("{\"jobQueueName\":\"empty\",\"priority\":1,"
+                        + "\"schedulingPolicyArn\":\"\"," + order + "}"), REGION));
+        assertPlain("ClientException", "Quota Management feature is only supported for SageMaker Training job queues.", 400,
+                () -> service.createJobQueue(json("{\"jobQueueName\":\"quotaq\",\"priority\":1,"
+                        + "\"schedulingPolicyArn\":\"" + quota + "\"," + order + "}"), REGION));
+    }
+
+    @Test
+    void schedulingPolicyTagsFollowTheTagActions() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = service.createSchedulingPolicy(json("{\"name\":\"p\"}"), REGION).path("arn").asString();
+        service.tagResource(arn, Map.of("k", "v"));
+        assertEquals(Map.of("k", "v"), service.listTagsForResource(arn));
+        service.untagResource(arn, List.of("k"));
+        assertTrue(service.listTagsForResource(arn).isEmpty());
+
+        String missing = POLICY_ARN_PREFIX + "missing";
+        assertPlain("NotFoundException", "Resource was not found", 404, () -> service.listTagsForResource(missing));
+        assertPlain("NotFoundException", "Resource was not found", 404,
+                () -> service.tagResource(missing, Map.of("k", "v")));
+        assertPlain("NotFoundException", "Resource was not found", 404,
+                () -> service.untagResource(missing, List.of("k")));
+    }
+
+    private JsonNode fairShare(BatchService service, String arn) throws Exception {
+        return service.describeSchedulingPolicies(json("{\"arns\":[\"" + arn + "\"]}"))
+                .path("schedulingPolicies").get(0).path("fairsharePolicy");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDecaySeconds\":\"abc\"}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDecaySeconds\":1.5}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDecaySeconds\":true}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"computeReservation\":\"x\"}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":\"x\"}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":{\"a\":1}}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":{\"shareDistribution\":[\"A\"]}}",
+            "{\"name\":\"p\",\"fairsharePolicy\":\"x\"}",
+            "{\"name\":\"bad name\",\"fairsharePolicy\":\"x\"}"})
+    void aSchedulingPolicyMemberOfTheWrongTypeFailsBeforeAnyCheck(String request) {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+
+        assertPlain("ClientException", "An error occurred during JSON parsing", 400,
+                () -> service.createSchedulingPolicy(json(request), REGION));
+    }
+
+    @Test
+    void numericTextAndNumbersAreReadAsTheMembersTypes() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = service.createSchedulingPolicy(json("{\"name\":5,\"fairsharePolicy\":{\"shareDecaySeconds\":\"60\","
+                + "\"shareDistribution\":[{\"shareIdentifier\":7,\"weightFactor\":\"0.5\"}]}}"), REGION)
+                .path("arn").asString();
+
+        assertEquals(POLICY_ARN_PREFIX + "5", arn);
+        JsonNode fairshare = fairShare(service, arn);
+        assertEquals(60, fairshare.path("shareDecaySeconds").asInt());
+        assertEquals("7", fairshare.at("/shareDistribution/0/shareIdentifier").asString());
+        assertEquals(0.5, fairshare.at("/shareDistribution/0/weightFactor").asDouble());
+        assertEquals(1, service.listSchedulingPolicies(json("{\"maxResults\":\"1\"}"))
+                .path("schedulingPolicies").size());
+        assertPlain("ClientException", "An error occurred during JSON parsing", 400,
+                () -> service.listSchedulingPolicies(json("{\"maxResults\":\"abc\"}")));
+        assertPlain("ClientException", "An error occurred during JSON parsing", 400,
+                () -> service.describeSchedulingPolicies(json("{\"arns\":\"x\"}")));
+        assertPlain("ClientException", "An error occurred during JSON parsing", 400,
+                () -> service.updateSchedulingPolicy(json("{\"arn\":\"" + arn
+                        + "\",\"fairsharePolicy\":{\"shareDecaySeconds\":\"abc\"}}")));
+    }
+
+    @Test
+    void describeTakesAtMostOneHundredArns() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        StringBuilder arns = new StringBuilder();
+        for (int i = 0; i < 101; i++) {
+            arns.append(i == 0 ? "" : ",").append('"').append(POLICY_ARN_PREFIX).append('p').append(i).append('"');
+        }
+        String hundred = arns.substring(0, arns.lastIndexOf(","));
+
+        assertEquals(0, service.describeSchedulingPolicies(json("{\"arns\":[" + hundred + "]}"))
+                .path("schedulingPolicies").size());
+        assertEnvelope("Number of scheduling policies should be between 1 and 100.",
+                () -> service.describeSchedulingPolicies(json("{\"arns\":[" + arns + "]}")));
+    }
+
+    private void assertEnvelope(String reason, Executable executable) {
+        AwsException e = assertThrows(AwsException.class, executable);
+        assertEquals("ClientException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertTrue(Pattern.matches("Error executing request, Exception : " + Pattern.quote(reason)
+                + ", RequestId: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", e.getMessage()),
+                e.getMessage());
+    }
+
+    private void assertPlain(String code, String message, int status, Executable executable) {
+        AwsException e = assertThrows(AwsException.class, executable);
+        assertEquals(code, e.getErrorCode());
+        assertEquals(message, e.getMessage());
+        assertEquals(status, e.getHttpStatus());
+    }
+
     private BatchService dockerService(BatchDockerRunner runner) {
         return service("docker", new InMemoryStorage<String, BatchJob>(), runner);
     }
@@ -1252,6 +1698,7 @@ class BatchServiceTest {
                 new InMemoryStorage<String, BatchJobQueue>(),
                 new InMemoryStorage<String, BatchComputeEnvironment>(),
                 jobStore,
+                new InMemoryStorage<String, BatchSchedulingPolicy>(),
                 new RegionResolver(REGION, ACCOUNT),
                 config,
                 objectMapper,
@@ -1260,6 +1707,15 @@ class BatchServiceTest {
 
     private BatchService immediateService(StorageBackend<String, BatchJob> jobStore) {
         return service("immediate", jobStore, mock(BatchDockerRunner.class));
+    }
+
+    private ObjectNode describeResources(BatchService service, String resultField, ObjectNode request) {
+        return switch (resultField) {
+            case "computeEnvironments" -> service.describeComputeEnvironments(request);
+            case "jobQueues" -> service.describeJobQueues(request);
+            case "jobDefinitions" -> service.describeJobDefinitions(request);
+            default -> throw new IllegalArgumentException("Unknown Batch describe result: " + resultField);
+        };
     }
 
     private BatchJob storedJob(String jobId, BatchStatus status) {

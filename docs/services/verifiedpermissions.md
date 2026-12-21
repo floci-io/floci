@@ -135,6 +135,15 @@ A policy store's ARN carries no Region, `arn:aws:verifiedpermissions::<account>:
 as AWS gives it; a policy store alias's does,
 `arn:aws:verifiedpermissions:<region>:<account>:policy-store-alias/<name>`.
 
+With IAM enforcement on, a request is checked on the policy store or alias it names. A request
+naming its policy store by an alias, in any `policyStoreId` it takes, is checked as its own action
+on the store the alias points at and as `verifiedpermissions:GetPolicyStoreAlias` on the alias, as
+the user guide's "Controlling access to policy store aliases" says. `BatchIsAuthorized`,
+`BatchIsAuthorizedWithToken` and `BatchGetPolicy` have no IAM permission of their own and are
+checked as `verifiedpermissions:IsAuthorized`, `verifiedpermissions:IsAuthorizedWithToken` and
+`verifiedpermissions:GetPolicy`, as their API reference pages say. A policy store's tags are read
+for `aws:ResourceTag`.
+
 ## Limitations
 
 - Token verification currently supports RS256 JWT signatures. Other OIDC signing algorithms are

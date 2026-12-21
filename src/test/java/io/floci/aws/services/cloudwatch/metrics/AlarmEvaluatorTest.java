@@ -1,9 +1,9 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -30,6 +30,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -179,23 +180,215 @@ class AlarmEvaluatorTest {
                 any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
     }
 
-    @Test
-    void skipsAlarmsConfiguredWithExtendedStatisticOnly() {
+    private MetricAlarm percentileAlarm(String extendedStatistic, double threshold) {
         MetricAlarm alarm = new MetricAlarm();
-        alarm.setAlarmName("p99-only-alarm");
+        alarm.setAlarmName("latency-" + extendedStatistic);
         alarm.setRegion(REGION);
         alarm.setNamespace("AWS/ApplicationELB");
         alarm.setMetricName("TargetResponseTime");
-        alarm.setExtendedStatistic("p99");
-        alarm.setPeriod(300);
+        alarm.setExtendedStatistic(extendedStatistic);
+        alarm.setPeriod(60);
         alarm.setEvaluationPeriods(1);
-        alarm.setThreshold(1.0);
+        alarm.setThreshold(threshold);
         alarm.setComparisonOperator("GreaterThanThreshold");
+        metricsService.putMetricAlarm(alarm, REGION);
+        return alarm;
+    }
+
+    /** Publishes the values as raw samples in the last complete minute. */
+    private void publishLatencies(double... values) {
+        long timestamp = (Instant.now().getEpochSecond() / 60) * 60 - 30;
+        List<MetricDatum> datums = new ArrayList<>();
+        for (double value : values) {
+            datums.add(MetricDatum.of("TargetResponseTime", null, value, List.of(), timestamp));
+        }
+        metricsService.putMetricData("AWS/ApplicationELB", datums, REGION);
+    }
+
+    private static double[] oneToTen() {
+        return new double[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    }
+
+    @Test
+    void percentileAlarmGoesToAlarmWhenThePercentileBreaches() {
+        publishLatencies(oneToTen());
+        MetricAlarm alarm = percentileAlarm("p90", 8.5);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void percentileAlarmComparesThePercentileNotTheMaximum() {
+        publishLatencies(oneToTen());
+        MetricAlarm alarm = percentileAlarm("p50", 5.5);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("OK"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void percentileAlarmAcceptsFractionalPercentiles() {
+        publishLatencies(oneToTen());
+        MetricAlarm alarm = percentileAlarm("p99.9", 9.5);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void percentileIsUnavailableWhenAnyValueIsNegative() {
+        publishLatencies(-1, 5, 10);
+        MetricAlarm alarm = percentileAlarm("p90", 1.0);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService, never()).setAlarmState(anyString(), anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void percentileIsUnavailableForAStatisticSetThatHidesItsSamples() {
+        MetricDatum summary = new MetricDatum();
+        summary.setMetricName("TargetResponseTime");
+        summary.setTimestamp((Instant.now().getEpochSecond() / 60) * 60 - 30);
+        summary.setSampleCount(10);
+        summary.setSum(55);
+        summary.setMinimum(1);
+        summary.setMaximum(10);
+        metricsService.putMetricData("AWS/ApplicationELB", List.of(summary), REGION);
+        MetricAlarm alarm = percentileAlarm("p90", 1.0);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService, never()).setAlarmState(anyString(), anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void lowSampleCountKeepsTheStateWhenTheAlarmIgnoresIt() {
+        publishLatencies(oneToTen());
+        MetricAlarm alarm = percentileAlarm("p90", 8.5);
+        alarm.setEvaluateLowSampleCountPercentile("ignore");
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService, never()).setAlarmState(anyString(), anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void enoughSamplesAreEvaluatedWhenTheAlarmIgnoresLowSampleCounts() {
+        double[] values = new double[100];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = i + 1;
+        }
+        publishLatencies(values);
+        MetricAlarm alarm = percentileAlarm("p90", 89.5);
+        alarm.setEvaluateLowSampleCountPercentile("ignore");
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void percentileRankIsExactOnRankBoundaries() {
+        double[] values = new double[100];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = i + 1;
+        }
+        publishLatencies(values);
+        MetricAlarm alarm = percentileAlarm("p55", 55.0);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("OK"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void ignoredLowSampleCountStillRedispatchesAnAlarmInAlarm() {
+        publishLatencies(oneToTen());
+        when(handlers.iterator()).thenAnswer(inv -> List.of(handler).iterator());
+        when(handler.supports(POLICY_ARN)).thenReturn(true);
+        MetricAlarm alarm = percentileAlarm("p90", 8.5);
+        alarm.setEvaluateLowSampleCountPercentile("ignore");
+        alarm.setActionsEnabled(true);
+        alarm.setAlarmActions(List.of(POLICY_ARN));
+        alarm.setStateValue("ALARM");
+        metricsService.putMetricAlarm(alarm, REGION);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService, never()).setAlarmState(anyString(), anyString(), anyString(), any(), anyString());
+        verify(handler).handle(eq(POLICY_ARN), any(), eq(9.0), eq(REGION));
+    }
+
+    @Test
+    void zeroWeightValuesDoNotHideTheObservedOnes() {
+        MetricDatum unseen = MetricDatum.of("TargetResponseTime", null, 7, List.of(),
+                (Instant.now().getEpochSecond() / 60) * 60 - 30);
+        unseen.setSampleCount(0);
+        unseen.setSum(0);
+        unseen.setMinimum(7);
+        unseen.setMaximum(7);
+        metricsService.putMetricData("AWS/ApplicationELB", List.of(unseen), REGION);
+        publishLatencies(11);
+        MetricAlarm alarm = percentileAlarm("p50", 10.0);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void fractionalWeightsReachTheLowestValueForALowPercentile() {
+        long timestamp = (Instant.now().getEpochSecond() / 60) * 60 - 30;
+        List<MetricDatum> halves = new ArrayList<>();
+        for (double value : new double[] {10, 100}) {
+            MetricDatum half = MetricDatum.of("TargetResponseTime", null, value, List.of(), timestamp);
+            half.setSampleCount(0.5);
+            half.setSum(value / 2);
+            half.setMinimum(value);
+            half.setMaximum(value);
+            halves.add(half);
+        }
+        metricsService.putMetricData("AWS/ApplicationELB", halves, REGION);
+        MetricAlarm alarm = percentileAlarm("p50", 50.0);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("OK"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void theLowSampleRuleDoesNotCoverP0() {
+        publishLatencies(oneToTen());
+        MetricAlarm alarm = percentileAlarm("p0", 0.5);
+        alarm.setEvaluateLowSampleCountPercentile("ignore");
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void skipsAlarmsOnExtendedStatisticsOtherThanPercentiles() {
+        MetricAlarm alarm = percentileAlarm("tm99", 1.0);
 
         assertDoesNotThrow(() -> evaluator.evaluate(alarm));
 
         verify(metricsService, never()).getMetricStatistics(
                 any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
+        verify(metricsService, never()).setAlarmState(anyString(), anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -354,5 +547,52 @@ class AlarmEvaluatorTest {
         verify(metricsService, never()).setAlarmState(
                 anyString(), anyString(), anyString(), any(), anyString());
         verify(handler).handle(eq(POLICY_ARN), eq(alarm), eq(80.0), eq(REGION));
+    }
+
+    /**
+     * A SetAlarmState call can land, and hold, between this evaluation's read of the alarm and its
+     * own write: the stored state stays whatever that call set, not this tick's computed newState.
+     * Dispatch must follow the stored state, not the local variable the held write never reached.
+     */
+    @Test
+    void aHoldThatLandsDuringEvaluationSuppressesDispatchToo() {
+        MetricAlarm alarm = alarm();
+        when(handlers.iterator()).thenAnswer(inv -> List.of(handler).iterator());
+        when(handler.supports(POLICY_ARN)).thenReturn(true);
+        doAnswer(invocation -> {
+            // simulates a client's SetAlarmState landing after evaluate()'s initial stateHeld
+            // check but before its own write further down.
+            metricsService.forceAlarmState(alarm.getAlarmName(), "OK", "raced", null, REGION);
+            return datapoints(80, 85, 90);
+        }).when(metricsService).getMetricStatistics(
+                any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
+
+        evaluator.evaluate(alarm);
+
+        assertEquals("OK", metricsService.describeAlarms(List.of(alarm.getAlarmName()), null, REGION)
+                .getFirst().getStateValue());
+        verify(handler, never()).handle(anyString(), any(), anyDouble(), anyString());
+    }
+
+    /**
+     * A forced ALARM is not evaluated while it holds, and its actions fire once, from SetAlarmState
+     * itself (as on AWS); evaluator ticks during the hold must not dispatch them again. The metrics
+     * say nothing about a forced state, so NaN is handed over and the handler applies its own policy.
+     */
+    @Test
+    void aHeldForcedAlarmDispatchesItsActionsOnceNotOnEveryTick() {
+        MetricAlarm alarm = alarm();
+        when(handlers.iterator()).thenAnswer(inv -> List.of(handler).iterator());
+        when(handler.supports(POLICY_ARN)).thenReturn(true);
+        metricsService.forceAlarmState(alarm.getAlarmName(), "ALARM", "forced", null, REGION);
+
+        evaluator.evaluate(alarm);
+        evaluator.evaluateAll();
+        evaluator.evaluateAll();
+        evaluator.evaluateAll();
+
+        verify(handler, times(1)).handle(eq(POLICY_ARN), any(), eq(Double.NaN), eq(REGION));
+        verify(metricsService, never()).getMetricStatistics(
+                any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
     }
 }

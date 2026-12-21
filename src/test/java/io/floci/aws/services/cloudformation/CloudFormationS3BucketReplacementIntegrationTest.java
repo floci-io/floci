@@ -18,7 +18,6 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Replacing updates of {@code AWS::S3::Bucket} through the whole engine. A template that changes
@@ -44,7 +43,7 @@ class CloudFormationS3BucketReplacementIntegrationTest {
         assertBucketPresent(oldBucket);
 
         updateStack(stackName, template(newBucket, "", false));
-        await(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         String describe = describeStack(stackName);
         assertEquals(newBucket, output(describe, "BucketRef"));
@@ -65,7 +64,7 @@ class CloudFormationS3BucketReplacementIntegrationTest {
 
         createStack(stackName, template(oldBucket, "", false));
         updateStack(stackName, template(newBucket, "", true));
-        await(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         assertEquals(newBucket, output(describeStack(stackName), "BucketRef"));
         assertBucketPresent(newBucket);
@@ -95,7 +94,7 @@ class CloudFormationS3BucketReplacementIntegrationTest {
               "Properties":{"Name":"s3-rollback-secret-%s","SecretString":"x",
                 "GenerateSecretString":{"PasswordLength":32}}}""".formatted(suffix);
         updateStack(stackName, template(newBucket, failingSecret, false));
-        await(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         String describe = describeStack(stackName);
         assertEquals(oldBucket, output(describe, "BucketRef"));
@@ -124,7 +123,7 @@ class CloudFormationS3BucketReplacementIntegrationTest {
               "Properties":{"Name":"s3-inplace-secret-%s","SecretString":"x",
                 "GenerateSecretString":{"PasswordLength":32}}}""".formatted(suffix);
         updateStack(stackName, inPlaceTemplate(bucket, "Suspended", failingSecret));
-        await(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         assertVersioning(bucket, "Enabled");
 
@@ -152,7 +151,7 @@ class CloudFormationS3BucketReplacementIntegrationTest {
               "Properties":{"Name":"s3-owned-secret-%s","SecretString":"x",
                 "GenerateSecretString":{"PasswordLength":32}}}""".formatted(suffix);
         updateStack(stackName, template(ownedBucket, failingSecret, false));
-        await(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         String describe = describeStack(stackName);
         assertEquals(oldBucket, output(describe, "BucketRef"));
@@ -254,7 +253,7 @@ class CloudFormationS3BucketReplacementIntegrationTest {
 
     private static void createStack(String stackName, String body) {
         sendCreateStack(stackName, body);
-        await(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
     }
 
     private static void sendCreateStack(String stackName, String body) {
@@ -299,27 +298,6 @@ class CloudFormationS3BucketReplacementIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<Status>" + status + "</Status>"));
-    }
-
-    private static void await(String stackName, String status) {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = describeStack(stackName);
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return;
-            }
-            if (xml.contains("_FAILED</StackStatus>")) {
-                break;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-        }
-        fail("stack " + stackName + " never reached " + status + ": " + xml);
     }
 
     private static void createBucket(String bucket) {

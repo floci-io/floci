@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Utf8;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.glue.JdbcCatalogReader.JdbcColumn;
 import io.floci.aws.services.glue.JdbcCatalogReader.JdbcTableSchema;
 import io.floci.aws.services.glue.model.AuthenticationConfiguration;
@@ -145,8 +146,8 @@ public class JdbcCrawlRunner implements CrawlRunner {
                     + backend.description() + ", whose only database is " + backend.database() + ".");
         }
         DatabaseSecretCredentials credentials = credentials(connection, properties, region);
-        String jdbcUrl = "jdbc:postgresql://" + backend.host() + ":" + backend.port() + "/" + backend.database()
-                + "?preferQueryMode=simple";
+        String jdbcUrl = JdbcConnections.postgresUrl(backend.host(), backend.port(), backend.database(),
+                "preferQueryMode=simple");
         List<JdbcTableSchema> schemas;
         try {
             schemas = reader.read(jdbcUrl, credentials.username(), credentials.password());

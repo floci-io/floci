@@ -3,9 +3,9 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -80,6 +80,7 @@ class CloudWatchMetricsJsonHandlerTest {
             topLevel.addObject().put("MetricName", "First").put("Value", 1);
             ArrayNode data = entity
                     ? request.putArray("EntityMetricData").addObject().putArray("MetricData") : topLevel;
+            request.put("StrictEntityValidation", false);
             data.add(MAPPER.readTree("{\"MetricName\":\"Invalid\"," + members + "}"));
 
             AwsException error = assertThrows(AwsException.class,
@@ -111,7 +112,7 @@ class CloudWatchMetricsJsonHandlerTest {
         );
         CloudWatchMetricStreamsService metricStreamsService = new CloudWatchMetricStreamsService(
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
-        handler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, MAPPER);
+        handler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, MAPPER, null, null);
     }
 
     /**
@@ -249,6 +250,7 @@ class CloudWatchMetricsJsonHandlerTest {
                 .put("MetricName", "FirstEntity").put("Value", 2.0);
         entityMetricData.addObject().putArray("MetricData").addObject()
                 .put("MetricName", "SecondEntity").put("Value", 3.0);
+        req.put("StrictEntityValidation", false);
 
         assertEquals(200, handler.handle("PutMetricData", req, REGION).getStatus());
 
@@ -269,6 +271,7 @@ class CloudWatchMetricsJsonHandlerTest {
         ArrayNode nested = req.putArray("EntityMetricData").addObject().putArray("MetricData");
         nested.addObject().put("MetricName", "Valid").put("Value", 2.0);
         nested.addObject().put("Value", 3.0);
+        req.put("StrictEntityValidation", false);
 
         AwsException e = assertThrows(AwsException.class,
                 () -> handler.handle("PutMetricData", req, REGION));
@@ -278,6 +281,100 @@ class CloudWatchMetricsJsonHandlerTest {
         assertEquals("The parameter EntityMetricData.member.1.MetricData.member.2.MetricName is required.",
                 e.getMessage());
         assertEquals(0, listMetricNames("Invalid").size());
+    }
+
+    private AwsException putMetricDataRefusal(ObjectNode req) {
+        AwsException e = assertThrows(AwsException.class, () -> handler.handle("PutMetricData", req, REGION));
+        assertEquals(400, e.getHttpStatus());
+        return e;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"Namespace\":\"NS\"}", "{\"Namespace\":\"NS\",\"MetricData\":[]}",
+            "{\"Namespace\":\"NS\",\"MetricData\":null}", "{\"MetricData\":[]}",
+            "{\"Namespace\":\"NS\",\"EntityMetricData\":[]}", "{\"EntityMetricData\":[]}"})
+    void putMetricData_noDatum_isRefusedBeforeTheNamespaceCheck(String json) throws Exception {
+        AwsException e = putMetricDataRefusal((ObjectNode) MAPPER.readTree(json));
+
+        assertEquals("MissingParameter", e.getErrorCode());
+        assertEquals("MissingRequiredParameterException", e.jsonType());
+        assertEquals("At least one MetricDatum object must be present in the request.", e.getMessage());
+        assertEquals(0, listMetricNames("NS").size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"MetricData\":[]}"})
+    void putMetricData_emptyEntityMetricDataEntry_winsOverABadDatumAndTheOtherChecks(String secondEntry)
+            throws Exception {
+        ObjectNode req = (ObjectNode) MAPPER.readTree("{\"EntityMetricData\":[{\"MetricData\":[{\"Value\":1}]},"
+                + secondEntry + "]}");
+
+        AwsException e = putMetricDataRefusal(req);
+
+        assertEquals("MissingParameter", e.getErrorCode());
+        assertEquals("MissingRequiredParameterException", e.jsonType());
+        assertEquals("The parameter EntityMetricData.member.2.MetricData is required.", e.getMessage());
+    }
+
+    @Test
+    void putMetricData_entityMetricDataWithoutStrictEntityValidation_isRefusedBeforeTheNamespaceCheck()
+            throws Exception {
+        ObjectNode req = (ObjectNode) MAPPER.readTree("{\"EntityMetricData\":[{\"MetricData\":[{\"Value\":1}]}]}");
+
+        AwsException e = putMetricDataRefusal(req);
+
+        assertEquals("InvalidParameterCombination", e.getErrorCode());
+        assertEquals("InvalidParameterCombinationException", e.jsonType());
+        assertEquals("Field StrictEntityValidation is required when setting EntityMetricData", e.getMessage());
+    }
+
+    @Test
+    void putMetricData_datumWithoutNamespace_isRefusedBeforeTheDatumWalk() throws Exception {
+        AwsException e = putMetricDataRefusal((ObjectNode) MAPPER.readTree("{\"MetricData\":[{\"Value\":1}]}"));
+
+        assertEquals("MissingParameter", e.getErrorCode());
+        assertEquals("MissingRequiredParameterException", e.jsonType());
+        assertEquals("The parameter Namespace is required.", e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void putMetricData_valueWithStatisticValues_isRefusedWithTheFullPath(boolean entity) throws Exception {
+        String datum = "{\"MetricName\":\"Both\",\"Value\":7,"
+                + "\"StatisticValues\":{\"SampleCount\":2,\"Sum\":6,\"Minimum\":2,\"Maximum\":4}}";
+        ObjectNode req = (ObjectNode) MAPPER.readTree(entity
+                ? "{\"Namespace\":\"Both\",\"StrictEntityValidation\":false,"
+                        + "\"EntityMetricData\":[{\"MetricData\":[" + datum + "]}]}"
+                : "{\"Namespace\":\"Both\",\"MetricData\":[" + datum + "]}");
+        String path = entity ? "EntityMetricData.member.1.MetricData.member.1" : "MetricData.member.1";
+
+        AwsException e = putMetricDataRefusal(req);
+
+        assertEquals("InvalidParameterCombination", e.getErrorCode());
+        assertEquals("InvalidParameterCombinationException", e.jsonType());
+        assertEquals("The parameters " + path + ".Value and " + path
+                + ".StatisticValues are mutually exclusive and you have specified both.", e.getMessage());
+        assertEquals(0, listMetricNames("Both").size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"\"", "null"})
+    void putMetricData_emptyOrNullNamespace_isMissing(String namespace) throws Exception {
+        ObjectNode req = (ObjectNode) MAPPER.readTree("{\"Namespace\":" + namespace
+                + ",\"MetricData\":[{\"Value\":1}]}");
+
+        AwsException e = putMetricDataRefusal(req);
+
+        assertEquals("The parameter Namespace is required.", e.getMessage());
+    }
+
+    @Test
+    void putMetricData_emptyDatumObject_failsAtTheMetricName() throws Exception {
+        ObjectNode req = (ObjectNode) MAPPER.readTree("{\"Namespace\":\"NS\",\"MetricData\":[{}]}");
+
+        AwsException e = putMetricDataRefusal(req);
+
+        assertEquals("The parameter MetricData.member.1.MetricName is required.", e.getMessage());
     }
 
     @Test
@@ -339,6 +436,9 @@ class CloudWatchMetricsJsonHandlerTest {
         alarmReq.put("StateReasonData", "{\"k\":\"v\"}");
         Response resp = handler.handle("SetAlarmState", alarmReq, REGION);
         assertEquals(200, resp.getStatus());
+
+        assertTrue(service.describeAlarms(List.of("TestAlarm"), null, REGION).getFirst()
+                .getStateForcedTimestamp() > 0, "the SetAlarmState handler marks the state as forced");
 
         // Verify that the alarm state is reflected in the metrics service
         ObjectNode getAlarmReq = MAPPER.createObjectNode();
@@ -666,5 +766,15 @@ class CloudWatchMetricsJsonHandlerTest {
         assertEquals("InvalidParameterValueException", e.jsonType());
         assertEquals("Start date Mon Oct 26 16:23:10 UTC 2026 must be before end date Mon Oct 26 16:22:10 UTC 2026",
                 e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EnableAlarmActions", "DisableAlarmActions"})
+    void alarmActionsRefuseANullAlarmNamesMember(String operation) throws Exception {
+        AwsException e = assertThrows(AwsException.class,
+                () -> handler.handle(operation, MAPPER.readTree("{\"AlarmNames\": [\"a\", null]}"), REGION));
+
+        assertEquals("SerializationException", e.getErrorCode());
+        assertEquals("AlarmNames members must be strings", e.getMessage());
     }
 }

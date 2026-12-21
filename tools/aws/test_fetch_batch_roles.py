@@ -74,6 +74,21 @@ PAGES = {
         "<pre>$ aws iam create-role --role-name AmazonEC2SpotFleetTaggingRole --assume-role-policy-document '{ "
         '"Version":"2012-10-17", "Statement": [ { "Effect": "Allow", "Principal": { "Service": '
         "\"spotfleet.amazonaws.com\" }, \"Action\": \"sts:AssumeRole\" } ] }'</pre>"),
+    # A service job's payload is the request of the service it queues, whose page says its role is passed.
+    API + "API_SubmitServiceJob.html": (
+        entry("Batch-SubmitServiceJob-request-serviceJobType", "serviceJobType",
+              "The type of service job. For SageMaker Training jobs, specify <code>SAGEMAKER_TRAINING</code> .")
+        + entry("Batch-SubmitServiceJob-request-serviceRequestPayload", "serviceRequestPayload",
+                "The request, in JSON, for the service that the SubmitServiceJob operation is queueing.")),
+    GUIDE + "service-job-payload.html": guide(
+        "Service job payloads in AWS Batch",
+        "<p>For SageMaker Training jobs, this payload contains the same parameters you would use with the SageMaker AI "
+        "CreateTrainingJob API.</p>"),
+    f.SAGEMAKER_API + "API_CreateTrainingJob.html": (
+        '<dl><dt id="sagemaker-CreateTrainingJob-request-RoleArn"><b><code class="code">RoleArn</code></b></dt><dd>'
+        "<p>The Amazon Resource Name (ARN) of an IAM role that SageMaker can assume to perform tasks on your behalf."
+        "</p><p>To be able to pass this role to SageMaker, the caller of this API must have the "
+        "<code>iam:PassRole</code> permission.</p></dd></dl>"),
 }
 
 
@@ -97,6 +112,19 @@ def test_each_member_is_read_with_the_service_its_role_is_for():
     update = by_member[("UpdateManagedInstancesProviderConfiguration", "infrastructureRoleArn")]
     assert update["passedToService"] == ["ecs.amazonaws.com"]
     assert update["sameRoleAs"] == {"type": "ManagedInstancesProvider", "member": "infrastructureRoleArn"}
+    # A service job's payload names the role of the queued request's key while its type is that service's.
+    payload = by_member[("SubmitServiceJob", "serviceRequestPayload")]
+    assert (payload["namesRole"], payload["document"], payload["when"]) == (
+        True, "RoleArn", {"serviceJobType": "SAGEMAKER_TRAINING"})
+    assert payload["documentPage"] == f.SAGEMAKER_API + "API_CreateTrainingJob.html"
+    assert "rolePage" not in payload
+
+
+def test_a_queued_request_whose_operation_no_longer_says_its_role_is_passed_is_refused():
+    pages = dict(PAGES, **{f.SAGEMAKER_API + "API_CreateTrainingJob.html": PAGES[
+        f.SAGEMAKER_API + "API_CreateTrainingJob.html"].replace("must have the", "may need the")})
+    with pytest.raises(ValueError, match="sagemaker-CreateTrainingJob-request-RoleArn"):
+        f.build(lambda url: pages[url])
 
 
 def test_a_page_whose_layout_changed_is_refused():
@@ -118,3 +146,20 @@ def test_the_file_is_stale_when_a_page_says_something_else():
     assert not f.stale(vendored, PAGES)
     assert f.stale(vendored, dict(PAGES, **{GUIDE + "batch-check-ecsinstancerole.html": guide(
         "Check your account's Amazon ECS instance role", trust("ecs-tasks.amazonaws.com"))}))
+
+
+def test_a_policy_s_statements_are_read_as_a_list_or_one_statement_and_through_a_nesting_output():
+    statement = {"Effect": "Allow", "Principal": {"Service": "svc.amazonaws.com"}, "Action": "sts:AssumeRole"}
+    assert f.statements({"Version": "2012-10-17", "Statement": [statement]}) == [statement]
+    # IAM's policy grammar lets Statement be a single statement.
+    assert f.statements({"Version": "2012-10-17", "Statement": statement}) == [statement]
+    assert f.statements({"Role": {"AssumeRolePolicyDocument": {"Statement": statement}}}) == [statement]
+
+
+def test_a_page_saying_the_role_must_trust_a_service_principal_names_that_service():
+    # CloudWatch Logs' CreateImportTask gives no trust policy, only the principal its import role must trust.
+    page = guide("CreateImportTask - Amazon CloudWatch Logs",
+                 '<p>The provided IAM role must trust the "cloudtrail.amazonaws.com" principal and have the following '
+                 'permissions:</p>')
+    assert f.trusted_by(page) == {"cloudtrail.amazonaws.com"}
+    assert f.trusted_by(guide("CreateImportTask", "<p>The provided IAM role must trust the caller.</p>")) == set()

@@ -3,11 +3,11 @@ package io.floci.aws.services.scheduler;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.scheduler.model.Target;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 

@@ -8,7 +8,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
@@ -18,6 +17,7 @@ import io.floci.aws.services.ram.model.ResourceShareAssociation;
 import io.floci.aws.services.ram.model.ResourceShareInvitation;
 import io.floci.aws.services.ram.model.SharePermission;
 import io.floci.aws.services.ram.model.SharedResource;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -373,6 +373,30 @@ public class RamService implements StoredResourceArns {
         Optional<ResourceShare> share = shares instanceof AccountAwareStorageBackend<ResourceShare> accountAware
                 ? accountAware.getForAccount(owner, arn) : shares.get(arn);
         return share.filter(shared -> !"DELETED".equals(shared.getStatus())).isPresent();
+    }
+
+    /**
+     * The resource share or invitation {@code arn} names, as the handler acting on it for the caller finds it, read in
+     * place: a share in the account that owns it, which the ARN names, when the caller may see it as GetResourceShares
+     * shows it, and an invitation the caller received, which is kept in its own account, of a share in the ARN's
+     * Region. Empty for any other ARN, so a decision never turns on a resource RAM hides from the caller.
+     */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        if (!isValidArn(arn) || !(shares instanceof AccountAwareStorageBackend<ResourceShare> aware)) {
+            return Optional.empty();
+        }
+        String caller = aware.accountId();
+        if (isResourceShareArn(arn)) {
+            return AccountAwareStorageBackend.readInAccount(shares, AwsArnUtils.parse(arn).accountId(), arn)
+                    .filter(share -> isVisible(share, caller, "SELF") || isVisible(share, caller, "OTHER-ACCOUNTS"))
+                    .<Object>map(share -> share);
+        }
+        String region = AwsArnUtils.parse(arn).region();
+        return AccountAwareStorageBackend.readInAccount(invitations, caller, arn)
+                .filter(invitation -> caller.equals(invitation.receiverAccountId()))
+                .filter(invitation -> region.equals(extractRegion(invitation.resourceShareArn())))
+                .<Object>map(invitation -> invitation);
     }
 
     /**

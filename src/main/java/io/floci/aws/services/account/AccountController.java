@@ -5,7 +5,7 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
-import io.floci.aws.services.account.model.ContactInformation;
+import io.floci.aws.services.account.model.PrimaryContact;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -25,9 +25,6 @@ import java.time.temporal.ChronoUnit;
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class AccountController {
-    // Floci has no phone verification flow, so every account reports this status.
-    private static final String VERIFICATION_STATUS_NOT_SUPPORTED = "NOT_SUPPORTED";
-
     private final AccountService accountService;
     private final ObjectMapper objectMapper;
     private final RequestContext requestContext;
@@ -72,12 +69,26 @@ public class AccountController {
     @POST
     @Path("/getContactInformation")
     public Response getContactInformation(String body) {
-        ContactInformation information = accountService.getContactInformation(
-                requestContext.getAccountId(), readTree(body));
+        PrimaryContact contact = accountService.getContactInformation(requestContext.getAccountId(), readTree(body));
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("ContactInformation", objectMapper.valueToTree(information));
-        response.put("VerificationStatus", VERIFICATION_STATUS_NOT_SUPPORTED);
+        response.set("ContactInformation", objectMapper.valueToTree(contact.contactInformation()));
+        response.put("VerificationStatus", contact.verificationStatus());
         return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/sendPhoneNumberVerification")
+    public Response sendPhoneNumberVerification(String body) {
+        String status = accountService.sendPhoneNumberVerification(
+                requestContext.getAccountId(), readTree(body), requestContext.getRegion());
+        return Response.ok(objectMapper.createObjectNode().put("Status", status)).build();
+    }
+
+    @POST
+    @Path("/verifyPhoneNumber")
+    public Response verifyPhoneNumber(String body) {
+        String status = accountService.verifyPhoneNumber(requestContext.getAccountId(), readTree(body));
+        return Response.ok(objectMapper.createObjectNode().put("Status", status)).build();
     }
 
     @POST

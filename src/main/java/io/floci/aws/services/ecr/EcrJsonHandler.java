@@ -55,7 +55,7 @@ public class EcrJsonHandler {
             "PutRegistryPolicy", "GetRegistryPolicy", "DeleteRegistryPolicy",
             "PutReplicationConfiguration", "DescribeRegistry",
             "PutRegistryScanningConfiguration", "GetRegistryScanningConfiguration",
-            "BatchGetRepositoryScanningConfiguration",
+            "BatchGetRepositoryScanningConfiguration", "PutImageTagMutability",
             "CreateRepositoryCreationTemplate", "UpdateRepositoryCreationTemplate",
             "DescribeRepositoryCreationTemplates", "DeleteRepositoryCreationTemplate",
             "ListImages", "DescribeImages");
@@ -133,6 +133,7 @@ public class EcrJsonHandler {
     }
 
     private Response handleCreateRepository(JsonNode request, String region) {
+        EcrRequestShapes.checkCreateTagMutability(request);
         String repositoryName = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         String tagMutability = JsonNodes.asText(request.path("imageTagMutability"), null);
@@ -144,7 +145,7 @@ public class EcrJsonHandler {
         Map<String, String> tags = parseTags(request.path("tags"));
 
         Repository repo = service.createRepository(repositoryName, registryId, tagMutability,
-                scanOnPush, encType, kmsKey, tags, region);
+                exclusionFilters(request), scanOnPush, encType, kmsKey, tags, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("repository", buildRepository(repo));
@@ -349,17 +350,10 @@ public class EcrJsonHandler {
     private Response handleListImages(JsonNode request, String region) {
         String repo = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
-        JsonNode limit = request.get("maxResults");
-        if (limit != null && !limit.isNull() && (!limit.isIntegralNumber() || !JsonNodes.canConvertToInt(limit))) {
-            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000", 400);
-        }
-        JsonNode token = request.get("nextToken");
-        if (token != null && !token.isNull() && !token.isString()) {
-            throw new AwsException("InvalidParameterException", "Invalid nextToken", 400);
-        }
-        Integer maxResults = request.hasNonNull("maxResults") ? JsonNodes.asInt(limit, 0) : null;
+        Integer maxResults = parseImageMaxResults(request);
+        String nextToken = parseImageNextToken(request);
         PaginatedResult<ImageIdentifier> page = service.listImages(repo, registryId, region,
-                maxResults, JsonNodes.asText(request.path("nextToken"), null), tagStatus(request));
+                maxResults, nextToken, tagStatus(request), imageStatus(request));
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
@@ -373,17 +367,31 @@ public class EcrJsonHandler {
         return Response.ok(response).build();
     }
 
+    private static Integer parseImageMaxResults(JsonNode request) {
+        return request.hasNonNull("maxResults") ? JsonNodes.asInt(request.get("maxResults"), 0) : null;
+    }
+
+    private static String parseImageNextToken(JsonNode request) {
+        return JsonNodes.asText(request.path("nextToken"), null);
+    }
+
     private static String tagStatus(JsonNode request) {
         return JsonNodes.asText(request.path("filter").path("tagStatus"), null);
+    }
+
+    private static String imageStatus(JsonNode request) {
+        return JsonNodes.asText(request.path("filter").path("imageStatus"), null);
     }
 
     private Response handleDescribeImages(JsonNode request, String region) {
         String repo = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         List<ImageIdentifier> requested = parseImageIds(request.path("imageIds"));
+        Integer maxResults = parseImageMaxResults(request);
+        String nextToken = parseImageNextToken(request);
 
         EcrService.DescribeImagesResult result = service.describeImages(repo, requested, registryId, region,
-                tagStatus(request));
+                tagStatus(request), imageStatus(request), maxResults, nextToken);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode details = objectMapper.createArrayNode();
@@ -396,6 +404,9 @@ public class EcrJsonHandler {
             failures.add(buildImageFailure(f));
         }
         response.set("failures", failures);
+        if (result.nextToken() != null) {
+            response.put("nextToken", result.nextToken());
+        }
         return Response.ok(response).build();
     }
 
@@ -557,22 +568,49 @@ public class EcrJsonHandler {
         return Response.ok(response).build();
     }
 
+    private static List<RepositoryCreationTemplate.ExclusionFilter> exclusionFilters(JsonNode request) {
+        JsonNode filters = request.path("imageTagMutabilityExclusionFilters");
+        if (!filters.isArray()) {
+            return null;
+        }
+        List<RepositoryCreationTemplate.ExclusionFilter> result = new ArrayList<>();
+        filters.forEach(f -> result.add(new RepositoryCreationTemplate.ExclusionFilter(
+                JsonNodes.asText(f.path("filterType"), null), JsonNodes.asText(f.path("filter"), null))));
+        return result;
+    }
+
+    private static void writeTagMutability(ObjectNode response, Repository repo) {
+        synchronized (repo) {
+            response.put("imageTagMutability", repo.getImageTagMutability());
+            writeExclusionFilters(response, repo.getImageTagMutabilityExclusionFilters());
+        }
+    }
+
+    private static void writeExclusionFilters(ObjectNode response,
+                                              List<RepositoryCreationTemplate.ExclusionFilter> filters) {
+        if (filters != null && !filters.isEmpty()) {
+            ArrayNode array = response.putArray("imageTagMutabilityExclusionFilters");
+            filters.forEach(f -> array.addObject().put("filterType", f.filterType()).put("filter", f.filter()));
+        }
+    }
+
     private Response handlePutImageTagMutability(JsonNode request, String region) {
         String repo = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         String mutability = JsonNodes.asText(request.path("imageTagMutability"), null);
 
-        Repository updated = service.putImageTagMutability(repo, registryId, mutability, region);
+        Repository updated = service.putImageTagMutability(repo, registryId, mutability,
+                exclusionFilters(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("registryId", updated.getRegistryId());
         response.put("repositoryName", updated.getRepositoryName());
-        response.put("imageTagMutability", updated.getImageTagMutability());
+        writeTagMutability(response, updated);
         return Response.ok(response).build();
     }
 
     private Response handleTagResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        String repoName = repoNameFromArn(resourceArn);
+        String repoName = service.repositoryNameForArn(resourceArn, region);
         Map<String, String> tags = parseTags(request.path("tags"));
         service.tagResource(repoName, accountFromArn(resourceArn), tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -580,7 +618,7 @@ public class EcrJsonHandler {
 
     private Response handleUntagResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        String repoName = repoNameFromArn(resourceArn);
+        String repoName = service.repositoryNameForArn(resourceArn, region);
         List<String> keys = parseStringList(request.path("tagKeys"));
         service.untagResource(repoName, accountFromArn(resourceArn), keys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -588,7 +626,7 @@ public class EcrJsonHandler {
 
     private Response handleListTagsForResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        String repoName = repoNameFromArn(resourceArn);
+        String repoName = service.repositoryNameForArn(resourceArn, region);
         Map<String, String> tags = service.listTagsForResource(repoName, accountFromArn(resourceArn), region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -862,6 +900,9 @@ public class EcrJsonHandler {
         for (String t : d.getImageTags()) tags.add(t);
         n.set("imageTags", tags);
         n.put("imageSizeInBytes", d.getImageSizeInBytes());
+        // An image here always sits in standard storage: no lifecycle path archives one, so the status the
+        // model reports for every described image is the one AWS reserves for images that can be pulled.
+        n.put("imageStatus", "ACTIVE");
         if (d.getImagePushedAt() != null) {
             n.put("imagePushedAt", d.getImagePushedAt().getEpochSecond());
         }
@@ -893,12 +934,6 @@ public class EcrJsonHandler {
         return out;
     }
 
-    private static String repoNameFromArn(String arn) {
-        if (arn == null) return null;
-        int idx = arn.indexOf(":repository/");
-        return idx < 0 ? null : arn.substring(idx + ":repository/".length());
-    }
-
     private static String accountFromArn(String arn) {
         return AwsArnUtils.accountOrDefault(arn, null);
     }
@@ -912,7 +947,7 @@ public class EcrJsonHandler {
         if (repo.getCreatedAt() != null) {
             n.put("createdAt", repo.getCreatedAt().getEpochSecond());
         }
-        n.put("imageTagMutability", repo.getImageTagMutability());
+        writeTagMutability(n, repo);
 
         ObjectNode scanCfg = objectMapper.createObjectNode();
         scanCfg.put("scanOnPush", repo.isScanOnPush());
@@ -983,13 +1018,7 @@ public class EcrJsonHandler {
             t.setResourceTags(tags);
         }
         t.setImageTagMutability(JsonNodes.asText(request.path("imageTagMutability"), null));
-        if (request.path("imageTagMutabilityExclusionFilters").isArray()) {
-            List<RepositoryCreationTemplate.ExclusionFilter> filters = new ArrayList<>();
-            request.path("imageTagMutabilityExclusionFilters").forEach(f -> filters.add(
-                    new RepositoryCreationTemplate.ExclusionFilter(
-                            JsonNodes.asText(f.path("filterType"), null), JsonNodes.asText(f.path("filter"), null))));
-            t.setImageTagMutabilityExclusionFilters(filters);
-        }
+        t.setImageTagMutabilityExclusionFilters(exclusionFilters(request));
         t.setRepositoryPolicy(JsonNodes.asText(request.path("repositoryPolicy"), null));
         t.setLifecyclePolicy(JsonNodes.asText(request.path("lifecyclePolicy"), null));
         if (request.path("appliedFor").isArray()) {
@@ -1019,11 +1048,7 @@ public class EcrJsonHandler {
         if (t.getImageTagMutability() != null) {
             n.put("imageTagMutability", t.getImageTagMutability());
         }
-        if (t.getImageTagMutabilityExclusionFilters() != null && !t.getImageTagMutabilityExclusionFilters().isEmpty()) {
-            ArrayNode filters = n.putArray("imageTagMutabilityExclusionFilters");
-            t.getImageTagMutabilityExclusionFilters().forEach(f -> filters.addObject()
-                    .put("filterType", f.filterType()).put("filter", f.filter()));
-        }
+        writeExclusionFilters(n, t.getImageTagMutabilityExclusionFilters());
         if (t.getRepositoryPolicy() != null) {
             n.put("repositoryPolicy", t.getRepositoryPolicy());
         }

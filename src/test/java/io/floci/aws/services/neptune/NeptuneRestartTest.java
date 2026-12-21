@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.neptune.container.NeptuneContainerHandle;
 import io.floci.aws.services.neptune.container.NeptuneContainerManager;
@@ -12,6 +11,7 @@ import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

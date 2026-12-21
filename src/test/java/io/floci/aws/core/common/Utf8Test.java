@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,6 +31,16 @@ class Utf8Test {
         assertEquals("ab", Utf8.truncate(withEmoji, 5));
         assertEquals("ab😀", Utf8.truncate(withEmoji, 6));
         assertTrue(Utf8.truncate(withEmoji, 5).getBytes(StandardCharsets.UTF_8).length <= 5);
+    }
+
+    @Test
+    void decodesValidUtf8AndRefusesBytesThatAreNot() {
+        assertEquals(Optional.of("café😀"), Utf8.decodeStrictly("café😀".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(Optional.of(""), Utf8.decodeStrictly(new byte[0]));
+        // An overlong "/", an encoded surrogate, and a truncated two-byte sequence.
+        assertEquals(Optional.empty(), Utf8.decodeStrictly(new byte[] {(byte) 0xC0, (byte) 0xAF}));
+        assertEquals(Optional.empty(), Utf8.decodeStrictly(new byte[] {(byte) 0xED, (byte) 0xA0, (byte) 0x80}));
+        assertEquals(Optional.empty(), Utf8.decodeStrictly(new byte[] {'a', (byte) 0xC3}));
     }
 
     @Test

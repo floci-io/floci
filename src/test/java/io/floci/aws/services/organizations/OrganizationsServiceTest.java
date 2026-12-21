@@ -15,12 +15,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -165,6 +169,168 @@ class OrganizationsServiceTest {
     }
 
     @Test
+    void aClosedAccountLeavesItsOrganizationWhenItsPostClosurePeriodEnds() {
+        List<String> purged = new ArrayList<>();
+        OrganizationsService service =
+                serviceWithPostClosurePeriod(Duration.ofDays(90), purged::add, purged::contains);
+        service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String closed = service.createAccount(MANAGEMENT_ACCOUNT, "closed@example.com", "Closed", null, false)
+                .getAccountId();
+        String open = service.createAccount(MANAGEMENT_ACCOUNT, "open@example.com", "Open", null, false)
+                .getAccountId();
+        service.closeAccount(MANAGEMENT_ACCOUNT, closed);
+        Instant closedAt = service.describeAccount(MANAGEMENT_ACCOUNT, closed).getClosedTimestamp();
+
+        service.endPostClosurePeriods(closedAt.plus(Duration.ofDays(90)).minusMillis(1));
+        assertEquals("CLOSED",
+                OrganizationsService.accountState(service.describeAccount(MANAGEMENT_ACCOUNT, closed)));
+        assertEquals(List.of(), purged, "nothing is deleted inside the period");
+
+        service.endPostClosurePeriods(closedAt.plus(Duration.ofDays(90)));
+        AwsException gone = assertThrows(AwsException.class,
+                () -> service.describeAccount(MANAGEMENT_ACCOUNT, closed));
+        assertEquals("AccountNotFoundException", gone.getErrorCode());
+        assertEquals(Set.of(MANAGEMENT_ACCOUNT, open), Set.copyOf(service.listAccounts(MANAGEMENT_ACCOUNT).stream()
+                .map(OrganizationAccount::getId).toList()));
+        assertEquals(List.of(closed), purged);
+        assertTrue(service.isClosed(closed), "its credentials stay refused");
+        assertFalse(service.isClosed(open));
+    }
+
+    @Test
+    void aPeriodOfZeroDaysEndsAtTheNextSweep() {
+        List<String> purged = new ArrayList<>();
+        OrganizationsService service = serviceWithPostClosurePeriod(Duration.ZERO, purged::add, purged::contains);
+        service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        service.closeAccount(MANAGEMENT_ACCOUNT, member);
+
+        service.endPostClosurePeriods(service.describeAccount(MANAGEMENT_ACCOUNT, member).getClosedTimestamp());
+
+        assertEquals(List.of(MANAGEMENT_ACCOUNT),
+                service.listAccounts(MANAGEMENT_ACCOUNT).stream().map(OrganizationAccount::getId).toList());
+        assertEquals(List.of(member), purged);
+    }
+
+    @Test
+    void aPermanentlyClosedAccountStaysClosedAfterItsOrganizationIsDeleted() {
+        List<String> purged = new ArrayList<>();
+        OrganizationsService service = serviceWithPostClosurePeriod(Duration.ZERO, purged::add, purged::contains);
+        service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        service.closeAccount(MANAGEMENT_ACCOUNT, member);
+        service.endPostClosurePeriods(Instant.now());
+
+        service.deleteOrganization(MANAGEMENT_ACCOUNT);
+
+        assertTrue(service.isClosed(member));
+        assertTrue(service.findAccount(member).isEmpty());
+    }
+
+    /** Closing was not timed before the post-closure period existed, so a stored record may have no time. */
+    @Test
+    void anAccountClosedWithoutATimeStartsItsPeriodAtTheFirstSweep() {
+        AccountAwareStorageBackend<OrganizationAccount> accounts =
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT);
+        OrganizationsService service = serviceWithPostClosurePeriod(accounts, Duration.ofDays(90), accountId -> { },
+                accountId -> false);
+        service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        service.closeAccount(MANAGEMENT_ACCOUNT, member);
+        OrganizationAccount untimed = accounts.getForAccount(MANAGEMENT_ACCOUNT, member).orElseThrow();
+        untimed.setClosedTimestamp(null);
+        accounts.putForAccount(MANAGEMENT_ACCOUNT, member, untimed);
+        Instant firstSweep = Instant.parse("2026-12-18T00:00:00Z");
+
+        service.endPostClosurePeriods(firstSweep);
+        assertEquals(firstSweep, service.describeAccount(MANAGEMENT_ACCOUNT, member).getClosedTimestamp());
+
+        service.endPostClosurePeriods(firstSweep.plus(Duration.ofDays(90)));
+        assertThrows(AwsException.class, () -> service.describeAccount(MANAGEMENT_ACCOUNT, member));
+    }
+
+    @Test
+    void aPurgeThatFailsIsRetriedByTheNextSweepAndDoesNotHoldUpTheOtherAccounts() {
+        List<String> purged = new ArrayList<>();
+        List<String> failing = new ArrayList<>();
+        OrganizationsService service = serviceWithPostClosurePeriod(Duration.ZERO, accountId -> {
+            if (failing.contains(accountId)) {
+                throw new IllegalStateException("storage is not writable");
+            }
+            purged.add(accountId);
+        }, purged::contains);
+        service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String stuck = service.createAccount(MANAGEMENT_ACCOUNT, "stuck@example.com", "Stuck", null, false)
+                .getAccountId();
+        String other = service.createAccount(MANAGEMENT_ACCOUNT, "other@example.com", "Other", null, false)
+                .getAccountId();
+        service.closeAccount(MANAGEMENT_ACCOUNT, stuck);
+        service.closeAccount(MANAGEMENT_ACCOUNT, other);
+        failing.add(stuck);
+        Instant now = Instant.now();
+
+        service.endPostClosurePeriods(now);
+        assertEquals(List.of(other), purged);
+        assertEquals("CLOSED", OrganizationsService.accountState(service.describeAccount(MANAGEMENT_ACCOUNT, stuck)),
+                "still a closed member, so the next sweep finds it");
+        assertTrue(service.isClosed(stuck));
+
+        failing.clear();
+        service.endPostClosurePeriods(now);
+        service.endPostClosurePeriods(now);
+
+        assertEquals(List.of(other, stuck), purged);
+        assertEquals(List.of(MANAGEMENT_ACCOUNT),
+                service.listAccounts(MANAGEMENT_ACCOUNT).stream().map(OrganizationAccount::getId).toList());
+    }
+
+    @Test
+    void theAccountsDataIsPurgedBeforeItLeavesItsOrganization() {
+        List<String> stateAtPurge = new ArrayList<>();
+        OrganizationsService[] service = new OrganizationsService[1];
+        service[0] = serviceWithPostClosurePeriod(Duration.ZERO, accountId -> stateAtPurge.add(
+                OrganizationsService.accountState(service[0].describeAccount(MANAGEMENT_ACCOUNT, accountId))),
+                accountId -> false);
+        service[0].createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String member = service[0].createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        service[0].closeAccount(MANAGEMENT_ACCOUNT, member);
+
+        service[0].endPostClosurePeriods(Instant.now());
+
+        assertEquals(List.of("CLOSED"), stateAtPurge);
+    }
+
+    @Test
+    void createAccountDoesNotHandOutTheIdOfAPermanentlyClosedAccount() {
+        List<String> permanentlyClosed = new ArrayList<>();
+        // The first id CreateAccount tries is the id of a permanently closed account.
+        OrganizationsService service = serviceWithPostClosurePeriod(Duration.ofDays(90), accountId -> { },
+                accountId -> permanentlyClosed.isEmpty()
+                        ? permanentlyClosed.add(accountId)
+                        : permanentlyClosed.contains(accountId));
+        service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+
+        String created = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+
+        assertEquals(1, permanentlyClosed.size());
+        assertFalse(permanentlyClosed.contains(MANAGEMENT_ACCOUNT));
+        assertFalse(permanentlyClosed.contains(created));
+    }
+
+    @Test
+    void aNegativePostClosurePeriodIsRefused() {
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> serviceWithPostClosurePeriod(Duration.ofDays(-1), accountId -> { }, accountId -> false));
+
+        assertTrue(refused.getMessage().contains("post-closure-period-days"), refused.getMessage());
+    }
+
+    @Test
     void renameAccountRenamesAMemberAccountAndTheManagementAccount() {
         service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
         String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
@@ -185,6 +351,33 @@ class OrganizationsServiceTest {
         service.renameAccount(OUTSIDER_ACCOUNT, "Outsider");
 
         assertTrue(service.findAccount(OUTSIDER_ACCOUNT).isEmpty());
+    }
+
+    /** {@code storagePurge} and {@code purgedAccounts} stand in for the storage factory's purge and its record. */
+    private OrganizationsService serviceWithPostClosurePeriod(Duration period, Consumer<String> storagePurge,
+                                                              Predicate<String> purgedAccounts) {
+        return serviceWithPostClosurePeriod(AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT), period,
+                storagePurge, purgedAccounts);
+    }
+
+    private OrganizationsService serviceWithPostClosurePeriod(
+            AccountAwareStorageBackend<OrganizationAccount> accounts, Duration period,
+            Consumer<String> storagePurge, Predicate<String> purgedAccounts) {
+        return new OrganizationsService(
+                JacksonConfig.jsonMapper(),
+                REGION_RESOLVER,
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
+                accounts,
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
+                true,
+                null,
+                AccountAccessRoleProvisioner.NOOP,
+                storagePurge,
+                purgedAccounts,
+                period);
     }
 
     /** The (member account, role name, management account) triples a provisioner received. */
@@ -716,5 +909,88 @@ class OrganizationsServiceTest {
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 true,
                 "not-an-email"));
+    }
+
+    /** A handshake enabling all features is received by each member of its organization, and by no other account. */
+    @Test
+    void aHandshakeEnablingAllFeaturesIsReceivedByEachMember() {
+        service.createOrganization(MANAGEMENT_ACCOUNT, "CONSOLIDATED_BILLING");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        Handshake handshake = service.enableAllFeatures(MANAGEMENT_ACCOUNT);
+
+        assertEquals(Optional.of(handshake.getArn()), service.findHandshakeArn(member, handshake.getId()));
+        assertTrue(service.handshakeSentTo(handshake.getArn(), member));
+        assertEquals(Optional.empty(), service.findHandshakeArn(OUTSIDER_ACCOUNT, handshake.getId()));
+        assertFalse(service.handshakeSentTo(handshake.getArn(), OUTSIDER_ACCOUNT));
+    }
+
+    /**
+     * IAM finds an account, OU, root or policy a request names by its id alone in the caller's organization, for a
+     * member as for the management account, and a handshake where the caller is one of its two parties, which its
+     * invitee acts on in the management account; and reads the tags of the resource a whole ARN names, in the
+     * management account and organization that ARN names.
+     */
+    @Test
+    void iamFindsAResourceByItsIdInTheCallersOrganizationAndReadsTheTagsOfItsWholeArn() {
+        Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String rootId = organization.getRoot().getId();
+        String rootArn = organization.getRoot().getArn();
+        OrganizationalUnit unit =
+                service.createOrganizationalUnit(MANAGEMENT_ACCOUNT, rootId, "Unit", Map.of("team", "data"));
+        service.enablePolicyType(MANAGEMENT_ACCOUNT, rootId, "SERVICE_CONTROL_POLICY");
+        OrganizationPolicy policy = service.createPolicy(MANAGEMENT_ACCOUNT, "{}", null, "Policy",
+                "SERVICE_CONTROL_POLICY", Map.of("team", "ops"));
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "dev@example.com", "Dev", Map.of("team", "dev"),
+                false).getAccountId();
+        String accountArn = service.describeAccount(MANAGEMENT_ACCOUNT, member).getArn();
+        Handshake handshake = service.inviteAccountToOrganization(
+                MANAGEMENT_ACCOUNT, OUTSIDER_ACCOUNT, "ACCOUNT", null, null);
+
+        assertEquals(Optional.of(accountArn), service.findAccountArn(MANAGEMENT_ACCOUNT, member));
+        assertEquals(Optional.of(accountArn), service.findAccountArn(member, member));
+        assertEquals(Optional.of(unit.getArn()), service.findOrganizationalUnitArn(member, unit.getId()));
+        assertEquals(Optional.of(rootArn), service.findRootArn(MANAGEMENT_ACCOUNT, rootId));
+        assertEquals(Optional.of(policy.getArn()), service.findPolicyArn(MANAGEMENT_ACCOUNT, policy.getId()));
+        assertEquals(Optional.of(service.describePolicy(MANAGEMENT_ACCOUNT, "p-FullAWSAccess").getArn()),
+                service.findPolicyArn(member, "p-FullAWSAccess"));
+        assertEquals(Optional.of(handshake.getArn()), service.findHandshakeArn(MANAGEMENT_ACCOUNT, handshake.getId()));
+        assertEquals(Optional.of(handshake.getArn()), service.findHandshakeArn(OUTSIDER_ACCOUNT, handshake.getId()));
+        // A caller in no organization, an id naming nothing, or a handshake the caller is no party to, finds none.
+        assertEquals(Optional.empty(), service.findAccountArn(OUTSIDER_ACCOUNT, member));
+        assertEquals(Optional.empty(), service.findOrganizationalUnitArn(OUTSIDER_ACCOUNT, unit.getId()));
+        assertEquals(Optional.empty(), service.findRootArn(MANAGEMENT_ACCOUNT, "r-zzzz"));
+        assertEquals(Optional.empty(), service.findPolicyArn(MANAGEMENT_ACCOUNT, "p-missing1"));
+        assertEquals(Optional.empty(), service.findHandshakeArn(member, handshake.getId()));
+        // The invitee acts on the handshake in the management account; anyone else, or another ARN, does not.
+        assertTrue(service.handshakeSentTo(handshake.getArn(), OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeSentTo(handshake.getArn(), member));
+        assertFalse(service.handshakeSentTo(handshake.getArn().replace(organization.getId(), "o-zzzzzzzzzz"),
+                OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeSentTo(accountArn, OUTSIDER_ACCOUNT));
+        // An invitation by email naming no account yet is received by any account, which may claim it.
+        Handshake byEmail = service.inviteAccountToOrganization(
+                MANAGEMENT_ACCOUNT, "claim@example.com", "EMAIL", null, null);
+        assertEquals(Optional.of(byEmail.getArn()), service.findHandshakeArn(OUTSIDER_ACCOUNT, byEmail.getId()));
+        assertTrue(service.handshakeSentTo(byEmail.getArn(), OUTSIDER_ACCOUNT));
+
+        assertEquals(Map.of("team", "data"), service.storedTags(unit.getArn()));
+        assertEquals(Map.of("team", "ops"), service.storedTags(policy.getArn()));
+        assertEquals(Map.of("team", "dev"), service.storedTags(accountArn));
+        assertEquals(Map.of(), service.storedTags(rootArn));
+        String resourcePolicy = service.putResourcePolicy(MANAGEMENT_ACCOUNT, "{\"Version\":\"2012-10-17\","
+                + "\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + member + "\"},"
+                + "\"Action\":\"organizations:DescribeOrganization\",\"Resource\":\"*\"}]}",
+                Map.of("team", "sec")).arn();
+        assertEquals(Map.of("team", "sec"), service.storedTags(resourcePolicy));
+        assertEquals(Map.of(), service.storedTags(resourcePolicy.replace("/rp-", "/rp-0")));
+        service.tagResource(MANAGEMENT_ACCOUNT, rootId, Map.of("level", "top"));
+        assertEquals(Map.of("level", "top"), service.storedTags(rootArn));
+        // Another management account, organization, kind or service names none.
+        assertEquals(Map.of(), service.storedTags(accountArn.replace(":" + MANAGEMENT_ACCOUNT + ":",
+                ":" + OUTSIDER_ACCOUNT + ":")));
+        assertEquals(Map.of(), service.storedTags(accountArn.replace(organization.getId(), "o-zzzzzzzzzz")));
+        assertEquals(Map.of(), service.storedTags(accountArn.replace(":account/", ":ou/")));
+        assertEquals(Map.of(), service.storedTags("arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":user/dev"));
     }
 }

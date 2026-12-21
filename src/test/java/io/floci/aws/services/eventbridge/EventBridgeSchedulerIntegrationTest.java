@@ -4,8 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.eventbridge.model.Archive;
 import io.floci.aws.services.eventbridge.model.ArchivedEvent;
 import io.floci.aws.services.eventbridge.model.EventBus;
@@ -15,6 +13,9 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.config.CoreJacksonConfig;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -374,6 +375,8 @@ class EventBridgeSchedulerIntegrationTest {
                 };
             }
             @Override
+            public CoreJacksonConfig jackson() { return () -> 100_000_000; }
+            @Override
             public TlsConfig tls() {
                 return new TlsConfig() {
                     @Override public boolean enabled() { return false; }
@@ -381,7 +384,7 @@ class EventBridgeSchedulerIntegrationTest {
                     @Override public Optional<String> keyPath() { return Optional.empty(); }
                     @Override public Optional<String> extraCaPath() { return Optional.empty(); }
                     @Override public boolean selfSigned() { return true; }
-                    @Override public int awsHttpsPort() { return 443; }
+                    @Override public int httpsPort() { return 443; }
                 };
             }
         };

@@ -8,9 +8,9 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.BeforeEach;
@@ -101,7 +101,7 @@ class VerdaccioConfigRetryTest {
     void failedConfigurationUploadRemovesTheUnstartedContainer() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().codeartifact().npmImage()).thenReturn("verdaccio/verdaccio:test");
-        when(config.services().dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker().network()).thenReturn(Optional.empty());
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         when(config.docker().logMaxSize()).thenReturn("10m");
         when(config.docker().logMaxFile()).thenReturn("3");

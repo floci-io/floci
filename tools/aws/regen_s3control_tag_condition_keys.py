@@ -1,123 +1,146 @@
 #!/usr/bin/env python3
-"""Regenerate src/main/resources/aws/s3control-tag-condition-keys.json from AWS's Service Reference and botocore.
+"""Regenerate src/main/resources/aws/s3control-tag-condition-keys.json from AWS's Service Reference, the S3 user
+guide and the pages on how S3 requests are signed.
 
-An S3 Control request is checked with the tags it carries as `aws:RequestTag/<key>` and `aws:TagKeys`
-when its action takes them. The table comes from two sources, each answering what the other cannot:
+S3 and S3 Control authorization give an action each S3 key the S3 user guide equates with a global key, the value
+the global key holds, rather than a request member's; each S3 key AWS's pages say holds a property of how the request
+was signed or sent; and `s3:ExistingObjectTag/<key>`, from the tags of the object version the request targets, when
+the action takes the key. `equatedKeys` gives each such S3 key with its global key, as
+`fetch_s3_equated_condition_keys.py` vendors the guide's sentences ("You can use either the aws:ResourceAccount or
+s3:ResourceAccount condition key"). `signingKeys` gives each signing key with what gives its value, as
+`fetch_s3_signing_condition_keys.py` vendors the pages' sentences: `valueFrom`, one of the fetcher's `VALUE_SOURCES`;
+`values`, the value each way of signing (`authenticationMethod`) or each signature version (`signatureVersion`) gives
+it; `methods`, the ways of signing a request it is given for, where the pages name some; `header`, the header it is
+read from, and `signatureVersions`, the versions of the signature it is read for, each with the algorithm it signs
+with; `unit`, the unit of a signature's age; and `redactedOnServiceCalls`, where a call a service makes for its caller has it redacted. A way of signing is
+named as the fetcher's `METHODS` name it. `actions` holds every `s3` action that takes one of the keys, with the keys
+it takes, for the action or for a resource type it acts on, as AWS's Service Reference for `s3` gives them:
 
-- AWS's Service Reference for `s3`, which gives every action's condition keys, for the action and for
-  each resource type it acts on, but not where a request carries the tags:
+    https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json
 
-      https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json
+The tags an S3 Control request carries, as `aws:RequestTag/<key>` and `aws:TagKeys`, are read from the tag-on-create
+table `regen_iam_tag_on_create.py` generates, as every service's are.
 
-- botocore's `s3control` model (Apache-2.0, https://github.com/boto/botocore, the pinned release),
-  which gives each request's members but not which of them AWS checks.
-
-`actions` holds every `s3` action that takes either tag key or `s3:ResourceAccount`.
-The latter is populated from the resolved resource owner, not a request member. `members` holds, for every S3 Control
-operation, as `s3:<Operation>`, the request members that feed each key: a top-level body member
-holding tags, found as `regen_iam_tag_on_create.py` finds them (a list of key and value structures,
-named by its list element, or a map of strings), feeds both keys, and a top-level query string list
-of tag keys feeds `aws:TagKeys`. A member nested deeper describes something else: a job's manifest,
-a Storage Lens configuration's filters.
-
-Only S3 Control's model is read. S3's own requests carry the tag keys `IamConditionContextResolver`
-gives them, which were measured against AWS and do not all match the reference: `s3:PutBucketTagging`
-takes `aws:RequestTag/<key>` and `aws:TagKeys` on AWS though the reference lists neither for it.
-
-The Service Reference is live rather than a pinned dependency. The two gates split along the sources:
-
-- `--check` is offline and needs the pinned botocore: `members` must be exactly what botocore gives.
-- `--verify` is online and stdlib-only: `actions` must be exactly what the reference gives.
+The Service Reference is live rather than a pinned dependency:
+- `--check` is offline: the vendored file must be well formed, and `equatedKeys` and `signingKeys` exactly what the
+  vendored sentences give.
+- `--verify` is online and stdlib-only: `actions` must be exactly what the reference gives, and the vendored
+  sentences what the pages say.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_s3control_tag_condition_keys.py           # rewrite the vendored file in place
-    python3 tools/aws/regen_s3control_tag_condition_keys.py --check   # offline: members match botocore
+    python3 tools/aws/regen_s3control_tag_condition_keys.py --check   # offline: the file is well formed
     python3 tools/aws/regen_s3control_tag_condition_keys.py --verify  # online: actions match AWS
     python3 tools/aws/regen_s3control_tag_condition_keys.py --source <s3.json>  # read a saved reference
 """
+
 from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import urllib.request
 from pathlib import Path
 
-from regen_iam_tag_on_create import (REQUEST_TAG_KEYS, TAG_MEMBER_RE, _collection, _condition_keys,
-                                     _resource_keys, _serialized)
-from regen_partitions import resolve_botocore_data
-from regen_query_services import latest_model_dir, load_model
+import fetch_s3_equated_condition_keys
+import fetch_s3_signing_condition_keys
+from regen_iam_tag_on_create import _condition_keys, _resource_keys
 
 OUTPUT = Path(__file__).resolve().parents[2] / "src/main/resources/aws/s3control-tag-condition-keys.json"
 URL = "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json"
 NAMESPACE = "s3"
-MODEL = "s3control"
-REQUEST_TAG = "aws:RequestTag/${TagKey}"
-TAG_KEYS = "aws:TagKeys"
-# A request member that lists the keys of the tags the operation removes.
-TAG_KEY_LIST_RE = re.compile(r"^\w*tagkeys$", re.IGNORECASE)
-BODY_LOCATIONS = (None, "")
+EXISTING_OBJECT_TAG = "s3:ExistingObjectTag/<key>"
+
+def equated_keys(source: dict | None = None) -> dict[str, str]:
+    """Each key of the namespace the vendored S3 user guide sentences equate with a global key, with that key."""
+    if source is None:
+        source = json.loads(fetch_s3_equated_condition_keys.OUTPUT.read_text(encoding="utf-8"))
+    return {entry["key"]: entry["equals"] for entry in source["keys"]
+            if entry["key"].split(":", 1)[0] == NAMESPACE}
 
 
-def action_keys(reference: dict) -> dict[str, list[str]]:
-    """Every action that takes a request tag or resource-account key, with the keys it takes."""
+def signing_keys(source: dict | None = None) -> dict[str, dict]:
+    """Each key of the namespace the vendored pages say holds a property of how the request was signed or sent, with
+    what gives its value and the facts the pages name for it."""
+    if source is None:
+        source = json.loads(fetch_s3_signing_condition_keys.OUTPUT.read_text(encoding="utf-8"))
+    facts = fetch_s3_signing_condition_keys.FACTS
+    return {entry["key"]: {fact: value for fact, value in entry.items() if fact in facts}
+            for entry in source["keys"] if entry["key"].split(":", 1)[0] == NAMESPACE}
+
+
+def keys_of(equated: dict[str, str], signing: dict[str, dict] | None = None) -> tuple[str, ...]:
+    """The keys the table gives the actions of: the equated and the signing ones, then the existing-object-tag key."""
+    return (*sorted(set(equated) | set(signing or {})), EXISTING_OBJECT_TAG)
+
+
+def action_keys(reference: dict, equated: dict[str, str] | None = None,
+                signing: dict[str, dict] | None = None) -> dict[str, list[str]]:
+    """Every action that takes an equated key, a signing key or the existing-object-tag key, with the keys it takes."""
+    keys = keys_of(equated_keys() if equated is None else equated, signing_keys() if signing is None else signing)
     resource_keys = _resource_keys([reference])
     found = {}
     for action in sorted(reference["Actions"], key=lambda entry: entry["Name"]):
-        keys = (REQUEST_TAG_KEYS | {"s3:ResourceAccount"}) & _condition_keys(NAMESPACE, action, resource_keys)
-        if keys:
-            found[f"{NAMESPACE}:{action['Name']}"] = sorted(keys)
+        taken = _condition_keys(NAMESPACE, action, resource_keys)
+        listed = [key for key in keys if key in taken]
+        if listed:
+            found[f"{NAMESPACE}:{action['Name']}"] = listed
     return found
-
-
-def request_members(model: dict) -> dict[str, dict[str, list[dict]]]:
-    """The request members of every operation that feed each request tag key."""
-    found = {}
-    for operation, spec in sorted(model["operations"].items()):
-        if "input" not in spec:
-            continue
-        tags, tag_keys = [], []
-        for name, member in sorted(model["shapes"][spec["input"]["shape"]].get("members", {}).items()):
-            location = member.get("location")
-            if location in BODY_LOCATIONS and TAG_MEMBER_RE.match(name):
-                collection = _collection(model, member["shape"])
-                if collection is not None:
-                    tags.append({"member": _serialized(name, member, model) + collection.pop("step"), **collection})
-            elif location == "querystring" and TAG_KEY_LIST_RE.match(name) and _is_string_list(model, member):
-                tag_keys.append({"member": member.get("locationName", name), "location": "querystring"})
-        keys = {}
-        if tags:
-            keys[REQUEST_TAG] = tags
-        if tags or tag_keys:
-            keys[TAG_KEYS] = tags + tag_keys
-        if keys:
-            found[f"{NAMESPACE}:{operation}"] = keys
-    return found
-
-
-def _is_string_list(model: dict, member: dict) -> bool:
-    shape = model["shapes"][member["shape"]]
-    return shape["type"] == "list" and model["shapes"][shape["member"]["shape"]]["type"] == "string"
 
 
 def render(document: dict) -> str:
     return json.dumps(document, indent=2) + "\n"
 
 
+def _signing_key_problems(key: str, facts: object) -> list[str]:
+    methods = {name for name, _ in fetch_s3_signing_condition_keys.METHODS}
+    if not isinstance(facts, dict) or key.split(":", 1)[0] != NAMESPACE \
+            or facts.get("valueFrom") not in fetch_s3_signing_condition_keys.VALUE_SOURCES \
+            or set(facts) - set(fetch_s3_signing_condition_keys.FACTS):
+        return [f"signingKeys gives {key} no value source of {fetch_s3_signing_condition_keys.OUTPUT.name}"]
+    values, named = facts.get("values", {}), set(facts.get("methods", []))
+    versions = facts.get("signatureVersions", {})
+    if facts["valueFrom"] == "authenticationMethod":
+        named |= set(values)
+    if not all(isinstance(given, dict) and all(isinstance(value, str) for value in given.values())
+               for given in (values, versions)) \
+            or (facts["valueFrom"] in ("authenticationMethod", "signatureVersion")) != bool(values) \
+            or not named <= methods or (facts["valueFrom"] == "header") != bool(facts.get("header")):
+        return [f"signingKeys gives {key} values, ways of signing or a header its value source has no use for"]
+    return []
+
+
 def validate(document: dict) -> list[str]:
     """Problems that make the vendored file unusable, rather than merely out of date."""
-    problems = []
-    for section in ("actions", "members"):
-        if not isinstance(document.get(section), dict) or not document[section]:
-            problems.append(f"{section} is missing or empty")
+    actions, equated = document.get("actions"), document.get("equatedKeys")
+    signing = document.get("signingKeys")
+    if not isinstance(actions, dict) or not actions:
+        return ["actions is missing or empty"]
+    if not isinstance(equated, dict) or not equated or not all(
+            isinstance(key, str) and key.split(":", 1)[0] == NAMESPACE and isinstance(equals, str)
+            and equals.startswith(fetch_s3_equated_condition_keys.GLOBAL_PREFIX) for key, equals in equated.items()):
+        return ["equatedKeys is no map from each S3 key to the global key it equals"]
+    if not isinstance(signing, dict) or not signing:
+        return ["signingKeys is missing or empty"]
+    problems = [problem for key, facts in signing.items() for problem in _signing_key_problems(key, facts)]
     if problems:
         return problems
-    for operation in ("s3:TagResource", "s3:UntagResource"):
-        if operation not in document["actions"]:
-            problems.append(f"{operation} takes no request tag key")
-        if operation not in document["members"]:
-            problems.append(f"{operation} names no member that carries tags")
+    keys = keys_of(equated, signing)
+    return [f"{action} lists a key other than {' or '.join(keys)}" for action, listed in actions.items()
+            if not listed or listed != [key for key in keys if key in listed]]
+
+
+def verify_sentences() -> list[str]:
+    """Where the vendored sentences no longer say what the pages do, as each fetcher's own `--verify` finds it:
+    online."""
+    problems = []
+    for fetcher in (fetch_s3_equated_condition_keys, fetch_s3_signing_condition_keys):
+        try:
+            pages = fetcher.read_pages()
+        except OSError as e:
+            problems.append(f"could not read the pages of {fetcher.OUTPUT.name} ({e})")
+            continue
+        problems += fetcher.problems(pages)
     return problems
 
 
@@ -129,45 +152,42 @@ def _reference(source: Path | None) -> dict:
         return json.load(response)
 
 
-def _model(botocore_data: Path | None) -> tuple[dict, str]:
-    data, provenance = resolve_botocore_data(botocore_data)
-    return load_model(latest_model_dir(data, MODEL)), provenance
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--check", action="store_true", help="offline: members must match the pinned botocore")
+    parser.add_argument("--check", action="store_true", help="offline: the vendored file must be well formed")
     parser.add_argument("--verify", action="store_true", help="online: actions must match the Service Reference")
     parser.add_argument("--source", type=Path, help="a saved s3.json Service Reference document")
-    parser.add_argument("--botocore-data", type=Path, help="botocore data directory")
     args = parser.parse_args(argv)
 
     if args.check or args.verify:
         document = json.loads(OUTPUT.read_text(encoding="utf-8"))
         problems = validate(document)
-        if args.check:
-            model, provenance = _model(args.botocore_data)
-            if document["members"] != request_members(model):
-                problems.append(f"members differ from {provenance}")
+        if document.get("equatedKeys") != equated_keys():
+            problems.append(f"equatedKeys differ from {fetch_s3_equated_condition_keys.OUTPUT.name}")
+        if document.get("signingKeys") != signing_keys():
+            problems.append(f"signingKeys differ from {fetch_s3_signing_condition_keys.OUTPUT.name}")
         if args.verify and document["actions"] != action_keys(_reference(args.source)):
             problems.append("actions differ from the AWS Service Reference")
+        if args.verify:
+            problems += verify_sentences()
         for problem in problems:
             print(f"{OUTPUT.name}: {problem}", file=sys.stderr)
         return 1 if problems else 0
 
-    model, provenance = _model(args.botocore_data)
+    sentences = fetch_s3_equated_condition_keys.OUTPUT.relative_to(fetch_s3_equated_condition_keys.REPO_ROOT)
+    signing = fetch_s3_signing_condition_keys.OUTPUT.relative_to(fetch_s3_signing_condition_keys.REPO_ROOT)
     document = {"_source": {"generator": "tools/aws/regen_s3control_tag_condition_keys.py", "reference": URL,
-                            "botocore": provenance,
-                            "note": "make s3control-tag-condition-keys-check re-derives members from botocore; "
-                                    "make s3control-tag-condition-keys-verify checks actions against AWS."},
-                "actions": action_keys(_reference(args.source)), "members": request_members(model)}
+                            "sentences": str(sentences), "signingSentences": str(signing),
+                            "note": "make s3control-tag-condition-keys-verify checks actions against AWS."},
+                "equatedKeys": equated_keys(), "signingKeys": signing_keys(),
+                "actions": action_keys(_reference(args.source))}
     problems = validate(document)
     if problems:
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)
         return 1
     OUTPUT.write_text(render(document), encoding="utf-8")
-    print(f"wrote {OUTPUT.name} from {provenance}")
+    print(f"wrote {OUTPUT.name} from {URL}")
     return 0
 
 

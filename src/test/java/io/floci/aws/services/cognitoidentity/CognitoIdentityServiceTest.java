@@ -3,12 +3,18 @@ package io.floci.aws.services.cognitoidentity;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.cognito.CognitoService;
+import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -17,26 +23,374 @@ import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class CognitoIdentityServiceTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
 
+    private static final String FLOCI = "http://floci.test:4566";
+    private static final String NORTH = "cognito-idp.us-east-1.amazonaws.com/us-east-1_north";
+    private static final String SOUTH = "cognito-idp.us-east-1.amazonaws.com/us-east-1_south";
+    private static final String IDENTITY_ID = "us-east-1:[0-9a-f-]{36}";
+    private static final String SIGNATURE = "c2lnbmF0dXJl";
+    private static final String DEVELOPER = "login.example.com";
+
     private final InMemoryStorage<String, IdentityPool> raw = new InMemoryStorage<>();
+    private final CognitoService userPools = userPools();
     private final CognitoIdentityService service = new CognitoIdentityService(
             new InMemoryStorageFactory(ACCOUNT).withStore("cognitoidentity-pools.json",
                     new AccountAwareStorageBackend<>(raw, null, ACCOUNT)),
             new RegionResolver(REGION, ACCOUNT),
-            JacksonConfig.jsonMapper());
+            JacksonConfig.jsonMapper(),
+            userPools);
+
+    // A user pool issues its tokens under Floci's base URL, as CognitoService.getIssuer gives it, and a token here
+    // carries the signature of the user pool its iss names when its signature part is SIGNATURE.
+    private static CognitoService userPools() {
+        CognitoService userPools = mock(CognitoService.class);
+        when(userPools.getIssuer(anyString())).thenAnswer(call -> FLOCI + "/" + call.getArgument(0));
+        when(userPools.verifiedIssuingPoolId(anyString())).thenAnswer(call -> signingPool(call.getArgument(0)));
+        return userPools;
+    }
+
+    private static Optional<String> signingPool(String token) {
+        String[] parts = token.split("\\.", -1);
+        if (parts.length != 3 || !parts[2].equals(SIGNATURE)) {
+            return Optional.empty();
+        }
+        String issuer = JsonNodes.asText(JacksonConfig.jsonMapper().readTree(Base64Url.decode(parts[1])).path("iss"), "");
+        return Optional.of(issuer.substring(issuer.lastIndexOf('/') + 1));
+    }
+
+    @Test
+    void getIdMintsANewGuestIdentityEachCallOnlyInAPoolThatAllowsThem() {
+        String open = pool(true).getIdentityPoolId();
+        String closed = pool(false).getIdentityPoolId();
+
+        String first = service.getId(open, null, REGION);
+        String second = service.getId(open, Map.of(), REGION);
+
+        assertTrue(first.matches(IDENTITY_ID), first);
+        assertNotEquals(first, second);
+        assertRefused("NotAuthorizedException", "Unauthenticated access is not supported for this identity pool.",
+                () -> service.getId(closed, null, REGION));
+    }
+
+    @Test
+    void getIdRefusesAPoolIdOutsideItsPatternOrMoreThanTenLogins() {
+        assertRefused("ValidationException", "1 validation error detected: Value 'not-a-valid-pool-id!!' at "
+                        + "'identityPoolId' failed to satisfy constraint: Member must satisfy regular expression "
+                        + "pattern: [\\w-]+:[0-9a-f-]+",
+                () -> service.getId("not-a-valid-pool-id!!", null, REGION));
+        assertRefused("ValidationException", "1 validation error detected: Value null at 'identityPoolId' failed to "
+                + "satisfy constraint: Member must not be null", () -> service.getId(null, null, REGION));
+        Map<String, String> eleven = new LinkedHashMap<>();
+        for (int i = 0; i < 11; i++) {
+            eleven.put("provider" + i + ".example.com", "token");
+        }
+        String poolId = pool(true).getIdentityPoolId();
+        assertRefused("ValidationException", "1 validation error detected: Value at 'logins' failed to satisfy "
+                + "constraint: Member must have length less than or equal to 10",
+                () -> service.getId(poolId, eleven, REGION));
+    }
+
+    @Test
+    void getIdRefusesALoginOfTheDeveloperProviderAlone() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("developer");
+        spec.setAllowUnauthenticatedIdentities(true);
+        spec.setDeveloperProviderName("login.example.com");
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+
+        assertRefused("InvalidParameterException", "Please provide a valid public provider",
+                () -> service.getId(poolId, Map.of("login.example.com", "member-1"), REGION));
+    }
+
+    @Test
+    void getIdRefusesAnEmptyOrOversizedProviderNameOrLoginToken() {
+        String poolId = pool(true).getIdentityPoolId();
+
+        assertRefused("ValidationException", "1 validation error detected: Value at 'logins' failed to satisfy "
+                        + "constraint: Map keys must satisfy constraint: [Member must have length less than or equal to "
+                        + "128, Member must have length greater than or equal to 1]",
+                () -> service.getId(poolId, Map.of("", "token"), REGION));
+        assertRefused("ValidationException", "1 validation error detected: Value at 'logins' failed to satisfy "
+                        + "constraint: Map value must satisfy constraint: [Member must have length less than or equal "
+                        + "to 50000, Member must have length greater than or equal to 1]",
+                () -> service.getId(poolId, Map.of("graph.facebook.com", "x".repeat(50_001)), REGION));
+    }
+
+    @Test
+    void getIdRefusesALoginOfTheDeveloperProviderBesideAPublicOneAndLinksNothing() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("developer and user pool");
+        spec.setDeveloperProviderName(DEVELOPER);
+        spec.setCognitoIdentityProviders(new ArrayList<>(List.of(provider(NORTH, false))));
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        String ivy = idToken("us-east-1_north", "ivy");
+
+        assertRefused("InvalidParameterException", "Please provide a valid public provider",
+                () -> service.getId(poolId, Map.of(DEVELOPER, "member-1", NORTH, ivy), REGION));
+
+        assertEquals(Map.of(), service.describeIdentityPool(poolId, REGION).getDeveloperIdentities());
+        String member = service.getOpenIdTokenForDeveloperIdentity(poolId, null, Map.of(DEVELOPER, "member-1"),
+                Map.of(), null, REGION).identityId();
+        assertNotEquals(member, service.getId(poolId, Map.of(NORTH, ivy), REGION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"not-a-jwt-token", "forged.not-a-real.user-pool-id-token", "unsigned", "unsigned-alg"})
+    void getIdRefusesAUserPoolLoginThatIsNoSignedIdentityToken(String kind) {
+        String poolId = pool(true, provider(NORTH, false)).getIdentityPoolId();
+        String claims = Base64Url.encode("{\"iss\":\"" + FLOCI + "/us-east-1_north\",\"sub\":\"ivy\"}");
+        String token = switch (kind) {
+            case "unsigned" -> Base64Url.encode("{\"alg\":\"RS256\"}") + "." + claims + ".";
+            case "unsigned-alg" -> Base64Url.encode("{\"alg\":\"none\"}") + "." + claims + ".c2ln";
+            default -> kind;
+        };
+
+        assertRefused("NotAuthorizedException", "Invalid login token. Not a valid OpenId Connect identity token.",
+                () -> service.getId(poolId, Map.of(NORTH, token), REGION));
+    }
+
+    @Test
+    void getIdRefusesATokenIssuedByAnotherProviderBeforeAnythingElse() {
+        String poolId = pool(true, provider(NORTH, false)).getIdentityPoolId();
+        String unsignedFromSouth = Base64Url.encode("{\"alg\":\"none\"}") + "."
+                + Base64Url.encode("{\"iss\":\"" + FLOCI + "/us-east-1_south\",\"sub\":\"kim\"}") + ".";
+
+        assertRefused("NotAuthorizedException", "Invalid login token. Issuer doesn't match providerName",
+                () -> service.getId(poolId, Map.of(NORTH, idToken("us-east-1_south", "kim")), REGION));
+        assertRefused("NotAuthorizedException", "Invalid login token. Issuer doesn't match providerName",
+                () -> service.getId(poolId, Map.of(NORTH, unsignedFromSouth), REGION));
+        assertRefused("NotAuthorizedException", "Invalid login token. Issuer doesn't match providerName",
+                () -> service.getId(poolId, Map.of("cognito-idp.us-east-1.amazonaws.com/us-east-1_unknown",
+                        idToken("us-east-1_north", "ivy")), REGION));
+    }
+
+    // AWS checks these whatever ServerSideTokenCheck says, so the pool here asks the user pool nothing.
+    @Test
+    void getIdRefusesAUserPoolLoginItDidNotSignWithNoAudienceOrExpired() {
+        String poolId = pool(false, provider(NORTH, false)).getIdentityPoolId();
+        String issuer = FLOCI + "/us-east-1_north";
+        String forged = idToken("us-east-1_north", "ivy").replace(SIGNATURE, "Zm9yZ2Vk");
+        String access = token("{\"iss\":\"" + issuer + "\",\"sub\":\"ivy\",\"client_id\":\"app-client\","
+                + "\"token_use\":\"access\"}");
+        String expired = token("{\"iss\":\"" + issuer + "\",\"sub\":\"ivy\",\"aud\":\"app-client\","
+                + "\"token_use\":\"id\",\"exp\":1000000000}");
+        String live = token("{\"iss\":\"" + issuer + "\",\"sub\":\"ivy\",\"aud\":\"app-client\","
+                + "\"token_use\":\"id\",\"exp\":" + (Instant.now().getEpochSecond() + 3600) + "}");
+
+        assertRefused("NotAuthorizedException", "Invalid login token. Couldn't verify signed token.",
+                () -> service.getId(poolId, Map.of(NORTH, forged), REGION));
+        assertRefused("NotAuthorizedException", "Invalid login token. Missing a required claim: aud",
+                () -> service.getId(poolId, Map.of(NORTH, access), REGION));
+        assertExpired(1_000_000_000L, () -> service.getId(poolId, Map.of(NORTH, expired), REGION));
+        assertTrue(service.getId(poolId, Map.of(NORTH, live), REGION).matches(IDENTITY_ID));
+        verify(userPools, never()).identityTokenIsInactive(anyString(), anyString());
+    }
+
+    @Test
+    void getIdRefusesAnExpiredOpenIdConnectLoginAndTakesALiveOneWithoutItsProvidersKeys() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("oidc");
+        spec.setOpenIdConnectProviderArns(List.of("arn:aws:iam::" + ACCOUNT + ":oidc-provider/oidc.example.com"));
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        String header = Base64Url.encode("{\"alg\":\"RS256\"}");
+        String expired = header + "." + Base64Url.encode("{\"iss\":\"https://oidc.example.com\",\"sub\":\"ivy\","
+                + "\"aud\":\"web\",\"exp\":1000000000}") + ".c2ln";
+        String live = header + "." + Base64Url.encode("{\"iss\":\"https://oidc.example.com\",\"sub\":\"ivy\","
+                + "\"aud\":\"web\",\"exp\":" + (Instant.now().getEpochSecond() + 3600) + "}") + ".c2ln";
+
+        assertExpired(1_000_000_000L, () -> service.getId(poolId, Map.of("oidc.example.com", expired), REGION));
+        assertTrue(service.getId(poolId, Map.of("oidc.example.com", live), REGION).matches(IDENTITY_ID));
+    }
+
+    @Test
+    void getIdRefusesALoginOfAProviderThePoolIsNotConfiguredWith() {
+        IdentityPool bare = pool(true);
+        String configured = pool(true, provider(NORTH, false)).getIdentityPoolId();
+
+        assertRefused("NotAuthorizedException",
+                "Identity pool - " + bare.getIdentityPoolId() + " does not have identity providers configured.",
+                () -> service.getId(bare.getIdentityPoolId(), Map.of("graph.facebook.com", "bogus"), REGION));
+        assertRefused("NotAuthorizedException", "Token is not from a supported provider of this identity pool.",
+                () -> service.getId(configured, Map.of(SOUTH, idToken("us-east-1_south", "kim")), REGION));
+        assertRefused("NotAuthorizedException", "Token is not from a supported provider of this identity pool.",
+                () -> service.getId(configured, Map.of("graph.facebook.com", "bogus"), REGION));
+        String otherApp = token("{\"iss\":\"" + FLOCI + "/us-east-1_north\",\"sub\":\"ivy\","
+                + "\"aud\":\"other-client\",\"token_use\":\"id\"}");
+        assertRefused("NotAuthorizedException", "Token is not from a supported provider of this identity pool.",
+                () -> service.getId(configured, Map.of(NORTH, otherApp), REGION));
+    }
+
+    @Test
+    void getIdReadsAUserPoolProviderNameUnderTheDnsSuffixOfItsRegionsPartition() {
+        String china = "cognito-idp.cn-north-1.amazonaws.com.cn/cn-north-1_north";
+        String poolId = pool(false, provider(china, false)).getIdentityPoolId();
+        String ivy = idToken("cn-north-1_north", "ivy");
+
+        assertTrue(service.getId(poolId, Map.of(china, ivy), REGION).matches(IDENTITY_ID));
+        assertRefused("NotAuthorizedException", "Invalid login token. Issuer doesn't match providerName",
+                () -> service.getId(poolId, Map.of(china, idToken("us-east-1_north", "ivy")), REGION));
+        assertRefused("NotAuthorizedException", "Token is not from a supported provider of this identity pool.",
+                () -> service.getId(poolId, Map.of("cognito-idp.cn-north-1.amazonaws.com/cn-north-1_north", ivy),
+                        REGION));
+    }
+
+    @Test
+    void getIdResolvesEachLoginToOneIdentityAndLinksTheLoginsPresentedWithIt() {
+        String poolId = pool(false, provider(NORTH, false), provider(SOUTH, false)).getIdentityPoolId();
+        String ivy = idToken("us-east-1_north", "ivy");
+
+        String identity = service.getId(poolId, Map.of(NORTH, ivy), REGION);
+        String linked = service.getId(poolId, Map.of(NORTH, idToken("us-east-1_north", "ivy"),
+                SOUTH, idToken("us-east-1_south", "kim")), REGION);
+
+        assertTrue(identity.matches(IDENTITY_ID), identity);
+        assertEquals(identity, linked, "a login nobody holds joins the identity of the login presented with it");
+        assertEquals(identity, service.getId(poolId, Map.of(SOUTH, idToken("us-east-1_south", "kim")), REGION));
+        assertEquals(identity, service.getId(poolId, Map.of("floci.test:4566/us-east-1_north", ivy), REGION),
+                "the pool's own issuer names the user pool as well");
+        assertNotEquals(identity, service.getId(poolId, Map.of(NORTH, idToken("us-east-1_north", "jon")), REGION));
+    }
+
+    @Test
+    void getIdRefusesToMergeTwoIdentitiesOrLinkASecondUserOfAHeldProvider() {
+        String poolId = pool(false, provider(NORTH, false), provider(SOUTH, false)).getIdentityPoolId();
+        String ivy = service.getId(poolId, Map.of(NORTH, idToken("us-east-1_north", "ivy")), REGION);
+        String jon = service.getId(poolId, Map.of(NORTH, idToken("us-east-1_north", "jon"),
+                SOUTH, idToken("us-east-1_south", "kim")), REGION);
+        int linked = service.describeIdentityPool(poolId, REGION).getDeveloperIdentities().size();
+
+        assertRefused("ResourceConflictException", "Cannot merge these identities.",
+                () -> service.getId(poolId, Map.of(NORTH, idToken("us-east-1_north", "ivy"),
+                        SOUTH, idToken("us-east-1_south", "kim")), REGION));
+        assertRefused("ResourceConflictException", "Cannot link these logins.",
+                () -> service.getId(poolId, Map.of(SOUTH, idToken("us-east-1_south", "kim"),
+                        NORTH, idToken("us-east-1_north", "amy")), REGION));
+
+        assertEquals(linked, service.describeIdentityPool(poolId, REGION).getDeveloperIdentities().size(),
+                "a refused call links nothing");
+        assertEquals(jon, service.getId(poolId, Map.of(SOUTH, idToken("us-east-1_south", "kim")), REGION));
+        assertNotEquals(ivy, jon);
+    }
+
+    @Test
+    void getIdTakesAUserPoolUnderBothItsNamesAsOneProvider() {
+        String poolId = pool(false, provider(NORTH, false)).getIdentityPoolId();
+        String issuerName = "floci.test:4566/us-east-1_north";
+
+        assertRefused("ResourceConflictException", "Cannot link these logins.",
+                () -> service.getId(poolId, Map.of(NORTH, idToken("us-east-1_north", "ivy"),
+                        issuerName, idToken("us-east-1_north", "jon")), REGION));
+        assertEquals(Map.of(), service.describeIdentityPool(poolId, REGION).getDeveloperIdentities());
+
+        String ivy = service.getId(poolId, Map.of(NORTH, idToken("us-east-1_north", "ivy"),
+                issuerName, idToken("us-east-1_north", "ivy")), REGION);
+        assertEquals(ivy, service.getId(poolId, Map.of(issuerName, idToken("us-east-1_north", "ivy")), REGION));
+    }
+
+    @Test
+    void getIdAsksTheUserPoolAboutATokenOnlyForAProviderEntryWithTheServerSideCheck() {
+        String checked = pool(false, provider(NORTH, true)).getIdentityPoolId();
+        String unchecked = pool(false, provider(NORTH, false)).getIdentityPoolId();
+        String ivy = idToken("us-east-1_north", "ivy");
+        when(userPools.identityTokenIsInactive("us-east-1_north", ivy)).thenReturn(true);
+
+        assertRefused("NotAuthorizedException", "Token is inactive",
+                () -> service.getId(checked, Map.of(NORTH, ivy), REGION));
+        assertTrue(service.getId(unchecked, Map.of(NORTH, ivy), REGION).matches(IDENTITY_ID));
+        String jon = idToken("us-east-1_north", "jon");
+        assertTrue(service.getId(checked, Map.of(NORTH, jon), REGION).matches(IDENTITY_ID));
+        verify(userPools).identityTokenIsInactive("us-east-1_north", jon);
+        verify(userPools, never()).identityTokenIsInactive("us-east-1_south", ivy);
+    }
+
+    @Test
+    void getIdAsksTheUserPoolThroughTheProviderEntryOfTheTokensAppClient() {
+        CognitoIdentityProvider checkedClient = provider(NORTH, true);
+        checkedClient.setClientId("checked-client");
+        String poolId = pool(false, provider(NORTH, false), checkedClient).getIdentityPoolId();
+        String checked = token("{\"iss\":\"" + FLOCI + "/us-east-1_north\",\"sub\":\"ivy\","
+                + "\"aud\":\"checked-client\",\"token_use\":\"id\"}");
+        String unchecked = idToken("us-east-1_north", "ivy");
+        when(userPools.identityTokenIsInactive(anyString(), anyString())).thenReturn(true);
+
+        assertRefused("NotAuthorizedException", "Token is inactive",
+                () -> service.getId(poolId, Map.of(NORTH, checked), REGION));
+        assertTrue(service.getId(poolId, Map.of(NORTH, unchecked), REGION).matches(IDENTITY_ID));
+        verify(userPools, never()).identityTokenIsInactive("us-east-1_north", unchecked);
+    }
+
+    private IdentityPool pool(boolean allowUnauthenticated, CognitoIdentityProvider... providers) {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("get id");
+        spec.setAllowUnauthenticatedIdentities(allowUnauthenticated);
+        spec.setCognitoIdentityProviders(new ArrayList<>(List.of(providers)));
+        return service.createIdentityPool(spec, REGION);
+    }
+
+    private static CognitoIdentityProvider provider(String name, boolean serverSideTokenCheck) {
+        CognitoIdentityProvider provider = new CognitoIdentityProvider();
+        provider.setProviderName(name);
+        provider.setClientId("app-client");
+        provider.setServerSideTokenCheck(serverSideTokenCheck);
+        return provider;
+    }
+
+    // An ID token as a Floci user pool issues it to app-client, signed by that user pool.
+    private static String idToken(String userPoolId, String subject) {
+        return token("{\"iss\":\"" + FLOCI + "/" + userPoolId + "\",\"sub\":\"" + subject
+                + "\",\"aud\":\"app-client\",\"token_use\":\"id\"}");
+    }
+
+    // A token with these claims, signed by the user pool its iss names.
+    private static String token(String claims) {
+        return Base64Url.encode("{\"alg\":\"RS256\",\"typ\":\"JWT\"}") + "." + Base64Url.encode(claims) + "."
+                + SIGNATURE;
+    }
+
+    // Refused as expired at exp, the time of the refusal first, as AWS writes it.
+    private static void assertExpired(long exp, Executable call) {
+        long before = Instant.now().getEpochSecond();
+        AwsException refused = assertThrows(AwsException.class, call);
+        long after = Instant.now().getEpochSecond();
+        Matcher message = Pattern.compile("Invalid login token\\. Token expired: (\\d+) >= " + exp)
+                .matcher(refused.getMessage());
+        assertTrue(message.matches(), refused.getMessage());
+        long now = Long.parseLong(message.group(1));
+        assertTrue(before <= now && now <= after, refused.getMessage());
+        assertEquals("NotAuthorizedException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+    }
+
+    private static void assertRefused(String code, String message, Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
+        assertEquals(code, refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+        assertEquals(400, refused.getHttpStatus());
+    }
 
     /**
      * IAM's tag lookup reads the tags of the identity pool whose ARN it is given, as tag calls leave them, a tag call

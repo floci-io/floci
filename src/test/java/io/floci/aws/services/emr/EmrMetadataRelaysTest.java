@@ -16,6 +16,7 @@ import io.floci.aws.testutil.FreePorts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.io.IOException;
@@ -34,6 +35,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doThrow;
@@ -86,7 +89,7 @@ class EmrMetadataRelaysTest {
         verify(spec).withDockerNetwork(Optional.of(NETWORK));
         verify(spec).withUser("root");
         verify(spec).withEntrypoint(List.of("python3", "-c", EmrMetadataRelays.RELAY_SCRIPT, "floci", "9169"));
-        verify(server).trustForwarder("172.20.0.3");
+        verify(server).trustForwarder(eq("172.20.0.3"), any());
         assertTrue(relays.serves("j-1"));
     }
 
@@ -104,7 +107,7 @@ class EmrMetadataRelaysTest {
         InOrder order = inOrder(server, lifecycle);
         order.verify(server).distrustForwarder("172.20.0.3");
         order.verify(lifecycle).removeIfExistsStrict(relayName);
-        order.verify(server).trustForwarder("172.20.0.4");
+        order.verify(server).trustForwarder(eq("172.20.0.4"), any());
     }
 
     @Test
@@ -122,6 +125,24 @@ class EmrMetadataRelaysTest {
 
         // Once as it started, then as its cluster ended, and again as Floci stopped.
         verify(lifecycle, times(3)).removeIfExistsStrict(relayName);
+    }
+
+    /** A cluster's relay may name only the containers given an address on that cluster's network. */
+    @Test
+    void aClustersRelayIsTrustedToNameOnlyItsOwnClustersContainers() {
+        relays.start("j-1", "123456789012", "us-east-1", NETWORK, IMAGE, "floci");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Predicate<String>> callers = ArgumentCaptor.forClass(Predicate.class);
+        verify(server).trustForwarder(eq("172.20.0.3"), callers.capture());
+        String own = relays.give("j-1", instance("i-00000000000000001"));
+        String other = relays.give("j-2", instance("i-00000000000000002"));
+
+        assertTrue(callers.getValue().test(own));
+        assertFalse(callers.getValue().test(other), "another cluster's container");
+        assertFalse(callers.getValue().test("169.254.200.200"), "an address given to no container");
+
+        relays.release(own);
+        assertFalse(callers.getValue().test(own), "a released address");
     }
 
     @Test

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 /**
@@ -175,10 +176,17 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     NamedChange changes(String resourceType, JsonNode props, String explicitName, String logicalId,
                         int maxLength, boolean lowercase, UnaryOperator<String> normalizeName, boolean priorIsStub) {
+        return changes(resourceType, props, explicitName, () -> generatePhysicalName(logicalId, maxLength, lowercase),
+                normalizeName, priorIsStub);
+    }
+
+    /** Uses the supplied generator for a resource type whose generated name has its own AWS format. */
+    NamedChange changes(String resourceType, JsonNode props, String explicitName, Supplier<String> generatedName,
+                        UnaryOperator<String> normalizeName, boolean priorIsStub) {
         boolean decided = isUpdate() && changes(resourceType, props).requiresReplacement();
         String name = normalizeName.apply((decided || priorIsStub) && (explicitName == null || explicitName.isBlank())
-                ? generatePhysicalName(logicalId, maxLength, lowercase)
-                : stablePhysicalName(explicitName, logicalId, maxLength, lowercase));
+                ? generatedName.get()
+                : stablePhysicalName(explicitName, generatedName));
         if (decided && reusesPriorEntity(name)) {
             throw CfnExceptions.customNamedReplacement(name);
         }
@@ -363,13 +371,17 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public String stablePhysicalName(String explicitName, String logicalId, int maxLength,
                                      boolean lowercase) {
+        return stablePhysicalName(explicitName, () -> generatePhysicalName(logicalId, maxLength, lowercase));
+    }
+
+    private String stablePhysicalName(String explicitName, Supplier<String> generatedName) {
         if (explicitName != null && !explicitName.isBlank()) {
             return explicitName;
         }
         if (priorPhysicalId != null && !priorPhysicalId.isBlank()) {
             return priorPhysicalId;
         }
-        return generatePhysicalName(logicalId, maxLength, lowercase);
+        return generatedName.get();
     }
 
     /**

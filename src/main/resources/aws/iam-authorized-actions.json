@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-03",
+    "retrieved": "2026-12-21",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -121,7 +121,9 @@
       "UpdateUsagePlan": "apigateway:PATCH"
     },
     "aws-marketplace": {
-      "BatchDescribeEntities": "aws-marketplace:DescribeEntity"
+      "BatchDescribeEntities": "aws-marketplace:DescribeEntity",
+      "BatchGetOffer": "aws-marketplace:GetOffer",
+      "BatchGetProduct": "aws-marketplace:GetProduct"
     },
     "batch": {
       "CancelJobs": "batch:CancelJob",
@@ -140,8 +142,11 @@
       "BatchUpdateWorkloadEstimateUsage": "bcm-pricing-calculator:UpdateWorkloadEstimateUsage"
     },
     "bedrock": {
+      "Converse": "bedrock:InvokeModel",
+      "ConverseStream": "bedrock:InvokeModelWithResponseStream",
       "InvokeModelWithBidirectionalStream": "bedrock:InvokeModel",
-      "RetrieveAndGenerateStream": "bedrock:RetrieveAndGenerate"
+      "RetrieveAndGenerateStream": "bedrock:RetrieveAndGenerate",
+      "StartAsyncInvoke": "bedrock:InvokeModel"
     },
     "budgets": {
       "CreateBudget": "budgets:ModifyBudget",
@@ -153,6 +158,7 @@
       "DescribeBudget": "budgets:ViewBudget",
       "DescribeBudgetNotificationsForAccount": "budgets:ViewBudget",
       "DescribeBudgetPerformanceHistory": "budgets:ViewBudget",
+      "DescribeBudgetSpendForPrincipal": "budgets:ViewBudget",
       "DescribeBudgets": "budgets:ViewBudget",
       "DescribeNotificationsForBudget": "budgets:ViewBudget",
       "DescribeSubscribersForNotification": "budgets:ViewBudget",
@@ -222,14 +228,19 @@
       "BatchGetDataQualityResultV2": "glue:GetDataQualityResult",
       "BatchGetDataQualityRulesetEvaluationRun": "glue:GetDataQualityRulesetEvaluationRun",
       "BatchPutDataQualityStatisticAnnotation": "glue:PutDataQualityStatisticAnnotation",
+      "GetCatalogDiscovery": "aws-catalog:GetCatalogDiscovery",
       "GetDataQualityResultV2": "glue:GetDataQualityResult",
       "ListDataQualityResultsV2": "glue:ListDataQualityResults",
       "ListDataQualityStatisticAnnotations": "glue:GetDataQualityResult",
       "ListDataQualityStatistics": "glue:GetDataQualityResult",
-      "PublishDataQualityResultV2": "glue:PublishDataQuality"
+      "PublishDataQualityResultV2": "glue:PublishDataQuality",
+      "PutCatalogDiscovery": "aws-catalog:PutCatalogDiscovery"
     },
     "iotfleetwise": {
       "BatchCreateVehicle": "iotfleetwise:CreateVehicle"
+    },
+    "iotjobsdata": {
+      "StartCommandExecution": "iot:StartCommandExecution"
     },
     "lakeformation": {
       "GetGlueFunctionSessionContext": "lakeformation:GetDataAccess",
@@ -250,6 +261,89 @@
       "BatchGetRouterNetworkInterface": "mediaconnect:GetRouterNetworkInterface",
       "BatchGetRouterOutput": "mediaconnect:GetRouterOutput",
       "BatchGetSourceEndpoint": "mediaconnect:GetSourceEndpoint"
+    },
+    "opensearch": {
+      "AddReplicationPeer": "es:AddReplicationPeer",
+      "AddTags": "es:AddTags",
+      "AssociatePackage": "es:AssociatePackage",
+      "AssociatePackages": "es:AssociatePackages",
+      "AttachDataSource": "es:AttachDataSource",
+      "AuthorizeVpcEndpointAccess": "es:AuthorizeVpcEndpointAccess",
+      "CancelDomainConfigChange": "es:CancelDomainConfigChange",
+      "CancelIngestionJob": "es:CancelIngestionJob",
+      "CompareDomainConfiguration": "es:CompareDomainConfiguration",
+      "CreateIndex": "es:CreateIndex",
+      "CreatePackage": "es:CreatePackage",
+      "CreateVpcEndpoint": "es:CreateVpcEndpoint",
+      "DeleteApplication": "es:DeleteApplication",
+      "DeleteDataSource": "es:DeleteDataSource",
+      "DeleteDirectQueryDataSource": "es:DeleteDirectQueryDataSource",
+      "DeleteInboundConnection": "es:DeleteInboundConnection",
+      "DeleteIndex": "es:DeleteIndex",
+      "DeleteIngestionStream": "es:DeleteIngestionStream",
+      "DeletePackage": "es:DeletePackage",
+      "DeleteVpcEndpoint": "es:DeleteVpcEndpoint",
+      "DeregisterCapability": "es:DeregisterCapability",
+      "DescribeDataSourceAttachment": "es:DescribeDataSourceAttachment",
+      "DescribeDomainAutoTunes": "es:DescribeDomainAutoTunes",
+      "DescribeDomainChangeProgress": "es:DescribeDomainChangeProgress",
+      "DescribeDomainHealth": "es:DescribeDomainHealth",
+      "DescribeDomainNodes": "es:DescribeDomainNodes",
+      "DescribeDomainReplication": "es:DescribeDomainReplication",
+      "DescribeDryRunProgress": "es:DescribeDryRunProgress",
+      "DescribeInsightDetails": "es:DescribeInsightDetails",
+      "DescribePackages": "es:DescribePackages",
+      "DescribeVpcEndpoints": "es:DescribeVpcEndpoints",
+      "DetachDataSource": "es:DetachDataSource",
+      "DissociatePackage": "es:DissociatePackage",
+      "DissociatePackages": "es:DissociatePackages",
+      "FailoverReplication": "es:FailoverReplication",
+      "GetApplication": "es:GetApplication",
+      "GetCapability": "es:GetCapability",
+      "GetDataSource": "es:GetDataSource",
+      "GetDefaultApplicationSetting": "es:GetDefaultApplicationSetting",
+      "GetDirectQueryDataSource": "es:GetDirectQueryDataSource",
+      "GetDomainMaintenanceStatus": "es:GetDomainMaintenanceStatus",
+      "GetIndex": "es:GetIndex",
+      "GetIngestionJob": "es:GetIngestionJob",
+      "GetIngestionStream": "es:GetIngestionStream",
+      "GetMigration": "es:GetMigration",
+      "GetPackageVersionHistory": "es:GetPackageVersionHistory",
+      "GetUpgradeHistory": "es:GetUpgradeHistory",
+      "GetUpgradeStatus": "es:GetUpgradeStatus",
+      "InsightFeedback": "es:InsightFeedback",
+      "ListApplications": "es:ListApplications",
+      "ListDataSourceAttachments": "es:ListDataSourceAttachments",
+      "ListDataSources": "es:ListDataSources",
+      "ListDirectQueryDataSources": "es:ListDirectQueryDataSources",
+      "ListDomainMaintenances": "es:ListDomainMaintenances",
+      "ListDomainNames": "es:ListDomainNames",
+      "ListDomainsForPackage": "es:ListDomainsForPackage",
+      "ListIngestionJobs": "es:ListIngestionJobs",
+      "ListIngestionStreams": "es:ListIngestionStreams",
+      "ListInsights": "es:ListInsights",
+      "ListMigrations": "es:ListMigrations",
+      "ListPackagesForDomain": "es:ListPackagesForDomain",
+      "ListScheduledActions": "es:ListScheduledActions",
+      "ListTags": "es:ListTags",
+      "ListVpcEndpointAccess": "es:ListVpcEndpointAccess",
+      "ListVpcEndpoints": "es:ListVpcEndpoints",
+      "ListVpcEndpointsForDomain": "es:ListVpcEndpointsForDomain",
+      "PutDefaultApplicationSetting": "es:PutDefaultApplicationSetting",
+      "RegisterCapability": "es:RegisterCapability",
+      "RemoveReplicationPeer": "es:RemoveReplicationPeer",
+      "RemoveTags": "es:RemoveTags",
+      "RevokeVpcEndpointAccess": "es:RevokeVpcEndpointAccess",
+      "StartDomainMaintenance": "es:StartDomainMaintenance",
+      "StartMigration": "es:StartMigration",
+      "SwitchoverReplication": "es:SwitchoverReplication",
+      "UpdateApplication": "es:UpdateApplication",
+      "UpdateClone": "es:UpdateClone",
+      "UpdateIndex": "es:UpdateIndex",
+      "UpdatePackage": "es:UpdatePackage",
+      "UpdatePackageScope": "es:UpdatePackageScope",
+      "UpdateScheduledAction": "es:UpdateScheduledAction",
+      "UpdateVpcEndpoint": "es:UpdateVpcEndpoint"
     },
     "qapps": {
       "CreatePresignedUrl": "qapps:ImportDocument"
@@ -358,6 +452,11 @@
       "ListTaxExemptions": "tax:GetExemptions",
       "PutTaxExemption": "tax:UpdateExemptions"
     },
+    "verifiedpermissions": {
+      "BatchGetPolicy": "verifiedpermissions:GetPolicy",
+      "BatchIsAuthorized": "verifiedpermissions:IsAuthorized",
+      "BatchIsAuthorizedWithToken": "verifiedpermissions:IsAuthorizedWithToken"
+    },
     "vpc-lattice": {
       "BatchUpdateRule": "vpc-lattice:UpdateRule"
     }
@@ -379,6 +478,14 @@
       "ListEnvironments"
     ],
     "apigateway": [],
+    "app-integrations": [
+      "ListApplicationAssociations",
+      "ListApplications",
+      "ListDataIntegrationAssociations",
+      "ListDataIntegrations",
+      "ListEventIntegrationAssociations",
+      "ListEventIntegrations"
+    ],
     "appconfig": [
       "CreateApplication",
       "CreateDeploymentStrategy",
@@ -394,62 +501,122 @@
     ],
     "appsync": [
       "CreateApi",
-      "CreateApiCache",
-      "CreateApiKey",
-      "CreateDataSource",
-      "CreateFunction",
       "CreateGraphqlApi",
-      "CreateResolver",
-      "CreateType",
-      "DeleteApiCache",
-      "DeleteApiKey",
-      "DeleteDataSource",
-      "DeleteFunction",
-      "DeleteResolver",
       "DeleteResourcePolicy",
-      "DeleteType",
       "EvaluateCode",
       "EvaluateMappingTemplate",
-      "FlushApiCache",
-      "GetApiCache",
-      "GetDataSource",
       "GetDataSourceIntrospection",
-      "GetFunction",
-      "GetGraphqlApiEnvironmentVariables",
-      "GetIntrospectionSchema",
-      "GetResolver",
       "GetResourcePolicy",
-      "GetSchemaCreationStatus",
-      "GetType",
-      "ListApiKeys",
       "ListApis",
-      "ListDataSources",
       "ListDomainNames",
-      "ListFunctions",
       "ListGraphqlApis",
-      "ListResolvers",
-      "ListResolversByFunction",
       "ListResourcesForWebACL",
       "ListSourceApiAssociations",
-      "ListTypes",
       "ListTypesByAssociation",
-      "PutGraphqlApiEnvironmentVariables",
       "PutResourcePolicy",
       "SetWebACL",
-      "StartDataSourceIntrospection",
-      "StartSchemaCreation",
-      "UpdateApiCache",
-      "UpdateApiKey",
-      "UpdateDataSource",
-      "UpdateFunction",
-      "UpdateResolver",
-      "UpdateType"
+      "StartDataSourceIntrospection"
     ],
     "aps": [
       "CreateWorkspace",
       "GetDefaultScraperConfiguration",
       "ListScrapers",
       "ListWorkspaces"
+    ],
+    "athena": [
+      "GetCatalogs",
+      "GetExecutionEngine",
+      "GetExecutionEngines",
+      "GetNamespace",
+      "GetNamespaces",
+      "GetQueryExecutions",
+      "GetTable",
+      "GetTables",
+      "ListApplicationDPUSizes",
+      "ListCapacityReservations",
+      "ListDataCatalogs",
+      "ListEngineVersions",
+      "ListExecutors",
+      "ListSystemTableStatuses",
+      "ListWorkGroups",
+      "RunQuery"
+    ],
+    "aws-marketplace": [
+      "AcceptAgreementApproval",
+      "AcceptAgreementApprovalRequest",
+      "AcceptAgreementCancellationRequest",
+      "AcceptAgreementPaymentRequest",
+      "AcceptAgreementRequest",
+      "AssociateProductsWithPrivateMarketplace",
+      "BatchCreateBillingAdjustmentRequest",
+      "BatchMeterUsage",
+      "CancelAgreement",
+      "CancelAgreementCancellationRequest",
+      "CancelAgreementPaymentRequest",
+      "CancelAgreementRequest",
+      "CreateAgreementRequest",
+      "CreatePrivateMarketplaceRequests",
+      "DescribeAgreement",
+      "DescribeBuilds",
+      "DescribePrivateMarketplaceRequests",
+      "DescribeProcurementSystemConfiguration",
+      "DisassociateProductsFromPrivateMarketplace",
+      "GetAgreementApproval",
+      "GetAgreementApprovalRequest",
+      "GetAgreementCancellationRequest",
+      "GetAgreementContacts",
+      "GetAgreementEntitlements",
+      "GetAgreementPaymentRequest",
+      "GetAgreementRequest",
+      "GetAgreementRequestApprovalPlans",
+      "GetAgreementRequestTerms",
+      "GetAgreementTerms",
+      "GetBillingAdjustmentRequest",
+      "GetEntitlements",
+      "GetVerification",
+      "ListAgreementApprovalRequests",
+      "ListAgreementApprovals",
+      "ListAgreementCancellationRequests",
+      "ListAgreementCharges",
+      "ListAgreementInvoiceLineItems",
+      "ListAgreementPaymentRequests",
+      "ListAgreementRequests",
+      "ListAssessments",
+      "ListBillingAdjustmentRequests",
+      "ListBuilds",
+      "ListChangeSets",
+      "ListDataSubscriptions",
+      "ListEntities",
+      "ListEntitlementDetails",
+      "ListInvoiceSubmissionTasks",
+      "ListIssuedTaxInvoices",
+      "ListPayables",
+      "ListPrivateListings",
+      "ListPrivateMarketplaceRequests",
+      "ListTaxComplianceProfileChangeTasks",
+      "ListTaxComplianceProfiles",
+      "ListVerificationEvidence",
+      "ListVerifications",
+      "MeterUsage",
+      "PreparePunchoutOrder",
+      "PutProcurementSystemConfiguration",
+      "RegisterUsage",
+      "RejectAgreementApproval",
+      "RejectAgreementApprovalRequest",
+      "RejectAgreementCancellationRequest",
+      "RejectAgreementPaymentRequest",
+      "ResolveCustomer",
+      "ResolvePunchoutConnection",
+      "SearchAgreements",
+      "SendAgreementCancellationRequest",
+      "SendAgreementPaymentRequest",
+      "StartAgreementApprovals",
+      "StartBuild",
+      "Subscribe",
+      "Unsubscribe",
+      "UpdateAgreementApprovalRequest",
+      "UpdatePurchaseOrders",
+      "ViewSubscriptions"
     ],
     "backup": [
       "DescribeBackupJob",
@@ -583,6 +750,60 @@
       "RetrieveAndGenerate",
       "ValidateFlowDefinition"
     ],
+    "bedrock-agentcore": [
+      "ConnectBrowserAutomationStream",
+      "ConnectBrowserLiveViewStream",
+      "CreateABTest",
+      "CreateAgentRuntime",
+      "CreateBrowser",
+      "CreateBrowserProfile",
+      "CreateCapacityProvider",
+      "CreateCodeInterpreter",
+      "CreateConfigurationBundle",
+      "CreateDataset",
+      "CreateEvaluator",
+      "CreateGateway",
+      "CreateHarness",
+      "CreateMemory",
+      "CreateOnlineEvaluationConfig",
+      "CreatePaymentManager",
+      "CreatePolicyEngine",
+      "CreateRegistry",
+      "GatewayListResourcesForWebACL",
+      "GetAgentInsight",
+      "ListABTests",
+      "ListAgentInsightStores",
+      "ListAgentInsights",
+      "ListAgentRuntimeEndpoints",
+      "ListAgentRuntimeVersions",
+      "ListAgentRuntimeVersionsByCapacityProvider",
+      "ListAgentRuntimes",
+      "ListBatchEvaluations",
+      "ListBrowserProfiles",
+      "ListBrowserSessions",
+      "ListBrowsers",
+      "ListCapacityProviders",
+      "ListCodeInterpreters",
+      "ListConfigurationBundles",
+      "ListConsentPortals",
+      "ListDatasets",
+      "ListEvaluators",
+      "ListGateways",
+      "ListHarnessEndpoints",
+      "ListHarnessVersions",
+      "ListHarnesses",
+      "ListMemories",
+      "ListOnlineEvaluationConfigs",
+      "ListPaymentManagers",
+      "ListPolicyEngineSummaries",
+      "ListPolicyEngines",
+      "ListRecommendations",
+      "ListRegistries",
+      "ManageAdminPolicy",
+      "StartBatchEvaluation",
+      "StartRecommendation",
+      "UpdateAgentInsight"
+    ],
     "cloudfront": [
       "CreateAnycastIpList",
       "CreateCachePolicy",
@@ -673,6 +894,14 @@
       "ListRepositoryAssociations",
       "ListThirdPartyRepositories"
     ],
+    "connect": [
+      "CreateInstance",
+      "ListInstances",
+      "SendChatIntegrationEvent",
+      "SendIntegrationEvent",
+      "SendOutboundEmail",
+      "StartOutboundVoiceContact"
+    ],
     "controlcatalog": [
       "ListCommonControls",
       "ListControlMappings",
@@ -738,6 +967,10 @@
       "ListGraphs",
       "ListInvitations",
       "ListOrganizationAdminAccount"
+    ],
+    "dlm": [
+      "CreateLifecyclePolicy",
+      "GetLifecyclePolicies"
     ],
     "dsql": [
       "InjectError",
@@ -1094,6 +1327,102 @@
       "UpdateOrgEc2DeepInspectionConfiguration",
       "UpdateOrganizationConfiguration"
     ],
+    "iot": [
+      "CancelAuditMitigationActionsTask",
+      "CancelAuditTask",
+      "CancelDetectMitigationActionsTask",
+      "ClearDefaultAuthorizer",
+      "CreateAuditSuppression",
+      "CreateCertificateFromCsr",
+      "CreateKeysAndCertificate",
+      "CreateTopicRuleDestination",
+      "DeleteAccountAuditConfiguration",
+      "DeleteAuditSuppression",
+      "DeleteRegistrationCode",
+      "DeleteV2LoggingLevel",
+      "DescribeAccountAuditConfiguration",
+      "DescribeAuditFinding",
+      "DescribeAuditMitigationActionsTask",
+      "DescribeAuditSuppression",
+      "DescribeAuditTask",
+      "DescribeDefaultAuthorizer",
+      "DescribeDetectMitigationActionsTask",
+      "DescribeEncryptionConfiguration",
+      "DescribeEndpoint",
+      "DescribeEventConfigurations",
+      "DescribeThingRegistrationTask",
+      "GetIndexingConfiguration",
+      "GetLoggingOptions",
+      "GetPackageConfiguration",
+      "GetRegistrationCode",
+      "GetV2LoggingOptions",
+      "ListAttachedPolicies",
+      "ListAuditFindings",
+      "ListAuditMitigationActionsExecutions",
+      "ListAuditMitigationActionsTasks",
+      "ListAuditSuppressions",
+      "ListAuditTasks",
+      "ListAuthorizers",
+      "ListBillingGroups",
+      "ListCACertificates",
+      "ListCertificateProviders",
+      "ListCertificates",
+      "ListCertificatesByCA",
+      "ListCommands",
+      "ListCustomMetrics",
+      "ListDetectMitigationActionsTasks",
+      "ListDimensions",
+      "ListDomainConfigurations",
+      "ListFleetMetrics",
+      "ListIndices",
+      "ListJobTemplates",
+      "ListJobs",
+      "ListManagedJobTemplates",
+      "ListMitigationActions",
+      "ListOTAUpdates",
+      "ListOutgoingCertificates",
+      "ListPackageVersions",
+      "ListPackages",
+      "ListPolicies",
+      "ListPolicyPrincipals",
+      "ListPrincipalPolicies",
+      "ListProvisioningTemplates",
+      "ListRelatedResourcesForAuditFinding",
+      "ListRetainedMessages",
+      "ListRoleAliases",
+      "ListScheduledAudits",
+      "ListStreams",
+      "ListThingGroups",
+      "ListThingRegistrationTaskReports",
+      "ListThingRegistrationTasks",
+      "ListThingTypes",
+      "ListThings",
+      "ListTopicRuleDestinations",
+      "ListTopicRules",
+      "ListTunnels",
+      "ListV2LoggingLevels",
+      "OpenTunnel",
+      "PutVerificationStateOnViolation",
+      "RegisterCACertificate",
+      "RegisterCertificate",
+      "RegisterCertificateWithoutCA",
+      "RegisterThing",
+      "SetLoggingOptions",
+      "SetV2LoggingLevel",
+      "SetV2LoggingOptions",
+      "StartAuditMitigationActionsTask",
+      "StartOnDemandAuditTask",
+      "StartThingRegistrationTask",
+      "StopThingRegistrationTask",
+      "UpdateAccountAuditConfiguration",
+      "UpdateAuditSuppression",
+      "UpdateEncryptionConfiguration",
+      "UpdateEventConfigurations",
+      "UpdateIndexingConfiguration",
+      "UpdatePackageConfiguration",
+      "ValidateSecurityProfileBehaviors"
+    ],
+    "iotjobsdata": [],
     "kafka": [
       "DescribeClusterOperation",
       "DescribeClusterOperationV2",
@@ -1195,7 +1524,6 @@
       "ListCodeSigningConfigs",
       "ListEventSourceMappings",
       "ListFunctions",
-      "ListLayerVersions",
       "ListLayers",
       "ListManagedMicrovmImages",
       "ListMicrovmImages",
@@ -1204,6 +1532,27 @@
       "ListRuntimes",
       "ListWebFunctions",
       "PassNetworkConnector"
+    ],
+    "lex": [
+      "CreateTestSet",
+      "CreateUploadUrl",
+      "GetBotAliases",
+      "GetBots",
+      "GetBuiltinIntent",
+      "GetBuiltinIntents",
+      "GetBuiltinSlotTypes",
+      "GetImport",
+      "GetIntents",
+      "GetMigration",
+      "GetMigrations",
+      "GetSlotTypes",
+      "ListBots",
+      "ListBuiltInIntents",
+      "ListBuiltInSlotTypes",
+      "ListExports",
+      "ListImports",
+      "ListTestExecutions",
+      "ListTestSets"
     ],
     "macie2": [
       "AcceptInvitation",
@@ -1267,10 +1616,41 @@
       "UpdateRevealConfiguration",
       "UpdateSensitivityInspectionTemplate"
     ],
+    "mq": [
+      "CreateBroker",
+      "CreateConfiguration",
+      "DescribeBrokerEngineTypes",
+      "DescribeBrokerInstanceOptions",
+      "ListBrokers",
+      "ListConfigurations"
+    ],
     "oam": [
       "CreateSink",
       "ListLinks",
       "ListSinks"
+    ],
+    "observabilityadmin": [
+      "GetTelemetryEnrichmentStatus",
+      "GetTelemetryEvaluationStatus",
+      "GetTelemetryEvaluationStatusForOrganization",
+      "ListCentralizationRulesForOrganization",
+      "ListConnectors",
+      "ListDatasetIntegrations",
+      "ListResourceTelemetry",
+      "ListResourceTelemetryForOrganization",
+      "ListS3TableIntegrations",
+      "ListTelemetryPipelines",
+      "ListTelemetryRules",
+      "ListTelemetryRulesForOrganization",
+      "ListThirdPartyTelemetryEnrichments",
+      "StartTelemetryEnrichment",
+      "StartTelemetryEvaluation",
+      "StartTelemetryEvaluationForOrganization",
+      "StopTelemetryEnrichment",
+      "StopTelemetryEvaluation",
+      "StopTelemetryEvaluationForOrganization",
+      "TestTelemetryPipeline",
+      "ValidateTelemetryPipelineConfiguration"
     ],
     "payment-cryptography": [
       "CreateKey",
@@ -1463,6 +1843,10 @@
       "TestDNSAnswer",
       "UpdateIpGuardrailPolicy"
     ],
+    "rum": [
+      "ListAppMonitors",
+      "ListTagsForResource"
+    ],
     "s3": [
       "CreateJob",
       "CreateStorageLensGroup",
@@ -1487,6 +1871,112 @@
     "s3vectors": [
       "ListVectorBuckets"
     ],
+    "sagemaker": [
+      "CallWithBearerToken",
+      "CreateLineageGroupPolicy",
+      "DeleteLineageGroupPolicy",
+      "DeleteResourcePolicy",
+      "DescribeJobSchemaVersion",
+      "DescribeLineageGroup",
+      "DisableSagemakerServicecatalogPortfolio",
+      "EnableSagemakerServicecatalogPortfolio",
+      "ExtendTrainingPlan",
+      "GetLineageGroupPolicy",
+      "GetResourcePolicy",
+      "GetSagemakerServicecatalogPortfolioStatus",
+      "GetSearchSuggestions",
+      "ListAIBenchmarkJobs",
+      "ListAIRecommendationJobs",
+      "ListAIWorkloadConfigs",
+      "ListActions",
+      "ListAlgorithms",
+      "ListAppImageConfigs",
+      "ListApps",
+      "ListArtifacts",
+      "ListAssociations",
+      "ListAutoMLJobs",
+      "ListCandidatesForAutoMLJob",
+      "ListCapacityReservations",
+      "ListClusterExtensionVersions",
+      "ListClusterSchedulerConfigs",
+      "ListClusters",
+      "ListCodeRepositories",
+      "ListCompilationJobs",
+      "ListComputeQuotas",
+      "ListContexts",
+      "ListConversations",
+      "ListDataQualityJobDefinitions",
+      "ListDeviceFleets",
+      "ListDevices",
+      "ListDomains",
+      "ListEdgeDeploymentPlans",
+      "ListEdgePackagingJobs",
+      "ListEndpointConfigs",
+      "ListEndpoints",
+      "ListExperiments",
+      "ListFeatureGroups",
+      "ListFlowDefinitions",
+      "ListGlobalInferenceGateways",
+      "ListHubs",
+      "ListHumanLoops",
+      "ListHumanTaskUis",
+      "ListHyperParameterTuningJobs",
+      "ListImages",
+      "ListInferenceComponents",
+      "ListInferenceExperiments",
+      "ListInferenceRecommendationsJobSteps",
+      "ListInferenceRecommendationsJobs",
+      "ListInferenceRouters",
+      "ListJobSchemaVersions",
+      "ListJobs",
+      "ListLabelingJobs",
+      "ListLeaderboards",
+      "ListLineageGroups",
+      "ListMlflowApps",
+      "ListMlflowTrackingServers",
+      "ListModelBiasJobDefinitions",
+      "ListModelCards",
+      "ListModelExplainabilityJobDefinitions",
+      "ListModelMetadata",
+      "ListModelMonitorConfigs",
+      "ListModelPackageGroups",
+      "ListModelQualityJobDefinitions",
+      "ListModels",
+      "ListMonitoringAlertHistory",
+      "ListMonitoringAlerts",
+      "ListMonitoringExecutions",
+      "ListMonitoringSchedules",
+      "ListNotebookInstanceLifecycleConfigs",
+      "ListNotebookInstances",
+      "ListOptimizationJobs",
+      "ListPartnerApps",
+      "ListPipelines",
+      "ListProcessingJobs",
+      "ListProjects",
+      "ListResourceCatalogs",
+      "ListSharedModelEvents",
+      "ListSharedModels",
+      "ListSpaces",
+      "ListStageDevices",
+      "ListStudioLifecycleConfigs",
+      "ListSubscribedWorkteams",
+      "ListTrainingJobs",
+      "ListTrainingPlans",
+      "ListTrainingSessions",
+      "ListTransformJobs",
+      "ListTrialComponents",
+      "ListTrials",
+      "ListUserProfiles",
+      "ListWorkforces",
+      "ListWorkteams",
+      "PutLineageGroupPolicy",
+      "PutResourcePolicy",
+      "QueryLineage",
+      "RenderUiTemplate",
+      "Search",
+      "SearchTrainingPlanOfferings",
+      "UpdateTrainingPlan"
+    ],
     "scheduler": [
       "ListScheduleGroups",
       "ListSchedules",
@@ -1506,6 +1996,8 @@
       "CreateConnector",
       "CreateConnectorV2",
       "CreateFindingAggregator",
+      "CreateProviderDeployment",
+      "CreateProviderTenant",
       "DescribeSecurityHubV2",
       "DisableSecurityHubV2",
       "EnableSecurityHubV2",
@@ -1521,8 +2013,11 @@
       "ListConnectorsV2",
       "ListExportJobsV2",
       "ListFindingAggregators",
+      "ListProviderDeployments",
+      "ListProviderTenants",
       "ListSecurityControlDefinitions",
       "ListStandardsControlAssociations",
+      "PutProviderParameters",
       "UpdateSecurityControl"
     ],
     "ses": [
@@ -1555,6 +2050,7 @@
       "GetDeliverabilityDashboardOptions",
       "GetDomainDeliverabilityCampaign",
       "GetEmailAddressInsights",
+      "GetHealth",
       "GetIdentityDkimAttributes",
       "GetIdentityMailFromDomainAttributes",
       "GetIdentityNotificationAttributes",
@@ -1629,6 +2125,21 @@
       "ListSigningProfiles",
       "PutSigningProfile"
     ],
+    "signin": [
+      "BatchRevokeSessions",
+      "CreateTrustedIdentityPropagationApplicationForConsole",
+      "DeleteConsoleAuthorizationConfiguration",
+      "DeleteResourcePermissionStatement",
+      "GetConsoleAuthorizationConfiguration",
+      "GetResourcePolicy",
+      "GetSession",
+      "ListResourcePermissionStatements",
+      "ListSessions",
+      "ListTrustedIdentityPropagationApplicationsForConsole",
+      "PutConsoleAuthorizationConfiguration",
+      "PutResourcePermissionStatement"
+    ],
+    "sso-oauth": [],
     "xray": [
       "BatchGetTraceSummaryById",
       "BatchGetTraces",
@@ -1817,7 +2328,13 @@
       "GetObjectAttributes": {
         "parameter": "versionId",
         "without": "s3:GetObject",
-        "with": "s3:GetObjectVersion"
+        "with": "s3:GetObjectVersion",
+        "alsoWith": [
+          "s3:GetObjectVersionAttributes"
+        ],
+        "alsoWithout": [
+          "s3:GetObjectAttributes"
+        ]
       },
       "GetObjectTagging": {
         "parameter": "versionId",
@@ -1882,11 +2399,1101 @@
     }
   },
   "companions": {
+    "apigateway": {
+      "CreateDomainName": [
+        {
+          "action": "apigateway:AddCertificateToDomain",
+          "member": "mutualTlsAuthentication",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNamePolicy",
+          "member": "policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateDomainNameAccessAssociation": [
+        {
+          "action": "apigateway:CreateAccessAssociation",
+          "member": "domainNameArn",
+          "on": [
+            "domainNameArn"
+          ],
+          "types": [
+            "PrivateDomainName"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreatePortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "member": "includedPortalProductArns.*",
+          "on": [
+            "includedPortalProductArns.*"
+          ],
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteDomainName": [
+        {
+          "action": "apigateway:RemoveCertificateFromDomain",
+          "held": "mutualTlsAuthentication",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ImportRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "x-amazon-apigateway-policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PreviewPortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "held": "includedPortalProductArns",
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PublishPortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "held": "includedPortalProductArns",
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "x-amazon-apigateway-policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "TagResource": [
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource_arn",
+          "on": [
+            "/resource_arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource-arn",
+          "on": [
+            "/resource-arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UntagResource": [
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource_arn",
+          "on": [
+            "/resource_arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource-arn",
+          "on": [
+            "/resource-arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateDomainName": [
+        {
+          "action": "apigateway:AddCertificateToDomain",
+          "member": "patchOperations[path=/mutualTlsAuthentication].op",
+          "values": [
+            "add"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:RemoveCertificateFromDomain",
+          "member": "patchOperations[path=/mutualTlsAuthentication].op",
+          "values": [
+            "remove"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNameManagementPolicy",
+          "member": "patchOperations[path=/managementPolicy].op",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNamePolicy",
+          "member": "patchOperations[path=/policy].op",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdatePortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "member": "includedPortalProductArns.*",
+          "on": [
+            "includedPortalProductArns.*"
+          ],
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "patchOperations[path=/policy].op",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "bedrock": {
+      "Converse": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ConverseStream": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteOrganizationDataRetentionStorage": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "member": "/modelProvider",
+          "values": [
+            "anthropic",
+            "openai"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteProjectDataRetentionStorage": [
+        {
+          "action": "bedrock:UpdateProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetOrganizationDataRetentionStorage": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "member": "/modelProvider",
+          "values": [
+            "anthropic",
+            "openai"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetProjectDataRetentionStorage": [
+        {
+          "action": "bedrock:UpdateProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetTrustedAccessProgramOrganizationEnrollment": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "InvokeModel": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "InvokeModelWithResponseStream": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutOrganizationDataRetentionStorage": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "member": "/modelProvider",
+          "values": [
+            "anthropic",
+            "openai"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutProjectDataRetentionStorage": [
+        {
+          "action": "bedrock:UpdateProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetProject",
+          "member": "/modelProvider",
+          "values": [
+            "openai"
+          ],
+          "types": [
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutTrustedAccessProgramOrganizationEnrollment": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "Rerank": [
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RetrieveAndGenerate": [
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RetrieveAndGenerateStream": [
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:Rerank",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:InvokeModel",
+          "member": "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+          "on": [
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.managedSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn",
+            "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration.retrievalConfiguration.vectorSearchConfiguration.rerankingConfiguration.bedrockRerankingConfiguration.modelConfiguration.modelArn"
+          ],
+          "types": [
+            "application-inference-profile",
+            "async-invoke",
+            "bedrock-marketplace-model-endpoint",
+            "custom-model-deployment",
+            "default-prompt-router",
+            "foundation-model",
+            "imported-model",
+            "inference-profile",
+            "project",
+            "prompt-router",
+            "provisioned-model",
+            "smart-router",
+            "system-tool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "StartTrustedAccessProgramOrganizationApplication": [
+        {
+          "action": "organizations:DescribeOrganization",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "cloudfront": {
+      "CopyDistribution": [
+        {
+          "action": "cloudfront:CreateDistribution",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:GetDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateDistributionWithStagingConfig": [
+        {
+          "action": "cloudfront:GetDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:UpdateDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "cloudwatch": {
       "QueryMetrics": [
         {
           "action": "cloudwatch:ListMetrics",
           "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "codeartifact": {
+      "GetAuthorizationToken": [
+        {
+          "action": "sts:GetServiceBearerToken",
+          "always": true,
+          "anyResource": true,
+          "keys": {
+            "sts:AWSServiceName": {
+              "value": "codeartifact.amazonaws.com"
+            },
+            "sts:DurationSeconds": {
+              "member": "?duration"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "dsql": {
+      "CreateCluster": [
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "on": [
+            "multiRegionProperties.clusters.*"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutWitnessRegion",
+          "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateCluster": [
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "on": [
+            "multiRegionProperties.clusters.*"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "dynamodb": {
+      "CreateTable": [
+        {
+          "action": "dynamodb:PutResourcePolicy",
+          "member": "ResourcePolicy",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "elasticache": {
+      "DeleteReplicationGroup": [
+        {
+          "action": "elasticache:CreateSnapshot",
+          "member": "FinalSnapshotIdentifier",
+          "types": [
+            "replicationgroup",
+            "snapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteServerlessCache": [
+        {
+          "action": "elasticache:CreateServerlessCacheSnapshot",
+          "member": "FinalSnapshotName",
+          "types": [
+            "serverlesscache",
+            "serverlesscachesnapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "emr-serverless": {
+      "GetDashboardForJobRun": [
+        {
+          "action": "emr-serverless:AccessSystemProfileLogs",
+          "member": "?accessSystemProfileLogs",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "jobRun"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "logs": {
+      "FilterLogEvents": [
+        {
+          "action": "logs:Unmask",
+          "member": "unmask",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "log-group"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetLogRecord": [
+        {
+          "action": "logs:Unmask",
+          "member": "unmask",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "log-group"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "memorydb": {
+      "DeleteCluster": [
+        {
+          "action": "memorydb:CreateSnapshot",
+          "member": "FinalSnapshotName",
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "rds": {
+      "CreateDBCluster": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteDBCluster": [
+        {
+          "action": "rds:DeleteDBInstance",
+          "member": "DeleteDBInstances",
+          "values": [
+            "true"
+          ],
+          "held": "DBClusterMembers.DBInstanceIdentifier",
+          "types": [
+            "db"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ModifyDBCluster": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RestoreDBClusterFromSnapshot": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RestoreDBClusterToPointInTime": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "StopDBInstance": [
+        {
+          "action": "rds:CreateDBSnapshot",
+          "member": "DBSnapshotIdentifier",
+          "types": [
+            "db",
+            "snapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "s3": {
+      "CopyObject": [
+        {
+          "action": "s3:GetObjectAnnotation",
+          "member": "AnnotationDirective",
+          "header": "x-amz-object-annotation-directive",
+          "types": [
+            "accesspointobject",
+            "object"
+          ],
+          "values": [
+            "COPY"
+          ],
+          "default": "COPY",
+          "source": true,
+          "copied": true,
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:PutObjectAnnotation",
+          "member": "AnnotationDirective",
+          "header": "x-amz-object-annotation-directive",
+          "types": [
+            "accesspointobject",
+            "object"
+          ],
+          "values": [
+            "COPY"
+          ],
+          "default": "COPY",
+          "copied": true,
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:PutObjectAcl",
+          "member": "ACL",
+          "header": "x-amz-acl",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateBucket": [
+        {
+          "action": "s3:PutBucketAcl",
+          "member": "ACL",
+          "header": "x-amz-acl",
+          "values": [
+            "public-read",
+            "public-read-write",
+            "authenticated-read"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:PutBucketObjectLockConfiguration",
+          "member": "ObjectLockEnabledForBucket",
+          "header": "x-amz-bucket-object-lock-enabled",
+          "values": [
+            "true"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:PutBucketVersioning",
+          "member": "ObjectLockEnabledForBucket",
+          "header": "x-amz-bucket-object-lock-enabled",
+          "values": [
+            "true"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:PutBucketOwnershipControls",
+          "member": "ObjectOwnership",
+          "header": "x-amz-object-ownership",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateMultipartUpload": [
+        {
+          "action": "s3:PutObjectAcl",
+          "member": "ACL",
+          "header": "x-amz-acl",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutObject": [
+        {
+          "action": "s3:PutObjectAcl",
+          "member": "ACL",
+          "header": "x-amz-acl",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "s3tables": {
+      "CreateTable": [
+        {
+          "action": "s3tables:PutTableData",
+          "member": "metadata",
+          "types": [
+            "Table"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableEncryption",
+          "member": "encryptionConfiguration",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableStorageClass",
+          "member": "storageClassConfiguration",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateTableBucket": [
+        {
+          "action": "s3tables:PutTableBucketEncryption",
+          "member": "encryptionConfiguration",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableBucketStorageClass",
+          "member": "storageClassConfiguration",
           "callerPolicyWhenChained": false
         }
       ]
@@ -1903,6 +3510,35 @@
         {
           "action": "secretsmanager:ReplicateSecretToRegions",
           "member": "AddReplicaRegions",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "states": {
+      "TestState": [
+        {
+          "action": "states:RevealSecrets",
+          "member": "revealSecrets",
+          "values": [
+            "true"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "storagegateway": {
+      "AssignTapePool": [
+        {
+          "action": "storagegateway:BypassGovernanceRetention",
+          "member": "BypassGovernanceRetention",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "tapepool"
+          ],
           "callerPolicyWhenChained": false
         }
       ]
@@ -1951,11 +3587,78 @@
     }
   },
   "perEntry": {
+    "s3": {
+      "DeleteObjects": [
+        {
+          "action": "s3:DeleteObject",
+          "type": "object",
+          "versioned": {
+            "member": "VersionId",
+            "with": "s3:DeleteObjectVersion"
+          }
+        }
+      ]
+    },
     "secretsmanager": {
       "BatchGetSecretValue": [
         {
           "action": "secretsmanager:GetSecretValue",
           "type": "Secret"
+        }
+      ]
+    }
+  },
+  "preconditions": {
+    "s3": {
+      "CompleteMultipartUpload": [
+        {
+          "action": "s3:GetObject",
+          "member": "IfMatch",
+          "header": "If-Match",
+          "requires": {
+            "query": [
+              "uploadId"
+            ]
+          }
+        }
+      ],
+      "CopyObject": [
+        {
+          "action": "s3:GetObject",
+          "member": "IfMatch",
+          "header": "If-Match",
+          "requires": {
+            "headers": [
+              "x-amz-copy-source"
+            ]
+          }
+        }
+      ],
+      "DeleteObject": [
+        {
+          "action": "s3:GetObject",
+          "member": "IfMatch",
+          "header": "If-Match",
+          "except": [
+            "*"
+          ]
+        }
+      ],
+      "DeleteObjects": [
+        {
+          "action": "s3:GetObject",
+          "member": "ETag",
+          "entries": "Delete.Objects",
+          "except": [
+            "*"
+          ]
+        }
+      ],
+      "PutObject": [
+        {
+          "action": "s3:GetObject",
+          "member": "IfMatch",
+          "header": "If-Match"
         }
       ]
     }
@@ -1968,6 +3671,1201 @@
           "action": "lambda:ListTags"
         }
       ]
+    },
+    "s3": {
+      "GetObject": [
+        {
+          "member": "ObjectLockEventHold",
+          "action": "s3:GetObjectRetention",
+          "header": "x-amz-object-lock-event-hold"
+        },
+        {
+          "member": "ObjectLockLegalHoldStatus",
+          "action": "s3:GetObjectLegalHold",
+          "header": "x-amz-object-lock-legal-hold"
+        }
+      ],
+      "HeadObject": [
+        {
+          "member": "ObjectLockEventHold",
+          "action": "s3:GetObjectRetention",
+          "header": "x-amz-object-lock-event-hold"
+        },
+        {
+          "member": "ObjectLockLegalHoldStatus",
+          "action": "s3:GetObjectLegalHold",
+          "header": "x-amz-object-lock-legal-hold"
+        },
+        {
+          "member": "ObjectLockMode",
+          "action": "s3:GetObjectRetention",
+          "header": "x-amz-object-lock-mode"
+        },
+        {
+          "member": "ObjectLockRetainUntilDate",
+          "action": "s3:GetObjectRetention",
+          "header": "x-amz-object-lock-retain-until-date"
+        }
+      ]
     }
+  },
+  "conditionallyRequired": {
+    "s3": {
+      "CopyObject": [
+        "s3:PutObjectAcl",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging"
+      ],
+      "CreateBucket": [
+        "s3:PutBucketAcl",
+        "s3:PutBucketObjectLockConfiguration",
+        "s3:PutBucketOwnershipControls",
+        "s3:PutBucketVersioning"
+      ],
+      "CreateMultipartUpload": [
+        "s3:PutObjectAcl",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging"
+      ],
+      "CreateStorageLensGroup": [
+        "s3:TagResource"
+      ],
+      "DeleteObject": [
+        "s3:BypassGovernanceRetention"
+      ],
+      "DeleteObjects": [
+        "s3:BypassGovernanceRetention"
+      ],
+      "GetObject": [
+        "s3:GetObjectLegalHold",
+        "s3:GetObjectRetention",
+        "s3:GetObjectTagging"
+      ],
+      "HeadObject": [
+        "s3:GetObjectLegalHold",
+        "s3:GetObjectRetention"
+      ],
+      "ListObjects": [
+        "s3:GetObjectAcl"
+      ],
+      "ListObjectsV2": [
+        "s3:GetObjectAcl"
+      ],
+      "PutObject": [
+        "s3:PutObjectAcl",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging"
+      ],
+      "PutObjectRetention": [
+        "s3:BypassGovernanceRetention"
+      ]
+    }
+  },
+  "governanceBypass": {
+    "s3": {
+      "DeleteObject": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      },
+      "DeleteObjects": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      },
+      "PutObjectRetention": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      }
+    }
+  },
+  "missingObject": {
+    "s3": {
+      "GetObject": "s3:ListBucket",
+      "GetObjectAttributes": "s3:ListBucket",
+      "HeadObject": "s3:ListBucket"
+    }
+  },
+  "settingHeaders": {
+    "s3": {
+      "CopyObject": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
+      ],
+      "CreateBucket": [
+        {
+          "action": "s3:PutBucketAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write",
+            "x-amz-grant-write-acp"
+          ]
+        }
+      ],
+      "CreateMultipartUpload": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
+      ],
+      "PutObject": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
+      ]
+    }
+  },
+  "forwarded": {
+    "s3": {
+      "CompleteMultipartUpload": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        }
+      ],
+      "CopyObject": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "source": true,
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        }
+      ],
+      "CreateMultipartUpload": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        }
+      ],
+      "GetObject": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        }
+      ],
+      "GetObjectAttributes": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        }
+      ],
+      "ListParts": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        }
+      ],
+      "PutObject": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        }
+      ],
+      "SelectObjectContent": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        }
+      ],
+      "UploadPart": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        }
+      ],
+      "UploadPartCopy": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "source": true,
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object",
+            "bucketKeyArn": "bucket",
+            "provided": true
+          }
+        }
+      ]
+    },
+    "states": {
+      "CreateActivity": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states"
+        }
+      ],
+      "CreateStateMachine": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DescribeExecution": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DescribeStateMachine": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DescribeStateMachineForExecution": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetActivityTask": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:activityArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetExecutionHistory": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "StartSyncExecution": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "UpdateStateMachine": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ]
+    },
+    "ssm": {
+      "GetParameter": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ssm",
+          "when": {
+            "member": "WithDecryption",
+            "value": true
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "PARAMETER_ARN",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetParameterHistory": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ssm",
+          "when": {
+            "member": "WithDecryption",
+            "value": true
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "PARAMETER_ARN",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetParameters": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ssm",
+          "when": {
+            "member": "WithDecryption",
+            "value": true
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "PARAMETER_ARN",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetParametersByPath": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ssm",
+          "when": {
+            "member": "WithDecryption",
+            "value": true
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "PARAMETER_ARN",
+            "arn": "resource"
+          }
+        }
+      ]
+    }
+  },
+  "secretReferences": {
+    "ssm:GetParameter": {
+      "action": "secretsmanager:GetSecretValue",
+      "type": "Secret",
+      "path": "/aws/reference/secretsmanager/"
+    },
+    "ssm:GetParameters": {
+      "action": "secretsmanager:GetSecretValue",
+      "type": "Secret",
+      "path": "/aws/reference/secretsmanager/"
+    }
+  },
+  "withoutPermissions": {
+    "sts:GetCallerIdentity": "No permissions are required to perform this operation.",
+    "sts:GetSessionToken": "No permissions are required for users to perform this operation."
+  },
+  "neededOn": {
+    "secretsmanager": {
+      "RotateSecret": {
+        "RotationLambdaARN": [
+          "lambda:InvokeFunction"
+        ]
+      }
+    }
+  },
+  "postObject": [
+    "s3:PutObject"
+  ],
+  "serviceGrants": {
+    "iam": {
+      "sns": [
+        "sns:Publish"
+      ]
+    },
+    "s3": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
+      ]
+    },
+    "ses": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "s3": [
+        "s3:PutObject"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "sns": {
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
+      ]
+    }
+  },
+  "loadBalancerLogDelivery": {
+    "service": "logdelivery.elasticloadbalancing.amazonaws.com",
+    "action": "s3:PutObject",
+    "legacyAccounts": {
+      "af-south-1": "098369216593",
+      "ap-east-1": "754344448648",
+      "ap-northeast-1": "582318560864",
+      "ap-northeast-2": "600734575887",
+      "ap-northeast-3": "383597477331",
+      "ap-south-1": "718504428378",
+      "ap-southeast-1": "114774131450",
+      "ap-southeast-2": "783225319266",
+      "ap-southeast-3": "589379963580",
+      "ca-central-1": "985666609251",
+      "eu-central-1": "054676820928",
+      "eu-north-1": "897822967062",
+      "eu-south-1": "635631232127",
+      "eu-west-1": "156460612806",
+      "eu-west-2": "652711504416",
+      "eu-west-3": "009996457667",
+      "me-south-1": "076674570225",
+      "sa-east-1": "507241528517",
+      "us-east-1": "127311923021",
+      "us-east-2": "033677994240",
+      "us-gov-east-1": "190560391635",
+      "us-gov-west-1": "048591011584",
+      "us-west-1": "027434742980",
+      "us-west-2": "797873946194"
+    }
+  },
+  "subscriberDelivery": {
+    "targets": {
+      "firehose": "firehose:PutRecordBatch",
+      "kinesis": "kinesis:PutRecords",
+      "lambda": "lambda:Invoke",
+      "sns": "sns:PublishBatch",
+      "sqs": "sqs:SendMessageBatch"
+    },
+    "deadLetter": "sqs:SendMessage"
+  },
+  "executionRole": {
+    "states": {
+      "Activity Task": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:activityArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:activityArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "Asynchronous Express": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "Standard": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "Synchronous Express": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ]
+    }
+  },
+  "webIdentityClaims": {
+    "default": [
+      {
+        "key": "amr",
+        "claim": "amr"
+      },
+      {
+        "key": "aud",
+        "claim": "azp",
+        "otherwise": "aud"
+      },
+      {
+        "key": "email",
+        "claim": "email"
+      },
+      {
+        "key": "oaud",
+        "claim": "aud"
+      },
+      {
+        "key": "sub",
+        "claim": "sub"
+      }
+    ],
+    "audience": [
+      "azp",
+      "aud"
+    ]
+  },
+  "webIdentitySession": {
+    "name": {
+      "claim": "https://aws.amazon.com/role_session_name",
+      "member": "RoleSessionName",
+      "refused": "ValidationError",
+      "invalid": "InvalidIdentityToken"
+    },
+    "duration": {
+      "claim": "https://aws.amazon.com/session_duration",
+      "member": "DurationSeconds",
+      "least": 900,
+      "most": 43200,
+      "invalid": "InvalidIdentityToken"
+    },
+    "role": {
+      "claim": "https://aws.amazon.com/roles",
+      "member": "RoleArn",
+      "invalid": "InvalidIdentityToken",
+      "key": "sts:RoleAuthorizedByIdp",
+      "authorized": "true",
+      "unclaimed": "false",
+      "delimiter": ";"
+    }
+  },
+  "functionUrlInvocation": {
+    "actions": [
+      {
+        "action": "lambda:InvokeFunctionUrl",
+        "keys": {
+          "lambda:FunctionArn": {
+            "member": "FunctionArn"
+          },
+          "lambda:FunctionUrlAuthType": {
+            "member": "AuthType"
+          }
+        }
+      },
+      {
+        "action": "lambda:InvokeFunction",
+        "keys": {
+          "lambda:InvokedViaFunctionUrl": {
+            "value": "true"
+          }
+        }
+      }
+    ]
+  },
+  "executeApiInvocation": {
+    "action": "execute-api:Invoke",
+    "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}",
+    "connections": {
+      "action": "execute-api:ManageConnections",
+      "resource": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}"
+    },
+    "authorizerPolicy": "execute-api:Invoke"
+  },
+  "eventSourceMappingRoleActions": {
+    "sqs": [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes"
+    ]
+  },
+  "authTokens": {
+    "dsql": {
+      "action": "dsql:DbConnect",
+      "contextKeys": {
+        "Cluster": [
+          "aws:SourceVpc",
+          "aws:SourceIp"
+        ]
+      },
+      "roles": {
+        "admin": "dsql:DbConnectAdmin"
+      }
+    },
+    "elasticache": {
+      "action": "elasticache:Connect",
+      "contextKeys": {
+        "replicationgroup": [
+          "aws:SourceIp",
+          "aws:ResourceTag/%s"
+        ],
+        "serverlesscache": [
+          "aws:VpcSourceIp",
+          "aws:SourceVpc",
+          "aws:SourceVpce",
+          "aws:CurrentTime",
+          "aws:EpochTime",
+          "aws:ResourceTag/%s"
+        ]
+      },
+      "roles": {}
+    },
+    "memorydb": {
+      "action": "memorydb:Connect",
+      "contextKeys": {},
+      "roles": {}
+    },
+    "rds-db": {
+      "action": "rds-db:connect",
+      "contextKeys": {},
+      "roles": {}
+    }
+  },
+  "bearerTokens": {
+    "bedrock": {
+      "action": "bedrock:CallWithBearerToken",
+      "conditionKey": "bedrock:BearerTokenType",
+      "longTerm": "LONG_TERM",
+      "shortTerm": "SHORT_TERM"
+    },
+    "bedrock-mantle": {
+      "action": "bedrock-mantle:CallWithBearerToken",
+      "conditionKey": "bedrock-mantle:BearerTokenType",
+      "longTerm": "LONG_TERM",
+      "shortTerm": "SHORT_TERM"
+    }
+  },
+  "packageEndpoints": {
+    "codeartifact": {
+      "read": [
+        {
+          "action": "codeartifact:ReadFromRepository",
+          "resourceType": "repository"
+        }
+      ],
+      "publish": [
+        {
+          "action": "codeartifact:PublishPackageVersion",
+          "resourceType": "package"
+        }
+      ],
+      "formatPublish": {
+        "maven": [
+          {
+            "action": "codeartifact:PutPackageMetadata",
+            "resourceType": "package"
+          }
+        ],
+        "nuget": [
+          {
+            "action": "codeartifact:ReadFromRepository",
+            "resourceType": "repository"
+          }
+        ]
+      },
+      "tagChange": {
+        "npm": [
+          {
+            "action": "codeartifact:PutPackageMetadata",
+            "resourceType": "package"
+          }
+        ]
+      }
+    }
+  },
+  "scopeNamespaces": {
+    "IoTSecuredTunneling": "iot",
+    "a2i-runtime.sagemaker": "sagemaker",
+    "abuse-signal": "abuse",
+    "accessanalyzer": "access-analyzer",
+    "account-access-runtime": "account-access",
+    "admin.wickr": "wickr",
+    "agent-registry-control": "agent-registry",
+    "agreement-marketplace": "aws-marketplace",
+    "amp": "aps",
+    "api.detective": "detective",
+    "api.ecr": "ecr",
+    "api.ecr-public": "ecr-public",
+    "api.iotdeviceadvisor": "iotdeviceadvisor",
+    "api.iotmanagedintegrations": "iotmanagedintegrations",
+    "api.iotwireless": "iotwireless",
+    "api.mediatailor": "mediatailor",
+    "api.pricing": "pricing",
+    "api.sagemaker": "sagemaker",
+    "api.tunneling.iot": "iot",
+    "apigatewaymanagementapi": "execute-api",
+    "apigatewayv2": "apigateway",
+    "appconfigcloudextension": "appconfig",
+    "appconfigdata": "appconfig",
+    "appintegrations": "app-integrations",
+    "application-insights": "applicationinsights",
+    "appstream2": "appstream",
+    "awsssoportal": "sso",
+    "backupsearch": "backup-search",
+    "bedrock-agent": "bedrock",
+    "bedrock-agent-runtime": "bedrock",
+    "bedrock-agentcore-control": "bedrock-agentcore",
+    "bedrock-data-automation": "bedrock",
+    "bedrock-data-automation-runtime": "bedrock",
+    "bedrock-runtime": "bedrock",
+    "cassandra-streams": "cassandra",
+    "catalog.marketplace": "aws-marketplace",
+    "chime-sdk-identity": "chime",
+    "chime-sdk-media-pipelines": "chime",
+    "chime-sdk-meetings": "chime",
+    "chime-sdk-messaging": "chime",
+    "chime-sdk-voice": "chime",
+    "cleanroomsml": "cleanrooms-ml",
+    "cloudcontrol": "cloudformation",
+    "cloudcontrolapi": "cloudformation",
+    "cloudhsmv2": "cloudhsm",
+    "cloudsearchdomain": "cloudsearch",
+    "cloudwatch-omni": "cloudwatch",
+    "cloudwatchomni": "cloudwatch",
+    "codeguruprofiler": "codeguru-profiler",
+    "compute-optimizer-automation": "aco-automation",
+    "connect-contact-lens": "connect",
+    "connectcampaigns": "connect-campaigns",
+    "connectcampaignsv2": "connect-campaigns",
+    "connectcases": "cases",
+    "connecthealth": "health-agent",
+    "connectparticipant": "connect",
+    "connectscheduling": "connect",
+    "contact-lens": "connect",
+    "controlplane.payment-cryptography": "payment-cryptography",
+    "credentialbroker-control": "credentialbroker",
+    "customer-profiles": "profile",
+    "data-ats.iot": "iot",
+    "data-signer": "signer",
+    "data.jobs.iot": "iotjobsdata",
+    "data.mediastore": "mediastore",
+    "data.qapps": "qapps",
+    "dataplane.payment-cryptography": "payment-cryptography",
+    "deployment-marketplace": "aws-marketplace",
+    "devops-agent": "aidevops",
+    "discovery-marketplace": "aws-marketplace",
+    "docdb": "rds",
+    "dynamodbstreams": "dynamodb",
+    "edge.sagemaker": "sagemaker",
+    "efs": "elasticfilesystem",
+    "elb": "elasticloadbalancing",
+    "elb-proxy": "elasticloadbalancing",
+    "elbv2": "elasticloadbalancing",
+    "elementalinference": "elemental-inference",
+    "email": "ses",
+    "emr": "elasticmapreduce",
+    "endusermessaging": "end-user-messaging",
+    "entitlement.marketplace": "aws-marketplace",
+    "eventbridgev2": "events",
+    "eventsv2": "events",
+    "featurestore-runtime.sagemaker": "sagemaker",
+    "forecastquery": "forecast",
+    "gateway-runtime.sagemaker": "sagemaker",
+    "greengrassv2": "greengrass",
+    "iam-toolbox": "iam",
+    "identity-chime": "chime",
+    "inferencerouter-runtime.sagemaker": "sagemaker",
+    "ingest.timestream": "timestream",
+    "iot-data": "iot",
+    "iot-jobs-data": "iotjobsdata",
+    "iot-managed-integrations": "iotmanagedintegrations",
+    "iotdata": "iot",
+    "iotsecuretunneling": "iot",
+    "ivs-realtime": "ivs",
+    "ivsrealtime": "ivs",
+    "job-runtime.sagemaker": "sagemaker",
+    "keyspaces": "cassandra",
+    "keyspacesstreams": "cassandra",
+    "kinesis-video-archived-media": "kinesisvideo",
+    "kinesis-video-media": "kinesisvideo",
+    "kinesis-video-signaling": "kinesisvideo",
+    "kinesis-video-webrtc-storage": "kinesisvideo",
+    "kinesisanalyticsv2": "kinesisanalytics",
+    "lambda-core": "lambda",
+    "lambda-microvms": "lambda",
+    "lambda-web": "lambda",
+    "launch-wizard": "launchwizard",
+    "lex-models": "lex",
+    "lex-runtime": "lex",
+    "lexv2-models": "lex",
+    "lexv2-runtime": "lex",
+    "location": "geo",
+    "mail-manager": "ses",
+    "mailmanager": "ses",
+    "marketplace-agreement": "aws-marketplace",
+    "marketplace-catalog": "aws-marketplace",
+    "marketplace-deployment": "aws-marketplace",
+    "marketplace-discovery": "aws-marketplace",
+    "marketplace-entitlement": "aws-marketplace",
+    "marketplace-reporting": "aws-marketplace",
+    "media-pipelines-chime": "chime",
+    "mediastore-data": "mediastore",
+    "meetings-chime": "chime",
+    "memory-db": "memorydb",
+    "messaging-chime": "chime",
+    "metering.marketplace": "aws-marketplace",
+    "meteringmarketplace": "aws-marketplace",
+    "metrics.sagemaker": "sagemaker",
+    "migration-hub-refactor-spaces": "refactor-spaces",
+    "migrationhub-config": "mgh",
+    "migrationhuborchestrator": "migrationhub-orchestrator",
+    "migrationhubstrategy": "migrationhub-strategy",
+    "models-v2-lex": "lex",
+    "models.lex": "lex",
+    "monitoring": "cloudwatch",
+    "mturk": "mechanicalturk",
+    "mturk-requester": "mechanicalturk",
+    "mwaa": "airflow",
+    "mwaa-serverless": "airflow-serverless",
+    "neptune": "rds",
+    "neptunedata": "neptune-db",
+    "notificationscontacts": "notifications-contacts",
+    "oidc": "sso-oauth",
+    "opensearchmemory": "osm",
+    "opensearchserverless": "aoss",
+    "participant.connect": "connect",
+    "partnercentral-account": "partnercentral",
+    "partnercentral-analytics": "partnercentral",
+    "partnercentral-benefits": "partnercentral",
+    "partnercentral-channel": "partnercentral",
+    "partnercentral-marketing": "partnercentral",
+    "partnercentral-prm": "partnercentral",
+    "partnercentral-revenue-measurement": "partnercentral",
+    "partnercentral-selling": "partnercentral",
+    "payment-cryptography-data": "payment-cryptography",
+    "personalize-events": "personalize",
+    "personalize-runtime": "personalize",
+    "pinpoint": "mobiletargeting",
+    "pinpoint-email": "ses",
+    "pinpoint-sms-voice": "sms-voice",
+    "pinpoint-sms-voice-v2": "sms-voice",
+    "portal.sso": "sso",
+    "pricing-plan-manager": "pricingplanmanager",
+    "qconnect": "wisdom",
+    "query.timestream": "timestream",
+    "reporting-marketplace": "aws-marketplace",
+    "resiliencehubv2": "resiliencehub",
+    "resourcegroupstaggingapi": "tag",
+    "runtime-v2-lex": "lex",
+    "runtime.lex": "lex",
+    "runtime.sagemaker": "sagemaker",
+    "s3-control": "s3",
+    "s3control": "s3",
+    "s3outposts": "s3-outposts",
+    "sagemaker-a2i-runtime": "sagemaker",
+    "sagemaker-edge": "sagemaker",
+    "sagemaker-featurestore-runtime": "sagemaker",
+    "sagemaker-gateway-runtime": "sagemaker",
+    "sagemaker-inference-router-runtime": "sagemaker",
+    "sagemaker-metrics": "sagemaker",
+    "sagemaker-runtime": "sagemaker",
+    "sagemakerjobruntime": "sagemaker",
+    "sagemakertrainingsessionruntime": "sagemaker",
+    "service-quotas": "servicequotas",
+    "servicecatalog-appregistry": "servicecatalog",
+    "sesv2": "ses",
+    "signer-data": "signer",
+    "simpledbv2": "sdb",
+    "sms-voice.pinpoint": "sms-voice",
+    "socialmessaging": "social-messaging",
+    "sso-admin": "sso",
+    "sso-oidc": "sso-oauth",
+    "stepfunctions": "states",
+    "streams.dynamodb": "dynamodb",
+    "supplychain": "scn",
+    "support-app": "supportapp",
+    "tagging": "tag",
+    "taxsettings": "tax",
+    "timestream-query": "timestream",
+    "timestream-write": "timestream",
+    "training-session-runtime.sagemaker": "sagemaker",
+    "voice-chime": "chime",
+    "voice-id": "voiceid",
+    "workspaces-thin-client": "thinclient"
   }
 }

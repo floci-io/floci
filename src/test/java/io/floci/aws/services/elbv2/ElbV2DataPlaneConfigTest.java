@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.PoolOptions;
@@ -72,7 +73,7 @@ class ElbV2DataPlaneConfigTest {
     }
 
     private static ElbV2DataPlane plane(int seconds) {
-        ElbV2DataPlane plane = new ElbV2DataPlane();
+        ElbV2DataPlane plane = new ElbV2DataPlane(new ProxyPeerAddresses());
         plane.config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(plane.config.services().elbv2().backendKeepAliveTimeoutSeconds()).thenReturn(seconds);
         return plane;

@@ -9,6 +9,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.lambda.HotReloadPathPolicy;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
@@ -504,7 +505,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The form LambdaService stores a hot-reload host path in: normalized, so {@code /a/../b/}
      * and {@code /b} are the same mount, and rendered as the POSIX path Docker receives
-     * ({@link LambdaService#toDockerHostPath}), so the identity agrees with
+     * ({@link HotReloadPathPolicy#toDockerHostPath}), so the identity agrees with
      * {@code getHotReloadHostPath()} on every host separator. Identities and change detection use
      * it so a redeploy that only rewrites the path spelling, or a function adopted from a direct
      * CreateFunction, is not mistaken for a code change. The raw key still goes to Lambda, which
@@ -512,7 +513,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
      */
     private static String canonicalHotReloadPath(String s3Key) {
         try {
-            return LambdaService.toDockerHostPath(Path.of(s3Key).normalize());
+            return HotReloadPathPolicy.toDockerHostPath(Path.of(s3Key).normalize());
         } catch (InvalidPathException e) {
             return s3Key;
         }

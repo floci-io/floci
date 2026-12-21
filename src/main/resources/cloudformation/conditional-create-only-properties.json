@@ -1,4 +1,7 @@
 {
+  "AWS::RDS::DBCluster": [
+    "AvailabilityZones"
+  ],
   "AWS::SES::ConfigurationSetEventDestination": [
     "EventDestination/Name"
   ]

@@ -1,0 +1,18 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/solutions/latest/instance-scheduler-on-aws/troubleshooting.html"
+    ],
+    "fetcher": "tools/aws/fetch_instance_scheduler_permissions.py",
+    "retrieved": "2026-12-20",
+    "note": "Each problem of the troubleshooting page reporting AccessDenied errors, its heading and paragraph copied as they stand, with the operation the paragraph says was refused and the action it says was missing."
+  },
+  "refusals": [
+    {
+      "problem": "Problem: RDS Instances not stopping when Create RDS Snapshots is Enabled",
+      "paragraph": "RDS Instances are not being stopped and the solution\u2019s scheduler logs are reporting (AccessDenied) errors when calling the StopDBInstance operation due to not having rds:CreateDBSnapshot permission.",
+      "operation": "StopDBInstance",
+      "action": "rds:CreateDBSnapshot"
+    }
+  ]
+}

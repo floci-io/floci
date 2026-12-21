@@ -14,10 +14,13 @@ import java.time.Instant;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class PointInTimeChange {
 
+    public static final int CURRENT_ITEM_KEY_VERSION = 1;
+
     private long sequence;
     private Instant time;
     private String itemKey;
     private JsonNode oldItem;
+    private int itemKeyVersion;
 
     public PointInTimeChange() {
     }
@@ -27,6 +30,7 @@ public class PointInTimeChange {
         this.time = time;
         this.itemKey = itemKey;
         this.oldItem = oldItem;
+        this.itemKeyVersion = CURRENT_ITEM_KEY_VERSION;
     }
 
     public long getSequence() { return sequence; }
@@ -37,6 +41,9 @@ public class PointInTimeChange {
 
     public String getItemKey() { return itemKey; }
     public void setItemKey(String itemKey) { this.itemKey = itemKey; }
+
+    public int getItemKeyVersion() { return itemKeyVersion; }
+    public void setItemKeyVersion(int itemKeyVersion) { this.itemKeyVersion = itemKeyVersion; }
 
     public JsonNode getOldItem() { return oldItem; }
     // Jackson reads a stored null into a JsonNode as NullNode.

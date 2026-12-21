@@ -1,8 +1,8 @@
 package io.floci.aws.services.eventbridge;
 
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;

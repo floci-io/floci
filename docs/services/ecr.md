@@ -23,8 +23,8 @@
 | `DescribeRepositories` | Page repositories or fetch by name |
 | `DeleteRepository` | Delete a repository (with `force=true` semantics for non-empty repos) |
 | `GetAuthorizationToken` | Returns a docker-login token + proxy endpoint |
-| `ListImages` | Enumerate paginated tags and digests in a repository, tagged and untagged, filtered by `tagStatus` |
-| `DescribeImages` | Image metadata: digest, size, push timestamp, manifest media type |
+| `ListImages` | Enumerate paginated tags and digests in a repository, tagged and untagged, filtered by `tagStatus` and `imageStatus` |
+| `DescribeImages` | Image metadata: digest, size, push timestamp, manifest media type, `imageStatus` |
 | `BatchGetImage` | Fetch image manifests, honoring `acceptedMediaTypes` |
 | `BatchDeleteImage` | Delete images by tag or digest; a tag delete removes only that tag |
 | `PutImage` | Write an image manifest under a tag, or under its digest, into the backing registry |
@@ -33,7 +33,7 @@
 | `InitiateLayerUpload` | Open a layer upload backed by a registry upload session |
 | `UploadLayerPart` | Send the next part of a layer upload |
 | `CompleteLayerUpload` | Store an uploaded layer under its digest |
-| `PutImageTagMutability` | Set tag mutability and reject replacement pushes to immutable tags |
+| `PutImageTagMutability` | Set tag mutability and wildcard exclusion filters |
 | `PutImageScanningConfiguration` | Set a repository's `scanOnPush` flag and return the updated configuration; a non-boolean value is rejected |
 | `BatchGetRepositoryScanningConfiguration` | Report each repository's `scanOnPush` setting with a derived `scanFrequency` (`SCAN_ON_PUSH` or `MANUAL`); a missing repository fails the whole batch instead of appearing in `failures` |
 | `TagResource` / `UntagResource` / `ListTagsForResource` | Resource tagging |
@@ -53,20 +53,25 @@ or non-string members and names outside 1-64 characters return `InvalidParameter
 These settings are metadata only: they do not start scanning, enforce registry policies,
 or change the registry's blob upload behavior.
 
-`ListImages` accepts `maxResults` from 1 to 1000 (default 100) and returns `nextToken`
-when another page remains. Tokens are scoped to the region, registry, and repository;
-local pages use stable tag order. `ListImages` and `DescribeImages` also list untagged
-images by digest, taken from the recorded pushes, and honour `filter.tagStatus`
-(`TAGGED`, `UNTAGGED` or `ANY`). `ANY` and `UNTAGGED` cost one manifest HEAD per tag while
-an untagged digest is recorded. With explicit `imageIds`, `DescribeImages` returns the
-requested images and does not apply `tagStatus`, because telling tagged from untagged for
-an explicit id would need the same walk of every tag. A registry error fails the call
-instead of returning an empty list.
+`ListImages` and `DescribeImages` accept `maxResults` from 1 to 1000 (default 100) and
+return `nextToken` when another page remains. Tokens are scoped to the action, region,
+registry, repository, `tagStatus` filter and `imageStatus` filter; local pages use stable tag
+order. `ListImages` and `DescribeImages` also list untagged images by digest, taken from the
+recorded pushes, and honour `filter.tagStatus` (`TAGGED`, `UNTAGGED` or `ANY`) and
+`filter.imageStatus` (`ACTIVE`, `ARCHIVED`, `ACTIVATING` or `ANY`). Floci keeps every image in
+standard storage, so `ACTIVE`, `ANY` and an absent status return the same listing, while
+`ARCHIVED` and `ACTIVATING` return no image and no token without contacting the registry, so
+they answer empty even when no Docker daemon is reachable. `ANY` and `UNTAGGED` cost one
+manifest HEAD per tag while an untagged digest is recorded. With explicit `imageIds`,
+`DescribeImages` refuses `maxResults` or `nextToken` with `InvalidParameterException`, returns
+the requested images, and applies neither filter, because telling tagged from untagged for an
+explicit id would need the same walk of every tag. A registry error fails the call instead of
+returning an empty list, except where the status filter already decides that no image matches.
 
 `ListImages` and `DescribeImages` requests are checked against the vendored model: an
 empty `imageIds` list, an unknown `tagStatus` or `imageStatus`, or a missing `repositoryName`
-is refused with the model's message, as AWS does. `imageStatus` and `DescribeImages`'
-`maxResults` and `nextToken` are accepted but not applied.
+is refused with the model's message, as AWS does. `DescribeImages` reports each image it
+returns with `imageStatus` `ACTIVE`, the status AWS gives an image in standard storage.
 
 ### Admin Endpoints
 
@@ -81,7 +86,7 @@ is refused with the model's message, as AWS does. `imageStatus` and `DescribeIma
 - **Advertise TLS addresses.** Set `FLOCI_SERVICES_ECR_TLS_URI=true` together with `FLOCI_TLS_ENABLED=true` to return the TLS hostname in `repositoryUri` and an HTTPS `proxyEndpoint` from `GetAuthorizationToken`. This opt-in defaults to `false`. With `uri-style: path`, the URI becomes `localhost.floci.io:<port>/<account>/<region>/<repo>` and the login endpoint is `https://localhost.floci.io:<port>`. Existing repository records acquire the current URI when described or returned by deletion. If global TLS is disabled, the option has no effect. Clients must trust the Floci CA, or the configured certificate must cover the advertised names.
 - **Storage cleanup.** `DeleteRepository --force` removes repository manifests, including untagged manifests. When it deletes the final repository, or when a non-retained runtime stops, Floci removes the named registry volume only in `memory` mode or when `prune-volumes-on-delete: true`.
 - **Loopback URI scheme.** Repository URIs follow `<account>.dkr.ecr.<region>.localhost:<flociPort>/<repoName>`. RFC 6761 reserves `*.localhost` to resolve to the loopback address, and a Docker daemon with the classic image store auto-trusts loopback as an insecure registry, so `docker push` and `docker pull` work without daemon configuration. A Linux daemon with the containerd image store, the default from Docker Engine 29, reaches only `localhost` and `127.0.0.1` over plain HTTP and takes `*.localhost` for an HTTPS registry: use the `path` URI style (`localhost:<flociPort>/<account>/<region>/<repo>`, `floci.services.ecr.uri-style: path`) there, as well as where `*.localhost` resolution misbehaves.
-- **Image tag mutability.** `IMMUTABLE` repositories allow the first manifest write for a tag and reject every replacement, including a replacement with the same manifest. The proxy forwards blob uploads and digest-addressed manifests unchanged. `PutImage` follows the same rule and answers `ImageTagAlreadyExistsException`; a `docker push` and a `PutImage` of the same tag cannot both succeed.
+- **Image tag mutability.** `MUTABLE` allows tag replacement. `IMMUTABLE` rejects every replacement, including a replacement with the same manifest. With `IMMUTABLE_WITH_EXCLUSION`, only tags that match an exclusion filter can be replaced. With `MUTABLE_WITH_EXCLUSION`, matching tags are protected. Set `imageTagMutabilityExclusionFilters` on `CreateRepository` or `PutImageTagMutability`. For `AWS::ECR::Repository`, set `ImageTagMutabilityExclusionFilters`. CloudFormation restores the previous filters if the stack update rolls back. A `WILDCARD` filter matches the whole tag, with `*` matching zero or more characters. The proxy forwards blob uploads and digest-addressed manifests unchanged. For a protected tag, `PutImage` returns `ImageTagAlreadyExistsException` on replacement. A concurrent `docker push` and `PutImage` cannot both write the same protected tag.
 - **Pushing through the API.** `PutImage` and the layer API write to the same `registry:2` container as `docker push`, so an image written through the API is the one `docker pull` and `BatchGetImage` return. Retagging without Docker works as on AWS: read the manifest with `batch-get-image`, then write it with `put-image --image-tag <new>`.
   - `PutImage` takes the media type from `imageManifestMediaType`, else from the manifest's own `mediaType`; a manifest with neither is `InvalidParameterException`, as on AWS. A tag outside ECR's rule (`[a-zA-Z0-9-_.]+`, at most 300 characters) is `InvalidParameterException` with ECR's message. The backing registry follows the OCI tag grammar, so Floci also refuses two kinds of tag ECR takes, with a message naming the limit: one starting with `.` or `-`, and one longer than 128 characters. A manifest whose layers the repository does not hold answers `LayersNotFoundException`; writing the manifest a tag already points at answers `ImageAlreadyExistsException`.
   - Layer uploads map onto the registry's upload sessions. `InitiateLayerUpload` reports a `partSize` of 10 MiB. Each part must start at the byte after the last one received and can be at most 20 MiB, and every part but the last must be at least 5 MiB (`LayerPartTooSmallException`). `CompleteLayerUpload` checks the digest (`InvalidLayerException`) and refuses a layer the repository already holds (`LayerAlreadyExistsException`).
@@ -89,8 +94,8 @@ is refused with the model's message, as AWS does. `imageStatus` and `DescribeIma
   - `GetDownloadUrlForLayer` returns `<scheme>://<repository URI host>/v2/<repo>/blobs/<digest>`, served by Floci's registry endpoint without credentials, in place of AWS's pre-signed S3 URL.
   - `BatchCheckLayerAvailability` lists held layers as `AVAILABLE`, and a layer the repository does not hold under `failures` as `MissingLayerDigest`.
 - **Image deletion.** `BatchDeleteImage` follows the AWS rules. Deleting by `imageTag` removes only that tag: when other tags reference the same manifest they keep serving the shared digest, so `docker pull`, `batch-get-image` and `describe-images` by a surviving tag still find the image. The manifest is deleted once the last tag referencing it goes. Deleting by `imageDigest` removes the image together with all of its tags, and the response reports one `imageIds` entry per removed tag, as the API reference's example does. Unknown tags come back per entry under `failures` as `ImageNotFound`. A manifest write to the repository, a `docker push`, a `crane delete` or a `PutImage`, is coordinated with the delete that rewrites a shared manifest under its surviving tags, so a push that arrives during the delete is never overwritten by the restore; it waits and lands after it.
-- **Authorization.** `GetAuthorizationToken` returns `Base64("AWS:floci")` plus a proxy endpoint. The backing `registry:2` runs without auth, so any `aws ecr get-login-password | docker login` succeeds.
-- **Pull through cache rule configuration.** Pull-through cache rule actions persist AWS-compatible rule metadata with account and Region isolation. `UpdatePullThroughCacheRule` preserves fields omitted by the request and refreshes `updatedAt`. `ValidatePullThroughCacheRule` checks that the rule exists and reports it as valid; Floci does not contact the upstream registry or validate credentials. Rules do not proxy or cache images from the configured upstream registry.
+- **Authorization.** `GetAuthorizationToken` returns `Base64("AWS:floci")` plus a proxy endpoint, Floci's own port. Floci's registry endpoint takes the login, so any `aws ecr get-login-password | docker login` to that endpoint succeeds. The backing `registry:2` itself takes only Floci's own requests (see [The backing registry](#the-backing-registry)).
+- **Pull through cache rule configuration.** Pull-through cache rule actions persist AWS-compatible rule metadata with account and Region isolation. A rule created without `upstreamRepositoryPrefix` reports `ROOT` only when its upstream is another ECR registry; for any other upstream the field is left out of the response, as AWS does. A rule stored by an earlier Floci release keeps the `ROOT` it was saved with until it is recreated. `UpdatePullThroughCacheRule` preserves fields omitted by the request and refreshes `updatedAt`. `ValidatePullThroughCacheRule` checks that the rule exists and reports it as valid; Floci does not contact the upstream registry or validate credentials. Rules do not proxy or cache images from the configured upstream registry.
 - **Registry settings.** The registry policy, replication configuration and scanning configuration are kept per account and Region and returned as written. Floci does not replicate or scan images, or evaluate the registry policy.
   - Each request is checked against the constraints of the ECR service model, vendored in `src/main/resources/aws/ecr-request-shapes.json` by `tools/aws/regen_ecr_shapes.py`: member types, required members, lengths and counts, patterns and enum values. A request outside them is `InvalidParameterException` in ECR's form, `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'`.
   - Concurrent writes to the policy, replication and scanning configuration, as Terraform makes, each keep their setting.
@@ -99,7 +104,7 @@ is refused with the model's message, as AWS does. `imageStatus` and `DescribeIma
   - The scanning configuration is `BASIC` with no rules until one is put. `CONTINUOUS_SCAN` is refused with `BASIC`, since AWS offers it only with enhanced scanning. `BatchGetRepositoryScanningConfiguration` still reports each repository's own `scanOnPush`. Missing repository names appear in `failures` with `REPOSITORY_NOT_FOUND`, alongside configurations for the names that exist.
 - **Repository creation templates.** Templates are kept per account and Region, keyed by `prefix` (`ROOT` included). A new template defaults to `AES256` encryption and `MUTABLE` tags. `UpdateRepositoryCreationTemplate` replaces each field the request sets, an empty string or list clears it, and fields left out are kept. The exclusion filters are the exception: the model requires at least one, so `[]` is refused. Instead, an update that leaves the template in a mode without exclusions (`MUTABLE` or `IMMUTABLE`) drops the filters, which is what Terraform relies on, since it leaves the member out when the filters are removed. `DescribeRepositoryCreationTemplates` leaves out a requested prefix with no template rather than failing. Requests are checked against the vendored ECR model constraints, as the registry settings are, with `InvalidParameterException`. On top of the model, `appliedFor` must name at least one value, and policy text must be a JSON object. Nothing in Floci creates repositories through replication, pull through cache or create-on-push, so templates are never applied.
 - **Manifest format negotiation.** `BatchGetImage` forwards the caller's `acceptedMediaTypes` as the upstream `Accept` header. Modern OCI manifests (`application/vnd.oci.image.manifest.v1+json`) and Docker v2 schema 2 are both supported.
-- **Cross-account / cross-region isolation.** Internally the registry namespaces repositories as `<account>/<region>/<repoName>`, so the same repository name in different accounts or regions cannot collide. The data plane reads a repository in the account its registry host names, so a repository any account created takes pushes and pulls at `<account>.dkr.ecr.<region>...` with its own settings, `IMMUTABLE` tags included.
+- **Cross-account / cross-region isolation.** Internally the registry namespaces repositories as `<account>/<region>/<repoName>`, so the same repository name in different accounts or regions cannot collide. The data plane reads a repository in the account its registry host names, so a repository any account created takes pushes and pulls at `<account>.dkr.ecr.<region>...` with its own settings, `IMMUTABLE` tags included. A management call that names another account's `registryId` and a repository reads and changes that account's repository; with IAM enforcement on, that account's repository or registry policy must allow the caller as well, and a repository neither grants refuses every other account. `DescribeRepositories` without `repositoryNames` lists no repository of another account's registry, and `CreateRepository` never creates one there.
 - **Unknown repositories.** A push or pull for a repository nobody created answers `404 NAME_UNKNOWN` (`The repository with name '<name>' does not exist in the registry with id '<account>'`) before any byte reaches the registry, as ECR does, rather than storing the image.
 - **Reconcile on first start.** When the registry container starts, or is recovered after it stopped or disappeared, Floci queries `GET /v2/_catalog` and recreates `Repository` metadata entries for any namespaces present in the registry but missing from local storage, in the account each namespace belongs to. This means image bytes are never orphaned across restarts. Until the catalog has been read, a name without metadata answers `503 UNAVAILABLE` rather than `NAME_UNKNOWN`, since its images may be in the registry; a read that failed is retried on the next push or pull, at most every 30 seconds.
 - **Upgrade from direct registry access.** Floci recreates an older backing container with the same volume and a loopback-only port binding. Repositories written through the former direct endpoint retain their physical paths and map to the default account and Region; their returned URI moves to port `4566`.
@@ -184,6 +189,21 @@ changing image pull-time tracking.
 | `FLOCI_SERVICES_ECR_TLS_ENABLED` | `false` | Reserved for future ACM-backed TLS |
 
 When Docker reports the chosen registry port as already in use, for example by another emulator on the same daemon, Floci tries the next free port in the range. When no port in the range is free, startup fails and the error names the ports Docker refused. Any other startup error, such as an unreachable Docker daemon or a failed image pull, fails at once.
+
+### The backing registry
+
+Only Floci uses the backing registry: `docker login`, push and pull, and the images Lambda, ECS and EMR Serverless
+pull all go to Floci's own port, where ECR's repository and tag checks apply. The registry takes only Floci's own
+requests: it authenticates each one with a credential Floci makes afresh each time it starts and holds only in memory,
+and refuses a request without it. Because of that, when Floci starts and adopts a registry an earlier run left
+running, it restarts the registry first: pushes and pulls through Floci wait a few seconds for it.
+
+A push or pull sent straight to the backing registry's own port (`FLOCI_SERVICES_ECR_REGISTRY_BASE_PORT`, `5100` by
+default), even with an ECR token, is refused with `401`. Address images by the `repositoryUri` ECR returns, and log
+in to the `proxyEndpoint` that `GetAuthorizationToken` returns: both are on Floci's own port.
+
+Floci uses the registry only once it refuses a request without the credential. A registry image that ignores the
+authentication settings is not used, and the ECR start fails with an error that says so.
 
 ### Docker Compose port mapping
 

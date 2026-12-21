@@ -43,6 +43,8 @@ class MwaaWebProxyCliOffloadTest {
     private static final MwaaWebProxy.AirflowAccount NO_ACCOUNT = new MwaaWebProxy.AirflowAccount("admin", "unused");
 
     private Vertx vertx;
+    // A field, not a local: since Vert.x 5 a Cleaner can close a client nothing references mid-request.
+    private HttpClient client;
 
     @AfterEach
     void tearDown() throws Exception {
@@ -51,9 +53,15 @@ class MwaaWebProxyCliOffloadTest {
         }
     }
 
+    /** Starts this test's Vert.x with {@code options} and the client its requests share. */
+    private void startVertx(VertxOptions options) {
+        vertx = Vertx.vertx(options);
+        client = vertx.createHttpClient();
+    }
+
     @Test
     void slowCliExecutionDoesNotStallConcurrentProxyTraffic() throws Exception {
-        vertx = Vertx.vertx(new VertxOptions().setEventLoopPoolSize(1));
+        startVertx(new VertxOptions().setEventLoopPoolSize(1));
 
         HttpServer backend = vertx.createHttpServer()
                 .requestHandler(req -> req.response().setStatusCode(200).end("backend-ok"))
@@ -76,8 +84,6 @@ class MwaaWebProxyCliOffloadTest {
         proxy.start(proxyPort);
 
         try {
-            HttpClient client = vertx.createHttpClient();
-
             CompletableFuture<ProxyResponse> cliResponseFuture = client.request(new RequestOptions()
                             .setHost("127.0.0.1")
                             .setPort(proxyPort)
@@ -131,7 +137,7 @@ class MwaaWebProxyCliOffloadTest {
     @Test
     void burstOfSlowCliCallsLeavesTheSharedWorkerPoolFree() throws Exception {
         int sharedWorkers = 2;
-        vertx = Vertx.vertx(new VertxOptions().setEventLoopPoolSize(1).setWorkerPoolSize(sharedWorkers));
+        startVertx(new VertxOptions().setEventLoopPoolSize(1).setWorkerPoolSize(sharedWorkers));
 
         CountDownLatch cliStarted = new CountDownLatch(sharedWorkers);
         CountDownLatch releaseCli = new CountDownLatch(1);
@@ -148,7 +154,6 @@ class MwaaWebProxyCliOffloadTest {
         proxy.start(proxyPort);
 
         try {
-            HttpClient client = vertx.createHttpClient();
             List<CompletableFuture<Integer>> cliCalls = new ArrayList<>();
             for (int i = 0; i < sharedWorkers * 2; i++) {
                 cliCalls.add(client.request(new RequestOptions()
@@ -184,7 +189,7 @@ class MwaaWebProxyCliOffloadTest {
 
     @Test
     void cliExecutorFailureStillReturnsFiveHundredWithTheErrorMessage() throws Exception {
-        vertx = Vertx.vertx(new VertxOptions().setEventLoopPoolSize(1));
+        startVertx(new VertxOptions().setEventLoopPoolSize(1));
 
         MwaaWebProxy.CliExecutor failingExecutor = command -> {
             throw new IllegalStateException("exec timed out in container abc123");
@@ -195,7 +200,6 @@ class MwaaWebProxyCliOffloadTest {
         proxy.start(proxyPort);
 
         try {
-            HttpClient client = vertx.createHttpClient();
             ProxyResponse response = client.request(new RequestOptions()
                             .setHost("127.0.0.1")
                             .setPort(proxyPort)

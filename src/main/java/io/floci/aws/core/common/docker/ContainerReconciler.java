@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.model.Container;
+import io.floci.core.docker.LabelAliases;
 import org.jboss.logging.Logger;
 
 import java.util.HashSet;
@@ -13,7 +14,7 @@ import java.util.function.Predicate;
 /** Removes owned Docker leftovers, retaining each caller's run-label eligibility policy. */
 public final class ContainerReconciler {
 
-    private static final ContainerStorageHelper.LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+    private static final LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
 
     private final ContainerLifecycleManager lifecycleManager;
     private final Logger log;

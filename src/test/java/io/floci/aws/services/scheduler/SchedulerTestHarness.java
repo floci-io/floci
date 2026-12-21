@@ -4,9 +4,18 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.scheduler.model.DeadLetterConfig;
+import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
+import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.Schedule;
+import io.floci.aws.services.scheduler.model.ScheduleRequest;
+import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.PartitionCleanup;
 import io.restassured.response.Response;
+import software.amazon.awssdk.services.iam.IamClient;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -19,9 +28,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -35,6 +49,7 @@ final class SchedulerTestHarness {
     static final String REGION = "us-east-1";
     static final String ROLE_ARN = "arn:aws:iam::000000000000:role/scheduler-role";
 
+    private static final String ACCOUNT = "000000000000";
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter SCHEDULE_TIME =
@@ -47,6 +62,7 @@ final class SchedulerTestHarness {
     private final List<String> scheduleNames = new ArrayList<>();
     private final List<ScheduleDispatcher> dispatchers = new ArrayList<>();
     private final List<String> stateMachineArns = new ArrayList<>();
+    private final List<String> queueUrls = new ArrayList<>();
 
     SchedulerTestHarness(SchedulerService schedulerService, ScheduleInvoker scheduleInvoker,
                          SqsService sqsService, EmulatorConfig config) {
@@ -58,6 +74,43 @@ final class SchedulerTestHarness {
 
     static String uniqueName(String prefix) {
         return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    /** The access denied message of a call the schedule's role may not make, naming the session it is assumed in. */
+    static String deniedPattern(String roleName, String action, String resource) {
+        return Pattern.quote("User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + roleName + "/") + "[0-9a-f]{32}"
+                + Pattern.quote(" is not authorized to perform: " + action + " on resource: " + resource
+                + " because no identity-based policy allows the " + action + " action");
+    }
+
+    /** A trust policy that lets {@code service} assume the role, on {@code condition} when it is not null. */
+    static String trust(String service, String condition) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":"
+                + "{\"Service\":\"" + service + "\"},\"Action\":\"sts:AssumeRole\""
+                + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}";
+    }
+
+    /** Creates the role in {@code iam}'s account with {@code statements} as its policy, deleted by {@code cleanup}. */
+    static String createRole(IamClient iam, PartitionCleanup cleanup, String roleName, String trustDocument,
+                             String statements) {
+        String roleArn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trustDocument))
+                .role().arn();
+        cleanup.register(() -> iam.deleteRole(r -> r.roleName(roleName)));
+        String document = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
+        iam.putRolePolicy(r -> r.roleName(roleName).policyName("run").policyDocument(document));
+        cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("run")));
+        return roleArn;
+    }
+
+    /** The one message the dead-letter queue at {@code dlqUrl} holds. */
+    Message deadLetter(String dlqUrl) {
+        List<Message> messages = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION);
+        assertEquals(1, messages.size());
+        return messages.getFirst();
+    }
+
+    static String attribute(Message message, String name) {
+        return message.getMessageAttributes().get(name).getStringValue();
     }
 
     /** The one-time expression that fires at {@code time}, to the second. */
@@ -105,6 +158,64 @@ final class SchedulerTestHarness {
         scheduleNames.add(name);
     }
 
+    String fireOnce(String targetArn, String input) {
+        return fireOnce(targetArn, input, null);
+    }
+
+    /**
+     * Creates an enabled one-time schedule a day ahead and fires it on its own dispatcher. With
+     * {@code dlqName}, the target also has that dead-letter queue and two retries left.
+     */
+    String fireOnce(String targetArn, String input, String dlqName) {
+        String scheduleName = uniqueName("once");
+        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        createSchedule(scheduleName, atExpression(fireAt), "ENABLED", targetArn, input);
+        return fire(scheduleName, fireAt, dlqName);
+    }
+
+    /**
+     * As {@link #fireOnce(String, String, String)}, with the target's role {@code roleArn}. The schedule is
+     * created through the service, as the REST API of a test with IAM enforcement on needs a signed request.
+     */
+    String fireOnce(String targetArn, String roleArn, String input, String dlqName) {
+        return fireOnce(ACCOUNT, targetArn, roleArn, input, dlqName);
+    }
+
+    /** As the four-argument form, for a schedule and a dead-letter queue in {@code account}. */
+    String fireOnce(String account, String targetArn, String roleArn, String input, String dlqName) {
+        String scheduleName = uniqueName("once");
+        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        Target target = new Target();
+        target.setArn(targetArn);
+        target.setRoleArn(roleArn);
+        target.setInput(input);
+        ScheduleRequest request = new ScheduleRequest();
+        request.setName(scheduleName);
+        request.setScheduleExpression(atExpression(fireAt));
+        request.setFlexibleTimeWindow(new FlexibleTimeWindow("OFF", null));
+        request.setTarget(target);
+        RequestScopes.runAs(account, REGION, () -> schedulerService.createSchedule(request, REGION));
+        scheduleNames.add(scheduleName);
+        return fire(scheduleName, fireAt, dlqName, account);
+    }
+
+    private String fire(String scheduleName, Instant fireAt, String dlqName) {
+        return fire(scheduleName, fireAt, dlqName, ACCOUNT);
+    }
+
+    private String fire(String scheduleName, Instant fireAt, String dlqName, String account) {
+        ScheduleDispatcher dispatcher = RequestScopes.callAs(account, REGION, () -> {
+            if (dlqName != null) {
+                Target target = schedulerService.getSchedule(scheduleName, null, REGION).getTarget();
+                target.setDeadLetterConfig(new DeadLetterConfig(queueArn(account, dlqName)));
+                target.setRetryPolicy(new RetryPolicy(3600, 2));
+            }
+            return dispatcherFor(scheduleName);
+        });
+        dispatcher.tick(fireAt.plusSeconds(5));
+        return scheduleName;
+    }
+
     /** Registers a schedule created another way, so {@link #cleanUp()} deletes it too. */
     void trackSchedule(String name) {
         scheduleNames.add(name);
@@ -112,17 +223,60 @@ final class SchedulerTestHarness {
 
     /** A dispatcher that sees only the named schedule, so other tests' schedules never fire. */
     ScheduleDispatcher dispatcherFor(String scheduleName) {
+        return track(new ScheduleDispatcher(scopedTo(scheduleName), scheduleInvoker, sqsService, config,
+                new RegionResolver(config)));
+    }
+
+    /**
+     * Like {@link #dispatcherFor(String)}, but each of the first {@code failures} attempts fails with
+     * a 5xx error before it reaches the target, so the occurrence is retried.
+     */
+    ScheduleDispatcher dispatcherFor(String scheduleName, int failures) {
+        ScheduleInvoker failingInvoker = mock(ScheduleInvoker.class);
+        AtomicInteger failuresLeft = new AtomicInteger(failures);
+        when(failingInvoker.materializeRequest(any(), any(), any(), anyInt())).thenAnswer(call ->
+                scheduleInvoker.materializeRequest(call.getArgument(0), call.getArgument(1),
+                        call.getArgument(2), call.getArgument(3)));
+        when(failingInvoker.invoke(any(), any(), any(), anyInt())).thenAnswer(call -> {
+            if (failuresLeft.getAndDecrement() > 0) {
+                throw new AwsException("InternalFailure", "The target is unavailable.", 500);
+            }
+            return scheduleInvoker.invoke(call.getArgument(0), call.getArgument(1),
+                    call.getArgument(2), call.getArgument(3));
+        });
+        return track(new ScheduleDispatcher(scopedTo(scheduleName), failingInvoker, sqsService, config,
+                new RegionResolver(config)));
+    }
+
+    private SchedulerService scopedTo(String scheduleName) {
         Schedule schedule = schedulerService.getSchedule(scheduleName, null, REGION);
         SchedulerService scopedSchedulerService = mock(SchedulerService.class);
         when(scopedSchedulerService.listAllSchedules()).thenReturn(List.of(schedule));
-        return track(new ScheduleDispatcher(scopedSchedulerService, scheduleInvoker, sqsService, config,
-                new RegionResolver(config)));
+        return scopedSchedulerService;
     }
 
     /** A dispatcher over every schedule the service holds. */
     ScheduleDispatcher unscopedDispatcher() {
         return track(new ScheduleDispatcher(schedulerService, scheduleInvoker, sqsService, config,
                 new RegionResolver(config)));
+    }
+
+    String createQueue(String queueName) {
+        return createQueue(queueName, Map.of());
+    }
+
+    String createQueue(String queueName, Map<String, String> attributes) {
+        String queueUrl = sqsService.createQueue(queueName, attributes, REGION).getQueueUrl();
+        queueUrls.add(queueUrl);
+        return queueUrl;
+    }
+
+    static String queueArn(String queueName) {
+        return queueArn(ACCOUNT, queueName);
+    }
+
+    static String queueArn(String account, String queueName) {
+        return "arn:aws:sqs:" + REGION + ":" + account + ":" + queueName;
     }
 
     String createStateMachine(String name, String definition) {
@@ -206,6 +360,9 @@ final class SchedulerTestHarness {
             given().header("X-Amz-Target", "AWSStepFunctions.DeleteStateMachine")
                     .contentType(SFN_CONTENT_TYPE).body(Map.of("stateMachineArn", stateMachineArn))
                     .when().post("/").then().statusCode(200);
+        }
+        for (String queueUrl : queueUrls) {
+            sqsService.deleteQueue(queueUrl, REGION);
         }
     }
 

@@ -1,0 +1,100 @@
+package io.floci.aws.services.scheduler;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.VendoredResources;
+import io.floci.aws.services.iam.AccessDeniedMessages;
+import tools.jackson.databind.JsonNode;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/** The IAM namespace of a universal target's service, and the error that service refuses a caller with. */
+final class UniversalTargetServices {
+
+    private record Denial(String code, int status, String spelling) {
+    }
+
+    private static final JsonNode DATA = VendoredResources.read(
+            "aws/eventbridgev2-universal-targets.json", "EventBridge V2 universal target index",
+            input -> JacksonConfig.jsonMapper().readTree(input));
+    private static final Map<String, String> NAMESPACES = namespaces(DATA.path("namespaces"));
+    private static final Map<String, Denial> DENIALS = denials(DATA.path("accessDenied"));
+    private static final Map<String, List<String>> TEMPLATED = templated(DATA.path("templatedTargets"));
+
+    private UniversalTargetServices() {
+    }
+
+    /** The IAM action of a universal target, such as {@code sqs:SendMessage} for {@code sqs} and {@code sendMessage}. */
+    static String operation(String service, String action) {
+        String namespace = NAMESPACES.get(service);
+        if (namespace == null) {
+            throw new IllegalArgumentException("No IAM namespace for the universal target service " + service);
+        }
+        return namespace + ":" + Character.toUpperCase(action.charAt(0)) + action.substring(1);
+    }
+
+    /** The one {@code service:action} the templated target of an ARN's service calls, such as {@code ecs:runTask}. */
+    static String templatedAction(String targetService) {
+        List<String> actions = TEMPLATED.get(targetService);
+        if (actions == null || actions.size() != 1) {
+            throw new IllegalArgumentException("Not one templated target action for the service " + targetService);
+        }
+        return actions.get(0);
+    }
+
+    /** The error {@code service} refuses a caller with, its message writing the action as that service does. */
+    static AwsException accessDenied(String service, String message) {
+        Denial denial = DENIALS.get(service);
+        if (denial == null) {
+            throw new IllegalArgumentException("No access denied error for the universal target service " + service);
+        }
+        String spelled = denial.spelling() == null ? message
+                : AccessDeniedMessages.withAction(message, action -> respell(denial.spelling(), action));
+        return new AwsException(denial.code(), spelled, denial.status());
+    }
+
+    private static String respell(String spelling, String action) {
+        return switch (spelling) {
+            case "upper-namespace" -> {
+                int colon = action.indexOf(':');
+                yield action.substring(0, colon).toUpperCase(Locale.ROOT) + action.substring(colon);
+            }
+            case "lower" -> action.toLowerCase(Locale.ROOT);
+            default -> throw new IllegalStateException("Unknown action spelling " + spelling);
+        };
+    }
+
+    private static Map<String, String> namespaces(JsonNode node) {
+        Map<String, String> namespaces = new HashMap<>();
+        for (Map.Entry<String, JsonNode> entry : node.properties()) {
+            namespaces.put(entry.getKey(), entry.getValue().asString());
+        }
+        return namespaces;
+    }
+
+    private static Map<String, List<String>> templated(JsonNode node) {
+        Map<String, List<String>> templated = new HashMap<>();
+        for (Map.Entry<String, JsonNode> entry : node.properties()) {
+            List<String> actions = new ArrayList<>();
+            for (JsonNode action : entry.getValue()) {
+                actions.add(action.asString());
+            }
+            templated.put(entry.getKey(), actions);
+        }
+        return templated;
+    }
+
+    private static Map<String, Denial> denials(JsonNode node) {
+        Map<String, Denial> denials = new HashMap<>();
+        for (Map.Entry<String, JsonNode> entry : node.properties()) {
+            JsonNode denial = entry.getValue();
+            denials.put(entry.getKey(), new Denial(denial.path("code").asString(), denial.path("status").asInt(),
+                    denial.has("spelling") ? denial.path("spelling").asString() : null));
+        }
+        return denials;
+    }
+}

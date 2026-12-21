@@ -1,7 +1,7 @@
 package io.floci.aws.services.ecs.exec;
 
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.Resettable;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

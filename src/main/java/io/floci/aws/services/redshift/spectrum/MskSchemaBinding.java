@@ -23,4 +23,9 @@ public record MskSchemaBinding(String accountId, String clusterKey, String datab
         }
         SchemaBinding.require(clusterArn, "clusterArn");
     }
+
+    public MskSchemaBinding withDatabaseName(String newDatabaseName) {
+        return new MskSchemaBinding(accountId, clusterKey, newDatabaseName, schemaName, iamRoleArn, authentication,
+                clusterArn);
+    }
 }

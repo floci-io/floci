@@ -87,8 +87,26 @@ public class PortAllocator {
      * the same namespace the listener binds in.
      */
     public synchronized int allocateForInProcessListener(int basePort, int maxPort) {
-        String ownContainer = currentContainer != null ? currentContainer.resolveContainerId().orElse(null) : null;
-        return allocateFrom(basePort, maxPort, publishedHostPorts(ownContainer));
+        return allocateFrom(basePort, maxPort, publishedHostPorts(ownContainer()));
+    }
+
+    /**
+     * Allocates {@code port} itself for a listener Floci binds in its own process, as {@link #allocateIfFree} does,
+     * counting the ports Floci's own container publishes as free, as {@link #allocateForInProcessListener} does: a
+     * listener that kept its port across a restart finds it again inside a container that publishes the range.
+     */
+    public synchronized OptionalInt allocateIfFreeForInProcessListener(int port) {
+        if (!available(port, publishedHostPorts(ownContainer()))) {
+            return OptionalInt.empty();
+        }
+        reserved.add(port);
+        LOG.debugv("Allocated port {0}", String.valueOf(port));
+        return OptionalInt.of(port);
+    }
+
+    /** Floci's own container, as its hostname names it, or null outside a container or when it can't be told. */
+    private String ownContainer() {
+        return currentContainer != null ? currentContainer.resolveContainerId().orElse(null) : null;
     }
 
     private int allocateFrom(int basePort, int maxPort, Set<Integer> published) {

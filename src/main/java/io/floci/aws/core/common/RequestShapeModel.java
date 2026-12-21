@@ -23,10 +23,11 @@ public record RequestShapeModel(Map<String, String> operations, Map<String, Shap
 
     /**
      * One shape: its type, the shape of each structure member and the members it requires, or the
-     * list element or map value shape, and any string constraints the vendor retains.
+     * list element or map value shape, and any string or list constraints the vendor retains.
      */
     public record Shape(String type, Map<String, String> members, String element, List<String> required,
-            Integer minLength, Integer maxLength, String pattern) {
+            Integer minLength, Integer maxLength, String pattern, Integer minItems, Integer maxItems,
+            boolean uniqueItems) {
     }
 
     /** The vendored resource {@code name}; {@code description} names it in a failure. */
@@ -49,7 +50,10 @@ public record RequestShapeModel(Map<String, String> operations, Map<String, Shap
                     element, List.copyOf(required),
                     node.hasNonNull("minLength") ? JsonNodes.asInt(node.get("minLength"), 0) : null,
                     node.hasNonNull("maxLength") ? JsonNodes.asInt(node.get("maxLength"), 0) : null,
-                    node.hasNonNull("pattern") ? JsonNodes.asText(node.get("pattern")) : null));
+                    node.hasNonNull("pattern") ? JsonNodes.asText(node.get("pattern")) : null,
+                    node.hasNonNull("minItems") ? JsonNodes.asInt(node.get("minItems"), 0) : null,
+                    node.hasNonNull("maxItems") ? JsonNodes.asInt(node.get("maxItems"), 0) : null,
+                    JsonNodes.asBoolean(node.path("uniqueItems"), false)));
         }
         return new RequestShapeModel(Map.copyOf(operations), Map.copyOf(shapes));
     }

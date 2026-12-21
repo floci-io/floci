@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
+import static io.floci.aws.services.ses.SesJobWaits.awaitExportJob;
 import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -69,24 +70,6 @@ class SesExportJobV2IntegrationTest {
              "ExportDestination": {"DataFormat": "CSV"}}
             """.formatted(Instant.now().minus(Duration.ofDays(1)).getEpochSecond(),
                 Instant.now().plus(Duration.ofDays(1)).getEpochSecond());
-    }
-
-    private static String awaitTerminal(String jobId) {
-        for (int attempt = 0; attempt < 100; attempt++) {
-            String status = given().header("Authorization", AUTH)
-            .when().get("/v2/email/export-jobs/" + jobId).then().statusCode(200)
-                    .extract().path("JobStatus");
-            if (!"PROCESSING".equals(status) && !"CREATED".equals(status)) {
-                return status;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("interrupted while waiting for the job", e);
-            }
-        }
-        throw new AssertionError("export job " + jobId + " never reached a terminal state");
     }
 
     @Test
@@ -213,7 +196,7 @@ class SesExportJobV2IntegrationTest {
 
         String jobId = create(insightsSource()).then().statusCode(200)
                 .extract().path("JobId");
-        assertEquals("COMPLETED", awaitTerminal(jobId));
+        assertEquals("COMPLETED", awaitExportJob(AUTH, jobId));
 
         Response job = given().header("Authorization", AUTH)
         .when().get("/v2/email/export-jobs/" + jobId);
@@ -246,7 +229,7 @@ class SesExportJobV2IntegrationTest {
              "ExportDestination": {"DataFormat": "CSV"}}
             """.formatted(midnightToday(), midnightToday() + 86400))
         .then().statusCode(200).extract().path("JobId");
-        assertEquals("COMPLETED", awaitTerminal(jobId));
+        assertEquals("COMPLETED", awaitExportJob(AUTH, jobId));
 
         String url = given().header("Authorization", AUTH)
         .when().get("/v2/email/export-jobs/" + jobId).then().statusCode(200)
@@ -264,7 +247,7 @@ class SesExportJobV2IntegrationTest {
         // already COMPLETED by the time a second request arrives. The accepted-cancel path is
         // covered deterministically in SesExportJobServiceTest.
         String finished = create(insightsSource()).then().statusCode(200).extract().path("JobId");
-        assertEquals("COMPLETED", awaitTerminal(finished));
+        assertEquals("COMPLETED", awaitExportJob(AUTH, finished));
 
         v2(AUTH)
         .when().put("/v2/email/export-jobs/" + finished + "/cancel").then().statusCode(400)
@@ -355,7 +338,7 @@ class SesExportJobV2IntegrationTest {
             """.formatted(filters, Instant.now().minus(Duration.ofDays(1)).getEpochSecond(),
                 Instant.now().plus(Duration.ofDays(1)).getEpochSecond()))
         .then().statusCode(200).extract().path("JobId");
-        assertEquals("COMPLETED", awaitTerminal(jobId));
+        assertEquals("COMPLETED", awaitExportJob(AUTH, jobId));
 
         String url = given().header("Authorization", AUTH)
         .when().get("/v2/email/export-jobs/" + jobId).then().statusCode(200)
@@ -399,7 +382,7 @@ class SesExportJobV2IntegrationTest {
         String jobId = metricsSource("{\"EMAIL_IDENTITY\": [\"example.com\"]}", "\"VDM\"",
                 "[{\"Name\": \"SEND\", \"Aggregation\": \"VOLUME\"}]")
                 .then().statusCode(200).extract().path("JobId");
-        assertEquals("COMPLETED", awaitTerminal(jobId));
+        assertEquals("COMPLETED", awaitExportJob(AUTH, jobId));
 
         String url = given().header("Authorization", AUTH)
         .when().get("/v2/email/export-jobs/" + jobId).then().statusCode(200)
@@ -463,16 +446,7 @@ class SesExportJobV2IntegrationTest {
                 .body(insightsSource())
         .when().post("/v2/email/export-jobs").then().statusCode(200).extract().path("JobId");
 
-        String status = null;
-        for (int attempt = 0; attempt < 100 && !"COMPLETED".equals(status); attempt++) {
-            status = given().header("Authorization", otherAccount)
-            .when().get("/v2/email/export-jobs/" + jobId).then().statusCode(200)
-                    .extract().path("JobStatus");
-            if ("PROCESSING".equals(status) || "CREATED".equals(status)) {
-                status = null;
-            }
-        }
-        assertEquals("COMPLETED", status, "the job never finished under its own account");
+        assertEquals("COMPLETED", awaitExportJob(otherAccount, jobId), "the job never finished under its own account");
 
         // The default account cannot see it.
         given().header("Authorization", AUTH)

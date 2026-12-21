@@ -9,8 +9,12 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.*;
@@ -186,7 +190,7 @@ class StepFunctionsSnsIntegrationTest {
 
     @Test
     @Order(7)
-    void optimized_missingMessage_isCatchable() throws Exception {
+    void optimized_emptyMessage_isCatchable() throws Exception {
         String definition = """
                 {
                     "StartAt": "Publish",
@@ -194,7 +198,7 @@ class StepFunctionsSnsIntegrationTest {
                         "Publish": {
                             "Type": "Task",
                             "Resource": "arn:aws:states:::sns:publish",
-                            "Parameters": {"TopicArn": "%s"},
+                            "Parameters": {"TopicArn": "%s", "Message": ""},
                             "Catch": [{"ErrorEquals": ["SNS.InvalidParameterException"], "Next": "Recovered"}],
                             "End": true
                         },
@@ -208,8 +212,30 @@ class StepFunctionsSnsIntegrationTest {
         assertTrue(mapper.readTree(output).path("recovered").asBoolean());
     }
 
-    @Test
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "sns:publish|{\"DataType\":\"String\",\"StringValue\":\"\"}|SNS.InvalidParameterValueException",
+            "sns:publish|{\"StringValue\":\"v\"}|SNS.AmazonSNSException",
+            "aws-sdk:sns:publish|{\"DataType\":\"String\",\"StringValue\":\"\"}|Sns.InvalidParameterValueException",
+            "aws-sdk:sns:publish|{\"StringValue\":\"v\"}|Sns.SnsException"})
     @Order(8)
+    void refusedAttribute_failsWithTheSdkExceptionName(String resource, String attribute, String error)
+            throws Exception {
+        String definition = buildStateMachineDefinition("arn:aws:states:::" + resource, """
+                {
+                    "TopicArn": "%s",
+                    "Message": "noop",
+                    "MessageAttributes": {"k": %s}
+                }
+                """.formatted(topicArn, attribute));
+
+        String smArn = createStateMachine("sns-refused-attribute-" + UUID.randomUUID(), definition);
+        Response failed = waitForFailedExecution(startExecution(smArn, "{}"));
+        assertEquals(error, failed.jsonPath().getString("error"));
+    }
+
+    @Test
+    @Order(9)
     void cleanup() {
         deleteTopic(topicArn);
         deleteQueue(queueUrl);

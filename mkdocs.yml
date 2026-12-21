@@ -81,6 +81,7 @@ nav:
     - Terraform: getting-started/terraform.md
     - Migrate from LocalStack: getting-started/migrate-from-localstack.md
   - Configuration:
+    - Shared Core Settings: configuration/shared-core.md
     - Environment Variables: configuration/environment-variables.md
     - Docker Images: configuration/docker-images.md
     - Docker Compose: configuration/docker-compose.md
@@ -167,6 +168,7 @@ nav:
     - CloudWatch: services/cloudwatch.md
     - CloudWatch Metric Filter Verification: services/cloudwatch-metric-filters-verification.md
     - CloudWatch OAM: services/oam.md
+    - CloudWatch Observability Admin: services/observabilityadmin.md
     - CloudWatch RUM: services/rum.md
     - X-Ray: services/xray.md
     - Managed Prometheus (AMP): services/managed-prometheus.md

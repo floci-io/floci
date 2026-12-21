@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -72,6 +73,12 @@ class AppSyncServiceTest {
         assertEquals("Z2FDTNDATAQYW2", commercial.getHostedZoneId());
         assertTrue(commercial.getAppsyncDomainName().matches("d[0-9a-f]{13}\\.cloudfront\\.net"),
                 commercial.getAppsyncDomainName());
+
+        region = "eusc-de-east-1";
+        DomainName sovereign = newService(Clock.fixed(NOW, ZoneOffset.UTC))
+                .createDomainName(Map.of("domainName", "api.example.eu"));
+        assertTrue(sovereign.getAppsyncDomainName().endsWith(".cloudfront.net"));
+        assertNull(sovereign.getHostedZoneId());
 
         region = "cn-north-1";
         DomainName china = newService(Clock.fixed(NOW, ZoneOffset.UTC))
@@ -688,7 +695,7 @@ class AppSyncServiceTest {
 
         assertEquals("BadRequestException", refused.getErrorCode());
         assertEquals("type Item { id: ID }", service.getType(api.getApiId(), "Item").getDefinition());
-        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat().name());
+        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat());
     }
 
     @ParameterizedTest
@@ -712,7 +719,7 @@ class AppSyncServiceTest {
         assertTrue(refused.getMessage().contains("format"));
         assertEquals("type Item { id: ID }", service.getType(api.getApiId(), "Item").getDefinition());
         assertEquals("original", service.getType(api.getApiId(), "Item").getDescription());
-        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat().name());
+        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat());
     }
 
     @ParameterizedTest
@@ -765,7 +772,7 @@ class AppSyncServiceTest {
 
         request.put("format", "SDL");
         service.createType(api.getApiId(), request);
-        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat().name());
+        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat());
     }
 
     @Test

@@ -7,7 +7,6 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.batch.model.BatchAttempt;
 import io.floci.aws.services.batch.model.BatchAttemptContainer;
@@ -27,8 +26,11 @@ import io.floci.aws.services.batch.model.BatchNodeRangeProperty;
 import io.floci.aws.services.batch.model.BatchResourceRequirement;
 import io.floci.aws.services.batch.model.BatchRetryStrategy;
 import io.floci.aws.services.batch.model.BatchRunResult;
+import io.floci.aws.services.batch.model.BatchSchedulingPolicy;
+import io.floci.aws.services.batch.model.BatchShareAttributes;
 import io.floci.aws.services.batch.model.BatchStatus;
 import io.floci.aws.services.batch.model.BatchTimeout;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -41,6 +43,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +52,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -64,6 +68,13 @@ public class BatchService {
     private static final Set<String> SUPPORTED_JOB_DEFINITION_TYPES = Set.of("container", "multinode");
     private static final int MIN_ARRAY_SIZE = 2;
     private static final int MAX_ARRAY_SIZE = 10000;
+    private static final Pattern SCHEDULING_POLICY_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_-]{1,128}");
+    private static final Pattern SHARE_IDENTIFIER_PATTERN = Pattern.compile("[A-Za-z0-9]{1,255}\\*?");
+    private static final int MAX_SHARE_DECAY_SECONDS = 604800;
+    private static final int MAX_COMPUTE_RESERVATION = 99;
+    private static final int MAX_SHARES = 500;
+    private static final double MIN_WEIGHT_FACTOR = 0.0001;
+    private static final double MAX_WEIGHT_FACTOR = 999.9999;
     private static final Set<String> SUPPORTED_COMPUTE_ENVIRONMENT_TYPES = Set.of("MANAGED", "UNMANAGED");
     private static final Set<String> SUPPORTED_COMPUTE_ENVIRONMENT_STATES = Set.of("ENABLED", "DISABLED");
     private static final Set<String> SUPPORTED_LIST_FILTERS = Set.of(
@@ -75,6 +86,7 @@ public class BatchService {
     private final StorageBackend<String, BatchJobQueue> jobQueueStore;
     private final StorageBackend<String, BatchComputeEnvironment> computeEnvironmentStore;
     private final StorageBackend<String, BatchJob> jobStore;
+    private final StorageBackend<String, BatchSchedulingPolicy> schedulingPolicyStore;
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
     private final ObjectMapper objectMapper;
@@ -95,6 +107,8 @@ public class BatchService {
                         new TypeReference<Map<String, BatchComputeEnvironment>>() {}),
                 storageFactory.create("batch", "batch-jobs.json",
                         new TypeReference<Map<String, BatchJob>>() {}),
+                storageFactory.create("batch", "batch-scheduling-policies.json",
+                        new TypeReference<Map<String, BatchSchedulingPolicy>>() {}),
                 regionResolver,
                 config,
                 objectMapper,
@@ -106,6 +120,7 @@ public class BatchService {
                  StorageBackend<String, BatchJobQueue> jobQueueStore,
                  StorageBackend<String, BatchComputeEnvironment> computeEnvironmentStore,
                  StorageBackend<String, BatchJob> jobStore,
+                 StorageBackend<String, BatchSchedulingPolicy> schedulingPolicyStore,
                  RegionResolver regionResolver,
                  EmulatorConfig config,
                  ObjectMapper objectMapper,
@@ -114,6 +129,7 @@ public class BatchService {
         this.jobQueueStore = jobQueueStore;
         this.computeEnvironmentStore = computeEnvironmentStore;
         this.jobStore = jobStore;
+        this.schedulingPolicyStore = schedulingPolicyStore;
         this.regionResolver = regionResolver;
         this.config = config;
         this.objectMapper = objectMapper;
@@ -246,6 +262,13 @@ public class BatchService {
             }
         }
 
+        String schedulingPolicyArn = textOrNull(request, "schedulingPolicyArn");
+        if (schedulingPolicyArn != null
+                && jobQueueSchedulingPolicy(schedulingPolicyArn, "Only scheduling policy Arn can be allowed.")
+                .isQuotaShare()) {
+            throw client("Quota Management feature is only supported for SageMaker Training job queues.");
+        }
+
         BatchJobQueue queue = new BatchJobQueue();
         queue.setJobQueueName(name);
         queue.setJobQueueArn(arn(region, "job-queue/" + name));
@@ -255,6 +278,7 @@ public class BatchService {
         queue.setPriority(JsonNodes.asInt(request.path("priority"), 0));
         queue.setJobQueueType(text(request, "jobQueueType", "ECS"));
         queue.setComputeEnvironmentOrder(orders);
+        queue.setSchedulingPolicyArn(schedulingPolicyArn);
         queue.setTags(stringMap(request.path("tags")));
         validateTags(queue.getTags());
         queue.setCreatedAt(now());
@@ -270,6 +294,15 @@ public class BatchService {
 
     public synchronized ObjectNode updateJobQueue(JsonNode request) {
         BatchJobQueue queue = resolveJobQueue(requiredText(request, "jobQueue"));
+        String schedulingPolicyArn = textOrNull(request, "schedulingPolicyArn");
+        if (schedulingPolicyArn != null) {
+            if (queue.getSchedulingPolicyArn() == null) {
+                throw client("FIFO job queues cannot have a scheduling policy.");
+            }
+            if (jobQueueSchedulingPolicy(schedulingPolicyArn, "Only scheduling policy Arn is allowed.").isQuotaShare()) {
+                throw client("Cannot change from fairshare to quota management scheduling policy.");
+            }
+        }
         if (request.hasNonNull("state")) {
             queue.setState(JsonNodes.asText(request.path("state")));
         }
@@ -286,6 +319,9 @@ public class BatchService {
                 }
             }
             queue.setComputeEnvironmentOrder(orders);
+        }
+        if (schedulingPolicyArn != null) {
+            queue.setSchedulingPolicyArn(schedulingPolicyArn);
         }
         jobQueueStore.put(queue.getJobQueueArn(), queue);
 
@@ -426,6 +462,14 @@ public class BatchService {
                 jobQueueStore.put(queue.getJobQueueArn(), queue);
             });
         }
+        if (resource.startsWith("scheduling-policy/")) {
+            BatchSchedulingPolicy policy = findSchedulingPolicy(resourceArn)
+                    .orElseThrow(() -> new AwsException("NotFoundException", "Resource was not found", 404));
+            return new Taggable(tagsOf(policy.getTags()), tags -> {
+                policy.setTags(tags);
+                schedulingPolicyStore.put(policy.getArn(), policy);
+            });
+        }
         if (resource.startsWith("job-definition/")) {
             BatchJobDefinition def = resolveJobDefinition(resourceArn, true);
             return new Taggable(tagsOf(def.getTags()), tags -> {
@@ -500,6 +544,330 @@ public class BatchService {
             out.put("nextToken", String.valueOf(end));
         }
         return out;
+    }
+
+    // ── scheduling policies ──────────────────────────────────────────────────
+
+    public synchronized ObjectNode createSchedulingPolicy(JsonNode request, String region) {
+        requireSchedulingPolicyShape(request);
+        String name = textOrNull(request, "name");
+        if (name == null || !SCHEDULING_POLICY_NAME_PATTERN.matcher(name).matches()) {
+            throw clientEnvelope("Scheduling policy name should match a valid pattern.");
+        }
+        BatchSchedulingPolicy policy = new BatchSchedulingPolicy();
+        validateSchedulingPolicyMembers(request, policy);
+        String arn = arn(region, "scheduling-policy/" + name);
+        if (schedulingPolicyStore.get(arn).isPresent()) {
+            throw new AwsException("ClientException", "Object already exists", 409);
+        }
+        Map<String, String> tags = stringMap(request.path("tags"));
+        validateTags(tags);
+        policy.setName(name);
+        policy.setArn(arn);
+        policy.setTags(tags);
+        policy.setRegion(region);
+        policy.setAccountId(regionResolver.getAccountId());
+        schedulingPolicyStore.put(arn, policy);
+
+        ObjectNode out = objectMapper.createObjectNode();
+        out.put("name", name);
+        out.put("arn", arn);
+        return out;
+    }
+
+    public ObjectNode describeSchedulingPolicies(JsonNode request) {
+        requireSchedulingPolicyShape(request);
+        List<String> arns = stringList(request.path("arns"));
+        if (arns.isEmpty()) {
+            throw clientEnvelope("Arns should not be empty");
+        }
+        if (arns.size() > DESCRIBE_JOBS_LIMIT) {
+            throw clientEnvelope("Number of scheduling policies should be between 1 and 100.");
+        }
+        for (String arn : arns) {
+            requireSchedulingPolicyArn(arn, "Only scheduling policy Arn is allowed.");
+        }
+        if (new HashSet<>(arns).size() != arns.size()) {
+            throw clientEnvelope("Scheduling policies contains duplicates.");
+        }
+        ArrayNode list = objectMapper.createArrayNode();
+        for (String arn : arns) {
+            findSchedulingPolicy(arn).ifPresent(policy -> list.add(schedulingPolicyDetail(policy)));
+        }
+        ObjectNode out = objectMapper.createObjectNode();
+        out.set("schedulingPolicies", list);
+        return out;
+    }
+
+    public ObjectNode listSchedulingPolicies(JsonNode request) {
+        requireSchedulingPolicyShape(request);
+        Integer requested = request.hasNonNull("maxResults") ? JsonNodes.asInt(request.path("maxResults"), 0) : null;
+        int maxResults = maxResults(requested,
+                () -> clientEnvelope("Max Results should be greater than 1 and less than 100."));
+        int offset = parseNextToken(textOrNull(request, "nextToken"));
+        List<BatchSchedulingPolicy> policies = schedulingPoliciesInRegion().stream()
+                .sorted(Comparator.comparing(BatchSchedulingPolicy::getArn))
+                .toList();
+        ArrayNode list = objectMapper.createArrayNode();
+        int end = Math.min(policies.size(), offset + maxResults);
+        for (int i = offset; i < end; i++) {
+            list.addObject().put("arn", policies.get(i).getArn());
+        }
+        ObjectNode out = objectMapper.createObjectNode();
+        out.set("schedulingPolicies", list);
+        if (end < policies.size()) {
+            out.put("nextToken", String.valueOf(end));
+        }
+        return out;
+    }
+
+    public synchronized ObjectNode updateSchedulingPolicy(JsonNode request) {
+        requireSchedulingPolicyShape(request);
+        String arn = textOrNull(request, "arn");
+        requireSchedulingPolicyArn(arn, "Only scheduling policy Arn is allowed");
+        BatchSchedulingPolicy update = new BatchSchedulingPolicy();
+        validateSchedulingPolicyMembers(request, update);
+        BatchSchedulingPolicy policy = findSchedulingPolicy(arn)
+                .orElseThrow(() -> client(arn + " does not exist."));
+        boolean hasFairshare = request.hasNonNull("fairsharePolicy");
+        boolean hasQuotaShare = request.hasNonNull("quotaSharePolicy");
+        if (hasQuotaShare && !policy.isQuotaShare()) {
+            throw client("Cannot change scheduling policy type from fairsharePolicy to quotaSharePolicy. "
+                    + "Create a new scheduling policy instead.");
+        }
+        if (hasFairshare && policy.isQuotaShare()) {
+            throw client("Cannot change scheduling policy type from quotaSharePolicy to fairsharePolicy. "
+                    + "Create a new scheduling policy instead.");
+        }
+        if (hasFairshare) {
+            policy.setShareDecaySeconds(update.getShareDecaySeconds());
+            policy.setComputeReservation(update.getComputeReservation());
+            policy.setShareDistribution(update.getShareDistribution());
+        }
+        if (hasQuotaShare) {
+            policy.setIdleResourceAssignmentStrategy(update.getIdleResourceAssignmentStrategy());
+        }
+        schedulingPolicyStore.put(policy.getArn(), policy);
+        return objectMapper.createObjectNode();
+    }
+
+    public synchronized ObjectNode deleteSchedulingPolicy(JsonNode request) {
+        requireSchedulingPolicyShape(request);
+        String arn = textOrNull(request, "arn");
+        requireSchedulingPolicyArn(arn, "Only scheduling policy Arn is allowed");
+        Optional<BatchSchedulingPolicy> policy = findSchedulingPolicy(arn);
+        if (policy.isEmpty()) {
+            return objectMapper.createObjectNode();
+        }
+        boolean inUse = jobQueueStore.scan(k -> true).stream()
+                .anyMatch(queue -> arn.equals(queue.getSchedulingPolicyArn()));
+        if (inUse) {
+            throw client("Cannot delete, found existing JobQueue relationship");
+        }
+        schedulingPolicyStore.delete(policy.get().getArn());
+        return objectMapper.createObjectNode();
+    }
+
+    private void validateSchedulingPolicyMembers(JsonNode request, BatchSchedulingPolicy target) {
+        boolean hasFairshare = request.hasNonNull("fairsharePolicy");
+        boolean hasQuotaShare = request.hasNonNull("quotaSharePolicy");
+        if (hasFairshare && hasQuotaShare) {
+            throw clientEnvelope("A scheduling policy can have either fairsharePolicy or quotaSharePolicy, "
+                    + "but not both.");
+        }
+        if (hasQuotaShare) {
+            String strategy = textOrNull(request.path("quotaSharePolicy"), "idleResourceAssignmentStrategy");
+            if (!"FIFO".equals(strategy)) {
+                throw clientEnvelope("Idle resource assignment strategy must be one of [FIFO].");
+            }
+            target.setQuotaShare(true);
+            target.setIdleResourceAssignmentStrategy(strategy);
+            return;
+        }
+        JsonNode fairshare = request.path("fairsharePolicy");
+        long decay = JsonNodes.asInt(fairshare.path("shareDecaySeconds"), 0);
+        if (decay < 0 || decay > MAX_SHARE_DECAY_SECONDS) {
+            throw clientEnvelope("Share decay seconds must be within valid range [0, 604800].");
+        }
+        long reservation = JsonNodes.asInt(fairshare.path("computeReservation"), 0);
+        if (reservation < 0 || reservation > MAX_COMPUTE_RESERVATION) {
+            throw clientEnvelope("Scheduling policy compute reservation must be within valid range [0, 99].");
+        }
+        JsonNode distribution = fairshare.path("shareDistribution");
+        if (distribution.isArray() && distribution.size() > MAX_SHARES) {
+            throw clientEnvelope("ShareDistribution size cannot be greater than 500.");
+        }
+        List<BatchShareAttributes> shares = new ArrayList<>();
+        if (distribution.isArray()) {
+            for (JsonNode item : distribution) {
+                String identifier = textOrNull(item, "shareIdentifier");
+                if (identifier == null || !SHARE_IDENTIFIER_PATTERN.matcher(identifier).matches()) {
+                    throw clientEnvelope("ShareIdentifier name should match a valid pattern.");
+                }
+                Double weight = null;
+                if (item.hasNonNull("weightFactor")) {
+                    weight = JsonNodes.asDouble(item.path("weightFactor"), 0.0);
+                    if (weight < MIN_WEIGHT_FACTOR || weight > MAX_WEIGHT_FACTOR) {
+                        throw clientEnvelope("Weight factor should be between 0.0001 and 999.9999.");
+                    }
+                }
+                shares.add(new BatchShareAttributes(identifier, weight));
+            }
+        }
+        for (int i = 1; i < shares.size(); i++) {
+            String later = shares.get(i).getShareIdentifier();
+            for (int j = 0; j < i; j++) {
+                String earlier = shares.get(j).getShareIdentifier();
+                if (later.equals(earlier)) {
+                    throw clientEnvelope("Cannot have two or more identical shareIdentifiers.");
+                }
+                if (coversShare(earlier, later) || coversShare(later, earlier)) {
+                    throw clientEnvelope("Share identifier " + later + " matches another share identifier "
+                            + earlier + ".");
+                }
+            }
+        }
+        target.setShareDecaySeconds((int) decay);
+        target.setComputeReservation((int) reservation);
+        target.setShareDistribution(shares);
+    }
+
+    private static boolean coversShare(String wildcard, String other) {
+        return wildcard.endsWith("*") && other.startsWith(wildcard.substring(0, wildcard.length() - 1));
+    }
+
+    /**
+     * AWS reads a scheduling policy request into its model before it checks any value, so a member of the wrong JSON
+     * type fails first. It reads a number given for a string as its text and a numeric string given for a number as
+     * that number.
+     */
+    private void requireSchedulingPolicyShape(JsonNode request) {
+        requireScalar(request.get("name"));
+        requireScalar(request.get("arn"));
+        requireScalar(request.get("nextToken"));
+        requireInteger(request.get("maxResults"));
+        JsonNode arns = request.get("arns");
+        if (present(arns)) {
+            requireArray(arns);
+            arns.forEach(this::requireScalar);
+        }
+        JsonNode fairshare = request.get("fairsharePolicy");
+        if (present(fairshare)) {
+            requireObject(fairshare);
+            requireInteger(fairshare.get("shareDecaySeconds"));
+            requireInteger(fairshare.get("computeReservation"));
+            JsonNode distribution = fairshare.get("shareDistribution");
+            if (present(distribution)) {
+                requireArray(distribution);
+                for (JsonNode share : distribution) {
+                    requireObject(share);
+                    requireScalar(share.get("shareIdentifier"));
+                    requireNumber(share.get("weightFactor"));
+                }
+            }
+        }
+        JsonNode quotaShare = request.get("quotaSharePolicy");
+        if (present(quotaShare)) {
+            requireObject(quotaShare);
+            requireScalar(quotaShare.get("idleResourceAssignmentStrategy"));
+        }
+    }
+
+    private static boolean present(JsonNode node) {
+        return node != null && !node.isNull();
+    }
+
+    private void requireScalar(JsonNode node) {
+        if (present(node) && node.isContainer()) {
+            throw jsonParsingError();
+        }
+    }
+
+    private void requireObject(JsonNode node) {
+        if (present(node) && !node.isObject()) {
+            throw jsonParsingError();
+        }
+    }
+
+    private void requireArray(JsonNode node) {
+        if (present(node) && !node.isArray()) {
+            throw jsonParsingError();
+        }
+    }
+
+    private void requireInteger(JsonNode node) {
+        if (!present(node) || node.isIntegralNumber() && node.canConvertToInt()) {
+            return;
+        }
+        if (node.isString()) {
+            try {
+                Integer.parseInt(node.asString().trim());
+                return;
+            } catch (NumberFormatException e) {
+                throw jsonParsingError();
+            }
+        }
+        throw jsonParsingError();
+    }
+
+    private void requireNumber(JsonNode node) {
+        if (!present(node) || node.isNumber()) {
+            return;
+        }
+        if (node.isString()) {
+            try {
+                Double.parseDouble(node.asString().trim());
+                return;
+            } catch (NumberFormatException e) {
+                throw jsonParsingError();
+            }
+        }
+        throw jsonParsingError();
+    }
+
+    private AwsException jsonParsingError() {
+        return client("An error occurred during JSON parsing");
+    }
+
+    // AWS ends this refusal with a period on describe and without one on update and delete.
+    private void requireSchedulingPolicyArn(String arn, String refusal) {
+        if (arn == null || !AwsArnUtils.isArnFor(arn, "batch", "scheduling-policy")) {
+            throw clientEnvelope(refusal);
+        }
+    }
+
+    private BatchSchedulingPolicy jobQueueSchedulingPolicy(String arn, String notAnArn) {
+        if (!AwsArnUtils.isArnFor(arn, "batch", "scheduling-policy")) {
+            throw client(notAnArn);
+        }
+        return findSchedulingPolicy(arn).orElseThrow(() -> client("SchedulingPolicy " + arn + " not found."));
+    }
+
+    private Optional<BatchSchedulingPolicy> findSchedulingPolicy(String arn) {
+        return schedulingPolicyStore.get(arn).filter(policy -> inRequestRegion(policy.getRegion()));
+    }
+
+    private List<BatchSchedulingPolicy> schedulingPoliciesInRegion() {
+        return schedulingPolicyStore.scan(k -> true).stream()
+                .filter(policy -> inRequestRegion(policy.getRegion()))
+                .toList();
+    }
+
+    private ObjectNode schedulingPolicyDetail(BatchSchedulingPolicy policy) {
+        ObjectNode detail = objectMapper.createObjectNode();
+        detail.put("name", policy.getName());
+        detail.put("arn", policy.getArn());
+        if (policy.isQuotaShare()) {
+            detail.putObject("quotaSharePolicy")
+                    .put("idleResourceAssignmentStrategy", policy.getIdleResourceAssignmentStrategy());
+        } else {
+            ObjectNode fairshare = detail.putObject("fairsharePolicy");
+            fairshare.put("shareDecaySeconds", policy.getShareDecaySeconds());
+            fairshare.put("computeReservation", policy.getComputeReservation());
+            fairshare.set("shareDistribution", objectMapper.valueToTree(policy.getShareDistribution()));
+        }
+        detail.set("tags", objectMapper.valueToTree(tagsOf(policy.getTags())));
+        return detail;
     }
 
     public synchronized ObjectNode registerJobDefinition(JsonNode request, String region) {
@@ -894,7 +1262,7 @@ public class BatchService {
             throw client("jobs is required");
         }
         if (ids.size() > DESCRIBE_JOBS_LIMIT) {
-            throw client("DescribeJobs accepts at most 100 job IDs");
+            throw client("Maximum number of jobs supported is  100 .");
         }
         ArrayNode list = objectMapper.createArrayNode();
         for (String id : ids) {
@@ -911,6 +1279,12 @@ public class BatchService {
         String multiNodeJobId = textOrNull(request, "multiNodeJobId");
         int selectorCount = (jobQueueRef != null ? 1 : 0) + (arrayJobId != null ? 1 : 0)
                 + (multiNodeJobId != null ? 1 : 0);
+        if (selectorCount == 0) {
+            throw client("Job queue name is required.");
+        }
+        if (arrayJobId != null && multiNodeJobId != null && jobQueueRef == null) {
+            throw client("Array job id and multinode job id cannot both be set.");
+        }
         if (selectorCount != 1) {
             throw client("Exactly one of jobQueue, arrayJobId, or multiNodeJobId is required");
         }
@@ -925,10 +1299,8 @@ public class BatchService {
         String status = textOrNull(request, "jobStatus");
         ListFilter filter = listFilter(request);
         String effectiveStatusFilter = filter == null && status == null ? BatchStatus.RUNNING.name() : status;
-        int maxResults = request.hasNonNull("maxResults")
-                ? Math.max(1, Math.min(filter == null ? DEFAULT_MAX_RESULTS : FILTERED_MAX_RESULTS,
-                        JsonNodes.asInt(request.path("maxResults"), 0)))
-                : filter == null ? DEFAULT_MAX_RESULTS : FILTERED_MAX_RESULTS;
+        int maxResults = listJobsMaxResults(request,
+                filter == null ? DEFAULT_MAX_RESULTS : FILTERED_MAX_RESULTS);
         int offset = parseNextToken(textOrNull(request, "nextToken"));
 
         // A queue-level listing shows one entry per array job (the parent), matching AWS.
@@ -960,9 +1332,7 @@ public class BatchService {
     // Only jobStatus is honored here; AWS's filters parameter doesn't apply to array children.
     private ObjectNode listArrayChildren(String arrayJobId, JsonNode request) {
         String status = textOrNull(request, "jobStatus");
-        int maxResults = request.hasNonNull("maxResults")
-                ? Math.max(1, Math.min(FILTERED_MAX_RESULTS, JsonNodes.asInt(request.path("maxResults"), 0)))
-                : FILTERED_MAX_RESULTS;
+        int maxResults = listJobsMaxResults(request, FILTERED_MAX_RESULTS);
         int offset = parseNextToken(textOrNull(request, "nextToken"));
 
         List<BatchJob> children = jobsInRegion().stream()
@@ -985,9 +1355,7 @@ public class BatchService {
     }
 
     private ObjectNode listMultiNodeJobNodes(String jobId, JsonNode request) {
-        int maxResults = request.hasNonNull("maxResults")
-                ? Math.max(1, Math.min(DEFAULT_MAX_RESULTS, JsonNodes.asInt(request.path("maxResults"), 0)))
-                : DEFAULT_MAX_RESULTS;
+        int maxResults = listJobsMaxResults(request, DEFAULT_MAX_RESULTS);
         int offset = parseNextToken(textOrNull(request, "nextToken"));
         ArrayNode summaries = objectMapper.createArrayNode();
         ObjectNode out = objectMapper.createObjectNode();
@@ -1880,6 +2248,9 @@ public class BatchService {
             detail.put("jobQueueType", queue.getJobQueueType());
         }
         detail.set("computeEnvironmentOrder", objectMapper.valueToTree(queue.getComputeEnvironmentOrder()));
+        if (queue.getSchedulingPolicyArn() != null) {
+            detail.put("schedulingPolicyArn", queue.getSchedulingPolicyArn());
+        }
         if (queue.getTags() != null && !queue.getTags().isEmpty()) {
             detail.set("tags", objectMapper.valueToTree(queue.getTags()));
         }
@@ -2101,11 +2472,38 @@ public class BatchService {
         }
     }
 
-    private int describeMaxResults(JsonNode request) {
+    private int listJobsMaxResults(JsonNode request, int cap) {
         if (!request.hasNonNull("maxResults")) {
-            return DEFAULT_MAX_RESULTS;
+            return cap;
         }
-        return Math.max(1, Math.min(DESCRIBE_JOBS_LIMIT, JsonNodes.asInt(request.path("maxResults"), 0)));
+        JsonNode value = request.path("maxResults");
+        if (value.isNumber() && !JsonNodes.canConvertToInt(value)) {
+            throw client("maxResults is out of range");
+        }
+        int maxResults = JsonNodes.asInt(value, 0);
+        if (maxResults < 1) {
+            throw client("maxResults must be at least 1");
+        }
+        return Math.min(cap, maxResults);
+    }
+
+    private int describeMaxResults(JsonNode request) {
+        JsonNode value = request.path("maxResults");
+        if (request.hasNonNull("maxResults") && (!value.isIntegralNumber() || !value.canConvertToInt())) {
+            throw client("maxResults must be an integer between 1 and 100");
+        }
+        return maxResults(request.hasNonNull("maxResults") ? value.intValue() : null,
+                () -> client("maxResults must be between 1 and 100"));
+    }
+
+    private static int maxResults(Integer requested, Supplier<AwsException> outOfRange) {
+        if (requested == null) {
+            return DESCRIBE_JOBS_LIMIT;
+        }
+        if (requested < 1 || requested > DESCRIBE_JOBS_LIMIT) {
+            throw outOfRange.get();
+        }
+        return requested;
     }
 
     /** The request's Region's job {@code jobId}: job ids are unique, but a job is visible only in its own Region. */
@@ -2233,6 +2631,10 @@ public class BatchService {
 
     private AwsException client(String message) {
         return new AwsException("ClientException", message, 400);
+    }
+
+    private AwsException clientEnvelope(String reason) {
+        return client("Error executing request, Exception : " + reason + ", RequestId: " + UUID.randomUUID());
     }
 
     private record ListFilter(String name, List<String> values) {

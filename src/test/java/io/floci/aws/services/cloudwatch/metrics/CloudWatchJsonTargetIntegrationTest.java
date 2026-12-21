@@ -20,6 +20,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -89,6 +90,38 @@ class CloudWatchJsonTargetIntegrationTest {
             json(CURRENT_TARGET, "DeleteAlarms", "{\"AlarmNames\":[\"" + alarm + "\"]}")
                     .then().statusCode(200);
         }
+    }
+
+    @Test
+    void consoleDescribeAlarmsPagesWithMaxRecordsAndNextToken() {
+        String prefix = "json-target-" + UUID.randomUUID();
+        putAlarm(prefix + "-a");
+        putAlarm(prefix + "-b");
+        try {
+            String token = json(CONSOLE_TARGET, "DescribeAlarms",
+                    "{\"AlarmNamePrefix\":\"" + prefix + "\",\"MaxRecords\":1}")
+                    .then().statusCode(200).body("MetricAlarms.AlarmName", contains(prefix + "-a"))
+                    .extract().path("NextToken");
+            json(CONSOLE_TARGET, "DescribeAlarms",
+                    "{\"AlarmNamePrefix\":\"" + prefix + "\",\"MaxRecords\":1,\"NextToken\":\"" + token + "\"}")
+                    .then().statusCode(200).body("MetricAlarms.AlarmName", contains(prefix + "-b"))
+                    .body("NextToken", nullValue());
+        } finally {
+            json(CURRENT_TARGET, "DeleteAlarms", "{\"AlarmNames\":[\"" + prefix + "-a\",\"" + prefix + "-b\"]}")
+                    .then().statusCode(200);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            GraniteServiceVersion20100801. | {}
+            GraniteServiceVersion20100801. | []
+            CloudWatchVersion20130116.     | {}
+            CloudWatchVersion20130116.     | []
+            """)
+    void describeAlarmsRefusesANextTokenThatIsNotAString(String prefix, String token) {
+        json(prefix, "DescribeAlarms", "{\"NextToken\":" + token + "}")
+                .then().statusCode(400).body("__type", equalTo("MalformedInput"));
     }
 
     @Test

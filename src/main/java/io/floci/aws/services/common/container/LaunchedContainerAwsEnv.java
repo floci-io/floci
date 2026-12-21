@@ -79,6 +79,15 @@ public class LaunchedContainerAwsEnv {
     }
 
     /**
+     * {@link #flociEndpoint(boolean)} over https, when Floci serves TLS under a certificate that names its host:
+     * what {@code ContainerBuilder.Builder.withHttpsFlociEndpoint} takes for a container that trusts Floci's CA.
+     * Empty with TLS off, or for a host the certificate does not name.
+     */
+    public Optional<String> httpsFlociEndpoint(boolean useEmbeddedDns) {
+        return reachableEndpoint.httpsBaseUrl(useEmbeddedDns);
+    }
+
+    /**
      * Variant for launchers whose workloads reach Floci at an address other than the
      * Docker-reachable one (e.g. Kubernetes pods reaching Floci's pod IP).
      */

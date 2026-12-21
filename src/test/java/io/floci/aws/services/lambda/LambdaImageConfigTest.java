@@ -13,8 +13,6 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerExitEvents;
-import io.floci.aws.core.common.docker.DockerHostResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.lambda.launcher.ContainerLauncher;
@@ -26,6 +24,8 @@ import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -264,7 +264,7 @@ class LambdaImageConfigTest {
                     runtimeApiServerFactory, dockerHostResolver, config,
                     new RegionResolver("us-east-1", "000000000000"), ecrRegistryManager,
                     mock(LambdaLayerService.class), awsEnv,
-                    mock(LambdaExecutionRoleCredentials.class), null, mock(DockerExitEvents.class));
+                    mock(LambdaExecutionRoleCredentials.class), null, null, mock(DockerExitEvents.class));
 
             when(runtimeApiServerFactory.create()).thenReturn(runtimeApiServer);
             when(runtimeApiServer.getPort()).thenReturn(9000);

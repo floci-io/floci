@@ -13,6 +13,7 @@ import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
+import org.awaitility.core.ConditionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -634,7 +635,8 @@ class ProvisionedConcurrencyPoolTest {
         assertEquals("IN_PROGRESS", get().status());
         assertEquals(0, get().allocated());
         assertEquals(2, get().requested());
-        assertEquals("ResourceConflictException", assertThrows(AwsException.class, () -> put(2)).getErrorCode());
+        assertEquals("ResourceConflictException",
+                assertThrows(ProvisionedAllocationRetiringException.class, () -> put(2)).getErrorCode());
 
         pool.reconcileSafely();
         assertTrue(first.alive);
@@ -1284,6 +1286,39 @@ class ProvisionedConcurrencyPoolTest {
         assertTrue(storage.scan(ignored -> true).isEmpty());
     }
 
+    /** A wait that checks at once and then every 10 ms, for state a worker thread changes within milliseconds. */
+    private static ConditionFactory polled(Duration atMost) {
+        return await().atMost(atMost).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10));
+    }
+
+    private void awaitAvailable(int expected) {
+        polled(Duration.ofSeconds(5))
+                .until(() -> get().available() == expected);
+    }
+
+    @Test
+    void readyStatusCanPrecedeTheLastInitializationWorker() throws Exception {
+        put(2);
+        Environment first = launched();
+        Environment second = launched();
+        first.initializationGate = new CompletableFuture<>();
+        second.initializationGate = new CompletableFuture<>();
+        try {
+            second.initialized.complete(null);
+            first.initialized.complete(null);
+            await().atMost(Duration.ofSeconds(5)).until(() -> get().allocated() == 2);
+            first.initializationGate.complete(null);
+            ready();
+            assertEquals(1, get().available(), "The parked initializer has not admitted its idle environment");
+            second.initializationGate.complete(null);
+            awaitAvailable(2);
+            assertEquals(2, get().available());
+        } finally {
+            first.initializationGate.complete(null);
+            second.initializationGate.complete(null);
+        }
+    }
+
     @Test
     void interruptedDrainRetainsEveryOwnedEnvironmentForRetry() throws Exception {
         pool.shutdown();
@@ -1296,7 +1331,7 @@ class ProvisionedConcurrencyPoolTest {
             environments.add(environment);
             environment.initialized.complete(null);
         }
-        ready();
+        awaitAvailable(32);
         launcher.stopGate = new CompletableFuture<>();
         AtomicBoolean interruptionPreserved = new AtomicBoolean();
         Thread drain = Thread.ofPlatform().start(() -> {
@@ -1324,10 +1359,11 @@ class ProvisionedConcurrencyPoolTest {
         assertEquals(attempts, environments.stream().mapToInt(environment -> environment.stops.get()).sum());
         // A deliberate reset reopens normal reconciliation; repeated shutdown never does.
         pool.clear();
-        await().atMost(Duration.ofSeconds(5)).until(() -> {
-            pool.reconcileSafely();
-            return environments.stream().noneMatch(environment -> environment.alive);
-        });
+        polled(Duration.ofSeconds(5))
+                .until(() -> {
+                    pool.reconcileSafely();
+                    return environments.stream().noneMatch(environment -> environment.alive);
+                });
         assertTrue(environments.stream().allMatch(environment -> environment.stops.get() > 0));
     }
 
@@ -1357,14 +1393,15 @@ class ProvisionedConcurrencyPoolTest {
         Environment failed = launched();
         held.initialized.complete(null);
         failed.initialized.complete(null);
-        ready();
+        awaitAvailable(2);
         held.stopGate = new CompletableFuture<>();
         launcher.stopFailures.set(1);
         CompletableFuture<Void> drained = CompletableFuture.runAsync(pool::stopManagedContainers);
         try {
             assertNotNull(launcher.stopping.poll(2, TimeUnit.SECONDS));
             assertNotNull(launcher.stopping.poll(2, TimeUnit.SECONDS));
-            await().atMost(Duration.ofSeconds(2)).until(() -> launcher.stopFailures.get() == 0);
+            polled(Duration.ofSeconds(2))
+                    .until(() -> launcher.stopFailures.get() == 0);
             assertFalse(drained.isDone());
 
             pool.reconcileSafely();
@@ -1487,8 +1524,7 @@ class ProvisionedConcurrencyPoolTest {
                     launched().initialized.complete(null);
                     launched().initialized.complete(null);
                     ready();
-                    await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO)
-                            .pollInterval(Duration.ofMillis(10)).until(() -> get().available() == 2);
+                    awaitAvailable(2);
                     assertEquals(get(), pool.list(REGION, "example", ACCOUNT, null, null).items().getFirst().status());
                 } else if (restart == 1) {
                     assertEquals(2, get().requested());
@@ -1542,6 +1578,7 @@ class ProvisionedConcurrencyPoolTest {
         final AtomicInteger stops = new AtomicInteger();
         final AtomicBoolean faulted = new AtomicBoolean();
         final ContainerHandle handle;
+        volatile CompletableFuture<Void> initializationGate = CompletableFuture.completedFuture(null);
         volatile CompletableFuture<Void> stopGate = CompletableFuture.completedFuture(null);
         volatile boolean alive = true;
 
@@ -1549,6 +1586,7 @@ class ProvisionedConcurrencyPoolTest {
             handle = new ContainerHandle("environment-" + id, fn.getFunctionName(), runtime, ContainerState.WARM);
             doAnswer(call -> {
                 initialized.get(5, TimeUnit.SECONDS);
+                initializationGate.get(5, TimeUnit.SECONDS);
                 return null;
             }).when(runtime).awaitInitialization(anyLong());
             when(runtime.isInitialized()).thenAnswer(call ->

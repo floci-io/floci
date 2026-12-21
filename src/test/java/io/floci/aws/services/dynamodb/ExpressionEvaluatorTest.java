@@ -590,6 +590,33 @@ class ExpressionEvaluatorTest {
             assertFalse(ExpressionEvaluator.matches("begins_with(sk, :prefix)", i, null, v));
         }
 
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', textBlock = """
+                t <= u                | false
+                l >= k                | false
+                t BETWEEN u AND u     | false
+                s >= s.S              | false
+                begins_with(s, one)   | false
+                begins_with(:v, s)    | true
+                attribute_exists(s.S) | false
+                attribute_exists(l.L) | false
+                l.L[0] = k[0]         | false
+                m.S = k[0]            | true
+                m.S.S = k[0]          | false
+                literal = #x          | true
+                k[0] = #x             | false
+                """)
+        void matchesOnlyOrderedTypesAndPathsOfTheItem(String expression, boolean expected) throws Exception {
+            JsonNode i = item("""
+                    {"s": {"S": "12"}, "one": {"N": "1"}, "t": {"BOOL": true}, "u": {"BOOL": true},
+                     "l": {"L": [{"S": "1"}]}, "k": {"L": [{"S": "1"}]}, "m": {"M": {"S": {"S": "1"}}},
+                     "l[0]": {"S": "literal"}, "literal": {"S": "literal"}}
+                    """);
+            JsonNode n = mapper.readTree("{\"#x\": \"l[0]\"}");
+            JsonNode v = values("{\":v\": {\"S\": \"123\"}}");
+            assertEquals(expected, ExpressionEvaluator.matches(expression, i, n, v));
+        }
+
         // contains
 
         @Test

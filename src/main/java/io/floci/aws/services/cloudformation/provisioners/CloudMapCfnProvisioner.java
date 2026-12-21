@@ -29,9 +29,9 @@ import java.util.UUID;
  * {@code Fn::GetAtt} exposes {@code Id} and {@code Arn}, plus {@code HostedZoneId} on a DNS
  * namespace and {@code Name} on a service.
  * Description, DnsConfig, HealthCheckConfig and Tags update in place, keeping the prior values to put
- * back when a later resource fails the update; a createOnly change replaces the resource through
- * {@link ReplacementCleanup}. A {@code Ref} to a Number parameter resolves to text, so the numeric
- * DnsConfig and health check fields are coerced back to JSON numbers.
+ * back when a later resource fails the update; a createOnly change replaces the resource, and the
+ * dispatcher records it through {@link ReplacementCleanup}. A {@code Ref} to a Number parameter
+ * resolves to text, so the numeric DnsConfig and health check fields are coerced back to JSON numbers.
  */
 @ApplicationScoped
 public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
@@ -64,7 +64,6 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             case PRIVATE_DNS_NAMESPACE, PUBLIC_DNS_NAMESPACE, HTTP_NAMESPACE -> provisionNamespace(r, props, ctx);
             case SERVICE -> provisionService(r, props, ctx);
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
         if (ctx.isUpdate() && !ctx.priorPhysicalId().equals(r.getPhysicalId())) {
             r.getAttributes().put(CREATE_ONLY_PRIOR_ATTR, attributesBefore.getOrDefault(CREATE_ONLY_ATTR, ""));
         }
@@ -219,10 +218,10 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
     /**
      * A replacement is undone through the cleanup record, an in-place update from the snapshot taken
      * before it. With neither, the provision failed before changing anything (every in-place
-     * mutation is preceded by the snapshot, every replacement followed by the record), so there is
-     * nothing to undo. {@link ReplacementCleanup} leaves {@code __Floci} attributes alone, so the
-     * createOnly record of the prior entity is put back here. A restore that throws leaves the
-     * snapshot for the next attempt.
+     * mutation is preceded by the snapshot, and the dispatcher records a replacement once
+     * provisioning succeeds), so there is nothing to undo. {@link ReplacementCleanup} leaves
+     * {@code __Floci} attributes alone, so the createOnly record of the prior entity is put back here.
+     * A restore that throws leaves the snapshot for the next attempt.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {

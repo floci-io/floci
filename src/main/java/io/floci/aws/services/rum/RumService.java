@@ -7,9 +7,10 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.rum.model.AppMonitor;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -110,6 +111,27 @@ public class RumService implements ResourceProvider {
         monitor.setOwnerAccountId(regionResolver.getAccountId());
         monitorStore.put(key, monitor);
         return monitor;
+    }
+
+    /**
+     * The tags RUM holds on the app monitor the ARN names, read in place in the ARN's account and Region, a
+     * pre-multi-account entry of the default account included, so reading them leaves the store as it is; empty for
+     * any other ARN, or a monitor RUM does not hold.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String prefix = RESOURCE_APP_MONITOR + "/";
+        if (!parsed.resource().startsWith(prefix)) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(monitorStore, parsed.accountId(),
+                        storageKey(parsed.region(), parsed.resource().substring(prefix.length())))
+                .map(AppMonitor::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
     }
 
     public AppMonitor getAppMonitor(String region, String name) {

@@ -1,0 +1,78 @@
+{
+  "_source": {
+    "namespace": "aws-marketplace",
+    "pages": [
+      "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/API_Change.html",
+      "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/ami-products.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-09",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member holding a JSON document whose key, which its sentence names, names a role (document). A key deep in the document is named by the last step of its path, in the sentence of a page describing the document (documentPage, documentSentence). A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists (when), or a guide's table gives in a row whose description says what the member names (whenSentence). A value no entry lists is one a request example on its page (whenPage) gives the other member, in a structure whose member the example names (whenExample) holds the document's key at its path."
+  },
+  "members": [
+    {
+      "type": "Change",
+      "member": "Details",
+      "whenExample": "DetailsDocument",
+      "when": {
+        "ChangeType": "AddDeliveryOptions"
+      },
+      "whenPage": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/ami-products.html",
+      "documentPage": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/ami-products.html",
+      "documentSentence": "AccessRoleArn (string) \u2013 IAM role Amazon Resource Name (ARN) used by AWS Marketplaceto access the provided AMI.",
+      "document": "DeliveryOptions[].Details.AmiDeliveryOptionDetails.AmiSource.AccessRoleArn",
+      "page": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/API_Change.html",
+      "description": "This object contains details specific to the change type of the requested change. For more information about change types available for single-AMI products, see Working with single-AMI products . Also, for more information about change types available for container-based products, see Working with container products .",
+      "sentence": "This object contains details specific to the change type of the requested change.",
+      "namesRole": true
+    },
+    {
+      "type": "Change",
+      "member": "Details",
+      "whenExample": "DetailsDocument",
+      "when": {
+        "ChangeType": "AddDeliveryOptions"
+      },
+      "whenPage": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/ami-products.html",
+      "documentPage": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/ami-products.html",
+      "documentSentence": "AccessRoleArn (string) \u2013 IAM role Amazon Resource Name (ARN) used by AWS Marketplaceto access the provided AMI.",
+      "document": "DeliveryOptions[].Details.DeploymentTemplateDeliveryOptionDetails.TemplateSources[].AmiSource.AccessRoleArn",
+      "page": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/API_Change.html",
+      "description": "This object contains details specific to the change type of the requested change. For more information about change types available for single-AMI products, see Working with single-AMI products . Also, for more information about change types available for container-based products, see Working with container products .",
+      "sentence": "This object contains details specific to the change type of the requested change.",
+      "namesRole": true
+    },
+    {
+      "type": "Change",
+      "member": "DetailsDocument",
+      "whenExample": "DetailsDocument",
+      "when": {
+        "ChangeType": "AddDeliveryOptions"
+      },
+      "whenPage": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/ami-products.html",
+      "documentPage": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/ami-products.html",
+      "documentSentence": "AccessRoleArn (string) \u2013 IAM role Amazon Resource Name (ARN) used by AWS Marketplaceto access the provided AMI.",
+      "document": "DeliveryOptions[].Details.AmiDeliveryOptionDetails.AmiSource.AccessRoleArn",
+      "page": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/API_Change.html",
+      "description": "Alternative field that accepts a JSON value instead of a string for ChangeType details. You can use either Details or DetailsDocument , but not both. To download the \"DetailsDocument\" shapes, see the Python and Java shapes on GitHub.",
+      "sentence": "Alternative field that accepts a JSON value instead of a string for ChangeType details.",
+      "namesRole": true
+    },
+    {
+      "type": "Change",
+      "member": "DetailsDocument",
+      "whenExample": "DetailsDocument",
+      "when": {
+        "ChangeType": "AddDeliveryOptions"
+      },
+      "whenPage": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/ami-products.html",
+      "documentPage": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/ami-products.html",
+      "documentSentence": "AccessRoleArn (string) \u2013 IAM role Amazon Resource Name (ARN) used by AWS Marketplaceto access the provided AMI.",
+      "document": "DeliveryOptions[].Details.DeploymentTemplateDeliveryOptionDetails.TemplateSources[].AmiSource.AccessRoleArn",
+      "page": "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/API_Change.html",
+      "description": "Alternative field that accepts a JSON value instead of a string for ChangeType details. You can use either Details or DetailsDocument , but not both. To download the \"DetailsDocument\" shapes, see the Python and Java shapes on GitHub.",
+      "sentence": "Alternative field that accepts a JSON value instead of a string for ChangeType details.",
+      "namesRole": true
+    }
+  ]
+}

@@ -198,7 +198,8 @@ class Ec2InstanceTypeOfferingsPaginationIntegrationTest {
         ec2("DescribeInstanceTypeOfferings", "test", "us-east-1")
                 .formParam("MaxResults", "five")
                 .post("/").then().statusCode(400)
-                .body("Response.Errors.Error.Code", equalTo("InvalidMaxResults"));
+                .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
+                .body("Response.Errors.Error.Message", equalTo("Invalid integer value five"));
     }
 
     private void assertCompleteTraversal(DescribeInstanceTypeOfferingsRequest request) {

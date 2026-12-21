@@ -2,10 +2,10 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.model.DocumentationPart;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -117,7 +117,10 @@ class ApiGatewayDocumentationPartIntegrationTest {
             AwsException type = assertThrows(AwsException.class,
                     () -> service.createDocumentationPart(region, apiId,
                             Map.of("location", Map.of("type", "UNKNOWN"), "properties", "{}")));
-            assertEquals("CreateDocumentationPart.location.type is not a modeled value.", type.getMessage());
+            assertEquals("1 validation error detected: Value 'UNKNOWN' at 'createDocumentationPartInput.location.type' "
+                    + "failed to satisfy constraint: Member must satisfy enum value set: [RESPONSE_BODY, RESPONSE, "
+                    + "METHOD, MODEL, AUTHORIZER, RESPONSE_HEADER, RESOURCE, PATH_PARAMETER, REQUEST_BODY, "
+                    + "QUERY_PARAMETER, API, REQUEST_HEADER]", type.getMessage());
 
             AwsException statusCode = assertThrows(AwsException.class,
                     () -> service.createDocumentationPart(region, apiId,

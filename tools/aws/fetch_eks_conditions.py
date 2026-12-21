@@ -49,6 +49,8 @@ MEMBER_RE = re.compile(r"^[a-z][A-Za-z0-9]*$")
 # `username` of the access entry requests.
 PHRASES = {"access entry type": "type", "Kubernetes username": "username"}
 KEY_RE = re.compile(r"^eks:[A-Za-z]+$")
+# The separators of a list of names in a key's row: "Available during A, B, and C operations".
+SEPARATOR_RE = re.compile(r",? and |, ")
 
 
 def text(fragment: str) -> str:
@@ -56,15 +58,16 @@ def text(fragment: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
 
 
-def key_rows(page: str) -> list[tuple[str, str]]:
-    """Each EKS key of the page's table of condition keys, with its row's description as text."""
+def key_rows(page: str, key_re: re.Pattern = KEY_RE, url: str = PAGE) -> list[tuple[str, str]]:
+    """Each key `key_re` matches in the table of condition keys of the Service Authorization Reference's page at `url`,
+    EKS's by default, with its row's description as text."""
     rows = []
     for row in re.findall(r"<tr>(.*?)</tr>", page, re.S):
         cells = [text(cell) for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
-        if len(cells) > 1 and KEY_RE.match(cells[0]):
+        if len(cells) > 1 and key_re.match(cells[0]):
             rows.append((cells[0], cells[1]))
     if not rows:
-        raise ValueError(f"{PAGE} has no table of EKS condition keys: its layout changed")
+        raise ValueError(f"{url} has no table of condition keys: its layout changed")
     return rows
 
 

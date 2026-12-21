@@ -1,8 +1,8 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
-import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.ED25519_KEY;
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,12 +30,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class Ec2CreateTagSpecificationIntegrationTest {
 
-    private static final String AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20261025/us-east-1/ec2/aws4_request";
+    /** An account of its own, so nothing another test creates shows up in these answers. */
+    private static final String ACCOUNT = "726500000001";
 
     @Test
     void createKeyPairAppliesItsTagSpecificationAndDescribesIt() {
-        XmlPath created = ec2("CreateKeyPair",
+        XmlPath created = ec2(ACCOUNT, "CreateKeyPair",
                 "KeyName", "tagged-created-" + UUID.randomUUID(),
                 "TagSpecification.1.ResourceType", "key-pair",
                 "TagSpecification.1.Tag.1.Key", "Team",
@@ -45,17 +45,17 @@ class Ec2CreateTagSpecificationIntegrationTest {
             assertEquals("Team", created.getString("CreateKeyPairResponse.tagSet.item.key"));
             assertEquals("keys", created.getString("CreateKeyPairResponse.tagSet.item.value"));
 
-            XmlPath described = ec2("DescribeKeyPairs", "KeyPairId.1", id);
+            XmlPath described = ec2(ACCOUNT, "DescribeKeyPairs", "KeyPairId.1", id);
             assertEquals("Team", described.getString("DescribeKeyPairsResponse.keySet.item.tagSet.item.key"));
             assertEquals("keys", described.getString("DescribeKeyPairsResponse.keySet.item.tagSet.item.value"));
         } finally {
-            ec2("DeleteKeyPair", "KeyPairId", id);
+            ec2(ACCOUNT, "DeleteKeyPair", "KeyPairId", id);
         }
     }
 
     @Test
     void importKeyPairAppliesItsTagSpecificationAndDescribesIt() {
-        XmlPath imported = ec2("ImportKeyPair",
+        XmlPath imported = ec2(ACCOUNT, "ImportKeyPair",
                 "KeyName", "tagged-imported-" + UUID.randomUUID(),
                 "PublicKeyMaterial", Base64.getEncoder()
                         .encodeToString(ED25519_KEY.getBytes(StandardCharsets.UTF_8)),
@@ -67,21 +67,21 @@ class Ec2CreateTagSpecificationIntegrationTest {
             assertEquals("Team", imported.getString("ImportKeyPairResponse.tagSet.item.key"));
             assertEquals("keys", imported.getString("ImportKeyPairResponse.tagSet.item.value"));
 
-            XmlPath described = ec2("DescribeKeyPairs", "KeyPairId.1", id);
+            XmlPath described = ec2(ACCOUNT, "DescribeKeyPairs", "KeyPairId.1", id);
             assertEquals("Team", described.getString("DescribeKeyPairsResponse.keySet.item.tagSet.item.key"));
             assertEquals("keys", described.getString("DescribeKeyPairsResponse.keySet.item.tagSet.item.value"));
         } finally {
-            ec2("DeleteKeyPair", "KeyPairId", id);
+            ec2(ACCOUNT, "DeleteKeyPair", "KeyPairId", id);
         }
     }
 
     @Test
     void createNetworkAclAppliesItsTagSpecificationAndDescribesIt() {
-        String vpc = ec2("CreateVpc", "CidrBlock", "10.60.0.0/16")
+        String vpc = ec2(ACCOUNT, "CreateVpc", "CidrBlock", "10.60.0.0/16")
                 .getString("CreateVpcResponse.vpc.vpcId");
         String acl = null;
         try {
-            XmlPath created = ec2("CreateNetworkAcl",
+            XmlPath created = ec2(ACCOUNT, "CreateNetworkAcl",
                     "VpcId", vpc,
                     "TagSpecification.1.ResourceType", "network-acl",
                     "TagSpecification.1.Tag.1.Key", "Team",
@@ -90,20 +90,20 @@ class Ec2CreateTagSpecificationIntegrationTest {
             assertEquals("Team", created.getString("CreateNetworkAclResponse.networkAcl.tagSet.item.key"));
             assertEquals("net", created.getString("CreateNetworkAclResponse.networkAcl.tagSet.item.value"));
 
-            XmlPath described = ec2("DescribeNetworkAcls", "NetworkAclId.1", acl);
+            XmlPath described = ec2(ACCOUNT, "DescribeNetworkAcls", "NetworkAclId.1", acl);
             assertEquals("Team", described.getString("DescribeNetworkAclsResponse.networkAclSet.item.tagSet.item.key"));
             assertEquals("net", described.getString("DescribeNetworkAclsResponse.networkAclSet.item.tagSet.item.value"));
         } finally {
             if (acl != null) {
-                ec2("DeleteNetworkAcl", "NetworkAclId", acl);
+                ec2(ACCOUNT, "DeleteNetworkAcl", "NetworkAclId", acl);
             }
-            ec2("DeleteVpc", "VpcId", vpc);
+            ec2(ACCOUNT, "DeleteVpc", "VpcId", vpc);
         }
     }
 
     @Test
     void registerImageAppliesItsTagSpecificationAndDescribesIt() {
-        String imageId = ec2("RegisterImage",
+        String imageId = ec2(ACCOUNT, "RegisterImage",
                 "Name", "tagged-registered-" + UUID.randomUUID(),
                 "Architecture", "x86_64",
                 "RootDeviceName", "/dev/xvda",
@@ -116,14 +116,14 @@ class Ec2CreateTagSpecificationIntegrationTest {
             assertEquals("Team", described.getString("DescribeImagesResponse.imagesSet.item.tagSet.item.key"));
             assertEquals("images", described.getString("DescribeImagesResponse.imagesSet.item.tagSet.item.value"));
         } finally {
-            ec2("DeregisterImage", "ImageId", imageId);
+            ec2(ACCOUNT, "DeregisterImage", "ImageId", imageId);
         }
     }
 
     @Test
     void copyImageAppliesItsSpecificationsToTheCopyAndItsNewSnapshots() {
         String sourceSnapshot = "snap-0123456789abcdef0";
-        String source = ec2("RegisterImage",
+        String source = ec2(ACCOUNT, "RegisterImage",
                 "Name", "tag-copy-source-" + UUID.randomUUID(),
                 "Architecture", "x86_64",
                 "RootDeviceName", "/dev/xvda",
@@ -133,7 +133,7 @@ class Ec2CreateTagSpecificationIntegrationTest {
                 .getString("RegisterImageResponse.imageId");
         String copy = null;
         try {
-            copy = ec2("CopyImage",
+            copy = ec2(ACCOUNT, "CopyImage",
                     "SourceRegion", "us-east-1",
                     "SourceImageId", source,
                     "Name", "tag-copy-destination-" + UUID.randomUUID(),
@@ -152,24 +152,24 @@ class Ec2CreateTagSpecificationIntegrationTest {
             assertEquals(1, copySnapshots.size());
             assertFalse(copySnapshots.contains(sourceSnapshot), "the copy takes its own fresh snapshots");
 
-            XmlPath snapshot = ec2("DescribeSnapshots", "SnapshotId.1", copySnapshots.get(0));
+            XmlPath snapshot = ec2(ACCOUNT, "DescribeSnapshots", "SnapshotId.1", copySnapshots.get(0));
             assertEquals("Team", snapshot.getString("DescribeSnapshotsResponse.snapshotSet.item.tagSet.item.key"));
             assertEquals("snapshots",
                     snapshot.getString("DescribeSnapshotsResponse.snapshotSet.item.tagSet.item.value"));
-            XmlPath sourceDescribed = ec2("DescribeSnapshots", "SnapshotId.1", sourceSnapshot);
+            XmlPath sourceDescribed = ec2(ACCOUNT, "DescribeSnapshots", "SnapshotId.1", sourceSnapshot);
             assertTrue(sourceDescribed.getList("DescribeSnapshotsResponse.snapshotSet.item.tagSet.item",
                     String.class).isEmpty(), "the source AMI's own snapshot is left untagged");
         } finally {
             if (copy != null) {
-                ec2("DeregisterImage", "ImageId", copy, "DeleteAssociatedSnapshots", "true");
+                ec2(ACCOUNT, "DeregisterImage", "ImageId", copy, "DeleteAssociatedSnapshots", "true");
             }
-            ec2("DeregisterImage", "ImageId", source);
+            ec2(ACCOUNT, "DeregisterImage", "ImageId", source);
         }
     }
 
     @Test
     void createImageAppliesItsSpecificationsToTheAmiAndItsSnapshots() {
-        String instance = ec2("RunInstances",
+        String instance = ec2(ACCOUNT, "RunInstances",
                 "ImageId", "ami-0abcdef1234567890",
                 "InstanceType", "t3.micro",
                 "MinCount", "1",
@@ -177,7 +177,7 @@ class Ec2CreateTagSpecificationIntegrationTest {
                 .getString("RunInstancesResponse.instancesSet.item.instanceId");
         String imageId = null;
         try {
-            imageId = ec2("CreateImage",
+            imageId = ec2(ACCOUNT, "CreateImage",
                     "InstanceId", instance,
                     "Name", "tag-captured-" + UUID.randomUUID(),
                     "NoReboot", "true",
@@ -194,16 +194,16 @@ class Ec2CreateTagSpecificationIntegrationTest {
             assertEquals("images", described.getString("DescribeImagesResponse.imagesSet.item.tagSet.item.value"));
             assertFalse(snapshotIdsOf(described).isEmpty(), "the captured AMI records its new snapshots");
             for (String snapshotId : snapshotIdsOf(described)) {
-                XmlPath snapshot = ec2("DescribeSnapshots", "SnapshotId.1", snapshotId);
+                XmlPath snapshot = ec2(ACCOUNT, "DescribeSnapshots", "SnapshotId.1", snapshotId);
                 assertEquals("Team", snapshot.getString("DescribeSnapshotsResponse.snapshotSet.item.tagSet.item.key"));
                 assertEquals("snapshots",
                         snapshot.getString("DescribeSnapshotsResponse.snapshotSet.item.tagSet.item.value"));
             }
         } finally {
             if (imageId != null) {
-                ec2("DeregisterImage", "ImageId", imageId, "DeleteAssociatedSnapshots", "true");
+                ec2(ACCOUNT, "DeregisterImage", "ImageId", imageId, "DeleteAssociatedSnapshots", "true");
             }
-            ec2("TerminateInstances", "InstanceId.1", instance);
+            ec2(ACCOUNT, "TerminateInstances", "InstanceId.1", instance);
         }
     }
 
@@ -241,7 +241,7 @@ class Ec2CreateTagSpecificationIntegrationTest {
 
     @Test
     void createNetworkAclRejectsAnInvalidTagSpecificationWithoutCreatingTheAcl() {
-        String vpc = ec2("CreateVpc", "CidrBlock", "10.61.0.0/16")
+        String vpc = ec2(ACCOUNT, "CreateVpc", "CidrBlock", "10.61.0.0/16")
                 .getString("CreateVpcResponse.vpc.vpcId");
         try {
             XmlPath rejected = ec2Rejects("CreateNetworkAcl",
@@ -253,14 +253,14 @@ class Ec2CreateTagSpecificationIntegrationTest {
             assertEquals("Tag value exceeds the maximum length of 256 characters",
                     rejected.getString("Response.Errors.Error.Message"));
 
-            XmlPath acls = ec2("DescribeNetworkAcls",
+            XmlPath acls = ec2(ACCOUNT, "DescribeNetworkAcls",
                     "Filter.1.Name", "vpc-id",
                     "Filter.1.Value.1", vpc);
             List<String> aclIds = acls.getList(
                     "DescribeNetworkAclsResponse.networkAclSet.item.networkAclId", String.class);
             assertEquals(1, aclIds.size(), "only the VPC's default network ACL remains");
         } finally {
-            ec2("DeleteVpc", "VpcId", vpc);
+            ec2(ACCOUNT, "DeleteVpc", "VpcId", vpc);
         }
     }
 
@@ -303,7 +303,7 @@ class Ec2CreateTagSpecificationIntegrationTest {
 
     @Test
     void createImageRejectsInvalidSnapshotTagsWithoutCreatingTheAmiOrItsSnapshots() {
-        String instance = ec2("RunInstances",
+        String instance = ec2(ACCOUNT, "RunInstances",
                 "ImageId", "ami-0abcdef1234567890",
                 "InstanceType", "t3.micro",
                 "MinCount", "1",
@@ -331,13 +331,13 @@ class Ec2CreateTagSpecificationIntegrationTest {
                     "the rejected create left no AMI");
             assertEquals(snapshotsBefore, selfOwnedSnapshotCount(), "the rejected create left no snapshots");
         } finally {
-            ec2("TerminateInstances", "InstanceId.1", instance);
+            ec2(ACCOUNT, "TerminateInstances", "InstanceId.1", instance);
         }
     }
 
     @Test
     void createImageRejectsATagSpecificationForAResourceItDoesNotCreate() {
-        String instance = ec2("RunInstances",
+        String instance = ec2(ACCOUNT, "RunInstances",
                 "ImageId", "ami-0abcdef1234567890",
                 "InstanceType", "t3.micro",
                 "MinCount", "1",
@@ -363,13 +363,13 @@ class Ec2CreateTagSpecificationIntegrationTest {
                     "the rejected create left no AMI");
             assertEquals(snapshotsBefore, selfOwnedSnapshotCount(), "the rejected create left no snapshots");
         } finally {
-            ec2("TerminateInstances", "InstanceId.1", instance);
+            ec2(ACCOUNT, "TerminateInstances", "InstanceId.1", instance);
         }
     }
 
     @Test
     void copyImageRejectsATagSpecificationForAResourceItDoesNotCreate() {
-        String source = ec2("RegisterImage",
+        String source = ec2(ACCOUNT, "RegisterImage",
                 "Name", "wrong-type-copy-source-" + UUID.randomUUID(),
                 "Architecture", "x86_64",
                 "RootDeviceName", "/dev/xvda",
@@ -397,13 +397,13 @@ class Ec2CreateTagSpecificationIntegrationTest {
                     "the rejected copy left no AMI");
             assertEquals(snapshotsBefore, selfOwnedSnapshotCount(), "the rejected copy left no snapshots");
         } finally {
-            ec2("DeregisterImage", "ImageId", source);
+            ec2(ACCOUNT, "DeregisterImage", "ImageId", source);
         }
     }
 
     @Test
     void copyImageRejectsInvalidSnapshotTagsWithoutCreatingTheAmiOrItsSnapshots() {
-        String source = ec2("RegisterImage",
+        String source = ec2(ACCOUNT, "RegisterImage",
                 "Name", "oversized-copy-source-" + UUID.randomUUID(),
                 "Architecture", "x86_64",
                 "RootDeviceName", "/dev/xvda",
@@ -436,12 +436,12 @@ class Ec2CreateTagSpecificationIntegrationTest {
                     "the rejected copy left no AMI");
             assertEquals(snapshotsBefore, selfOwnedSnapshotCount(), "the rejected copy left no snapshots");
         } finally {
-            ec2("DeregisterImage", "ImageId", source);
+            ec2(ACCOUNT, "DeregisterImage", "ImageId", source);
         }
     }
 
     private XmlPath describeImage(String imageId) {
-        return ec2("DescribeImages", "ImageId.1", imageId);
+        return ec2(ACCOUNT, "DescribeImages", "ImageId.1", imageId);
     }
 
     private List<String> snapshotIdsOf(XmlPath describedImage) {
@@ -450,29 +450,18 @@ class Ec2CreateTagSpecificationIntegrationTest {
     }
 
     private XmlPath describeImageByName(String name) {
-        return ec2("DescribeImages",
+        return ec2(ACCOUNT, "DescribeImages",
                 "Filter.1.Name", "name",
                 "Filter.1.Value.1", name);
     }
 
     private int selfOwnedSnapshotCount() {
-        return ec2("DescribeSnapshots")
+        return ec2(ACCOUNT, "DescribeSnapshots")
                 .getList("DescribeSnapshotsResponse.snapshotSet.item.snapshotId", String.class).size();
     }
 
     private XmlPath ec2Rejects(String action, String... formParams) {
-        RequestSpecification request = given().header("Authorization", AUTH).formParam("Action", action);
-        for (int i = 0; i < formParams.length; i += 2) {
-            request.formParam(formParams[i], formParams[i + 1]);
-        }
-        return request.post("/").then().statusCode(400).extract().xmlPath();
-    }
-
-    private XmlPath ec2(String action, String... formParams) {
-        RequestSpecification request = given().header("Authorization", AUTH).formParam("Action", action);
-        for (int i = 0; i < formParams.length; i += 2) {
-            request.formParam(formParams[i], formParams[i + 1]);
-        }
-        return request.post("/").then().statusCode(200).extract().xmlPath();
+        return QueryRequests.request(ACCOUNT, "ec2", action, formParams).post("/").then().statusCode(400)
+                .extract().xmlPath();
     }
 }

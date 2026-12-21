@@ -38,33 +38,44 @@ public final class S3SigV4aRequestSigner implements Filter {
     private final String regionSet;
     private final String signatureOverride;
     private final boolean signRegionSet;
+    private final String contentSha256Override;
 
     private S3SigV4aRequestSigner(String accessKeyId, String secretKey, String regionSet,
-                                  String signatureOverride, boolean signRegionSet) {
+                                  String signatureOverride, boolean signRegionSet, String contentSha256Override) {
         this.accessKeyId = accessKeyId;
         this.secretKey = secretKey;
         this.regionSet = regionSet;
         this.signatureOverride = signatureOverride;
         this.signRegionSet = signRegionSet;
+        this.contentSha256Override = contentSha256Override;
     }
 
     public static S3SigV4aRequestSigner signedAs(String accessKeyId, String secretKey) {
-        return new S3SigV4aRequestSigner(accessKeyId, secretKey, "*", null, true);
+        return new S3SigV4aRequestSigner(accessKeyId, secretKey, "*", null, true, null);
     }
 
     /** Signs for {@code regionSet} (comma separated, or {@code *}) instead of every region. */
     public S3SigV4aRequestSigner forRegions(String regionSet) {
-        return new S3SigV4aRequestSigner(accessKeyId, secretKey, regionSet, signatureOverride, signRegionSet);
+        return new S3SigV4aRequestSigner(accessKeyId, secretKey, regionSet, signatureOverride, signRegionSet,
+                contentSha256Override);
     }
 
     /** Sends {@code signature} in place of the computed one, everything else intact. */
     public S3SigV4aRequestSigner withSignature(String signature) {
-        return new S3SigV4aRequestSigner(accessKeyId, secretKey, regionSet, signature, signRegionSet);
+        return new S3SigV4aRequestSigner(accessKeyId, secretKey, regionSet, signature, signRegionSet,
+                contentSha256Override);
     }
 
     /** Leaves {@code x-amz-region-set} out of {@code SignedHeaders}, which no real signer does. */
     public S3SigV4aRequestSigner withoutSignedRegionSet() {
-        return new S3SigV4aRequestSigner(accessKeyId, secretKey, regionSet, signatureOverride, false);
+        return new S3SigV4aRequestSigner(accessKeyId, secretKey, regionSet, signatureOverride, false,
+                contentSha256Override);
+    }
+
+    /** Declares and signs {@code contentSha256}, {@code UNSIGNED-PAYLOAD} for one, in place of the body's hash. */
+    public S3SigV4aRequestSigner withContentSha256(String contentSha256) {
+        return new S3SigV4aRequestSigner(accessKeyId, secretKey, regionSet, signatureOverride, signRegionSet,
+                contentSha256);
     }
 
     @Override
@@ -83,7 +94,7 @@ public final class S3SigV4aRequestSigner implements Filter {
     public Map<String, String> headersFor(String method, URI uri, byte[] body) throws IOException {
         String amzDate = AMZ_DATE.format(Instant.now());
         String scopeDate = amzDate.substring(0, 8);
-        String contentSha256 = Digests.sha256Hex(body);
+        String contentSha256 = contentSha256Override != null ? contentSha256Override : Digests.sha256Hex(body);
 
         Map<String, String> signed = new LinkedHashMap<>();
         signed.put("host", S3RequestSigner.host(uri));

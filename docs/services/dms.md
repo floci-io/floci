@@ -4,11 +4,13 @@
 **Signing name:** `dms`
 
 Floci emulates the replication subnet group, endpoint, replication instance and
-replication task lifecycles, which is what `aws_dms_replication_subnet_group`,
-`aws_dms_endpoint`, `aws_dms_s3_endpoint`, `aws_dms_replication_instance` and
-`aws_dms_replication_task` need to plan, apply and destroy. Subnets are resolved against
+replication task lifecycles, certificates and DMS Serverless replication configs, which is what
+`aws_dms_replication_subnet_group`, `aws_dms_endpoint`, `aws_dms_s3_endpoint`,
+`aws_dms_replication_instance`, `aws_dms_replication_task`, `aws_dms_certificate` and `aws_dms_replication_config` need to plan, apply and destroy. Subnets are resolved against
 the emulated EC2 service, so the VPC and Availability Zones a group reports are the ones
-those subnets actually have. No data is migrated: the resources are control-plane state.
+those subnets actually have. Full-load migrations from RDS or Aurora PostgreSQL to
+Amazon Redshift run through S3 CSV staging and `COPY`; other engine pairs remain
+control-plane state.
 
 ## Supported Actions
 
@@ -33,8 +35,20 @@ those subnets actually have. No data is migrated: the resources are control-plan
 | `DescribeReplicationTasks` | Lists replication tasks, filtered by `replication-task-arn`, `replication-task-id`, `migration-type`, `endpoint-arn` or `replication-instance-arn`. |
 | `ModifyReplicationTask` | Updates a replication task that is not running. |
 | `DeleteReplicationTask` | Deletes a replication task that is not running. |
-| `StartReplicationTask` | Moves a task to `running`. |
-| `StopReplicationTask` | Moves a running task to `stopped`. |
+| `StartReplicationTask` | Starts a task: `running`, or `starting` while a migration worker loads its tables. |
+| `StopReplicationTask` | Stops a running task: `stopped`, through `stopping` while a migration worker is loading. |
+| `CreateReplicationConfig` | Creates a DMS Serverless replication config between two existing endpoints; its replication is `created`. |
+| `DescribeReplicationConfigs` | Lists replication configs, filtered by `replication-config-arn` or `replication-config-id`. |
+| `ModifyReplicationConfig` | Updates a replication config whose replication is not running. |
+| `DeleteReplicationConfig` | Deletes a replication config whose replication is not running. |
+| `DescribeReplications` | Lists the replication of each config, filtered by `replication-config-arn` or `replication-config-id`. |
+| `StartReplication` | Moves a config's replication to `running`. |
+| `StopReplication` | Moves a running replication to `stopped`. |
+| `ReloadTables` | Loads named tables of a `running` task again. |
+| `DescribeTableStatistics` | Lists the statistics of each table a task's latest run selected, filtered by `schema-name`, `table-name` or `table-state`. |
+| `ImportCertificate` | Imports a PEM certificate or an Oracle wallet. |
+| `DescribeCertificates` | Lists certificates, filtered by `certificate-arn` or `certificate-id`. |
+| `DeleteCertificate` | Deletes a certificate that no endpoint uses. |
 <!-- floci:actions:end -->
 
 ## Behaviour
@@ -76,10 +90,10 @@ those subnets actually have. No data is migrated: the resources are control-plan
   not a serialization one.
 - Groups are scoped per account and Region and persist through `StorageFactory`.
 
-### Endpoints, replication instances and replication tasks
+### Endpoints, replication instances, replication tasks, replication configs and certificates
 
 - Each resource gets an ARN of the form `arn:aws:dms:<region>:<account>:<type>:<id>`, where
-  `<type>` is `endpoint`, `rep` or `task` and `<id>` is 26 characters of the base32
+  `<type>` is `endpoint`, `rep`, `task`, `replication-config` or `cert` and `<id>` is 26 characters of the base32
   alphabet, or the request's `ResourceIdentifier` when one is given. Update and delete
   calls address the resource by that ARN.
 - Identifiers must begin with a letter, contain only ASCII letters, digits and hyphens,
@@ -96,6 +110,8 @@ those subnets actually have. No data is migrated: the resources are control-plan
   structures (`MySQLSettings`, `S3Settings` and the rest) are stored as sent and returned
   as stored, except that every member the DMS model types as a secret (`Password`,
   `SaslPassword`, `AuthPassword` and so on) is dropped, because DMS never returns them.
+  The top-level `Password` is never returned either, but it is kept with the endpoint, so that
+  a migration worker can sign in with it.
   `ModifyEndpoint` merges a settings structure into the stored one member by member, or
   replaces it when `ExactSettings` is true.
 - **Replication instances** are `available` from creation and stay so through a modify. A
@@ -107,13 +123,42 @@ those subnets actually have. No data is migrated: the resources are control-plan
   every change at once whatever `ApplyImmediately` says.
 - **Replication tasks** need existing source and target endpoints and an existing instance
   (otherwise `ResourceNotFoundFault`). `TableMappings` and `ReplicationTaskSettings` must be
-  JSON objects and are returned exactly as sent. A task is `ready` from creation;
-  `StartReplicationTask` makes it `running` and `StopReplicationTask` makes it `stopped`.
+  JSON objects and are returned exactly as sent. Create and modify check both as described in
+  [Running replication tasks](#running-replication-tasks), so mappings with no selection rule
+  or a setting out of range return `InvalidParameterValueException`. A task is `ready` from creation;
+  `StartReplicationTask` makes it `running` and `StopReplicationTask` makes it `stopped`
+  with `StopReason` `Stop Reason NORMAL`. See [Running replication tasks](#running-replication-tasks).
   Stopping a task that is not running returns `InvalidResourceStateFault` with "is
   currently not running", the message the Terraform provider treats as already stopped.
-  Modifying or deleting a running task returns `InvalidResourceStateFault`.
-- Deleting an endpoint or instance that a task references, or a subnet group that an
-  instance uses, returns `InvalidResourceStateFault`. A delete returns the resource with
+  Starting, modifying or deleting a task that is `starting`, `running` or `stopping` returns
+  `InvalidResourceStateFault`. `StartReplicationTask` given both `CdcStartPosition` and
+  `CdcStartTime` returns `InvalidParameterValueException`, as the API reference says.
+- **Replication configs** need existing source and target endpoints (otherwise
+  `ResourceNotFoundFault`) and a `ComputeConfig` (a structure) with `MaxCapacityUnits`, the one DCU member AWS requires; `ModifyReplicationConfig` needs it whenever it gives a `ComputeConfig`. The config's `ReplicationSubnetGroupId` must name an
+  existing group or `default`; `AvailabilityZone` is refused when `MultiAZ` is true. `TableMappings`, `ReplicationSettings` and `SupplementalSettings`
+  must be JSON objects and are returned exactly as sent. A modify merges the `ComputeConfig` it gives into the saved one, so members it leaves out keep their values; `ReplicationSubnetGroupId` is stored and
+  returned in lowercase. Its members must have their modelled types (integer capacity units,
+  boolean `MultiAZ`, list of strings `VpcSecurityGroupIds`, string for the rest), else
+  `SerializationException`. `StartReplication` given both `CdcStartPosition` and `CdcStartTime`
+  returns `InvalidParameterValueException`.
+  Each config has one replication, read through `DescribeReplications`: `created` from
+  creation, `running` after `StartReplication` (`start-replication`, `resume-processing` or
+  `reload-target`), `stopped` after `StopReplication`. `ProvisionData.ProvisionState` is `provisioned` while running and
+  `deprovisioned` otherwise. Stopping a replication that is not running, or modifying or
+  deleting a config whose replication is running, returns `InvalidResourceStateFault`.
+- **Certificates** are imported from `CertificatePem` or `CertificateWallet`; a request with
+  neither returns `InvalidParameterValueException`. A PEM is parsed as an X.509 certificate,
+  so `ValidFromDate`, `ValidToDate` and `SigningAlgorithm` are the certificate's own, and
+  `KeyLength` is reported for an RSA key only, as AWS does. A PEM that holds no certificate,
+  a blank one included, returns `InvalidCertificateFault`. For a bundle, the first
+  certificate is the one described. A wallet is stored and returned as sent; given both a
+  PEM and a wallet, AWS keeps only the PEM, and so does Floci. `CertificateOwner` is the
+  caller's account. Deleting a certificate that an endpoint's `CertificateArn` names returns
+  `InvalidResourceStateFault`, and `DeleteCertificate` given anything other than a
+  certificate ARN returns `InvalidParameterValueException`. These behaviours were checked
+  against a live AWS account.
+- Deleting an endpoint or instance that a task or replication config references, or a subnet group that an
+  instance or replication config uses, returns `InvalidResourceStateFault`. A delete returns the resource with
   status `deleting`, and it is gone from the next describe.
 
 ### Tagging
@@ -122,7 +167,7 @@ those subnets actually have. No data is migrated: the resources are control-plan
 the resource's ARN. For a subnet group that is
 `arn:aws:dms:<region>:<account>:subgrp:<identifier>`; DMS does not return that ARN from
 `DescribeReplicationSubnetGroups`, so Terraform builds it client side and Floci parses it
-back the same way. Endpoints, instances and tasks are tagged through the ARN their create
+back the same way. Endpoints, instances, tasks, replication configs and certificates are tagged through the ARN their create
 returned.
 
 - `AddTagsToResource` merges by key, so re-tagging an existing key overwrites its value.
@@ -132,6 +177,13 @@ returned.
   AWS documents it on.
 - Tag keys are 1 to 128 characters, values at most 256, and neither may start with `aws:`
   or `dms:`.
+- With [IAM enforcement](iam.md#iam-enforcement-mode) on, a resource's stored tags fill
+  `aws:ResourceTag/<key>` and the key the DMS User Guide names after its resource type,
+  `dms:{resource type}-tag/{tag key}`: `dms:endpoint-tag/<key>`, `dms:rep-tag/<key>` for a
+  replication instance, `dms:task-tag/<key>`, `dms:cert-tag/<key>` and `dms:subgrp-tag/<key>`,
+  for the five types Floci serves. The Service Reference names such a key for the other DMS types
+  too (`dms:data-provider-tag/<key>` and the rest), which Floci does not serve, so those keys hold
+  nothing. `dms:req-tag/<key>`, the tags a request applies, is not read yet.
 - An ARN that is unparseable, names a different DMS resource type, names another account
   or Region, or names a group that does not exist returns `ResourceNotFoundFault`. Tagging
   is not a cross-account or cross-Region operation on AWS and is not one here either.
@@ -154,13 +206,141 @@ holds, such as the new name a modify gives, is checked on the ARN it would give.
 out an optional ARN, such as a `CreateEndpoint` with no `CertificateArn`, names the certificate DMS
 uses for one naming none, and DMS has none; a replication instance whose create names no subnet
 group is checked on the account's `default` subnet group, which DMS puts it in. A condition on
-`aws:ResourceTag` reads the tags of an endpoint, an instance, a task or a subnet group.
+`aws:ResourceTag` reads the tags of an endpoint, an instance, a task, a certificate or a subnet group.
+
+### Running replication tasks
+
+Floci moves data for a task through a migration worker for its pair of source and target
+engines. Two pairs have one: a PostgreSQL source and a MySQL or MariaDB source, each with a
+Redshift target (see the sections below). Every other pair takes the first path below.
+
+- **A task no worker supports** goes straight to `running` and stays there until
+  `StopReplicationTask` makes it `stopped`. It reports no `ReplicationTaskStats` and no table
+  statistics.
+- **A task a worker supports** is `starting` and then `running` while its tables load in the
+  background.
+  - A `full-load` task that has loaded every table it selects is `stopped` with
+    `Stop Reason FULL_LOAD_ONLY_FINISHED`, even when some tables failed to load. A
+    `full-load-and-cdc` task stays `running` after its full load, and a `cdc` task loads
+    nothing. Changes are not replicated yet.
+  - A failure the task cannot get past, such as an unreachable source, makes it `failed` with
+    `Stop Reason FATAL_ERROR` and the cause in `LastFailureMessage`.
+  - `StopReplicationTask` makes it `stopping` until the table being loaded is abandoned, and
+    then `stopped` with `Stop Reason NORMAL`. That table reports `Table cancelled`. A stop
+    that is accepted ends the task this way even when its load finishes or fails meanwhile.
+  - `ReplicationTaskStats` reports `FullLoadProgressPercent`, `TablesQueued`, `TablesLoading`,
+    `TablesLoaded`, `TablesErrored`, `ElapsedTimeMillis`, `FreshStartDate`, `StartDate`,
+    `StopDate`, `FullLoadStartDate` and `FullLoadFinishDate`.
+  - `start-replication` and `reload-target` load every table again. `resume-processing` keeps
+    the tables an earlier run completed and loads the rest, and starts a task that never ran
+    afresh. Tables the mappings no longer select are dropped from the statistics. A task whose
+    `TargetMetadata.TargetSchema` changed since its last run cannot resume, as its tables are
+    in the old schema: it returns `InvalidResourceStateFault` and needs `reload-target`.
+  - `ReloadTables` loads the named tables again, with the task's `TargetTablePrepMode`, and
+    only a `running` task takes it: any other returns `InvalidResourceStateFault`. Each named
+    table the task has statistics for reports `Table is being reloaded` and
+    `FullLoadReloaded` `true` at once. Tables named while the full load runs are loaded after
+    it; once it is over, the reload runs on its own and the task stays `running`. A stop
+    before a table is reloaded leaves it `Table cancelled`. Tables the mappings do not select
+    are not loaded. A table with statistics that its reload pass does not load, such as one the
+    source no longer has, reports `Table error`. `TablesToReload` must name at least one table.
+    `ReloadOption` `validate-only` changes nothing, as data validation is not run, and a task no
+    worker supports accepts `ReloadTables` without loading anything.
+  - A task that a restart of Floci leaves `starting` or `running` runs again as
+    `resume-processing` would run it, and one left `stopping` is `stopped`, with the table it
+    was loading reported as `Table cancelled`. A reload the restart interrupted runs again.
+
+Table mappings are checked when the task is created or modified, and read when it starts.
+- A table is selected when an `include` or `explicit` selection rule names it and no `exclude`
+  rule does.
+- Names compare case-sensitively, and `table-type` (`table`, `view` or `all`) decides whether
+  views are selected.
+- In `include` and `exclude` rules, `%` matches any run of characters and `_` matches any
+  single character. An `explicit` rule names one table, so `%` is refused in it and `_` stands
+  for itself.
+
+From `ReplicationTaskSettings` the run reads these members:
+- `FullLoadSettings.TargetTablePrepMode`. The DMS User Guide gives no default; Floci uses
+  `DROP_AND_CREATE`, which is what the `CreateReplicationTask` example in the API reference
+  reports for a task created without settings.
+- `FullLoadSettings.MaxFullLoadSubTasks`, default 8, at most 49.
+- `FullLoadSettings.CommitRate`, default 10000, at most 50000.
+- `TargetMetadata.TargetSchema`, where an empty value keeps the source schema.
+- `TargetMetadata.LobMaxSize`, in kilobytes, default 32, at most 102400. It sizes the columns LOBs become on a
+  target without LOB types; 0 leaves only the target's own limit.
+
+`DescribeTableStatistics` returns the statistics of each table the latest run selected, ordered
+by schema and table name. It takes the `schema-name`, `table-name` and `table-state` filters and
+paginates on `Marker` and `MaxRecords`, which defaults to 100 and must be between 20 and 500.
+`TableState` uses the values AWS documents: `Before load`, `Full load`, `Table completed`,
+`Table cancelled`, `Table error` and `Table is being reloaded`, which counts in
+`TablesLoading`. A task that never ran through a worker has none, and an ARN
+naming no task returns `ResourceNotFoundFault`. The change counters (`Inserts`, `Updates`,
+`AppliedInserts` and the rest) stay 0 until changes are replicated, and `ValidationState` is
+`Not enabled`.
+
+### PostgreSQL to Redshift full load
+
+For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
+
+- Source `ServerName` and `Port` resolve to a local RDS instance or Aurora cluster; target
+  `ServerName` resolves to a Redshift cluster or Serverless workgroup in the task's account
+  and Region. Both endpoints accept `Username` and `Password` or
+  `SecretsManagerSecretId` with `SecretsManagerAccessRoleArn`.
+- Each selected table is prepared in `TargetMetadata.TargetSchema` (or its source schema)
+  using `TargetTablePrepMode`, streamed from PostgreSQL via `COPY ... TO STDOUT`, staged
+  to S3 under `RedshiftSettings.BucketName` and `BucketFolder` split at `MaxFileSize`
+  (gzipped when the `compressCsvFiles` extra connection attribute is enabled, the default),
+  loaded into Redshift via `COPY` with `EmptyAsNull`, `TruncateColumns`, `TrimBlanks`,
+  `AcceptAnyDate`, `DateFormat`, and `TimeFormat`, and deleted from S3 once `COPY` finishes.
+- When IAM enforcement is enabled, `ServiceAccessRoleArn` must trust `dms.amazonaws.com`
+  and allow `s3:ListBucket`, `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on the
+  staging bucket and objects.
+
+### MySQL and MariaDB to Redshift full load
+
+For `mysql`, `mariadb` and `aurora` (Aurora MySQL) sources paired with a `redshift` target,
+the load runs as it does for PostgreSQL, with these differences:
+
+- Source `ServerName` and `Port` resolve to a local RDS MySQL or MariaDB instance or an Aurora
+  MySQL cluster. Credentials come from `Username` and `Password`, or from
+  `MySQLSettings.SecretsManagerSecretId` with `SecretsManagerAccessRoleArn`. `DatabaseName` is
+  not needed: a MySQL database is a schema in the table mappings, so DMS reads any database
+  the mappings select. The user needs only `SELECT` on the selected tables.
+- Floci signs in to MySQL over TLS, so the password is never sent through the unauthenticated
+  RSA key exchange `caching_sha2_password` uses without it. MariaDB signs in with
+  `mysql_native_password`, which never sends the password, so its connection is not encrypted.
+- Types follow "Source data types for MySQL" in the DMS User Guide: `BIGINT UNSIGNED` becomes
+  `UINT8` and then `NUMERIC(20,0)`, `TIME` a string, `ENUM` a `WSTRING` sized to its longest
+  value, `SET` one sized to all its values and their commas, `JSON` a `CLOB`, `BIT(1)` a
+  `BOOLEAN` and a wider `BIT` bytes. A `DECIMAL` wider than 38 digits becomes a string.
+- `SMALLINT UNSIGNED` and `INT UNSIGNED` are created as `INT4` and `INT8` on Redshift. The
+  guide gives `INT2` and `INT4`, which cannot hold their upper half, so a valid value would
+  fail its table.
+- Rows are read one at a time from the server. Binary strings and spatial values are written
+  in hex, so a `BYTES` column is created twice as wide on Redshift, as the guide sizes a
+  `BLOB`. A `BYTES` value over 32767 bytes, such as a large `BLOB`, does not fit Redshift's
+  widest `VARCHAR` as hex and fails its table. `TIMESTAMP` values are converted to UTC and
+  `DATETIME` values are copied as stored.
+- A zero date such as `0000-00-00`, or a date in year 0, which Redshift cannot hold, becomes
+  `NULL`, as the guide says DMS records it. Date and time columns therefore accept `NULL` on
+  Redshift even when the source declares them `NOT NULL`.
+- A `JSON`, `MEDIUMTEXT`, `LONGTEXT`, `MEDIUMBLOB` or `LONGBLOB` value longer than the column
+  `TargetMetadata.LobMaxSize` sizes is truncated to fit, as DMS does in limited LOB mode.
+- Invisible columns are not migrated, as in DMS. Neither are the `AUTO_INCREMENT` attribute
+  and indexes other than the primary key.
 
 ## Limitations
 
-- **No migration runs.** A started task stays `running` until stopped; a full-load task
-  never finishes on its own, and `ReplicationTaskStats`, `StopReason` and
-  `LastFailureMessage` are not reported.
+- **Serverless replications do not run a migration.** `StartReplication` moves a config's replication to
+  `running` and it stays so until stopped; only replication tasks use migration workers.
+- **Only RDS/Aurora PostgreSQL, MySQL and MariaDB to Redshift full loads move data.** Other
+  source and target pairs have no migration worker yet, so a started task stays `running`
+  until stopped and has no `ReplicationTaskStats` or table statistics.
+- **A MySQL source endpoint's `SslMode` is not read.** Floci always uses TLS to MySQL and never
+  to MariaDB, whatever the endpoint asks for, and checks no CA certificate.
+- **`RedshiftSettings.BucketName` is required.** AWS DMS creates a default staging bucket
+  when `BucketName` is omitted; Floci requires `RedshiftSettings.BucketName` explicitly.
 - **Values AWS fills in are not invented.** An endpoint does not report
   `EngineDisplayName`, `ExternalId` or the settings structure AWS derives from top-level
   connection fields, and a task without `ReplicationTaskSettings` reports none rather than
@@ -169,10 +349,15 @@ group is checked on the account's `default` subnet group, which DMS puts it in. 
   `StartReplicationTask` accept it, but it is not stored or returned. `CdcStartPosition` and
   `CdcStopPosition` are stored by create and modify, and ignored by `StartReplicationTask`.
 - **Not implemented:** `TestConnection`, `DescribeConnections`, `MoveReplicationTask`,
-  `DescribeEndpointTypes`, `DescribeOrderableReplicationInstances`, replication configs
-  (`aws_dms_replication_config`, serverless DMS), event subscriptions, certificates and the
+  `DescribeEndpointTypes`, `DescribeOrderableReplicationInstances`, event subscriptions and the
   `WithoutSettings` flag of `DescribeReplicationTasks`.
 - **No `ModifyReplicationSubnetGroup`.** A subnet change has to be a delete and recreate.
+- **Certificates are X.509 only.** AWS also accepts a PEM holding an encrypted private key
+  (`-----BEGIN ENCRYPTED PRIVATE KEY-----`); Floci returns `InvalidCertificateFault` for it.
+- **An endpoint's `CertificateArn` is not checked.** AWS rejects a `CreateEndpoint` naming a
+  certificate that does not exist with `InvalidParameterValueException`; Floci accepts any
+  value, as it did before certificates could be imported, so existing setups that name a
+  placeholder ARN keep working.
 
 See the [AWS DMS API Reference](https://docs.aws.amazon.com/dms/latest/APIReference/Welcome.html).
 

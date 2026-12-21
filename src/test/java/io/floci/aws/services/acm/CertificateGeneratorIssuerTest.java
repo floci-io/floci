@@ -2,9 +2,9 @@ package io.floci.aws.services.acm;
 
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.Pem;
-import io.floci.aws.services.acm.CertificateGenerator.GeneratedCertificate;
-import io.floci.aws.services.acm.CertificateGenerator.Issuer;
-import io.floci.aws.services.acm.CertificateGenerator.LeafUsage;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.Issuer;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.LeafUsage;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;

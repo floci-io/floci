@@ -49,9 +49,14 @@ INVENTORY = REPO_ROOT / "src/test/resources/cloudformation/supported-resource-ty
 ARCHIVE_URL = "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip"
 FETCH_TIMEOUT_SECONDS = 60
 POINTER_PREFIX = "/properties/"
-# Conditional pointers require resource-specific replacement semantics. Only this type has
-# a provisioner that treats its named destination's change as replacement.
-CONDITIONAL_REPLACEMENT_TYPES = {"AWS::SES::ConfigurationSetEventDestination"}
+# Conditional pointers require resource-specific replacement semantics, so only the types whose
+# provisioner replaces on them are listed: None takes every conditional pointer of the type, a set
+# only those paths. SES replaces a destination when its name changes; RDS replaces a DB cluster
+# when its AvailabilityZones change, but not on its other conditional properties.
+CONDITIONAL_REPLACEMENT_TYPES: dict[str, set[str] | None] = {
+    "AWS::RDS::DBCluster": {"AvailabilityZones"},
+    "AWS::SES::ConfigurationSetEventDestination": None,
+}
 
 
 def property_paths(schema: dict, key: str) -> list[str]:
@@ -105,8 +110,20 @@ def render(schemas: dict[str, dict]) -> str:
     return json.dumps(document, indent=2) + "\n"
 
 
+def conditional_paths(resource_type: str, schema: dict) -> list[str]:
+    """The type's conditional pointers its provisioner replaces on, in schema order."""
+    paths = property_paths(schema, "conditionalCreateOnlyProperties")
+    selected = CONDITIONAL_REPLACEMENT_TYPES[resource_type]
+    if selected is None:
+        return paths
+    missing = sorted(selected - set(paths))
+    if missing:
+        raise ValueError(f"{resource_type} has no conditional create-only {', '.join(missing)}")
+    return [path for path in paths if path in selected]
+
+
 def render_conditional(schemas: dict[str, dict]) -> str:
-    document = {resource_type: property_paths(schemas[resource_type], "conditionalCreateOnlyProperties")
+    document = {resource_type: conditional_paths(resource_type, schemas[resource_type])
                 for resource_type in sorted(schemas) if resource_type in CONDITIONAL_REPLACEMENT_TYPES}
     return json.dumps(document, indent=2) + "\n"
 

@@ -3,8 +3,8 @@ package io.floci.aws.services.kms;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -33,7 +33,7 @@ class KmsKeyRotationsServiceTest {
     private static final String REGION = "us-east-1";
     private final InMemoryStorage<String, KmsKey> keys = new InMemoryStorage<>();
     private final KmsService service = new KmsService(keys, new InMemoryStorage<>(),
-            new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
+            new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
 
     @Test
     void firstMaterialIsOnlyIncludedWhenRequested() {
@@ -122,7 +122,7 @@ class KmsKeyRotationsServiceTest {
         keys.put(REGION + "::" + key.getKeyId(), reloaded);
 
         KmsService restarted = new KmsService(keys, new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
         assertEquals(expected, restarted.listKeyRotations(key.getKeyId(), "ALL_KEY_MATERIAL", REGION, null, null).items());
         assertArrayEquals(plaintext, restarted.decrypt(ciphertext, REGION));
     }

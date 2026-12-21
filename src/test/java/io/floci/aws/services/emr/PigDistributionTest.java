@@ -162,8 +162,8 @@ class PigDistributionTest {
     }
 
     @Test
-    void theImagesNameHoldsTheDistributionsChecksum() {
-        assertEquals("pig " + "a".repeat(64),
+    void theImagesNameHoldsTheDistributionsChecksumAndThePigEnvFlociWrites() {
+        assertEquals("pig " + "a".repeat(64) + " {conf/pig-env.sh=" + PigDistribution.ENVIRONMENT + "}",
                 new PigDistribution(List.of("https://downloads.example/pig.tar.gz"), "A".repeat(64), TIMEOUT, TIMEOUT,
                         downloads).identity());
     }

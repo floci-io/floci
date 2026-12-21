@@ -11,7 +11,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -22,6 +21,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -520,6 +520,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     public Optional<String> find(String type, List<String> names, String region) {
         return "Secret".equals(type) && names.size() == 1
                 ? findArn(regionResolver.getAccountId(), names.getFirst(), region) : Optional.empty();
+    }
+
+    /**
+     * As {@link #find}, for a secret {@code account} holds rather than the caller's: the ARN, random suffix included,
+     * of the secret a name or an ARN names there ({@link #findArn}). Reads only.
+     */
+    @Override
+    public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
+        return "Secret".equals(type) && names.size() == 1
+                ? findArn(account, names.getFirst(), region) : Optional.empty();
     }
 
     /**

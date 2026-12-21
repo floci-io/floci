@@ -6,8 +6,6 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +23,7 @@ import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudwatch.metrics.CloudWatchTestRequests.assertValidationError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -61,13 +60,10 @@ class CloudWatchPutMetricAlarmEvaluationIntervalIntegrationTest {
     void setUp() {
         cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1);
         cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        // Registered first, so the clients close only after the deletes registered later have run.
+        cleanup.register(cloudWatch::close);
+        cleanup.register(cfn::close);
         suffix = Long.toString(System.nanoTime(), 36);
-    }
-
-    @AfterEach
-    void closeClients() {
-        cloudWatch.close();
-        cfn.close();
     }
 
     @ParameterizedTest
@@ -79,7 +75,8 @@ class CloudWatchPutMetricAlarmEvaluationIntervalIntegrationTest {
                 "MetricName", "MyMetric", "Statistic", "Sum", "Period", 60, "EvaluationPeriods", 1, "Threshold", 1,
                 "ComparisonOperator", "GreaterThanOrEqualToThreshold", "EvaluationInterval", 60));
 
-        assertRefused(CloudWatchTestRequests.call(baseUri, SCOPE, json, "PutMetricAlarm", body), json, REQUIRED);
+        assertValidationError(CloudWatchTestRequests.call(baseUri, SCOPE, json, "PutMetricAlarm", body), json,
+                REQUIRED);
         assertEquals(0, cloudWatch.describeAlarms(r -> r.alarmNames(name)).metricAlarms().size());
     }
 
@@ -102,7 +99,7 @@ class CloudWatchPutMetricAlarmEvaluationIntervalIntegrationTest {
             body.put("Threshold", 1.0);
         }
 
-        assertRefused(CloudWatchTestRequests.call(baseUri, SCOPE, json, "PutMetricAlarm", body), json, message);
+        assertValidationError(CloudWatchTestRequests.call(baseUri, SCOPE, json, "PutMetricAlarm", body), json, message);
         assertEquals(0, cloudWatch.describeAlarms(r -> r.alarmNames(name)).metricAlarms().size());
     }
 
@@ -218,15 +215,6 @@ class CloudWatchPutMetricAlarmEvaluationIntervalIntegrationTest {
         }
         body.put("EvaluationInterval", interval);
         return body;
-    }
-
-    /** A refusal as either protocol carries it: a ValidationError with {@code message}, the code in the header for JSON. */
-    private static void assertRefused(Response refused, boolean json, String message) {
-        refused.then().statusCode(400);
-        assertEquals("ValidationError", json ? refused.header("x-amzn-query-error").split(";")[0]
-                : refused.xmlPath().getString("ErrorResponse.Error.Code"));
-        assertEquals(message, json ? refused.jsonPath().getString("message")
-                : refused.xmlPath().getString("ErrorResponse.Error.Message"));
     }
 
     private CfnStackWaits.StackState deploy(String stack, String template) {

@@ -4,6 +4,7 @@ import com.github.dockerjava.api.model.Network;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
@@ -59,10 +60,26 @@ class BridgeGatewayRelayTest {
     }
 
     @Test
-    void subnetsAreReadFromEveryNetwork() {
-        assertThat(BridgeGatewayRelay.subnetsOf(List.of(network(subnet("172.17.0.0/16"), subnet(null)),
-                        network(subnet("172.18.0.0/16"), subnet("fd00:d0c::/64")), mock(Network.class))),
+    void subnetsAreReadFromEveryBridgeNetwork() {
+        assertThat(BridgeGatewayRelay.subnetsOf(List.of(bridge(subnet("172.17.0.0/16"), subnet(null)),
+                        bridge(subnet("172.18.0.0/16"), subnet("fd00:d0c::/64")), mock(Network.class))),
                 equalTo(List.of("172.17.0.0/16", "172.18.0.0/16", "fd00:d0c::/64")));
+    }
+
+    /** A macvlan or ipvlan network usually shares its LAN's subnet, so a LAN neighbour would pass as a container. */
+    @Test
+    void aNetworkWithAnotherDriverCountsOnlyWhenFlociMadeIt() {
+        Network lanMacvlan = network("macvlan", Map.of(), subnet("192.168.1.0/24"));
+        Network lanIpvlan = network("ipvlan", Map.of("com.example.stack", "lab"), subnet("192.168.2.0/24"));
+        Network flociMacvlan = network("macvlan", Map.of(ContainerStorageHelper.OWNER_LABEL, "floci"),
+                subnet("10.40.0.0/16"));
+        Network driverless = network(null, Map.of(), subnet("10.50.0.0/16"));
+
+        List<String> subnets = BridgeGatewayRelay.subnetsOf(List.of(lanMacvlan, lanIpvlan, flociMacvlan, driverless,
+                bridge(subnet("172.17.0.0/16"))));
+
+        assertThat(subnets, equalTo(List.of("10.40.0.0/16", "172.17.0.0/16")));
+        assertThat(BridgeGatewayRelay.inAnySubnet("192.168.1.20", subnets), is(false));
     }
 
     @Test
@@ -87,6 +104,17 @@ class BridgeGatewayRelayTest {
         Network.Ipam.Config config = mock(Network.Ipam.Config.class);
         when(config.getSubnet()).thenReturn(subnet);
         return config;
+    }
+
+    private static Network bridge(Network.Ipam.Config... configs) {
+        return network("bridge", Map.of(), configs);
+    }
+
+    private static Network network(String driver, Map<String, String> labels, Network.Ipam.Config... configs) {
+        Network network = network(configs);
+        when(network.getDriver()).thenReturn(driver);
+        when(network.getLabels()).thenReturn(labels);
+        return network;
     }
 
     private static Network network(Network.Ipam.Config... configs) {

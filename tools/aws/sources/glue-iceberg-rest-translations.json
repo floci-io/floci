@@ -1,0 +1,262 @@
+{
+  "_source": {
+    "sources": [
+      "https://raw.githubusercontent.com/apache/iceberg/main/core/src/test/java/org/apache/iceberg/rest/RESTCatalogAdapter.java",
+      "https://raw.githubusercontent.com/apache/iceberg/main/core/src/main/java/org/apache/iceberg/rest/CatalogHandlers.java",
+      "https://raw.githubusercontent.com/apache/iceberg/main/aws/src/main/java/org/apache/iceberg/aws/glue/GlueCatalog.java",
+      "https://raw.githubusercontent.com/apache/iceberg/main/aws/src/main/java/org/apache/iceberg/aws/glue/GlueTableOperations.java",
+      "https://raw.githubusercontent.com/apache/iceberg/main/aws/src/main/java/org/apache/iceberg/aws/glue/IcebergToGlueConverter.java"
+    ],
+    "fetcher": "tools/aws/fetch_glue_iceberg_rest_translations.py",
+    "retrieved": "2026-12-10",
+    "note": "Where an Iceberg REST request names its namespace and table, as Apache Iceberg's REST catalog reference server reads them from its path's labels and its handlers from its body, and which member of each Glue request Apache Iceberg's Glue catalog gives each, by its name in the AWS SDK's builder, copied as the sources give them."
+  },
+  "labels": {
+    "namespace": {
+      "part": "namespace",
+      "sent": [
+        "private static Namespace namespaceFromPathVars(Map<String, String> pathVars) {",
+        "pathVars.get(\"namespace\"), NAMESPACE_SEPARATOR_URLENCODED_UTF_8);"
+      ]
+    },
+    "table": {
+      "part": "name",
+      "sent": [
+        "private static TableIdentifier tableIdentFromPathVars(Map<String, String> pathVars) {",
+        "namespaceFromPathVars(pathVars), RESTUtil.decodePathSegment(pathVars.get(\"table\")));"
+      ]
+    },
+    "view": {
+      "part": "name",
+      "sent": [
+        "private static TableIdentifier viewIdentFromPathVars(Map<String, String> pathVars) {",
+        "namespaceFromPathVars(pathVars), RESTUtil.decodePathSegment(pathVars.get(\"view\")));"
+      ]
+    }
+  },
+  "bodies": {
+    "CreateNamespaceRequest": {
+      "namespace": {
+        "part": "namespace",
+        "sent": [
+          "Namespace namespace = request.namespace();"
+        ]
+      }
+    },
+    "CreateTableRequest": {
+      "name": {
+        "part": "name",
+        "sent": [
+          "TableIdentifier ident = TableIdentifier.of(namespace, request.name());"
+        ]
+      }
+    },
+    "CreateViewRequest": {
+      "name": {
+        "part": "name",
+        "sent": [
+          ".buildView(TableIdentifier.of(namespace, request.name()))"
+        ]
+      }
+    },
+    "RegisterTableRequest": {
+      "name": {
+        "part": "name",
+        "sent": [
+          "TableIdentifier identifier = TableIdentifier.of(namespace, request.name());"
+        ]
+      }
+    },
+    "RegisterViewRequest": {
+      "name": {
+        "part": "name",
+        "sent": [
+          "TableIdentifier identifier = TableIdentifier.of(namespace, request.name());"
+        ]
+      }
+    }
+  },
+  "requests": {
+    "CreateDatabase": {
+      "databaseInput.name": {
+        "part": "namespace",
+        "sent": [
+          ".databaseInput( ...",
+          "DatabaseInput.builder().name(toDatabaseName(namespace, skipNameValidation));",
+          "if (namespace.levels().length != 1) {",
+          "return namespace.level(0);",
+          "static DatabaseInput toDatabaseInput(",
+          "static String toDatabaseName(Namespace namespace, boolean skipNameValidation) {"
+        ]
+      }
+    },
+    "CreateTable": {
+      "databaseName": {
+        "part": "namespace",
+        "sent": [
+          ".databaseName(databaseName)",
+          ".databaseName(toTableDbName)",
+          "String toTableDbName = IcebergToGlueConverter.getDatabaseName(to, awsProperties.glueCatalogSkipNameValidation());",
+          "if (namespace.levels().length != 1) {",
+          "return namespace.level(0);",
+          "return toDatabaseName(tableIdentifier.namespace(), skipNameValidation);",
+          "static String getDatabaseName(TableIdentifier tableIdentifier, boolean skipNameValidation) {",
+          "static String toDatabaseName(Namespace namespace, boolean skipNameValidation) {",
+          "this.databaseName = IcebergToGlueConverter.getDatabaseName( ..."
+        ]
+      },
+      "tableInput.name": {
+        "part": "name",
+        "sent": [
+          ".name(tableName)",
+          ".name(toTableName)",
+          ".tableInput( ...",
+          ".tableInput(tableInputBuilder.name(toTableName).build())",
+          "String toTableName = IcebergToGlueConverter.getTableName(to, awsProperties.glueCatalogSkipNameValidation());",
+          "return tableIdentifier.name();",
+          "static String getTableName(TableIdentifier tableIdentifier, boolean skipNameValidation) {",
+          "this.tableName = IcebergToGlueConverter.getTableName( tableIdentifier, awsProperties.glueCatalogSkipNameValidation());"
+        ]
+      }
+    },
+    "DeleteDatabase": {
+      "name": {
+        "part": "namespace",
+        "sent": [
+          ".name( IcebergToGlueConverter.toDatabaseName( namespace, awsProperties.glueCatalogSkipNameValidation()))",
+          "if (namespace.levels().length != 1) {",
+          "return namespace.level(0);",
+          "static String toDatabaseName(Namespace namespace, boolean skipNameValidation) {"
+        ]
+      }
+    },
+    "DeleteTable": {
+      "databaseName": {
+        "part": "namespace",
+        "sent": [
+          ".databaseName( IcebergToGlueConverter.getDatabaseName( identifier, awsProperties.glueCatalogSkipNameValidation()))",
+          ".databaseName(databaseName)",
+          ".databaseName(toTableDbName)",
+          "String toTableDbName = IcebergToGlueConverter.getDatabaseName(to, awsProperties.glueCatalogSkipNameValidation());",
+          "if (namespace.levels().length != 1) {",
+          "return namespace.level(0);",
+          "return toDatabaseName(tableIdentifier.namespace(), skipNameValidation);",
+          "static String getDatabaseName(TableIdentifier tableIdentifier, boolean skipNameValidation) {",
+          "static String toDatabaseName(Namespace namespace, boolean skipNameValidation) {",
+          "this.databaseName = IcebergToGlueConverter.getDatabaseName( ..."
+        ]
+      },
+      "name": {
+        "part": "name",
+        "sent": [
+          ".name(identifier.name())",
+          ".name(tableName)",
+          ".name(toTableName)",
+          "String toTableName = IcebergToGlueConverter.getTableName(to, awsProperties.glueCatalogSkipNameValidation());",
+          "return tableIdentifier.name();",
+          "static String getTableName(TableIdentifier tableIdentifier, boolean skipNameValidation) {",
+          "this.tableName = IcebergToGlueConverter.getTableName( tableIdentifier, awsProperties.glueCatalogSkipNameValidation());"
+        ]
+      }
+    },
+    "GetDatabase": {
+      "name": {
+        "part": "namespace",
+        "sent": [
+          ".name( IcebergToGlueConverter.getDatabaseName( tableIdentifier, awsProperties.glueCatalogSkipNameValidation()))",
+          ".name(databaseName)",
+          "String databaseName = IcebergToGlueConverter.toDatabaseName( namespace, awsProperties.glueCatalogSkipNameValidation());",
+          "if (namespace.levels().length != 1) {",
+          "return namespace.level(0);",
+          "return toDatabaseName(tableIdentifier.namespace(), skipNameValidation);",
+          "static String getDatabaseName(TableIdentifier tableIdentifier, boolean skipNameValidation) {",
+          "static String toDatabaseName(Namespace namespace, boolean skipNameValidation) {"
+        ]
+      }
+    },
+    "GetTable": {
+      "databaseName": {
+        "part": "namespace",
+        "sent": [
+          ".databaseName(databaseName)",
+          ".databaseName(fromTableDbName)",
+          "String fromTableDbName = IcebergToGlueConverter.getDatabaseName(from, awsProperties.glueCatalogSkipNameValidation());",
+          "if (namespace.levels().length != 1) {",
+          "return namespace.level(0);",
+          "return toDatabaseName(tableIdentifier.namespace(), skipNameValidation);",
+          "static String getDatabaseName(TableIdentifier tableIdentifier, boolean skipNameValidation) {",
+          "static String toDatabaseName(Namespace namespace, boolean skipNameValidation) {",
+          "this.databaseName = IcebergToGlueConverter.getDatabaseName( ..."
+        ]
+      },
+      "name": {
+        "part": "name",
+        "sent": [
+          ".name(fromTableName)",
+          ".name(tableName)",
+          "String fromTableName = IcebergToGlueConverter.getTableName(from, awsProperties.glueCatalogSkipNameValidation());",
+          "return tableIdentifier.name();",
+          "static String getTableName(TableIdentifier tableIdentifier, boolean skipNameValidation) {",
+          "this.tableName = IcebergToGlueConverter.getTableName( tableIdentifier, awsProperties.glueCatalogSkipNameValidation());"
+        ]
+      }
+    },
+    "GetTables": {
+      "databaseName": {
+        "part": "namespace",
+        "sent": [
+          ".databaseName( IcebergToGlueConverter.toDatabaseName( namespace, awsProperties.glueCatalogSkipNameValidation()))",
+          "if (namespace.levels().length != 1) {",
+          "return namespace.level(0);",
+          "static String toDatabaseName(Namespace namespace, boolean skipNameValidation) {"
+        ]
+      }
+    },
+    "UpdateDatabase": {
+      "databaseInput.name": {
+        "part": "namespace",
+        "sent": [
+          ".databaseInput( ...",
+          "DatabaseInput.builder().name(toDatabaseName(namespace, skipNameValidation));",
+          "if (namespace.levels().length != 1) {",
+          "return namespace.level(0);",
+          "static DatabaseInput toDatabaseInput(",
+          "static String toDatabaseName(Namespace namespace, boolean skipNameValidation) {"
+        ]
+      },
+      "name": {
+        "part": "namespace",
+        "sent": [
+          ".name( IcebergToGlueConverter.toDatabaseName( namespace, awsProperties.glueCatalogSkipNameValidation()))",
+          "if (namespace.levels().length != 1) {",
+          "return namespace.level(0);",
+          "static String toDatabaseName(Namespace namespace, boolean skipNameValidation) {"
+        ]
+      }
+    },
+    "UpdateTable": {
+      "databaseName": {
+        "part": "namespace",
+        "sent": [
+          ".databaseName(databaseName)",
+          "if (namespace.levels().length != 1) {",
+          "return namespace.level(0);",
+          "return toDatabaseName(tableIdentifier.namespace(), skipNameValidation);",
+          "static String getDatabaseName(TableIdentifier tableIdentifier, boolean skipNameValidation) {",
+          "static String toDatabaseName(Namespace namespace, boolean skipNameValidation) {",
+          "this.databaseName = IcebergToGlueConverter.getDatabaseName( ..."
+        ]
+      },
+      "tableInput.name": {
+        "part": "name",
+        "sent": [
+          ".name(tableName)",
+          ".tableInput( ...",
+          "return tableIdentifier.name();",
+          "static String getTableName(TableIdentifier tableIdentifier, boolean skipNameValidation) {",
+          "this.tableName = IcebergToGlueConverter.getTableName( tableIdentifier, awsProperties.glueCatalogSkipNameValidation());"
+        ]
+      }
+    }
+  }
+}

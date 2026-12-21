@@ -19,4 +19,18 @@ public final class S3ResourceArns {
     public static String object(String partition, String bucketName, String key) {
         return bucket(partition, bucketName) + "/" + key;
     }
+
+    /** The object key an ARN {@link #object} mints names, or null for a bucket's ARN. */
+    public static String keyOf(String arn) {
+        String resource = AwsArnUtils.parse(arn).resource();
+        int slash = resource.indexOf('/');
+        return slash < 0 ? null : resource.substring(slash + 1);
+    }
+
+    /** The bucket an ARN {@link #bucket} or {@link #object} mints names. */
+    public static String bucketOf(String arn) {
+        String resource = AwsArnUtils.parse(arn).resource();
+        int slash = resource.indexOf('/');
+        return slash < 0 ? resource : resource.substring(0, slash);
+    }
 }

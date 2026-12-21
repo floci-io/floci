@@ -19,12 +19,14 @@ public final class HttpApiForwardedHeaders {
 
     private static final String FORWARDED = "Forwarded";
     private static final String FORWARDED_FOR = "X-Forwarded-For";
+    /** RFC 7239 section 6.2: the identifier of a preceding entity whose identity is not known. */
+    private static final String UNKNOWN = "unknown";
     private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9._-]+");
 
     private HttpApiForwardedHeaders() {
     }
 
-    /** Returns a copy of {@code headers} with both headers replaced. */
+    /** Returns a copy of {@code headers} with both headers replaced; a null {@code clientIp} is {@code unknown}. */
     public static Map<String, List<String>> apply(Map<String, List<String>> headers, String clientIp,
                                                   String gatewayIp, String host, String proto) {
         Map<String, List<String>> result = new LinkedHashMap<>();
@@ -42,7 +44,7 @@ public final class HttpApiForwardedHeaders {
                 result.put(header.getKey(), header.getValue());
             }
         }
-        chain.add(clientIp);
+        chain.add(clientIp == null ? UNKNOWN : clientIp);
 
         List<String> forElements = new ArrayList<>();
         for (String node : chain) {

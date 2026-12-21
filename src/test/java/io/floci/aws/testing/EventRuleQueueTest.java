@@ -9,7 +9,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -53,6 +55,26 @@ class EventRuleQueueTest {
             assertThrows(AssertionError.class, queue::close);
             assertTrue(actions.contains("AWSEvents.DeleteRule"), actions.toString());
             assertTrue(actions.contains("AmazonSQS.DeleteQueue"), actions.toString());
+        } finally {
+            RestAssured.replaceFiltersWith(original);
+        }
+    }
+
+    @Test
+    void queueAttributesAndMessageGroupReachTheRequests() {
+        Map<String, String> bodies = new HashMap<>();
+        List<Filter> original = RestAssured.filters();
+        RestAssured.replaceFiltersWith((request, response, context) -> {
+            Object body = request.getBody();
+            bodies.put(request.getHeaders().getValue("X-Amz-Target"), String.valueOf(body));
+            return response(200);
+        });
+        try {
+            EventRuleQueue.route("us-east-1", "grouped.fifo", "{}", Map.of("DelaySeconds", "300"), "group-1");
+            assertTrue(bodies.get("AmazonSQS.CreateQueue").contains("\"Attributes\":{\"DelaySeconds\":\"300\"}"),
+                    bodies.toString());
+            assertTrue(bodies.get("AWSEvents.PutTargets").contains("\"SqsParameters\":{\"MessageGroupId\":\"group-1\"}"),
+                    bodies.toString());
         } finally {
             RestAssured.replaceFiltersWith(original);
         }

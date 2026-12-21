@@ -1,15 +1,17 @@
 package io.floci.aws.services.pipes;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.pipes.model.PipeState;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -48,6 +50,9 @@ class PipesServiceTest {
     private static final String FIFO_TARGET = "arn:aws:sqs:us-east-1:000000000000:target.fifo";
     private static final String KINESIS_TARGET = "arn:aws:kinesis:us-east-1:000000000000:stream/target-stream";
     private static final String PIPE_ROLE = "arn:aws:iam::000000000000:role/role";
+    // AWS's answer for a token reused with other filters, from the AWS emulator evaluation suite's
+    // check_list_pipes_next_token_with_changed_arguments_rejected.
+    private static final String INVALID_TOKEN = "Parameter NextToken is not valid. Reason: Token invalid.";
 
     private AccountAwareStorageBackend<Pipe> storage;
     private PipesService pipesService;
@@ -721,6 +726,168 @@ class PipesServiceTest {
         assertEquals("running-pipe", running.get(0).getName());
     }
 
+    private void createStoppedPipe(String name, String source) {
+        pipesService.createPipe(name, source, STANDARD_TARGET, PIPE_ROLE,
+                null, DesiredState.STOPPED, null, null, null, null, null, "us-east-1");
+    }
+
+    private List<String> names(PaginatedResult<Pipe> page) {
+        return page.items().stream().map(Pipe::getName).toList();
+    }
+
+    @Test
+    void listPipesPagesByLimitInNameOrder() {
+        for (String name : List.of("page-c", "page-a", "page-d", "page-b", "page-e")) {
+            createStoppedPipe(name, SQS_SOURCE);
+        }
+
+        PaginatedResult<Pipe> first = pipesService.listPipes(null, null, null, null, null, 2, null, "us-east-1");
+        assertEquals(List.of("page-a", "page-b"), names(first));
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<Pipe> second = pipesService.listPipes(null, null, null, null, null, 2,
+                first.nextToken(), "us-east-1");
+        assertEquals(List.of("page-c", "page-d"), names(second));
+
+        PaginatedResult<Pipe> last = pipesService.listPipes(null, null, null, null, null, 2,
+                second.nextToken(), "us-east-1");
+        assertEquals(List.of("page-e"), names(last));
+        assertNull(last.nextToken());
+    }
+
+    @Test
+    void listPipesDefaultsToPagesOfOneHundred() {
+        for (int i = 0; i < 101; i++) {
+            createStoppedPipe(String.format("bulk-%03d", i), SQS_SOURCE);
+        }
+
+        PaginatedResult<Pipe> first = pipesService.listPipes(null, null, null, null, null, null, null, "us-east-1");
+        assertEquals(100, first.items().size());
+        assertEquals("bulk-099", first.items().get(99).getName());
+
+        PaginatedResult<Pipe> rest = pipesService.listPipes(null, null, null, null, null, null,
+                first.nextToken(), "us-east-1");
+        assertEquals(List.of("bulk-100"), names(rest));
+        assertNull(rest.nextToken());
+    }
+
+    @Test
+    void listPipesResumesAfterThePipeThatEndedThePageIsDeleted() {
+        for (String name : List.of("gone-a", "gone-b", "gone-c")) {
+            createStoppedPipe(name, SQS_SOURCE);
+        }
+        PaginatedResult<Pipe> first = pipesService.listPipes(null, null, null, null, null, 2, null, "us-east-1");
+        assertEquals(List.of("gone-a", "gone-b"), names(first));
+
+        pipesService.deletePipe("gone-b", "us-east-1");
+
+        PaginatedResult<Pipe> rest = pipesService.listPipes(null, null, null, null, null, 2,
+                first.nextToken(), "us-east-1");
+        assertEquals(List.of("gone-c"), names(rest));
+    }
+
+    @Test
+    void listPipesPagesWithinTheFilters() {
+        String otherSource = "arn:aws:sqs:us-east-1:000000000000:other";
+        createStoppedPipe("filter-a", SQS_SOURCE);
+        createStoppedPipe("filter-b", otherSource);
+        createStoppedPipe("filter-c", SQS_SOURCE);
+        createStoppedPipe("filter-d", SQS_SOURCE);
+
+        PaginatedResult<Pipe> first = pipesService.listPipes("filter-", SQS_SOURCE, null, null, null, 2, null,
+                "us-east-1");
+        assertEquals(List.of("filter-a", "filter-c"), names(first));
+
+        PaginatedResult<Pipe> rest = pipesService.listPipes("filter-", SQS_SOURCE, null, null, null, 2,
+                first.nextToken(), "us-east-1");
+        assertEquals(List.of("filter-d"), names(rest));
+        assertNull(rest.nextToken());
+    }
+
+    @Test
+    void listPipesRefusesATokenFromAnotherFilterSet() {
+        createStoppedPipe("scope-a", SQS_SOURCE);
+        createStoppedPipe("scope-b", SQS_SOURCE);
+        createStoppedPipe("scope-c", SQS_SOURCE);
+        String token = pipesService.listPipes("scope-", null, null, null, null, 1, null, "us-east-1").nextToken();
+
+        for (Runnable changed : List.<Runnable>of(
+                () -> pipesService.listPipes("scope-b", null, null, null, null, 1, token, "us-east-1"),
+                () -> pipesService.listPipes(null, null, null, null, null, 1, token, "us-east-1"),
+                () -> pipesService.listPipes("scope-", null, null, DesiredState.RUNNING, null, 1, token,
+                        "us-east-1"))) {
+            AwsException ex = assertThrows(AwsException.class, changed::run);
+            assertEquals("ValidationException", ex.getErrorCode());
+            assertEquals(400, ex.getHttpStatus());
+            assertEquals(INVALID_TOKEN, ex.getMessage());
+        }
+
+        assertEquals(List.of("scope-b"),
+                names(pipesService.listPipes("scope-", null, null, null, null, 1, token, "us-east-1")));
+        PaginatedResult<Pipe> wider = pipesService.listPipes("scope-", null, null, null, null, 2, token, "us-east-1");
+        assertEquals(List.of("scope-b", "scope-c"), names(wider));
+        assertNull(wider.nextToken());
+    }
+
+    @Test
+    void listPipesRefusesAnUnknownToken() {
+        AwsException ex = assertThrows(AwsException.class, () ->
+                pipesService.listPipes(null, null, null, null, null, null, "bogus", "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(INVALID_TOKEN, ex.getMessage());
+    }
+
+    @Test
+    void listPipesTokenStaysWithinItsLengthLimitForTheLongestSourcePrefix() {
+        String longSource = "arn:aws:sqs:us-east-1:000000000000:" + "q".repeat(80);
+        createStoppedPipe("long-a", longSource);
+        createStoppedPipe("long-b", longSource);
+        String sourcePrefix = longSource + "x".repeat(1600 - longSource.length());
+        createStoppedPipe("long-c", sourcePrefix);
+        createStoppedPipe("long-d", sourcePrefix);
+        assertEquals(1600, sourcePrefix.length());
+
+        PaginatedResult<Pipe> first = pipesService.listPipes(null, sourcePrefix, null, null, null, 1, null,
+                "us-east-1");
+        assertEquals(List.of("long-c"), names(first));
+        assertTrue(first.nextToken().length() <= 2048, "token length " + first.nextToken().length());
+
+        PaginatedResult<Pipe> rest = pipesService.listPipes(null, sourcePrefix, null, null, null, 1,
+                first.nextToken(), "us-east-1");
+        assertEquals(List.of("long-d"), names(rest));
+    }
+
+    @Test
+    void listPipesRefusesATokenItDidNotIssue() {
+        createStoppedPipe("forged-a", SQS_SOURCE);
+        createStoppedPipe("forged-b", SQS_SOURCE);
+        String issued = pipesService.listPipes(null, null, null, null, null, 1, null, "us-east-1").nextToken();
+        String forged = Base64Url.encode(Base64Url.decode(issued).replace("forged-a", "forged-b"));
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                pipesService.listPipes(null, null, null, null, null, 1, forged, "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(INVALID_TOKEN, ex.getMessage());
+    }
+
+    @Test
+    void listPipesRefusesAnEmptyToken() {
+        AwsException ex = assertThrows(AwsException.class, () ->
+                pipesService.listPipes(null, null, null, null, null, null, "", "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(INVALID_TOKEN, ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 101})
+    void listPipesRefusesALimitOutsideOneToOneHundred(int limit) {
+        AwsException ex = assertThrows(AwsException.class, () ->
+                pipesService.listPipes(null, null, null, null, null, limit, null, "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        assertEquals("Page size must be between 1 and 100.", ex.getMessage());
+    }
+
     @Test
     void startPipe() {
         pipesService.createPipe("start-pipe",
@@ -815,6 +982,71 @@ class PipesServiceTest {
 
         assertEquals(10, pipe.getSourceParameters()
                 .path("DynamoDBStreamParameters").path("ParallelizationFactor").asInt());
+    }
+
+    @Test
+    void createPipeRejectsAStreamRetryPolicyOutsideTheAwsBoundsWithTheAwsMessages() {
+        assertEquals("[numeric instance is greater than the required maximum (maximum: 10000, found: 10001)]",
+                streamPipeRefused("\"MaximumRetryAttempts\":10001").getMessage());
+        assertEquals("[numeric instance is lower than the required minimum (minimum: -1, found: -2)]",
+                streamPipeRefused("\"MaximumRetryAttempts\":-2").getMessage());
+        assertEquals("[numeric instance is greater than the required maximum (maximum: 604800, found: 604801)]",
+                streamPipeRefused("\"MaximumRecordAgeInSeconds\":604801").getMessage());
+        String belowMinute = "{\"ValidationErrorFields\":[{\"Name\":\"MaximumRecordAgeInSeconds\",\"Message\":"
+                + "\"MaximumRecordAgeInSeconds must be either -1 (forever) or between 60 and 604800 (inclusive)\"}]}";
+        assertEquals(belowMinute, streamPipeRefused("\"MaximumRecordAgeInSeconds\":0").getMessage());
+        assertEquals(belowMinute, streamPipeRefused("\"MaximumRecordAgeInSeconds\":59").getMessage());
+        String notInteger = "[instance type (%s) does not match any allowed primitive type (allowed: [\"integer\"])]";
+        assertEquals(notInteger.formatted("number"), streamPipeRefused("\"MaximumRecordAgeInSeconds\":60.0").getMessage());
+        assertEquals(notInteger.formatted("number"), streamPipeRefused("\"MaximumRetryAttempts\":1e400").getMessage());
+        assertEquals(notInteger.formatted("string"), streamPipeRefused("\"MaximumRetryAttempts\":\"20000\"").getMessage());
+        assertEquals(notInteger.formatted("boolean"), streamPipeRefused("\"MaximumRetryAttempts\":true").getMessage());
+        assertEquals("[numeric instance is greater than the required maximum (maximum: 10000, found: 4294967296)]",
+                streamPipeRefused("\"MaximumRetryAttempts\":4294967296").getMessage(),
+                "a value past an int is not truncated to 0");
+        assertEquals(notInteger.formatted("number"), streamPipeRefused("\"MaximumRetryAttempts\":1.5").getMessage());
+    }
+
+    @Test
+    void createPipeAcceptsTheStreamRetryPolicyBoundsAndUpdatePipeChecksThem() {
+        String source = "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2024-01-01T00:00:00.000";
+        List<String> policies = List.of("\"MaximumRetryAttempts\":-1,\"MaximumRecordAgeInSeconds\":-1",
+                "\"MaximumRetryAttempts\":10000,\"MaximumRecordAgeInSeconds\":60",
+                "\"MaximumRetryAttempts\":0,\"MaximumRecordAgeInSeconds\":604800");
+        for (int i = 0; i < policies.size(); i++) {
+            String policy = policies.get(i);
+            pipesService.createPipe("ddb-retry-bounds-" + i, source, "arn:aws:sqs:us-east-1:000000000000:target",
+                    "arn:aws:iam::000000000000:role/role", null, null, null,
+                    sourceParameters("{\"DynamoDBStreamParameters\":{" + policy + "}}"), null, null, null, "us-east-1");
+        }
+
+        AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("ddb-retry-bounds-0", null, null,
+                null, null, null, sourceParameters("{\"DynamoDBStreamParameters\":{\"MaximumRecordAgeInSeconds\":30}}"),
+                null, null, "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("MaximumRecordAgeInSeconds must be either -1 (forever) or between 60"),
+                ex.getMessage());
+    }
+
+    @Test
+    void createPipeChecksTheRetryPolicyOfAKinesisSourceToo() {
+        AwsException ex = assertThrows(AwsException.class, () -> pipesService.createPipe("kinesis-retry-refused",
+                "arn:aws:kinesis:us-east-1:000000000000:stream/events", "arn:aws:sqs:us-east-1:000000000000:target",
+                "arn:aws:iam::000000000000:role/role", null, null, null,
+                sourceParameters("{\"KinesisStreamParameters\":{\"StartingPosition\":\"TRIM_HORIZON\","
+                        + "\"MaximumRetryAttempts\":10001}}"), null, null, null, "us-east-1"));
+
+        assertEquals("[numeric instance is greater than the required maximum (maximum: 10000, found: 10001)]",
+                ex.getMessage());
+    }
+
+    private AwsException streamPipeRefused(String policy) {
+        AwsException ex = assertThrows(AwsException.class, () -> pipesService.createPipe("ddb-retry-refused",
+                "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2024-01-01T00:00:00.000",
+                "arn:aws:sqs:us-east-1:000000000000:target", "arn:aws:iam::000000000000:role/role", null, null, null,
+                sourceParameters("{\"DynamoDBStreamParameters\":{" + policy + "}}"), null, null, null, "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        return ex;
     }
 
     @Test
@@ -1057,6 +1289,18 @@ class PipesServiceTest {
         Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
         assertEquals("original", stored.getDescription());
         assertEquals(Map.of("env", "dev", "team", "a"), stored.getTags());
+    }
+
+    @Test
+    void updatePipeThatLeavesThePipeRunningDoesNotStopItsPolling() {
+        Pipe pipe = createPipeWithTag(DesiredState.RUNNING);
+
+        pipesService.updatePipe("sqs-pipe", null, null, "new description", null, null, null, null, null, "us-east-1");
+        pipesService.updatePipe("sqs-pipe", null, null, null, DesiredState.RUNNING, null, null, null, null, "us-east-1");
+
+        Mockito.verify(poller, Mockito.never()).stopPolling(Mockito.any());
+        assertEquals(PipeState.RUNNING, pipesService.describePipe("sqs-pipe", "us-east-1").getCurrentState());
+        assertEquals(pipe.getArn(), pipesService.describePipe("sqs-pipe", "us-east-1").getArn());
     }
 
     @Test

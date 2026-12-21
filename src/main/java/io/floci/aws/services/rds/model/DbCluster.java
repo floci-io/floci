@@ -39,11 +39,15 @@ public class DbCluster {
     /** MonitoringInterval documents 0 as its default. */
     private int monitoringInterval;
     private String monitoringRoleArn;
+    private boolean performanceInsightsManaged;
     private boolean performanceInsightsEnabled;
+    private transient volatile Object telemetryRevision = new Object();
     private Integer performanceInsightsRetentionPeriod;
     // Null on a cluster stored before it was kept; the response then leaves it out.
     private String databaseInsightsMode;
     private String availabilityZone;
+    // Empty on a cluster stored before the list was kept; the response then derives the default.
+    private List<String> availabilityZones = new ArrayList<>();
     private boolean multiAz;
     private Map<String, String> subnetAvailabilityZones = new LinkedHashMap<>();
     private String dbClusterResourceId;
@@ -171,6 +175,11 @@ public class DbCluster {
     public String getAvailabilityZone() { return availabilityZone; }
     public void setAvailabilityZone(String availabilityZone) { this.availabilityZone = availabilityZone; }
 
+    public List<String> getAvailabilityZones() { return availabilityZones; }
+    public void setAvailabilityZones(List<String> availabilityZones) {
+        this.availabilityZones = availabilityZones != null ? new ArrayList<>(availabilityZones) : new ArrayList<>();
+    }
+
     public boolean isMultiAz() { return multiAz; }
     public void setMultiAz(boolean multiAz) { this.multiAz = multiAz; }
 
@@ -296,10 +305,23 @@ public class DbCluster {
     public String getMonitoringRoleArn() { return monitoringRoleArn; }
     public void setMonitoringRoleArn(String monitoringRoleArn) { this.monitoringRoleArn = monitoringRoleArn; }
 
+    public boolean isPerformanceInsightsManaged() { return performanceInsightsManaged; }
+    public void setPerformanceInsightsManaged(boolean managed) {
+        if (performanceInsightsManaged != managed) {
+            performanceInsightsManaged = managed;
+            telemetryRevision = new Object();
+        }
+    }
+
     public boolean isPerformanceInsightsEnabled() { return performanceInsightsEnabled; }
     public void setPerformanceInsightsEnabled(boolean performanceInsightsEnabled) {
-        this.performanceInsightsEnabled = performanceInsightsEnabled;
+        if (this.performanceInsightsEnabled != performanceInsightsEnabled) {
+            this.performanceInsightsEnabled = performanceInsightsEnabled;
+            telemetryRevision = new Object();
+        }
     }
+
+    public Object telemetryRevision() { return telemetryRevision; }
 
     public Integer getPerformanceInsightsRetentionPeriod() { return performanceInsightsRetentionPeriod; }
     public void setPerformanceInsightsRetentionPeriod(Integer performanceInsightsRetentionPeriod) {

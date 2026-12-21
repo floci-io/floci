@@ -1,0 +1,182 @@
+{
+  "_source": {
+    "source": "tools/aws/sources/public-access-trusted-keys.json",
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/workload-identity-control-access.html",
+      "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/rbp-block-public-access.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html"
+    ],
+    "measured": {
+      "dsql": "PutClusterPolicy on AWS (eu-west-1, 2026-10-20) kept a policy allowing dsql:DbConnect to \"AWS\": \"*\" as not public when one of these keys was pinned to a fixed value, aws:SourceIp to a range of /8 or narrower; DsqlClusterPoliciesTest holds each document and its verdict.",
+      "s3": "GetBucketPolicyStatus answered IsPublic false for 16 buckets with all four Block Public Access settings on, each policy allowing \"AWS\": \"*\" under ArnLike on aws:PrincipalArn with a role-name wildcard inside a fixed 12-digit account, and IAM Access Analyzer's check-no-public-access answered PASS for the same policy (issue #8231)."
+    },
+    "generator": "tools/aws/regen_public_access_trusted_keys.py",
+    "note": "Each service's trusted condition keys, as AWS spells them: pinned to a fixed value, one keeps a resource policy that allows everyone from being public. `type` is the data type AWS gives the key, absent for a key AWS documents none for; `fixedAccount` marks a key whose value may hold a wildcard as long as the account ID is fixed."
+  },
+  "services": {
+    "dsql": {
+      "aws:Ec2InstanceSourceVpc": {
+        "type": "String"
+      },
+      "aws:PrincipalAccount": {
+        "type": "String"
+      },
+      "aws:PrincipalArn": {
+        "type": "ARN"
+      },
+      "aws:PrincipalIsAWSService": {
+        "type": "Boolean"
+      },
+      "aws:PrincipalOrgID": {
+        "type": "String"
+      },
+      "aws:PrincipalOrgPaths": {
+        "type": "String (list)"
+      },
+      "aws:PrincipalServiceName": {
+        "type": "String"
+      },
+      "aws:PrincipalServiceNamesList": {
+        "type": "String (list)"
+      },
+      "aws:SourceAccount": {
+        "type": "String"
+      },
+      "aws:SourceArn": {
+        "type": "ARN"
+      },
+      "aws:SourceIp": {
+        "type": "IP address"
+      },
+      "aws:SourceOrgID": {
+        "type": "String"
+      },
+      "aws:SourceOrgPaths": {
+        "type": "String (list)"
+      },
+      "aws:SourceVpc": {
+        "type": "String"
+      },
+      "aws:SourceVpcArn": {
+        "type": "ARN"
+      },
+      "aws:SourceVpce": {
+        "type": "String"
+      },
+      "aws:UserId": {
+        "type": "String"
+      },
+      "aws:VpceAccount": {
+        "type": "String"
+      },
+      "aws:VpceOrgID": {
+        "type": "String"
+      },
+      "aws:VpceOrgPaths": {
+        "type": "String (list)"
+      }
+    },
+    "lambda": {
+      "aws:Ec2InstanceSourceVpc": {
+        "type": "String"
+      },
+      "aws:PrincipalAccount": {
+        "type": "String"
+      },
+      "aws:PrincipalArn": {
+        "type": "ARN"
+      },
+      "aws:PrincipalIsAWSService": {
+        "type": "Boolean"
+      },
+      "aws:PrincipalOrgID": {
+        "type": "String"
+      },
+      "aws:PrincipalOrgPaths": {
+        "type": "String (list)"
+      },
+      "aws:PrincipalServiceName": {
+        "type": "String"
+      },
+      "aws:PrincipalServiceNamesList": {
+        "type": "String (list)"
+      },
+      "aws:SourceAccount": {
+        "type": "String"
+      },
+      "aws:SourceArn": {
+        "type": "ARN"
+      },
+      "aws:SourceOrgID": {
+        "type": "String"
+      },
+      "aws:SourceOrgPaths": {
+        "type": "String (list)"
+      },
+      "aws:SourceVpc": {
+        "type": "String"
+      },
+      "aws:SourceVpcArn": {
+        "type": "ARN"
+      },
+      "aws:SourceVpce": {
+        "type": "String"
+      },
+      "aws:UserId": {
+        "type": "String"
+      },
+      "aws:VpceAccount": {
+        "type": "String"
+      },
+      "aws:VpceOrgID": {
+        "type": "String"
+      },
+      "aws:VpceOrgPaths": {
+        "type": "String (list)"
+      },
+      "lambda:SourceFunctionArn": {
+        "type": "ARN"
+      }
+    },
+    "s3": {
+      "aws:PrincipalAccount": {
+        "type": "String"
+      },
+      "aws:PrincipalArn": {
+        "type": "ARN",
+        "fixedAccount": true
+      },
+      "aws:PrincipalOrgID": {
+        "type": "String"
+      },
+      "aws:SourceAccount": {
+        "type": "String"
+      },
+      "aws:SourceArn": {
+        "type": "ARN"
+      },
+      "aws:SourceIp": {
+        "type": "IP address"
+      },
+      "aws:SourceOwner": {},
+      "aws:SourceVpc": {
+        "type": "String"
+      },
+      "aws:SourceVpce": {
+        "type": "String"
+      },
+      "aws:userid": {
+        "type": "String"
+      },
+      "s3:DataAccessPointAccount": {
+        "type": "String"
+      },
+      "s3:DataAccessPointArn": {
+        "type": "ARN",
+        "fixedAccount": true
+      }
+    }
+  }
+}

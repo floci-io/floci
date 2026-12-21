@@ -163,7 +163,7 @@ class WebSocketSqsIntegrationTest {
 
     @Test
     void unsupportedServiceAnswersWithAnError() throws Exception {
-        route("$default", "arn:aws:apigateway:us-east-1:dynamodb:action/PutItem", "{}", null);
+        route("$default", "arn:aws:apigateway:us-east-1:ec2:action/RunInstances", "{}", null);
 
         assertInternalServerError();
     }
@@ -203,23 +203,16 @@ class WebSocketSqsIntegrationTest {
     }
 
     private static XmlPath awaitMessage(String account, String region, String queueName) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            XmlPath received = receive(account, region, queueName);
-            if (received.getString("**.find { it.name() == 'Body' }") != null) {
-                return received;
-            }
-        }
-        throw new AssertionError("no message reached " + queueName + " in " + account + " " + region);
+        return WebSocketTestSupport.awaitSqsMessage(account, region, queueUrl(account, queueName));
     }
 
     private static boolean isEmpty(String account, String region, String queueName) {
-        return receive(account, region, queueName).getString("**.find { it.name() == 'Body' }") == null;
+        return WebSocketTestSupport.receiveSqsMessage(account, region, queueUrl(account, queueName))
+                .getString("**.find { it.name() == 'Body' }") == null;
     }
 
-    private static XmlPath receive(String account, String region, String queueName) {
-        return sqs(account, region, Map.of("Action", "ReceiveMessage", "MessageAttributeName.1", "All",
-                "WaitTimeSeconds", "1", "QueueUrl", "http://localhost:4566/" + account + "/" + queueName));
+    private static String queueUrl(String account, String queueName) {
+        return "http://localhost:4566/" + account + "/" + queueName;
     }
 
     private static String createQueue(String account, String region, String queueName) {

@@ -208,6 +208,18 @@ class AslExecutorPathIntrinsicsTest {
     }
 
     @Test
+    void arrayContainsComparesNumbersByValue() throws Exception {
+        // A literal 5 is parsed as a LongNode and a path-resolved 5 as an IntNode; Jackson's
+        // equals tells them apart, AWS does not.
+        JsonNode root = mapper.readTree("{\"list\":[1,5,9],\"n\":5,\"pairs\":[[1,2]]}");
+        assertTrue(executor.resolvePath("States.ArrayContains($.list, 5)", root).asBoolean());
+        assertTrue(executor.resolvePath("States.ArrayContains(States.Array(1, 5), $.n)", root).asBoolean());
+        assertTrue(executor.resolvePath("States.ArrayContains($.pairs, States.Array(1, 2))", root).asBoolean());
+        assertFalse(executor.resolvePath("States.ArrayContains($.list, 6)", root).asBoolean());
+        assertFalse(executor.resolvePath("States.ArrayContains($.list, '5')", root).asBoolean());
+    }
+
+    @Test
     void arrayContainsThrowsWhenFirstArgIsNotAnArray() throws Exception {
         JsonNode root = mapper.readTree("{\"notList\":\"oops\",\"hit\":\"b\"}");
         // AWS raises States.Runtime instead of silently returning false on a non-array argument.

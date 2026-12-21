@@ -13,9 +13,6 @@ import pytest
 
 import regen_managed_policies as m
 
-# Read before the autouse fixture below narrows it for the fixture dataset.
-REAL_RETAINED = m.RETAINED
-
 READ_ONLY = {"Statement": [{"Action": "s3:Get*", "Effect": "Allow", "Resource": "*"}], "Version": "2012-10-17"}
 SERVICE_ROLE = {"Statement": [{"Action": "ec2:Describe*", "Effect": "Allow", "Resource": "*"}], "Version": "2012-10-17"}
 NEW_POLICY = {"Statement": [{"Action": "sqs:*", "Effect": "Allow", "Resource": "*"}], "Version": "2012-10-17"}
@@ -37,9 +34,12 @@ def policy(name: str, path: str = "/", version: str = "v1", created: str = "2020
 
 
 @pytest.fixture(autouse=True)
-def retained_fixture_policy(monkeypatch):
-    # The fixture dataset models one retained policy; the real list names policies it does not carry.
-    monkeypatch.setattr(m, "RETAINED", ("AWSLambdaFullAccess",))
+def no_network(monkeypatch):
+    # A regeneration reads the reference page of every policy new to the catalog; keep that local.
+    def offline(request, timeout):
+        raise urllib.error.URLError("network disabled in tests")
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", offline)
 
 
 @pytest.fixture
@@ -107,8 +107,28 @@ def test_an_unreadable_reference_page_leaves_the_policy_undated(monkeypatch, cap
     assert "no creation date for RetiredPolicy" in capsys.readouterr().err
 
 
+def test_attachability_is_read_from_the_reference_page():
+    refused = ("<p>This policy is attached to a service-linked role that allows the service to perform actions on\n"
+               " your behalf. You cannot attach this policy to your users, groups, or roles.</p>")
+    allowed = "<h2>Using this policy</h2><p>You can attach AmazonS3ReadOnlyAccess to your users, groups, and roles.</p>"
+    assert m.parse_attachability(refused) is False
+    assert m.parse_attachability(allowed) is True
+    assert m.parse_attachability("<p>Nothing about attaching here</p>") is None
+
+
+def test_an_unreadable_reference_page_leaves_the_attachability_unknown(monkeypatch, capsys):
+    def not_found(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", not_found)
+    assert m.fetch_attachability("RetiredPolicy") is None
+    assert "no attachability for RetiredPolicy" in capsys.readouterr().err
+
+
 def test_catalog_round_trips_through_render_and_parse():
-    catalog = [{"name": "A", "path": "/"}, {"name": "B", "path": "/x/", "description": 'Says "hi".'}]
+    catalog = [{"name": "A", "path": "/"}, {"name": "B", "path": "/x/", "description": 'Says "hi".'},
+               {"name": "C", "path": "/aws-service-role/", "attachable": False},
+               {"name": "D", "path": "/aws-service-role/", "attachable": False, "description": "Linked."}]
     rendered = m.render_catalog(catalog)
     assert rendered.startswith(m.HEADER)
     assert m.parse_catalog(rendered) == catalog
@@ -122,7 +142,7 @@ def test_regeneration_reproduces_the_vendored_files(dataset: Path, vendored: Pat
         assert (vendored / name).read_text() == text, name
 
 
-def test_deprecated_policies_leave_the_catalog_except_the_retained_ones(dataset: Path, vendored: Path):
+def test_only_previously_vendored_deprecated_policies_stay_in_the_catalog(dataset: Path, vendored: Path):
     catalog, documents, _ = m.build(dataset, *m.read_vendored(vendored)[::2])
     names = [entry["name"] for entry in catalog]
     assert "RetiredPolicy" not in names
@@ -194,6 +214,45 @@ def test_a_document_or_version_change_is_picked_up_and_curated_fields_are_kept(t
         m.parse_catalog(out[m.CATALOG])
 
 
+def test_a_fetch_records_which_policies_cannot_be_attached(dataset: Path, vendored: Path):
+    answers = {"AmazonEC2RoleforSSM": False, "AmazonS3ReadOnlyAccess": True, "AWSLambdaFullAccess": None}
+    catalog, _, versions = m.read_vendored(vendored)
+    fresh, _, _ = m.build(dataset, catalog, versions, fetch_attachable=answers.get, refetch_attachability=True)
+    assert [entry.get("attachable", True) for entry in fresh] == [True, False, True]
+
+
+def test_a_regeneration_reads_the_attachability_of_new_policies_only(tmp_path: Path, vendored: Path):
+    dataset = write_dataset(tmp_path / "iam-dataset", [
+        policy("AmazonS3ReadOnlyAccess", version="v3", created="2023-08-10T21:31:39+00:00",
+               updated="2023-08-10T21:31:39+00:00"),
+        policy("AmazonEC2RoleforSSM", path="/service-role/"),
+        policy("AWSLambdaFullAccess", version="v8", created="2017-11-27T23:22:38Z", updated=None, deprecated=True),
+        policy("NewServiceRolePolicy", path="/aws-service-role/"),
+    ], {"AmazonS3ReadOnlyAccess": READ_ONLY, "AmazonEC2RoleforSSM": SERVICE_ROLE,
+        "AWSLambdaFullAccess": LEGACY, "NewServiceRolePolicy": NEW_POLICY})
+    asked = []
+
+    def refused(name):
+        asked.append(name)
+        return False
+
+    catalog, _, versions = m.read_vendored(vendored)
+    fresh, _, _ = m.build(dataset, catalog, versions, fetch_attachable=refused)
+    assert asked == ["NewServiceRolePolicy"]
+    assert [entry["name"] for entry in fresh if entry.get("attachable") is False] == ["NewServiceRolePolicy"]
+
+
+def test_a_recorded_attachability_survives_regeneration_and_an_unreadable_page(dataset: Path, vendored: Path):
+    catalog, _, versions = m.read_vendored(vendored)
+    catalog[1]["attachable"] = False
+    without_fetch, _, _ = m.build(dataset, catalog, versions)
+    unreadable, _, _ = m.build(dataset, catalog, versions, fetch_attachable=lambda name: None,
+                               refetch_attachability=True)
+    assert without_fetch[1]["attachable"] is False
+    assert unreadable[1]["attachable"] is False
+    assert "attachable" not in without_fetch[0] and "attachable" not in without_fetch[2]
+
+
 def test_a_policy_with_no_document_fails_the_generation(tmp_path: Path, vendored: Path):
     dataset = write_dataset(tmp_path / "ds", [policy("AWSLambdaFullAccess", deprecated=True),
                                               policy("NoDocument")], {"AWSLambdaFullAccess": LEGACY})
@@ -261,8 +320,31 @@ def test_a_dataset_that_is_not_its_own_checkout_has_no_commit(tmp_path: Path):
     assert m.dataset_commit(repository) is not None
 
 
-def test_the_retained_policies_include_every_deprecated_policy_floci_served():
-    assert {"AWSLambdaFullAccess", "AWSIoTEventsFullAccess", "AWSIoTEventsReadOnlyAccess"} <= set(REAL_RETAINED)
+@pytest.mark.parametrize("deprecated", [False, None])
+def test_an_arnless_policy_needs_explicit_deprecation_to_keep_its_vendored_path(tmp_path: Path, deprecated: bool | None):
+    name = "PreviouslyVendored"
+    record = policy(name, deprecated=True)
+    if deprecated is None:
+        del record["deprecated"]
+    else:
+        record["deprecated"] = deprecated
+    dataset = write_dataset(tmp_path, [record], {})
+
+    assert m.build(dataset, [{"name": name, "path": "/"}], {}) == ([], {}, {})
+
+
+@pytest.mark.parametrize("name", ["AWSServiceRoleForSMS", "NewlyDeprecatedPolicy"])
+def test_refresh_preserves_a_vendored_deprecated_policy_and_its_metadata(tmp_path: Path, name: str):
+    record = policy(name, version="v10", created="2020-10-15T17:28:13Z", updated=None, deprecated=True)
+    dataset = write_dataset(tmp_path, [record], {name: SERVICE_ROLE})
+    previous_entry = {"name": name, "path": "/aws-service-role/", "attachable": False}
+    created = "2019-08-06T18:39:00Z"
+
+    catalog, documents, versions = m.build(dataset, [previous_entry], {name: {"createDate": created}})
+
+    assert previous_entry in catalog
+    assert documents[name] == SERVICE_ROLE
+    assert versions[name] == {"defaultVersionId": "v10", "createDate": created, "updateDate": "2020-10-15T17:28:13Z"}
 
 
 def test_check_without_the_dataset_verifies_shape_only(tmp_path: Path, vendored: Path, capsys):

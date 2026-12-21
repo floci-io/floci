@@ -3,16 +3,17 @@ package io.floci.aws.services.bedrock;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.bedrock.model.Guardrail;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.withMinimalPolicy;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -58,7 +59,8 @@ class BedrockGuardrailCreateNameConcurrencyTest {
     }
 
     private static ObjectNode request(ObjectMapper mapper, String name) {
-        return mapper.createObjectNode().put("name", name)
+        ObjectNode request = mapper.createObjectNode().put("name", name)
                 .put("blockedInputMessaging", "blocked").put("blockedOutputsMessaging", "blocked");
+        return withMinimalPolicy(request);
     }
 }

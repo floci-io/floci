@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryLists;
-import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlBuilder;
@@ -64,7 +63,6 @@ public class RedshiftQueryHandler {
     private final RedshiftIamDbUserResolver iamDbUserResolver;
     private final RegionResolver regionResolver;
     private final RedshiftDynamoDbZeroEtlConsumer zeroEtlConsumer;
-    private final IamEnforcementFilter iamEnforcementFilter;
     private final RedshiftResourcePolicies resourcePolicies;
     private final RedshiftScheduledActionService scheduledActions;
     private final RedshiftTableRestoreService tableRestores;
@@ -74,7 +72,6 @@ public class RedshiftQueryHandler {
                                 EmulatorConfig config, RedshiftIamDbUserResolver iamDbUserResolver,
                                 RegionResolver regionResolver,
                                 RedshiftDynamoDbZeroEtlConsumer zeroEtlConsumer,
-                                IamEnforcementFilter iamEnforcementFilter,
                                 RedshiftResourcePolicies resourcePolicies,
                                 RedshiftScheduledActionService scheduledActions,
                                 RedshiftTableRestoreService tableRestores) {
@@ -84,7 +81,6 @@ public class RedshiftQueryHandler {
         this.iamDbUserResolver = iamDbUserResolver;
         this.regionResolver = regionResolver;
         this.zeroEtlConsumer = zeroEtlConsumer;
-        this.iamEnforcementFilter = iamEnforcementFilter;
         this.resourcePolicies = resourcePolicies;
         this.scheduledActions = scheduledActions;
         this.tableRestores = tableRestores;
@@ -93,7 +89,7 @@ public class RedshiftQueryHandler {
     RedshiftQueryHandler(RedshiftService service, RedshiftCredentialBroker credentialBroker,
                          EmulatorConfig config, RedshiftIamDbUserResolver iamDbUserResolver,
                          RegionResolver regionResolver) {
-        this(service, credentialBroker, config, iamDbUserResolver, regionResolver, null, null, null, null, null);
+        this(service, credentialBroker, config, iamDbUserResolver, regionResolver, null, null, null, null);
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params) {
@@ -936,9 +932,11 @@ public class RedshiftQueryHandler {
             return describeScheduledActionsResponse(params);
         }
         case "CreateSnapshotSchedule" -> {
+            Map<String, String> tags = parseTags(params);
+            boolean dryRun = Boolean.TRUE.equals(booleanParam(params, "DryRun"));
             SnapshotSchedule schedule = service.createSnapshotSchedule(params.getFirst("ScheduleIdentifier"),
                     params.getFirst("ScheduleDescription"), memberList(params, "ScheduleDefinitions"),
-                    parseTags(params));
+                    tags, dryRun);
             return snapshotScheduleResponse(action, schedule);
         }
         case "ModifySnapshotSchedule" -> {
@@ -1140,7 +1138,6 @@ public class RedshiftQueryHandler {
             String dbUser = requireParam(params, "DbUser");
             boolean autoCreate = Boolean.parseBoolean(params.getFirst("AutoCreate"));
             List<String> dbGroups = memberList(params, "DbGroups");
-            authorizeCredentialOptions(authorizationHeader, clusterId, dbUser, autoCreate, dbGroups);
             // describeClusters throws ClusterNotFound (404) for an unknown id.
             service.describeClusters(clusterId);
             // AWS prefixes the returned name IAMA: when AutoCreate is true, IAM: when it is false.
@@ -1184,30 +1181,6 @@ public class RedshiftQueryHandler {
                 .end(operation + "Response")
                 .build();
         return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
-    }
-
-    /**
-     * Authorizes the actions GetClusterCredentials needs besides redshift:GetClusterCredentials, which
-     * the API reference lists for its options: redshift:JoinGroup on each group in {@code DbGroups},
-     * and redshift:CreateClusterUser on the database user when {@code AutoCreate} is true, with that
-     * user as {@code redshift:DbUser}, which the Service Reference lists for CreateClusterUser. It runs
-     * before the cluster lookup, so a denied caller learns nothing about the cluster.
-     */
-    private void authorizeCredentialOptions(String authorizationHeader, String clusterId, String dbUser,
-                                            boolean autoCreate, List<String> dbGroups) {
-        if (iamEnforcementFilter == null) {
-            return;
-        }
-        String region = regionResolver.resolveRegionFromAuth(authorizationHeader);
-        for (String dbGroup : dbGroups) {
-            iamEnforcementFilter.authorizeAdditionalResource(authorizationHeader, "redshift:JoinGroup",
-                    regionResolver.buildArn("redshift", region, "dbgroup:" + clusterId + "/" + dbGroup));
-        }
-        if (autoCreate) {
-            iamEnforcementFilter.authorizeAdditionalResource(authorizationHeader, "redshift:CreateClusterUser",
-                    regionResolver.buildArn("redshift", region, "dbuser:" + clusterId + "/" + dbUser),
-                    Map.of("redshift:DbUser", List.of(dbUser)));
-        }
     }
 
     private static String requireParam(MultivaluedMap<String, String> params, String name) {

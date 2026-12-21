@@ -1,7 +1,8 @@
 package io.floci.aws.config;
 
-import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.tls.CertificateMetadata;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -206,7 +207,7 @@ class TlsCertificateManagerTest extends TlsCertificateManagerFixture {
     @Test
     void servesTheNamesOfAUserProvidedCertificate() throws Exception {
         Path userCert = tempDir.resolve("user.crt");
-        Files.writeString(userCert, ca.issueServerCertificate("floci", List.of("floci", "10.0.0.5"), KeyAlgorithm.RSA_2048, null)
+        Files.writeString(userCert, ca.issueServerCertificate("floci", List.of("floci", "10.0.0.5"), TlsKeyAlgorithm.RSA_2048, null)
                 .certificatePem());
         when(config.tls().certPath()).thenReturn(Optional.of(userCert.toString()));
         TlsCertificateManager m = manager();

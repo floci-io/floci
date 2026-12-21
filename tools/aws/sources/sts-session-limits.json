@@ -1,0 +1,39 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/STS/latest/APIReference/API_GetFederationToken.html",
+      "https://docs.aws.amazon.com/STS/latest/APIReference/API_GetSessionToken.html"
+    ],
+    "fetcher": "tools/aws/fetch_sts_session_limits.py",
+    "retrieved": "2026-12-17",
+    "note": "By the operation creating the session, whether MFA information lets it call IAM's operations and the STS operations it can call, with the sentences saying so, copied as written."
+  },
+  "limits": {
+    "GetFederationToken": {
+      "iamWithMfa": false,
+      "stsOperations": [
+        "GetCallerIdentity",
+        "GetScopedCredentials",
+        "GetDelegatedAccessToken"
+      ],
+      "sentences": [
+        "You cannot call any IAM operations using the AWS CLI or the AWS API. This limitation does not apply to console sessions.",
+        "You cannot call any AWS STS operations except GetCallerIdentity, GetScopedCredentials, or GetDelegatedAccessToken."
+      ]
+    },
+    "GetSessionToken": {
+      "iamWithMfa": true,
+      "stsOperations": [
+        "AssumeRole",
+        "GetCallerIdentity",
+        "GetScopedCredentials",
+        "GetWebIdentityToken",
+        "GetDelegatedAccessToken"
+      ],
+      "sentences": [
+        "You cannot call any IAM API operations unless MFA authentication information is included in the request.",
+        "You cannot call any AWS STS API except AssumeRole, GetCallerIdentity, GetScopedCredentials, GetWebIdentityToken, or GetDelegatedAccessToken."
+      ]
+    }
+  }
+}

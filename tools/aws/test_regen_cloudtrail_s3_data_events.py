@@ -29,6 +29,13 @@ def test_a_sentence_naming_the_event_a_call_is_recorded_with_renames_it():
     assert events == {"PutObjectRetention": "PutObjectLockRetention"}
 
 
+def test_object_lock_calls_the_guide_does_not_rename_take_the_names_their_records_give():
+    events = r.data_events(source(["GetObjectLegalHold", "GetObjectRetention", "PutObjectLegalHold"], []),
+                           ["GetObjectLegalHold", "GetObjectRetention", "PutObjectLegalHold"])
+    assert events == {"GetObjectLegalHold": "GetObjectLockLegalHold", "GetObjectRetention": "GetObjectLockRetention",
+                      "PutObjectLegalHold": "PutObjectLockLegalHold"}
+
+
 def test_a_versioned_operation_the_row_does_not_list_takes_the_listed_version_less_name():
     assert r.data_events(source(["ListObjects"]), ["ListObjects", "ListObjectsV2"]) == {
         "ListObjects": "ListObjects", "ListObjectsV2": "ListObjects"}

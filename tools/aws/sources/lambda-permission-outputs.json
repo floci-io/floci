@@ -1,0 +1,84 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/lambda/latest/dg/toc-contents.json"
+    ],
+    "fetcher": "tools/aws/fetch_lambda_permission_outputs.py",
+    "retrieved": "2026-12-21",
+    "note": "Each add-permission command of a page the AWS Lambda developer guide's table of contents lists whose next code block prints the statement Lambda added to the function's resource-based policy, as it stands: the command as its text reads, and the statement as the JSON it is."
+  },
+  "examples": [
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/services-apigateway.html",
+      "command": "aws lambda add-permission \\\n  --function-name my-function \\\n  --statement-id apigateway-get --action lambda:InvokeFunction \\\n  --principal apigateway.amazonaws.com \\\n  --source-arn \"arn:aws:execute-api:us-east-2:123456789012:mnh1xmpli7/default/GET/\"",
+      "statement": {
+        "Sid": "apigateway-test-2",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "apigateway.amazonaws.com"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Resource": "arn:aws:lambda:us-east-2:123456789012:function:my-function",
+        "Condition": {
+          "ArnLike": {
+            "AWS:SourceArn": "arn:aws:execute-api:us-east-2:123456789012:mnh1xmpli7/default/GET"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/services-alb.html",
+      "command": "aws lambda add-permission --function-name alb-function \\\n--statement-id load-balancer --action \"lambda:InvokeFunction\" \\\n--principal elasticloadbalancing.amazonaws.com",
+      "statement": {
+        "Sid": "load-balancer",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "elasticloadbalancing.amazonaws.com"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Resource": "arn:aws:lambda:us-west-2:123456789012:function:alb-function"
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/services-iot.html",
+      "command": "aws lambda add-permission --function-name my-function \\\n--statement-id iot-events --action \"lambda:InvokeFunction\" --principal iot.amazonaws.com \\\n--source-arn arn:aws:iot:us-east-1:123456789012:rule/my-rule \\\n--source-account 123456789012",
+      "statement": {
+        "Sid": "iot-events",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "iot.amazonaws.com"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Resource": "arn:aws:lambda:us-east-1:123456789012:function:my-function",
+        "Condition": {
+          "ArnLike": {
+            "AWS:SourceArn": "arn:aws:iot:us-east-1:123456789012:rule/my-rule"
+          },
+          "StringEquals": {
+            "AWS:SourceAccount": "123456789012"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/with-sns-example.html",
+      "command": "aws lambda add-permission --function-name Function-With-SNS \\\n    --source-arn arn:aws:sns:us-east-1:<AccountA_ID>:sns-topic-for-lambda \\\n    --statement-id function-with-sns --action \"lambda:InvokeFunction\" \\\n    --principal sns.amazonaws.com --profile accountB",
+      "statement": {
+        "Condition": {
+          "ArnLike": {
+            "AWS:SourceArn": "arn:aws:sns:us-east-1:<AccountA_ID>:sns-topic-for-lambda"
+          }
+        },
+        "Action": [
+          "lambda:InvokeFunction"
+        ],
+        "Resource": "arn:aws:lambda:us-east-1:<AccountB_ID>:function:Function-With-SNS",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "sns.amazonaws.com"
+        },
+        "Sid": "function-with-sns"
+      }
+    }
+  ]
+}

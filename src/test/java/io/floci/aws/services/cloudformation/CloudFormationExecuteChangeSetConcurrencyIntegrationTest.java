@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -24,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudFormationExecuteChangeSetConcurrencyIntegrationTest {
+
+    private static final Duration STACK_WAIT_TIMEOUT = Duration.ofSeconds(5);
 
     private final List<String> stacksToDelete = new ArrayList<>();
 
@@ -78,7 +81,7 @@ class CloudFormationExecuteChangeSetConcurrencyIntegrationTest {
         assertTrue(rejectedBody.contains("execution status of [EXECUTE_IN_PROGRESS]")
                 || rejectedBody.contains("execution status of [EXECUTE_COMPLETE]"), rejectedBody);
 
-        waitForStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatusWithin(stackName, "CREATE_COMPLETE", STACK_WAIT_TIMEOUT);
         assertEquals(1, countTopicsWithPrefix(stackName + "-Topic-"), "expected exactly one topic provisioned");
     }
 
@@ -87,7 +90,7 @@ class CloudFormationExecuteChangeSetConcurrencyIntegrationTest {
         String stackName = uniqueStackName("reexec");
         createChangeSet(stackName, "initial", "CREATE", topicTemplate("Topic")).then().statusCode(200);
         executeChangeSet(stackName, "initial").then().statusCode(200);
-        waitForStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatusWithin(stackName, "CREATE_COMPLETE", STACK_WAIT_TIMEOUT);
 
         assertEquals("EXECUTE_COMPLETE", describeChangeSetExecutionStatus(stackName, "initial"));
 
@@ -103,13 +106,13 @@ class CloudFormationExecuteChangeSetConcurrencyIntegrationTest {
         String stackName = uniqueStackName("delete-siblings");
         createChangeSet(stackName, "initial", "CREATE", topicTemplate("Base")).then().statusCode(200);
         executeChangeSet(stackName, "initial").then().statusCode(200);
-        waitForStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatusWithin(stackName, "CREATE_COMPLETE", STACK_WAIT_TIMEOUT);
 
         createChangeSet(stackName, "update-a", "UPDATE", twoTopicTemplate("Base", "TopicA")).then().statusCode(200);
         createChangeSet(stackName, "update-b", "UPDATE", twoTopicTemplate("Base", "TopicB")).then().statusCode(200);
 
         executeChangeSet(stackName, "update-a").then().statusCode(200);
-        waitForStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatusWithin(stackName, "UPDATE_COMPLETE", STACK_WAIT_TIMEOUT);
 
         describeChangeSet(stackName, "update-b").then().statusCode(400)
                 .body(containsString("<Code>ChangeSetNotFoundException</Code>"));
@@ -136,11 +139,11 @@ class CloudFormationExecuteChangeSetConcurrencyIntegrationTest {
     void updateStack_marksPendingChangeSetsObsolete() {
         String stackName = uniqueStackName("obsolete");
         createStack(stackName, topicTemplate("Base"));
-        waitForStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatusWithin(stackName, "CREATE_COMPLETE", STACK_WAIT_TIMEOUT);
         createChangeSet(stackName, "pending", "UPDATE", twoTopicTemplate("Base", "TopicA")).then().statusCode(200);
 
         updateStack(stackName, twoTopicTemplate("Base", "TopicB"));
-        waitForStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatusWithin(stackName, "UPDATE_COMPLETE", STACK_WAIT_TIMEOUT);
 
         assertEquals("OBSOLETE", describeChangeSetExecutionStatus(stackName, "pending"));
         Response rejected = executeChangeSet(stackName, "pending");
@@ -274,34 +277,5 @@ class CloudFormationExecuteChangeSetConcurrencyIntegrationTest {
 
     private static String bodies(List<Response> responses) {
         return responses.get(0).asString() + " | " + responses.get(1).asString();
-    }
-
-    private static void waitForStackStatus(String stackName, String status) {
-        String expected = "<StackStatus>" + status + "</StackStatus>";
-        String body = "";
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline) {
-            body = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .asString();
-            if (body.contains(expected)) {
-                return;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted while waiting for stack " + stackName
-                        + " to reach " + expected, e);
-            }
-        }
-        assertThat(body, containsString(expected));
     }
 }

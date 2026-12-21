@@ -1,0 +1,3746 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_ssm_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "AddTagsToResource": "AddTagsToResourceRequest",
+    "AssociateOpsItemRelatedItem": "AssociateOpsItemRelatedItemRequest",
+    "CancelCommand": "CancelCommandRequest",
+    "CancelMaintenanceWindowExecution": "CancelMaintenanceWindowExecutionRequest",
+    "CreateActivation": "CreateActivationRequest",
+    "CreateAssociation": "CreateAssociationRequest",
+    "CreateAssociationBatch": "CreateAssociationBatchRequest",
+    "CreateCloudConnector": "CreateCloudConnectorRequest",
+    "CreateDocument": "CreateDocumentRequest",
+    "CreateMaintenanceWindow": "CreateMaintenanceWindowRequest",
+    "CreateOpsItem": "CreateOpsItemRequest",
+    "CreateOpsMetadata": "CreateOpsMetadataRequest",
+    "CreatePatchBaseline": "CreatePatchBaselineRequest",
+    "CreateResourceDataSync": "CreateResourceDataSyncRequest",
+    "DeleteActivation": "DeleteActivationRequest",
+    "DeleteAssociation": "DeleteAssociationRequest",
+    "DeleteCloudConnector": "DeleteCloudConnectorRequest",
+    "DeleteDocument": "DeleteDocumentRequest",
+    "DeleteInventory": "DeleteInventoryRequest",
+    "DeleteMaintenanceWindow": "DeleteMaintenanceWindowRequest",
+    "DeleteOpsItem": "DeleteOpsItemRequest",
+    "DeleteOpsMetadata": "DeleteOpsMetadataRequest",
+    "DeleteParameter": "DeleteParameterRequest",
+    "DeleteParameters": "DeleteParametersRequest",
+    "DeletePatchBaseline": "DeletePatchBaselineRequest",
+    "DeleteResourceDataSync": "DeleteResourceDataSyncRequest",
+    "DeleteResourcePolicy": "DeleteResourcePolicyRequest",
+    "DeregisterDefaultHostManagementConfiguration": "DeregisterDefaultHostManagementConfigurationRequest",
+    "DeregisterManagedInstance": "DeregisterManagedInstanceRequest",
+    "DeregisterPatchBaselineForPatchGroup": "DeregisterPatchBaselineForPatchGroupRequest",
+    "DeregisterTargetFromMaintenanceWindow": "DeregisterTargetFromMaintenanceWindowRequest",
+    "DeregisterTaskFromMaintenanceWindow": "DeregisterTaskFromMaintenanceWindowRequest",
+    "DescribeActivations": "DescribeActivationsRequest",
+    "DescribeAssociation": "DescribeAssociationRequest",
+    "DescribeAssociationExecutionTargets": "DescribeAssociationExecutionTargetsRequest",
+    "DescribeAssociationExecutions": "DescribeAssociationExecutionsRequest",
+    "DescribeAutomationExecutions": "DescribeAutomationExecutionsRequest",
+    "DescribeAutomationStepExecutions": "DescribeAutomationStepExecutionsRequest",
+    "DescribeAvailablePatches": "DescribeAvailablePatchesRequest",
+    "DescribeDocument": "DescribeDocumentRequest",
+    "DescribeDocumentPermission": "DescribeDocumentPermissionRequest",
+    "DescribeEffectiveInstanceAssociations": "DescribeEffectiveInstanceAssociationsRequest",
+    "DescribeEffectivePatchesForPatchBaseline": "DescribeEffectivePatchesForPatchBaselineRequest",
+    "DescribeInstanceAssociationsStatus": "DescribeInstanceAssociationsStatusRequest",
+    "DescribeInstanceInformation": "DescribeInstanceInformationRequest",
+    "DescribeInstancePatchStates": "DescribeInstancePatchStatesRequest",
+    "DescribeInstancePatchStatesForPatchGroup": "DescribeInstancePatchStatesForPatchGroupRequest",
+    "DescribeInstancePatches": "DescribeInstancePatchesRequest",
+    "DescribeInstanceProperties": "DescribeInstancePropertiesRequest",
+    "DescribeInventoryDeletions": "DescribeInventoryDeletionsRequest",
+    "DescribeMaintenanceWindowExecutionTaskInvocations": "DescribeMaintenanceWindowExecutionTaskInvocationsRequest",
+    "DescribeMaintenanceWindowExecutionTasks": "DescribeMaintenanceWindowExecutionTasksRequest",
+    "DescribeMaintenanceWindowExecutions": "DescribeMaintenanceWindowExecutionsRequest",
+    "DescribeMaintenanceWindowSchedule": "DescribeMaintenanceWindowScheduleRequest",
+    "DescribeMaintenanceWindowTargets": "DescribeMaintenanceWindowTargetsRequest",
+    "DescribeMaintenanceWindowTasks": "DescribeMaintenanceWindowTasksRequest",
+    "DescribeMaintenanceWindows": "DescribeMaintenanceWindowsRequest",
+    "DescribeMaintenanceWindowsForTarget": "DescribeMaintenanceWindowsForTargetRequest",
+    "DescribeOpsItems": "DescribeOpsItemsRequest",
+    "DescribeParameters": "DescribeParametersRequest",
+    "DescribePatchBaselines": "DescribePatchBaselinesRequest",
+    "DescribePatchGroupState": "DescribePatchGroupStateRequest",
+    "DescribePatchGroups": "DescribePatchGroupsRequest",
+    "DescribePatchProperties": "DescribePatchPropertiesRequest",
+    "DescribeSessions": "DescribeSessionsRequest",
+    "DisassociateOpsItemRelatedItem": "DisassociateOpsItemRelatedItemRequest",
+    "GetAccessToken": "GetAccessTokenRequest",
+    "GetAutomationExecution": "GetAutomationExecutionRequest",
+    "GetCalendarState": "GetCalendarStateRequest",
+    "GetCloudConnector": "GetCloudConnectorRequest",
+    "GetCommandInvocation": "GetCommandInvocationRequest",
+    "GetConnectionStatus": "GetConnectionStatusRequest",
+    "GetDefaultPatchBaseline": "GetDefaultPatchBaselineRequest",
+    "GetDeployablePatchSnapshotForInstance": "GetDeployablePatchSnapshotForInstanceRequest",
+    "GetDocument": "GetDocumentRequest",
+    "GetExecutionPreview": "GetExecutionPreviewRequest",
+    "GetInventory": "GetInventoryRequest",
+    "GetInventorySchema": "GetInventorySchemaRequest",
+    "GetMaintenanceWindow": "GetMaintenanceWindowRequest",
+    "GetMaintenanceWindowExecution": "GetMaintenanceWindowExecutionRequest",
+    "GetMaintenanceWindowExecutionTask": "GetMaintenanceWindowExecutionTaskRequest",
+    "GetMaintenanceWindowExecutionTaskInvocation": "GetMaintenanceWindowExecutionTaskInvocationRequest",
+    "GetMaintenanceWindowTask": "GetMaintenanceWindowTaskRequest",
+    "GetOpsItem": "GetOpsItemRequest",
+    "GetOpsMetadata": "GetOpsMetadataRequest",
+    "GetOpsSummary": "GetOpsSummaryRequest",
+    "GetParameter": "GetParameterRequest",
+    "GetParameterHistory": "GetParameterHistoryRequest",
+    "GetParameters": "GetParametersRequest",
+    "GetParametersByPath": "GetParametersByPathRequest",
+    "GetPatchBaseline": "GetPatchBaselineRequest",
+    "GetPatchBaselineForPatchGroup": "GetPatchBaselineForPatchGroupRequest",
+    "GetResourcePolicies": "GetResourcePoliciesRequest",
+    "GetServiceSetting": "GetServiceSettingRequest",
+    "LabelParameterVersion": "LabelParameterVersionRequest",
+    "ListAssociationVersions": "ListAssociationVersionsRequest",
+    "ListAssociations": "ListAssociationsRequest",
+    "ListCloudConnectors": "ListCloudConnectorsRequest",
+    "ListCommandInvocations": "ListCommandInvocationsRequest",
+    "ListCommands": "ListCommandsRequest",
+    "ListComplianceItems": "ListComplianceItemsRequest",
+    "ListComplianceSummaries": "ListComplianceSummariesRequest",
+    "ListDocumentMetadataHistory": "ListDocumentMetadataHistoryRequest",
+    "ListDocumentVersions": "ListDocumentVersionsRequest",
+    "ListDocuments": "ListDocumentsRequest",
+    "ListInventoryEntries": "ListInventoryEntriesRequest",
+    "ListNodes": "ListNodesRequest",
+    "ListNodesSummary": "ListNodesSummaryRequest",
+    "ListOpsItemEvents": "ListOpsItemEventsRequest",
+    "ListOpsItemRelatedItems": "ListOpsItemRelatedItemsRequest",
+    "ListOpsMetadata": "ListOpsMetadataRequest",
+    "ListResourceComplianceSummaries": "ListResourceComplianceSummariesRequest",
+    "ListResourceDataSync": "ListResourceDataSyncRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "ModifyDocumentPermission": "ModifyDocumentPermissionRequest",
+    "PutComplianceItems": "PutComplianceItemsRequest",
+    "PutInventory": "PutInventoryRequest",
+    "PutParameter": "PutParameterRequest",
+    "PutResourcePolicy": "PutResourcePolicyRequest",
+    "RegisterDefaultHostManagementConfiguration": "RegisterDefaultHostManagementConfigurationRequest",
+    "RegisterDefaultPatchBaseline": "RegisterDefaultPatchBaselineRequest",
+    "RegisterPatchBaselineForPatchGroup": "RegisterPatchBaselineForPatchGroupRequest",
+    "RegisterTargetWithMaintenanceWindow": "RegisterTargetWithMaintenanceWindowRequest",
+    "RegisterTaskWithMaintenanceWindow": "RegisterTaskWithMaintenanceWindowRequest",
+    "RemoveTagsFromResource": "RemoveTagsFromResourceRequest",
+    "ResetServiceSetting": "ResetServiceSettingRequest",
+    "ResumeSession": "ResumeSessionRequest",
+    "SendAutomationSignal": "SendAutomationSignalRequest",
+    "SendCommand": "SendCommandRequest",
+    "StartAccessRequest": "StartAccessRequestRequest",
+    "StartAssociationsOnce": "StartAssociationsOnceRequest",
+    "StartAutomationExecution": "StartAutomationExecutionRequest",
+    "StartChangeRequestExecution": "StartChangeRequestExecutionRequest",
+    "StartExecutionPreview": "StartExecutionPreviewRequest",
+    "StartSession": "StartSessionRequest",
+    "StopAutomationExecution": "StopAutomationExecutionRequest",
+    "TerminateSession": "TerminateSessionRequest",
+    "UnlabelParameterVersion": "UnlabelParameterVersionRequest",
+    "UpdateAssociation": "UpdateAssociationRequest",
+    "UpdateAssociationStatus": "UpdateAssociationStatusRequest",
+    "UpdateCloudConnector": "UpdateCloudConnectorRequest",
+    "UpdateDocument": "UpdateDocumentRequest",
+    "UpdateDocumentDefaultVersion": "UpdateDocumentDefaultVersionRequest",
+    "UpdateDocumentMetadata": "UpdateDocumentMetadataRequest",
+    "UpdateMaintenanceWindow": "UpdateMaintenanceWindowRequest",
+    "UpdateMaintenanceWindowTarget": "UpdateMaintenanceWindowTargetRequest",
+    "UpdateMaintenanceWindowTask": "UpdateMaintenanceWindowTaskRequest",
+    "UpdateManagedInstanceRole": "UpdateManagedInstanceRoleRequest",
+    "UpdateOpsItem": "UpdateOpsItemRequest",
+    "UpdateOpsMetadata": "UpdateOpsMetadataRequest",
+    "UpdatePatchBaseline": "UpdatePatchBaselineRequest",
+    "UpdateResourceDataSync": "UpdateResourceDataSyncRequest",
+    "UpdateServiceSetting": "UpdateServiceSettingRequest",
+    "ValidateCloudConnector": "ValidateCloudConnectorRequest"
+  },
+  "shapes": {
+    "AccessRequestId": {
+      "type": "string"
+    },
+    "Account": {
+      "type": "string"
+    },
+    "AccountId": {
+      "type": "string"
+    },
+    "AccountIdList": {
+      "type": "list",
+      "member": "AccountId"
+    },
+    "Accounts": {
+      "type": "list",
+      "member": "Account"
+    },
+    "ActivationDescription": {
+      "type": "string"
+    },
+    "ActivationId": {
+      "type": "string"
+    },
+    "AddTagsToResourceRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceType": "ResourceTypeForTagging",
+        "ResourceId": "ResourceId",
+        "Tags": "TagList"
+      }
+    },
+    "AggregatorSchemaOnly": {
+      "type": "boolean"
+    },
+    "Alarm": {
+      "type": "structure",
+      "members": {
+        "Name": "AlarmName"
+      }
+    },
+    "AlarmConfiguration": {
+      "type": "structure",
+      "members": {
+        "IgnorePollAlarmFailure": "Boolean",
+        "Alarms": "AlarmList"
+      }
+    },
+    "AlarmList": {
+      "type": "list",
+      "member": "Alarm"
+    },
+    "AlarmName": {
+      "type": "string"
+    },
+    "AllowedPattern": {
+      "type": "string"
+    },
+    "ApplyOnlyAtCronInterval": {
+      "type": "boolean"
+    },
+    "ApproveAfterDays": {
+      "type": "integer"
+    },
+    "AssociateOpsItemRelatedItemRequest": {
+      "type": "structure",
+      "members": {
+        "OpsItemId": "OpsItemId",
+        "AssociationType": "OpsItemRelatedItemAssociationType",
+        "ResourceType": "OpsItemRelatedItemAssociationResourceType",
+        "ResourceUri": "OpsItemRelatedItemAssociationResourceUri"
+      }
+    },
+    "AssociationComplianceSeverity": {
+      "type": "string"
+    },
+    "AssociationDispatchAssumeRoleArn": {
+      "type": "string"
+    },
+    "AssociationExecutionFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "AssociationExecutionFilterKey",
+        "Value": "AssociationExecutionFilterValue",
+        "Type": "AssociationFilterOperatorType"
+      }
+    },
+    "AssociationExecutionFilterKey": {
+      "type": "string"
+    },
+    "AssociationExecutionFilterList": {
+      "type": "list",
+      "member": "AssociationExecutionFilter"
+    },
+    "AssociationExecutionFilterValue": {
+      "type": "string"
+    },
+    "AssociationExecutionId": {
+      "type": "string"
+    },
+    "AssociationExecutionTargetsFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "AssociationExecutionTargetsFilterKey",
+        "Value": "AssociationExecutionTargetsFilterValue"
+      }
+    },
+    "AssociationExecutionTargetsFilterKey": {
+      "type": "string"
+    },
+    "AssociationExecutionTargetsFilterList": {
+      "type": "list",
+      "member": "AssociationExecutionTargetsFilter"
+    },
+    "AssociationExecutionTargetsFilterValue": {
+      "type": "string"
+    },
+    "AssociationFilter": {
+      "type": "structure",
+      "members": {
+        "key": "AssociationFilterKey",
+        "value": "AssociationFilterValue"
+      }
+    },
+    "AssociationFilterKey": {
+      "type": "string"
+    },
+    "AssociationFilterList": {
+      "type": "list",
+      "member": "AssociationFilter"
+    },
+    "AssociationFilterOperatorType": {
+      "type": "string"
+    },
+    "AssociationFilterValue": {
+      "type": "string"
+    },
+    "AssociationId": {
+      "type": "string"
+    },
+    "AssociationIdList": {
+      "type": "list",
+      "member": "AssociationId"
+    },
+    "AssociationName": {
+      "type": "string"
+    },
+    "AssociationStatus": {
+      "type": "structure",
+      "members": {
+        "Date": "DateTime",
+        "Name": "AssociationStatusName",
+        "Message": "StatusMessage",
+        "AdditionalInfo": "StatusAdditionalInfo"
+      }
+    },
+    "AssociationStatusName": {
+      "type": "string"
+    },
+    "AssociationSyncCompliance": {
+      "type": "string"
+    },
+    "AssociationVersion": {
+      "type": "string"
+    },
+    "AttachmentIdentifier": {
+      "type": "string"
+    },
+    "AttachmentsSource": {
+      "type": "structure",
+      "members": {
+        "Key": "AttachmentsSourceKey",
+        "Values": "AttachmentsSourceValues",
+        "Name": "AttachmentIdentifier"
+      }
+    },
+    "AttachmentsSourceKey": {
+      "type": "string"
+    },
+    "AttachmentsSourceList": {
+      "type": "list",
+      "member": "AttachmentsSource"
+    },
+    "AttachmentsSourceValue": {
+      "type": "string"
+    },
+    "AttachmentsSourceValues": {
+      "type": "list",
+      "member": "AttachmentsSourceValue"
+    },
+    "AttributeValue": {
+      "type": "string"
+    },
+    "AutomationExecutionFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "AutomationExecutionFilterKey",
+        "Values": "AutomationExecutionFilterValueList"
+      }
+    },
+    "AutomationExecutionFilterKey": {
+      "type": "string"
+    },
+    "AutomationExecutionFilterList": {
+      "type": "list",
+      "member": "AutomationExecutionFilter"
+    },
+    "AutomationExecutionFilterValue": {
+      "type": "string"
+    },
+    "AutomationExecutionFilterValueList": {
+      "type": "list",
+      "member": "AutomationExecutionFilterValue"
+    },
+    "AutomationExecutionId": {
+      "type": "string"
+    },
+    "AutomationExecutionInputs": {
+      "type": "structure",
+      "members": {
+        "Parameters": "AutomationParameterMap",
+        "TargetParameterName": "AutomationParameterKey",
+        "Targets": "AutomationTargets",
+        "TargetMaps": "TargetMaps",
+        "TargetLocations": "TargetLocations",
+        "TargetLocationsURL": "TargetLocationsURL"
+      }
+    },
+    "AutomationParameterKey": {
+      "type": "string"
+    },
+    "AutomationParameterMap": {
+      "type": "map",
+      "value": "AutomationParameterValueList"
+    },
+    "AutomationParameterValue": {
+      "type": "string"
+    },
+    "AutomationParameterValueList": {
+      "type": "list",
+      "member": "AutomationParameterValue"
+    },
+    "AutomationTargetParameterName": {
+      "type": "string"
+    },
+    "AutomationTargets": {
+      "type": "list",
+      "member": "Target"
+    },
+    "AzureApplicationDisplayName": {
+      "type": "string"
+    },
+    "AzureApplicationId": {
+      "type": "string"
+    },
+    "AzureConfiguration": {
+      "type": "structure",
+      "members": {
+        "TenantId": "AzureTenantId",
+        "TenantDisplayName": "AzureTenantDisplayName",
+        "ApplicationId": "AzureApplicationId",
+        "ApplicationDisplayName": "AzureApplicationDisplayName",
+        "Targets": "ConfigurationTargets"
+      }
+    },
+    "AzureSubscription": {
+      "type": "structure",
+      "members": {
+        "Id": "AzureSubscriptionId",
+        "DisplayName": "AzureSubscriptionDisplayName"
+      }
+    },
+    "AzureSubscriptionDisplayName": {
+      "type": "string"
+    },
+    "AzureSubscriptionId": {
+      "type": "string"
+    },
+    "AzureSubscriptionList": {
+      "type": "list",
+      "member": "AzureSubscription"
+    },
+    "AzureTenantDisplayName": {
+      "type": "string"
+    },
+    "AzureTenantId": {
+      "type": "string"
+    },
+    "BaselineDescription": {
+      "type": "string"
+    },
+    "BaselineId": {
+      "type": "string"
+    },
+    "BaselineName": {
+      "type": "string"
+    },
+    "BaselineOverride": {
+      "type": "structure",
+      "members": {
+        "OperatingSystem": "OperatingSystem",
+        "GlobalFilters": "PatchFilterGroup",
+        "ApprovalRules": "PatchRuleGroup",
+        "ApprovedPatches": "PatchIdList",
+        "ApprovedPatchesComplianceLevel": "PatchComplianceLevel",
+        "RejectedPatches": "PatchIdList",
+        "RejectedPatchesAction": "PatchAction",
+        "ApprovedPatchesEnableNonSecurity": "Boolean",
+        "Sources": "PatchSourceList",
+        "AvailableSecurityUpdatesComplianceStatus": "PatchComplianceStatus"
+      }
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CalendarNameOrARN": {
+      "type": "string"
+    },
+    "CalendarNameOrARNList": {
+      "type": "list",
+      "member": "CalendarNameOrARN"
+    },
+    "CancelCommandRequest": {
+      "type": "structure",
+      "members": {
+        "CommandId": "CommandId",
+        "InstanceIds": "InstanceIdList"
+      }
+    },
+    "CancelMaintenanceWindowExecutionRequest": {
+      "type": "structure",
+      "members": {
+        "WindowExecutionId": "MaintenanceWindowExecutionId"
+      }
+    },
+    "ChangeDetailsValue": {
+      "type": "string"
+    },
+    "ChangeRequestName": {
+      "type": "string"
+    },
+    "ClientToken": {
+      "type": "string"
+    },
+    "CloudConnectorConfiguration": {
+      "type": "structure",
+      "members": {
+        "AzureConfiguration": "AzureConfiguration",
+        "GcpConfiguration": "GcpConfiguration"
+      }
+    },
+    "CloudConnectorDescription": {
+      "type": "string"
+    },
+    "CloudConnectorFilter": {
+      "type": "structure",
+      "members": {
+        "FilterKey": "CloudConnectorFilterKey",
+        "FilterValues": "CloudConnectorFilterValues"
+      }
+    },
+    "CloudConnectorFilterKey": {
+      "type": "string"
+    },
+    "CloudConnectorFilterList": {
+      "type": "list",
+      "member": "CloudConnectorFilter"
+    },
+    "CloudConnectorFilterValue": {
+      "type": "string"
+    },
+    "CloudConnectorFilterValues": {
+      "type": "list",
+      "member": "CloudConnectorFilterValue"
+    },
+    "CloudConnectorIamRoleArn": {
+      "type": "string"
+    },
+    "CloudConnectorId": {
+      "type": "string"
+    },
+    "CloudConnectorMaxResults": {
+      "type": "integer"
+    },
+    "CloudProvider": {
+      "type": "string"
+    },
+    "CloudProviderList": {
+      "type": "list",
+      "member": "CloudProvider"
+    },
+    "CloudWatchLogGroupName": {
+      "type": "string"
+    },
+    "CloudWatchOutputConfig": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogGroupName": "CloudWatchLogGroupName",
+        "CloudWatchOutputEnabled": "CloudWatchOutputEnabled"
+      }
+    },
+    "CloudWatchOutputEnabled": {
+      "type": "boolean"
+    },
+    "CommandFilter": {
+      "type": "structure",
+      "members": {
+        "key": "CommandFilterKey",
+        "value": "CommandFilterValue"
+      }
+    },
+    "CommandFilterKey": {
+      "type": "string"
+    },
+    "CommandFilterList": {
+      "type": "list",
+      "member": "CommandFilter"
+    },
+    "CommandFilterValue": {
+      "type": "string"
+    },
+    "CommandId": {
+      "type": "string"
+    },
+    "CommandMaxResults": {
+      "type": "integer"
+    },
+    "CommandPluginName": {
+      "type": "string"
+    },
+    "Comment": {
+      "type": "string"
+    },
+    "ComplianceExecutionId": {
+      "type": "string"
+    },
+    "ComplianceExecutionSummary": {
+      "type": "structure",
+      "members": {
+        "ExecutionTime": "DateTime",
+        "ExecutionId": "ComplianceExecutionId",
+        "ExecutionType": "ComplianceExecutionType"
+      }
+    },
+    "ComplianceExecutionType": {
+      "type": "string"
+    },
+    "ComplianceFilterValue": {
+      "type": "string"
+    },
+    "ComplianceItemContentHash": {
+      "type": "string"
+    },
+    "ComplianceItemDetails": {
+      "type": "map",
+      "value": "AttributeValue"
+    },
+    "ComplianceItemEntry": {
+      "type": "structure",
+      "members": {
+        "Id": "ComplianceItemId",
+        "Title": "ComplianceItemTitle",
+        "Severity": "ComplianceSeverity",
+        "Status": "ComplianceStatus",
+        "Details": "ComplianceItemDetails"
+      }
+    },
+    "ComplianceItemEntryList": {
+      "type": "list",
+      "member": "ComplianceItemEntry"
+    },
+    "ComplianceItemId": {
+      "type": "string"
+    },
+    "ComplianceItemTitle": {
+      "type": "string"
+    },
+    "ComplianceQueryOperatorType": {
+      "type": "string"
+    },
+    "ComplianceResourceId": {
+      "type": "string"
+    },
+    "ComplianceResourceIdList": {
+      "type": "list",
+      "member": "ComplianceResourceId"
+    },
+    "ComplianceResourceType": {
+      "type": "string"
+    },
+    "ComplianceResourceTypeList": {
+      "type": "list",
+      "member": "ComplianceResourceType"
+    },
+    "ComplianceSeverity": {
+      "type": "string"
+    },
+    "ComplianceStatus": {
+      "type": "string"
+    },
+    "ComplianceStringFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "ComplianceStringFilterKey",
+        "Values": "ComplianceStringFilterValueList",
+        "Type": "ComplianceQueryOperatorType"
+      }
+    },
+    "ComplianceStringFilterKey": {
+      "type": "string"
+    },
+    "ComplianceStringFilterList": {
+      "type": "list",
+      "member": "ComplianceStringFilter"
+    },
+    "ComplianceStringFilterValueList": {
+      "type": "list",
+      "member": "ComplianceFilterValue"
+    },
+    "ComplianceTypeName": {
+      "type": "string"
+    },
+    "ComplianceUploadType": {
+      "type": "string"
+    },
+    "ConfigConnectorArn": {
+      "type": "string"
+    },
+    "ConfigurationTargets": {
+      "type": "structure",
+      "members": {
+        "Subscriptions": "AzureSubscriptionList"
+      }
+    },
+    "CreateActivationRequest": {
+      "type": "structure",
+      "members": {
+        "Description": "ActivationDescription",
+        "DefaultInstanceName": "DefaultInstanceName",
+        "IamRole": "IamRole",
+        "RegistrationLimit": "RegistrationLimit",
+        "ExpirationDate": "ExpirationDate",
+        "Tags": "TagList",
+        "RegistrationMetadata": "RegistrationMetadataList"
+      }
+    },
+    "CreateAssociationBatchRequest": {
+      "type": "structure",
+      "members": {
+        "Entries": "CreateAssociationBatchRequestEntries",
+        "AssociationDispatchAssumeRole": "AssociationDispatchAssumeRoleArn"
+      }
+    },
+    "CreateAssociationBatchRequestEntries": {
+      "type": "list",
+      "member": "CreateAssociationBatchRequestEntry"
+    },
+    "CreateAssociationBatchRequestEntry": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentARN",
+        "InstanceId": "InstanceId",
+        "Parameters": "Parameters",
+        "AutomationTargetParameterName": "AutomationTargetParameterName",
+        "DocumentVersion": "DocumentVersion",
+        "Targets": "Targets",
+        "ScheduleExpression": "ScheduleExpression",
+        "OutputLocation": "InstanceAssociationOutputLocation",
+        "AssociationName": "AssociationName",
+        "MaxErrors": "MaxErrors",
+        "MaxConcurrency": "MaxConcurrency",
+        "ComplianceSeverity": "AssociationComplianceSeverity",
+        "SyncCompliance": "AssociationSyncCompliance",
+        "ApplyOnlyAtCronInterval": "ApplyOnlyAtCronInterval",
+        "CalendarNames": "CalendarNameOrARNList",
+        "TargetLocations": "TargetLocations",
+        "ScheduleOffset": "ScheduleOffset",
+        "Duration": "Duration",
+        "TargetMaps": "TargetMaps",
+        "AlarmConfiguration": "AlarmConfiguration"
+      }
+    },
+    "CreateAssociationRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentARN",
+        "DocumentVersion": "DocumentVersion",
+        "InstanceId": "InstanceId",
+        "Parameters": "Parameters",
+        "Targets": "Targets",
+        "ScheduleExpression": "ScheduleExpression",
+        "OutputLocation": "InstanceAssociationOutputLocation",
+        "AssociationName": "AssociationName",
+        "AutomationTargetParameterName": "AutomationTargetParameterName",
+        "MaxErrors": "MaxErrors",
+        "MaxConcurrency": "MaxConcurrency",
+        "ComplianceSeverity": "AssociationComplianceSeverity",
+        "SyncCompliance": "AssociationSyncCompliance",
+        "ApplyOnlyAtCronInterval": "ApplyOnlyAtCronInterval",
+        "CalendarNames": "CalendarNameOrARNList",
+        "TargetLocations": "TargetLocations",
+        "ScheduleOffset": "ScheduleOffset",
+        "Duration": "Duration",
+        "TargetMaps": "TargetMaps",
+        "Tags": "TagList",
+        "AlarmConfiguration": "AlarmConfiguration",
+        "AssociationDispatchAssumeRole": "AssociationDispatchAssumeRoleArn"
+      }
+    },
+    "CreateCloudConnectorRequest": {
+      "type": "structure",
+      "members": {
+        "DisplayName": "DisplayName",
+        "RoleArn": "CloudConnectorIamRoleArn",
+        "Description": "CloudConnectorDescription",
+        "Configuration": "CloudConnectorConfiguration",
+        "ConfigConnectorArn": "ConfigConnectorArn",
+        "Tags": "TagList"
+      }
+    },
+    "CreateDocumentRequest": {
+      "type": "structure",
+      "members": {
+        "Content": "DocumentContent",
+        "Requires": "DocumentRequiresList",
+        "Attachments": "AttachmentsSourceList",
+        "Name": "DocumentName",
+        "DisplayName": "DocumentDisplayName",
+        "VersionName": "DocumentVersionName",
+        "DocumentType": "DocumentType",
+        "DocumentFormat": "DocumentFormat",
+        "TargetType": "TargetType",
+        "Tags": "TagList",
+        "CloudProviders": "CloudProviderList"
+      }
+    },
+    "CreateMaintenanceWindowRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "MaintenanceWindowName",
+        "Description": "MaintenanceWindowDescription",
+        "StartDate": "MaintenanceWindowStringDateTime",
+        "EndDate": "MaintenanceWindowStringDateTime",
+        "Schedule": "MaintenanceWindowSchedule",
+        "ScheduleTimezone": "MaintenanceWindowTimezone",
+        "ScheduleOffset": "MaintenanceWindowOffset",
+        "Duration": "MaintenanceWindowDurationHours",
+        "Cutoff": "MaintenanceWindowCutoff",
+        "AllowUnassociatedTargets": "MaintenanceWindowAllowUnassociatedTargets",
+        "ClientToken": "ClientToken",
+        "Tags": "TagList"
+      }
+    },
+    "CreateOpsItemRequest": {
+      "type": "structure",
+      "members": {
+        "Description": "OpsItemDescription",
+        "OpsItemType": "OpsItemType",
+        "OperationalData": "OpsItemOperationalData",
+        "Notifications": "OpsItemNotifications",
+        "Priority": "OpsItemPriority",
+        "RelatedOpsItems": "RelatedOpsItems",
+        "Source": "OpsItemSource",
+        "Title": "OpsItemTitle",
+        "Tags": "TagList",
+        "Category": "OpsItemCategory",
+        "Severity": "OpsItemSeverity",
+        "ActualStartTime": "DateTime",
+        "ActualEndTime": "DateTime",
+        "PlannedStartTime": "DateTime",
+        "PlannedEndTime": "DateTime",
+        "AccountId": "OpsItemAccountId"
+      }
+    },
+    "CreateOpsMetadataRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceId": "OpsMetadataResourceId",
+        "Metadata": "MetadataMap",
+        "Tags": "TagList"
+      }
+    },
+    "CreatePatchBaselineRequest": {
+      "type": "structure",
+      "members": {
+        "OperatingSystem": "OperatingSystem",
+        "Name": "BaselineName",
+        "GlobalFilters": "PatchFilterGroup",
+        "ApprovalRules": "PatchRuleGroup",
+        "ApprovedPatches": "PatchIdList",
+        "ApprovedPatchesComplianceLevel": "PatchComplianceLevel",
+        "ApprovedPatchesEnableNonSecurity": "Boolean",
+        "RejectedPatches": "PatchIdList",
+        "RejectedPatchesAction": "PatchAction",
+        "Description": "BaselineDescription",
+        "Sources": "PatchSourceList",
+        "AvailableSecurityUpdatesComplianceStatus": "PatchComplianceStatus",
+        "ClientToken": "ClientToken",
+        "Tags": "TagList"
+      }
+    },
+    "CreateResourceDataSyncRequest": {
+      "type": "structure",
+      "members": {
+        "SyncName": "ResourceDataSyncName",
+        "S3Destination": "ResourceDataSyncS3Destination",
+        "SyncType": "ResourceDataSyncType",
+        "SyncSource": "ResourceDataSyncSource"
+      }
+    },
+    "DHMCPermissionModel": {
+      "type": "string"
+    },
+    "DHMCRoleArn": {
+      "type": "string"
+    },
+    "DateTime": {
+      "type": "timestamp"
+    },
+    "DefaultInstanceName": {
+      "type": "string"
+    },
+    "DeleteActivationRequest": {
+      "type": "structure",
+      "members": {
+        "ActivationId": "ActivationId"
+      }
+    },
+    "DeleteAssociationRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentARN",
+        "InstanceId": "InstanceId",
+        "AssociationId": "AssociationId"
+      }
+    },
+    "DeleteCloudConnectorRequest": {
+      "type": "structure",
+      "members": {
+        "CloudConnectorId": "CloudConnectorId"
+      }
+    },
+    "DeleteDocumentRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentName",
+        "DocumentVersion": "DocumentVersion",
+        "VersionName": "DocumentVersionName",
+        "Force": "Boolean"
+      }
+    },
+    "DeleteInventoryRequest": {
+      "type": "structure",
+      "members": {
+        "TypeName": "InventoryItemTypeName",
+        "SchemaDeleteOption": "InventorySchemaDeleteOption",
+        "DryRun": "DryRun",
+        "ClientToken": "UUID"
+      }
+    },
+    "DeleteMaintenanceWindowRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId"
+      }
+    },
+    "DeleteOpsItemRequest": {
+      "type": "structure",
+      "members": {
+        "OpsItemId": "OpsItemId"
+      }
+    },
+    "DeleteOpsMetadataRequest": {
+      "type": "structure",
+      "members": {
+        "OpsMetadataArn": "OpsMetadataArn"
+      }
+    },
+    "DeleteParameterRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "PSParameterName"
+      }
+    },
+    "DeleteParametersRequest": {
+      "type": "structure",
+      "members": {
+        "Names": "ParameterNameList"
+      }
+    },
+    "DeletePatchBaselineRequest": {
+      "type": "structure",
+      "members": {
+        "BaselineId": "BaselineId"
+      }
+    },
+    "DeleteResourceDataSyncRequest": {
+      "type": "structure",
+      "members": {
+        "SyncName": "ResourceDataSyncName",
+        "SyncType": "ResourceDataSyncType"
+      }
+    },
+    "DeleteResourcePolicyRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "ResourceArnString",
+        "PolicyId": "PolicyId",
+        "PolicyHash": "PolicyHash",
+        "DeletionMode": "DeletionMode"
+      }
+    },
+    "DeletionMode": {
+      "type": "string"
+    },
+    "DeregisterDefaultHostManagementConfigurationRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeregisterManagedInstanceRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceId": "ManagedInstanceId"
+      }
+    },
+    "DeregisterPatchBaselineForPatchGroupRequest": {
+      "type": "structure",
+      "members": {
+        "BaselineId": "BaselineId",
+        "PatchGroup": "PatchGroup"
+      }
+    },
+    "DeregisterTargetFromMaintenanceWindowRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "WindowTargetId": "MaintenanceWindowTargetId",
+        "Safe": "Boolean"
+      }
+    },
+    "DeregisterTaskFromMaintenanceWindowRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "WindowTaskId": "MaintenanceWindowTaskId"
+      }
+    },
+    "DescribeActivationsFilter": {
+      "type": "structure",
+      "members": {
+        "FilterKey": "DescribeActivationsFilterKeys",
+        "FilterValues": "StringList"
+      }
+    },
+    "DescribeActivationsFilterKeys": {
+      "type": "string"
+    },
+    "DescribeActivationsFilterList": {
+      "type": "list",
+      "member": "DescribeActivationsFilter"
+    },
+    "DescribeActivationsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "DescribeActivationsFilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeAssociationExecutionTargetsRequest": {
+      "type": "structure",
+      "members": {
+        "AssociationId": "AssociationId",
+        "ExecutionId": "AssociationExecutionId",
+        "Filters": "AssociationExecutionTargetsFilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeAssociationExecutionsRequest": {
+      "type": "structure",
+      "members": {
+        "AssociationId": "AssociationId",
+        "Filters": "AssociationExecutionFilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeAssociationRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentARN",
+        "InstanceId": "InstanceId",
+        "AssociationId": "AssociationId",
+        "AssociationVersion": "AssociationVersion"
+      }
+    },
+    "DescribeAutomationExecutionsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "AutomationExecutionFilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeAutomationStepExecutionsRequest": {
+      "type": "structure",
+      "members": {
+        "AutomationExecutionId": "AutomationExecutionId",
+        "Filters": "StepExecutionFilterList",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults",
+        "ReverseOrder": "Boolean"
+      }
+    },
+    "DescribeAvailablePatchesRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "PatchOrchestratorFilterList",
+        "MaxResults": "PatchBaselineMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeDocumentPermissionRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentName",
+        "PermissionType": "DocumentPermissionType",
+        "MaxResults": "DocumentPermissionMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeDocumentRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentARN",
+        "DocumentVersion": "DocumentVersion",
+        "VersionName": "DocumentVersionName"
+      }
+    },
+    "DescribeEffectiveInstanceAssociationsRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceId": "InstanceId",
+        "MaxResults": "EffectiveInstanceAssociationMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeEffectivePatchesForPatchBaselineRequest": {
+      "type": "structure",
+      "members": {
+        "BaselineId": "BaselineId",
+        "MaxResults": "PatchBaselineMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeInstanceAssociationsStatusRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceId": "InstanceId",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeInstanceInformationRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceInformationFilterList": "InstanceInformationFilterList",
+        "Filters": "InstanceInformationStringFilterList",
+        "MaxResults": "MaxResultsEC2Compatible",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeInstancePatchStatesForPatchGroupRequest": {
+      "type": "structure",
+      "members": {
+        "PatchGroup": "PatchGroup",
+        "Filters": "InstancePatchStateFilterList",
+        "NextToken": "NextToken",
+        "MaxResults": "PatchComplianceMaxResults"
+      }
+    },
+    "DescribeInstancePatchStatesRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceIds": "InstanceIdList",
+        "NextToken": "NextToken",
+        "MaxResults": "PatchComplianceMaxResults"
+      }
+    },
+    "DescribeInstancePatchesRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceId": "InstanceId",
+        "Filters": "PatchOrchestratorFilterList",
+        "NextToken": "NextToken",
+        "MaxResults": "PatchComplianceMaxResults"
+      }
+    },
+    "DescribeInstancePropertiesMaxResults": {
+      "type": "integer"
+    },
+    "DescribeInstancePropertiesRequest": {
+      "type": "structure",
+      "members": {
+        "InstancePropertyFilterList": "InstancePropertyFilterList",
+        "FiltersWithOperator": "InstancePropertyStringFilterList",
+        "MaxResults": "DescribeInstancePropertiesMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeInventoryDeletionsRequest": {
+      "type": "structure",
+      "members": {
+        "DeletionId": "UUID",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "DescribeMaintenanceWindowExecutionTaskInvocationsRequest": {
+      "type": "structure",
+      "members": {
+        "WindowExecutionId": "MaintenanceWindowExecutionId",
+        "TaskId": "MaintenanceWindowExecutionTaskId",
+        "Filters": "MaintenanceWindowFilterList",
+        "MaxResults": "MaintenanceWindowMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeMaintenanceWindowExecutionTasksRequest": {
+      "type": "structure",
+      "members": {
+        "WindowExecutionId": "MaintenanceWindowExecutionId",
+        "Filters": "MaintenanceWindowFilterList",
+        "MaxResults": "MaintenanceWindowMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeMaintenanceWindowExecutionsRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "Filters": "MaintenanceWindowFilterList",
+        "MaxResults": "MaintenanceWindowMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeMaintenanceWindowScheduleRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "Targets": "Targets",
+        "ResourceType": "MaintenanceWindowResourceType",
+        "Filters": "PatchOrchestratorFilterList",
+        "MaxResults": "MaintenanceWindowSearchMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeMaintenanceWindowTargetsRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "Filters": "MaintenanceWindowFilterList",
+        "MaxResults": "MaintenanceWindowMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeMaintenanceWindowTasksRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "Filters": "MaintenanceWindowFilterList",
+        "MaxResults": "MaintenanceWindowMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeMaintenanceWindowsForTargetRequest": {
+      "type": "structure",
+      "members": {
+        "Targets": "Targets",
+        "ResourceType": "MaintenanceWindowResourceType",
+        "MaxResults": "MaintenanceWindowSearchMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeMaintenanceWindowsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "MaintenanceWindowFilterList",
+        "MaxResults": "MaintenanceWindowMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeOpsItemsRequest": {
+      "type": "structure",
+      "members": {
+        "OpsItemFilters": "OpsItemFilters",
+        "MaxResults": "OpsItemMaxResults",
+        "NextToken": "String"
+      }
+    },
+    "DescribeParametersRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "ParametersFilterList",
+        "ParameterFilters": "ParameterStringFilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken",
+        "Shared": "Boolean"
+      }
+    },
+    "DescribePatchBaselinesRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "PatchOrchestratorFilterList",
+        "MaxResults": "PatchBaselineMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribePatchGroupStateRequest": {
+      "type": "structure",
+      "members": {
+        "PatchGroup": "PatchGroup"
+      }
+    },
+    "DescribePatchGroupsRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "PatchBaselineMaxResults",
+        "Filters": "PatchOrchestratorFilterList",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribePatchPropertiesRequest": {
+      "type": "structure",
+      "members": {
+        "OperatingSystem": "OperatingSystem",
+        "Property": "PatchProperty",
+        "PatchSet": "PatchSet",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeSessionsRequest": {
+      "type": "structure",
+      "members": {
+        "State": "SessionState",
+        "MaxResults": "SessionMaxResults",
+        "NextToken": "NextToken",
+        "Filters": "SessionFilterList"
+      }
+    },
+    "DisassociateOpsItemRelatedItemRequest": {
+      "type": "structure",
+      "members": {
+        "OpsItemId": "OpsItemId",
+        "AssociationId": "OpsItemRelatedItemAssociationId"
+      }
+    },
+    "DisplayName": {
+      "type": "string"
+    },
+    "DocumentARN": {
+      "type": "string"
+    },
+    "DocumentContent": {
+      "type": "string"
+    },
+    "DocumentDisplayName": {
+      "type": "string"
+    },
+    "DocumentFilter": {
+      "type": "structure",
+      "members": {
+        "key": "DocumentFilterKey",
+        "value": "DocumentFilterValue"
+      }
+    },
+    "DocumentFilterKey": {
+      "type": "string"
+    },
+    "DocumentFilterList": {
+      "type": "list",
+      "member": "DocumentFilter"
+    },
+    "DocumentFilterValue": {
+      "type": "string"
+    },
+    "DocumentFormat": {
+      "type": "string"
+    },
+    "DocumentHash": {
+      "type": "string"
+    },
+    "DocumentHashType": {
+      "type": "string"
+    },
+    "DocumentKeyValuesFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "DocumentKeyValuesFilterKey",
+        "Values": "DocumentKeyValuesFilterValues"
+      }
+    },
+    "DocumentKeyValuesFilterKey": {
+      "type": "string"
+    },
+    "DocumentKeyValuesFilterList": {
+      "type": "list",
+      "member": "DocumentKeyValuesFilter"
+    },
+    "DocumentKeyValuesFilterValue": {
+      "type": "string"
+    },
+    "DocumentKeyValuesFilterValues": {
+      "type": "list",
+      "member": "DocumentKeyValuesFilterValue"
+    },
+    "DocumentMetadataEnum": {
+      "type": "string"
+    },
+    "DocumentName": {
+      "type": "string"
+    },
+    "DocumentPermissionMaxResults": {
+      "type": "integer"
+    },
+    "DocumentPermissionType": {
+      "type": "string"
+    },
+    "DocumentRequires": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentARN",
+        "Version": "DocumentVersion",
+        "RequireType": "RequireType",
+        "VersionName": "DocumentVersionName"
+      }
+    },
+    "DocumentRequiresList": {
+      "type": "list",
+      "member": "DocumentRequires"
+    },
+    "DocumentReviewAction": {
+      "type": "string"
+    },
+    "DocumentReviewComment": {
+      "type": "string"
+    },
+    "DocumentReviewCommentList": {
+      "type": "list",
+      "member": "DocumentReviewCommentSource"
+    },
+    "DocumentReviewCommentSource": {
+      "type": "structure",
+      "members": {
+        "Type": "DocumentReviewCommentType",
+        "Content": "DocumentReviewComment"
+      }
+    },
+    "DocumentReviewCommentType": {
+      "type": "string"
+    },
+    "DocumentReviews": {
+      "type": "structure",
+      "members": {
+        "Action": "DocumentReviewAction",
+        "Comment": "DocumentReviewCommentList"
+      }
+    },
+    "DocumentType": {
+      "type": "string"
+    },
+    "DocumentVersion": {
+      "type": "string"
+    },
+    "DocumentVersionName": {
+      "type": "string"
+    },
+    "DocumentVersionNumber": {
+      "type": "string"
+    },
+    "DryRun": {
+      "type": "boolean"
+    },
+    "Duration": {
+      "type": "integer"
+    },
+    "EffectiveInstanceAssociationMaxResults": {
+      "type": "integer"
+    },
+    "ExcludeAccount": {
+      "type": "string"
+    },
+    "ExcludeAccounts": {
+      "type": "list",
+      "member": "ExcludeAccount"
+    },
+    "ExecutionInputs": {
+      "type": "structure",
+      "members": {
+        "Automation": "AutomationExecutionInputs"
+      }
+    },
+    "ExecutionMode": {
+      "type": "string"
+    },
+    "ExecutionPreviewId": {
+      "type": "string"
+    },
+    "ExecutionRoleName": {
+      "type": "string"
+    },
+    "ExpirationDate": {
+      "type": "timestamp"
+    },
+    "GcpConfiguration": {
+      "type": "structure",
+      "members": {
+        "OrganizationId": "GcpOrganizationId",
+        "WorkloadIdentityPoolProvider": "GcpWorkloadIdentityPoolProvider",
+        "ServiceAccountEmail": "GcpServiceAccountEmail",
+        "Targets": "GcpConfigurationTargets"
+      }
+    },
+    "GcpConfigurationTargets": {
+      "type": "structure",
+      "members": {
+        "Projects": "GcpProjectList"
+      }
+    },
+    "GcpOrganizationId": {
+      "type": "string"
+    },
+    "GcpProject": {
+      "type": "structure",
+      "members": {
+        "ProjectId": "GcpProjectId",
+        "ProjectDisplayName": "GcpProjectDisplayName"
+      }
+    },
+    "GcpProjectDisplayName": {
+      "type": "string"
+    },
+    "GcpProjectId": {
+      "type": "string"
+    },
+    "GcpProjectList": {
+      "type": "list",
+      "member": "GcpProject"
+    },
+    "GcpServiceAccountEmail": {
+      "type": "string"
+    },
+    "GcpWorkloadIdentityPoolProvider": {
+      "type": "string"
+    },
+    "GetAccessTokenRequest": {
+      "type": "structure",
+      "members": {
+        "AccessRequestId": "AccessRequestId"
+      }
+    },
+    "GetAutomationExecutionRequest": {
+      "type": "structure",
+      "members": {
+        "AutomationExecutionId": "AutomationExecutionId"
+      }
+    },
+    "GetCalendarStateRequest": {
+      "type": "structure",
+      "members": {
+        "CalendarNames": "CalendarNameOrARNList",
+        "AtTime": "ISO8601String"
+      }
+    },
+    "GetCloudConnectorRequest": {
+      "type": "structure",
+      "members": {
+        "CloudConnectorId": "CloudConnectorId"
+      }
+    },
+    "GetCommandInvocationRequest": {
+      "type": "structure",
+      "members": {
+        "CommandId": "CommandId",
+        "InstanceId": "InstanceId",
+        "PluginName": "CommandPluginName"
+      }
+    },
+    "GetConnectionStatusRequest": {
+      "type": "structure",
+      "members": {
+        "Target": "SessionTarget"
+      }
+    },
+    "GetDefaultPatchBaselineRequest": {
+      "type": "structure",
+      "members": {
+        "OperatingSystem": "OperatingSystem"
+      }
+    },
+    "GetDeployablePatchSnapshotForInstanceRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceId": "InstanceId",
+        "SnapshotId": "SnapshotId",
+        "BaselineOverride": "BaselineOverride",
+        "UseS3DualStackEndpoint": "Boolean"
+      }
+    },
+    "GetDocumentRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentARN",
+        "VersionName": "DocumentVersionName",
+        "DocumentVersion": "DocumentVersion",
+        "DocumentFormat": "DocumentFormat"
+      }
+    },
+    "GetExecutionPreviewRequest": {
+      "type": "structure",
+      "members": {
+        "ExecutionPreviewId": "ExecutionPreviewId"
+      }
+    },
+    "GetInventoryRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "InventoryFilterList",
+        "Aggregators": "InventoryAggregatorList",
+        "ResultAttributes": "ResultAttributeList",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "GetInventorySchemaMaxResults": {
+      "type": "integer"
+    },
+    "GetInventorySchemaRequest": {
+      "type": "structure",
+      "members": {
+        "TypeName": "InventoryItemTypeNameFilter",
+        "NextToken": "NextToken",
+        "MaxResults": "GetInventorySchemaMaxResults",
+        "Aggregator": "AggregatorSchemaOnly",
+        "SubType": "IsSubTypeSchema"
+      }
+    },
+    "GetMaintenanceWindowExecutionRequest": {
+      "type": "structure",
+      "members": {
+        "WindowExecutionId": "MaintenanceWindowExecutionId"
+      }
+    },
+    "GetMaintenanceWindowExecutionTaskInvocationRequest": {
+      "type": "structure",
+      "members": {
+        "WindowExecutionId": "MaintenanceWindowExecutionId",
+        "TaskId": "MaintenanceWindowExecutionTaskId",
+        "InvocationId": "MaintenanceWindowExecutionTaskInvocationId"
+      }
+    },
+    "GetMaintenanceWindowExecutionTaskRequest": {
+      "type": "structure",
+      "members": {
+        "WindowExecutionId": "MaintenanceWindowExecutionId",
+        "TaskId": "MaintenanceWindowExecutionTaskId"
+      }
+    },
+    "GetMaintenanceWindowRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId"
+      }
+    },
+    "GetMaintenanceWindowTaskRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "WindowTaskId": "MaintenanceWindowTaskId"
+      }
+    },
+    "GetOpsItemRequest": {
+      "type": "structure",
+      "members": {
+        "OpsItemId": "OpsItemId",
+        "OpsItemArn": "OpsItemArn"
+      }
+    },
+    "GetOpsMetadataMaxResults": {
+      "type": "integer"
+    },
+    "GetOpsMetadataRequest": {
+      "type": "structure",
+      "members": {
+        "OpsMetadataArn": "OpsMetadataArn",
+        "MaxResults": "GetOpsMetadataMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "GetOpsSummaryRequest": {
+      "type": "structure",
+      "members": {
+        "SyncName": "ResourceDataSyncName",
+        "Filters": "OpsFilterList",
+        "Aggregators": "OpsAggregatorList",
+        "ResultAttributes": "OpsResultAttributeList",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "GetParameterHistoryRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "PSParameterName",
+        "WithDecryption": "Boolean",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "GetParameterRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "PSParameterName",
+        "WithDecryption": "Boolean"
+      }
+    },
+    "GetParametersByPathMaxResults": {
+      "type": "integer"
+    },
+    "GetParametersByPathRequest": {
+      "type": "structure",
+      "members": {
+        "Path": "PSParameterName",
+        "Recursive": "Boolean",
+        "ParameterFilters": "ParameterStringFilterList",
+        "WithDecryption": "Boolean",
+        "MaxResults": "GetParametersByPathMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "GetParametersRequest": {
+      "type": "structure",
+      "members": {
+        "Names": "ParameterNameList",
+        "WithDecryption": "Boolean"
+      }
+    },
+    "GetPatchBaselineForPatchGroupRequest": {
+      "type": "structure",
+      "members": {
+        "PatchGroup": "PatchGroup",
+        "OperatingSystem": "OperatingSystem"
+      }
+    },
+    "GetPatchBaselineRequest": {
+      "type": "structure",
+      "members": {
+        "BaselineId": "BaselineId"
+      }
+    },
+    "GetResourcePoliciesRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "ResourceArnString",
+        "NextToken": "String",
+        "MaxResults": "ResourcePolicyMaxResults"
+      }
+    },
+    "GetServiceSettingRequest": {
+      "type": "structure",
+      "members": {
+        "SettingId": "ServiceSettingId"
+      }
+    },
+    "ISO8601String": {
+      "type": "string"
+    },
+    "IamRole": {
+      "type": "string"
+    },
+    "IdempotencyToken": {
+      "type": "string"
+    },
+    "InstanceAssociationOutputLocation": {
+      "type": "structure",
+      "members": {
+        "S3Location": "S3OutputLocation"
+      }
+    },
+    "InstanceId": {
+      "type": "string"
+    },
+    "InstanceIdList": {
+      "type": "list",
+      "member": "InstanceId"
+    },
+    "InstanceInformationFilter": {
+      "type": "structure",
+      "members": {
+        "key": "InstanceInformationFilterKey",
+        "valueSet": "InstanceInformationFilterValueSet"
+      }
+    },
+    "InstanceInformationFilterKey": {
+      "type": "string"
+    },
+    "InstanceInformationFilterList": {
+      "type": "list",
+      "member": "InstanceInformationFilter"
+    },
+    "InstanceInformationFilterValue": {
+      "type": "string"
+    },
+    "InstanceInformationFilterValueSet": {
+      "type": "list",
+      "member": "InstanceInformationFilterValue"
+    },
+    "InstanceInformationStringFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "InstanceInformationStringFilterKey",
+        "Values": "InstanceInformationFilterValueSet"
+      }
+    },
+    "InstanceInformationStringFilterKey": {
+      "type": "string"
+    },
+    "InstanceInformationStringFilterList": {
+      "type": "list",
+      "member": "InstanceInformationStringFilter"
+    },
+    "InstancePatchStateFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "InstancePatchStateFilterKey",
+        "Values": "InstancePatchStateFilterValues",
+        "Type": "InstancePatchStateOperatorType"
+      }
+    },
+    "InstancePatchStateFilterKey": {
+      "type": "string"
+    },
+    "InstancePatchStateFilterList": {
+      "type": "list",
+      "member": "InstancePatchStateFilter"
+    },
+    "InstancePatchStateFilterValue": {
+      "type": "string"
+    },
+    "InstancePatchStateFilterValues": {
+      "type": "list",
+      "member": "InstancePatchStateFilterValue"
+    },
+    "InstancePatchStateOperatorType": {
+      "type": "string"
+    },
+    "InstancePropertyFilter": {
+      "type": "structure",
+      "members": {
+        "key": "InstancePropertyFilterKey",
+        "valueSet": "InstancePropertyFilterValueSet"
+      }
+    },
+    "InstancePropertyFilterKey": {
+      "type": "string"
+    },
+    "InstancePropertyFilterList": {
+      "type": "list",
+      "member": "InstancePropertyFilter"
+    },
+    "InstancePropertyFilterOperator": {
+      "type": "string"
+    },
+    "InstancePropertyFilterValue": {
+      "type": "string"
+    },
+    "InstancePropertyFilterValueSet": {
+      "type": "list",
+      "member": "InstancePropertyFilterValue"
+    },
+    "InstancePropertyStringFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "InstancePropertyStringFilterKey",
+        "Values": "InstancePropertyFilterValueSet",
+        "Operator": "InstancePropertyFilterOperator"
+      }
+    },
+    "InstancePropertyStringFilterKey": {
+      "type": "string"
+    },
+    "InstancePropertyStringFilterList": {
+      "type": "list",
+      "member": "InstancePropertyStringFilter"
+    },
+    "InventoryAggregator": {
+      "type": "structure",
+      "members": {
+        "Expression": "InventoryAggregatorExpression",
+        "Aggregators": "InventoryAggregatorList",
+        "Groups": "InventoryGroupList"
+      }
+    },
+    "InventoryAggregatorExpression": {
+      "type": "string"
+    },
+    "InventoryAggregatorList": {
+      "type": "list",
+      "member": "InventoryAggregator"
+    },
+    "InventoryFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "InventoryFilterKey",
+        "Values": "InventoryFilterValueList",
+        "Type": "InventoryQueryOperatorType"
+      }
+    },
+    "InventoryFilterKey": {
+      "type": "string"
+    },
+    "InventoryFilterList": {
+      "type": "list",
+      "member": "InventoryFilter"
+    },
+    "InventoryFilterValue": {
+      "type": "string"
+    },
+    "InventoryFilterValueList": {
+      "type": "list",
+      "member": "InventoryFilterValue"
+    },
+    "InventoryGroup": {
+      "type": "structure",
+      "members": {
+        "Name": "InventoryGroupName",
+        "Filters": "InventoryFilterList"
+      }
+    },
+    "InventoryGroupList": {
+      "type": "list",
+      "member": "InventoryGroup"
+    },
+    "InventoryGroupName": {
+      "type": "string"
+    },
+    "InventoryItem": {
+      "type": "structure",
+      "members": {
+        "TypeName": "InventoryItemTypeName",
+        "SchemaVersion": "InventoryItemSchemaVersion",
+        "CaptureTime": "InventoryItemCaptureTime",
+        "ContentHash": "InventoryItemContentHash",
+        "Content": "InventoryItemEntryList",
+        "Context": "InventoryItemContentContext"
+      }
+    },
+    "InventoryItemCaptureTime": {
+      "type": "string"
+    },
+    "InventoryItemContentContext": {
+      "type": "map",
+      "value": "AttributeValue"
+    },
+    "InventoryItemContentHash": {
+      "type": "string"
+    },
+    "InventoryItemEntry": {
+      "type": "map",
+      "value": "AttributeValue"
+    },
+    "InventoryItemEntryList": {
+      "type": "list",
+      "member": "InventoryItemEntry"
+    },
+    "InventoryItemList": {
+      "type": "list",
+      "member": "InventoryItem"
+    },
+    "InventoryItemSchemaVersion": {
+      "type": "string"
+    },
+    "InventoryItemTypeName": {
+      "type": "string"
+    },
+    "InventoryItemTypeNameFilter": {
+      "type": "string"
+    },
+    "InventoryQueryOperatorType": {
+      "type": "string"
+    },
+    "InventorySchemaDeleteOption": {
+      "type": "string"
+    },
+    "IsSubTypeSchema": {
+      "type": "boolean"
+    },
+    "KeyList": {
+      "type": "list",
+      "member": "TagKey"
+    },
+    "LabelParameterVersionRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "PSParameterName",
+        "ParameterVersion": "PSParameterVersion",
+        "Labels": "ParameterLabelList"
+      }
+    },
+    "ListAssociationVersionsRequest": {
+      "type": "structure",
+      "members": {
+        "AssociationId": "AssociationId",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListAssociationsRequest": {
+      "type": "structure",
+      "members": {
+        "AssociationFilterList": "AssociationFilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListCloudConnectorsRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "CloudConnectorMaxResults",
+        "NextToken": "NextToken",
+        "Filters": "CloudConnectorFilterList"
+      }
+    },
+    "ListCommandInvocationsRequest": {
+      "type": "structure",
+      "members": {
+        "CommandId": "CommandId",
+        "InstanceId": "InstanceId",
+        "MaxResults": "CommandMaxResults",
+        "NextToken": "NextToken",
+        "Filters": "CommandFilterList",
+        "Details": "Boolean"
+      }
+    },
+    "ListCommandsRequest": {
+      "type": "structure",
+      "members": {
+        "CommandId": "CommandId",
+        "InstanceId": "InstanceId",
+        "MaxResults": "CommandMaxResults",
+        "NextToken": "NextToken",
+        "Filters": "CommandFilterList"
+      }
+    },
+    "ListComplianceItemsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "ComplianceStringFilterList",
+        "ResourceIds": "ComplianceResourceIdList",
+        "ResourceTypes": "ComplianceResourceTypeList",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListComplianceSummariesRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "ComplianceStringFilterList",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListDocumentMetadataHistoryRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentName",
+        "DocumentVersion": "DocumentVersion",
+        "Metadata": "DocumentMetadataEnum",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListDocumentVersionsRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentARN",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListDocumentsRequest": {
+      "type": "structure",
+      "members": {
+        "DocumentFilterList": "DocumentFilterList",
+        "Filters": "DocumentKeyValuesFilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListInventoryEntriesRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceId": "InstanceId",
+        "TypeName": "InventoryItemTypeName",
+        "Filters": "InventoryFilterList",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListNodesRequest": {
+      "type": "structure",
+      "members": {
+        "SyncName": "ResourceDataSyncName",
+        "Filters": "NodeFilterList",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListNodesSummaryRequest": {
+      "type": "structure",
+      "members": {
+        "SyncName": "ResourceDataSyncName",
+        "Filters": "NodeFilterList",
+        "Aggregators": "NodeAggregatorList",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListOpsItemEventsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "OpsItemEventFilters",
+        "MaxResults": "OpsItemEventMaxResults",
+        "NextToken": "String"
+      }
+    },
+    "ListOpsItemRelatedItemsRequest": {
+      "type": "structure",
+      "members": {
+        "OpsItemId": "OpsItemId",
+        "Filters": "OpsItemRelatedItemsFilters",
+        "MaxResults": "OpsItemRelatedItemsMaxResults",
+        "NextToken": "String"
+      }
+    },
+    "ListOpsMetadataMaxResults": {
+      "type": "integer"
+    },
+    "ListOpsMetadataRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "OpsMetadataFilterList",
+        "MaxResults": "ListOpsMetadataMaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListResourceComplianceSummariesRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "ComplianceStringFilterList",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListResourceDataSyncRequest": {
+      "type": "structure",
+      "members": {
+        "SyncType": "ResourceDataSyncType",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceType": "ResourceTypeForTagging",
+        "ResourceId": "ResourceId"
+      }
+    },
+    "LoggingInfo": {
+      "type": "structure",
+      "members": {
+        "S3BucketName": "S3BucketName",
+        "S3KeyPrefix": "S3KeyPrefix",
+        "S3Region": "S3Region"
+      }
+    },
+    "MaintenanceWindowAllowUnassociatedTargets": {
+      "type": "boolean"
+    },
+    "MaintenanceWindowAutomationParameters": {
+      "type": "structure",
+      "members": {
+        "DocumentVersion": "DocumentVersion",
+        "Parameters": "AutomationParameterMap"
+      }
+    },
+    "MaintenanceWindowCutoff": {
+      "type": "integer"
+    },
+    "MaintenanceWindowDescription": {
+      "type": "string"
+    },
+    "MaintenanceWindowDurationHours": {
+      "type": "integer"
+    },
+    "MaintenanceWindowEnabled": {
+      "type": "boolean"
+    },
+    "MaintenanceWindowExecutionId": {
+      "type": "string"
+    },
+    "MaintenanceWindowExecutionTaskId": {
+      "type": "string"
+    },
+    "MaintenanceWindowExecutionTaskInvocationId": {
+      "type": "string"
+    },
+    "MaintenanceWindowFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "MaintenanceWindowFilterKey",
+        "Values": "MaintenanceWindowFilterValues"
+      }
+    },
+    "MaintenanceWindowFilterKey": {
+      "type": "string"
+    },
+    "MaintenanceWindowFilterList": {
+      "type": "list",
+      "member": "MaintenanceWindowFilter"
+    },
+    "MaintenanceWindowFilterValue": {
+      "type": "string"
+    },
+    "MaintenanceWindowFilterValues": {
+      "type": "list",
+      "member": "MaintenanceWindowFilterValue"
+    },
+    "MaintenanceWindowId": {
+      "type": "string"
+    },
+    "MaintenanceWindowLambdaClientContext": {
+      "type": "string"
+    },
+    "MaintenanceWindowLambdaParameters": {
+      "type": "structure",
+      "members": {
+        "ClientContext": "MaintenanceWindowLambdaClientContext",
+        "Qualifier": "MaintenanceWindowLambdaQualifier",
+        "Payload": "MaintenanceWindowLambdaPayload"
+      }
+    },
+    "MaintenanceWindowLambdaPayload": {
+      "type": "blob"
+    },
+    "MaintenanceWindowLambdaQualifier": {
+      "type": "string"
+    },
+    "MaintenanceWindowMaxResults": {
+      "type": "integer"
+    },
+    "MaintenanceWindowName": {
+      "type": "string"
+    },
+    "MaintenanceWindowOffset": {
+      "type": "integer"
+    },
+    "MaintenanceWindowResourceType": {
+      "type": "string"
+    },
+    "MaintenanceWindowRunCommandParameters": {
+      "type": "structure",
+      "members": {
+        "Comment": "Comment",
+        "CloudWatchOutputConfig": "CloudWatchOutputConfig",
+        "DocumentHash": "DocumentHash",
+        "DocumentHashType": "DocumentHashType",
+        "DocumentVersion": "DocumentVersion",
+        "NotificationConfig": "NotificationConfig",
+        "OutputS3BucketName": "S3BucketName",
+        "OutputS3KeyPrefix": "S3KeyPrefix",
+        "Parameters": "Parameters",
+        "ServiceRoleArn": "ServiceRole",
+        "TimeoutSeconds": "TimeoutSeconds"
+      }
+    },
+    "MaintenanceWindowSchedule": {
+      "type": "string"
+    },
+    "MaintenanceWindowSearchMaxResults": {
+      "type": "integer"
+    },
+    "MaintenanceWindowStepFunctionsInput": {
+      "type": "string"
+    },
+    "MaintenanceWindowStepFunctionsName": {
+      "type": "string"
+    },
+    "MaintenanceWindowStepFunctionsParameters": {
+      "type": "structure",
+      "members": {
+        "Input": "MaintenanceWindowStepFunctionsInput",
+        "Name": "MaintenanceWindowStepFunctionsName"
+      }
+    },
+    "MaintenanceWindowStringDateTime": {
+      "type": "string"
+    },
+    "MaintenanceWindowTargetId": {
+      "type": "string"
+    },
+    "MaintenanceWindowTaskArn": {
+      "type": "string"
+    },
+    "MaintenanceWindowTaskCutoffBehavior": {
+      "type": "string"
+    },
+    "MaintenanceWindowTaskId": {
+      "type": "string"
+    },
+    "MaintenanceWindowTaskInvocationParameters": {
+      "type": "structure",
+      "members": {
+        "RunCommand": "MaintenanceWindowRunCommandParameters",
+        "Automation": "MaintenanceWindowAutomationParameters",
+        "StepFunctions": "MaintenanceWindowStepFunctionsParameters",
+        "Lambda": "MaintenanceWindowLambdaParameters"
+      }
+    },
+    "MaintenanceWindowTaskParameterValue": {
+      "type": "string"
+    },
+    "MaintenanceWindowTaskParameterValueExpression": {
+      "type": "structure",
+      "members": {
+        "Values": "MaintenanceWindowTaskParameterValueList"
+      }
+    },
+    "MaintenanceWindowTaskParameterValueList": {
+      "type": "list",
+      "member": "MaintenanceWindowTaskParameterValue"
+    },
+    "MaintenanceWindowTaskParameters": {
+      "type": "map",
+      "value": "MaintenanceWindowTaskParameterValueExpression"
+    },
+    "MaintenanceWindowTaskPriority": {
+      "type": "integer"
+    },
+    "MaintenanceWindowTaskType": {
+      "type": "string"
+    },
+    "MaintenanceWindowTimezone": {
+      "type": "string"
+    },
+    "ManagedInstanceId": {
+      "type": "string"
+    },
+    "MaxConcurrency": {
+      "type": "string"
+    },
+    "MaxErrors": {
+      "type": "string"
+    },
+    "MaxResults": {
+      "type": "integer"
+    },
+    "MaxResultsEC2Compatible": {
+      "type": "integer"
+    },
+    "MetadataKey": {
+      "type": "string"
+    },
+    "MetadataKeysToDeleteList": {
+      "type": "list",
+      "member": "MetadataKey"
+    },
+    "MetadataMap": {
+      "type": "map",
+      "value": "MetadataValue"
+    },
+    "MetadataValue": {
+      "type": "structure",
+      "members": {
+        "Value": "MetadataValueString"
+      }
+    },
+    "MetadataValueString": {
+      "type": "string"
+    },
+    "ModifyDocumentPermissionRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentName",
+        "PermissionType": "DocumentPermissionType",
+        "AccountIdsToAdd": "AccountIdList",
+        "AccountIdsToRemove": "AccountIdList",
+        "SharedDocumentVersion": "SharedDocumentVersion"
+      }
+    },
+    "NextToken": {
+      "type": "string"
+    },
+    "NodeAggregator": {
+      "type": "structure",
+      "members": {
+        "AggregatorType": "NodeAggregatorType",
+        "TypeName": "NodeTypeName",
+        "AttributeName": "NodeAttributeName",
+        "Aggregators": "NodeAggregatorList"
+      }
+    },
+    "NodeAggregatorList": {
+      "type": "list",
+      "member": "NodeAggregator"
+    },
+    "NodeAggregatorType": {
+      "type": "string"
+    },
+    "NodeAttributeName": {
+      "type": "string"
+    },
+    "NodeFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "NodeFilterKey",
+        "Values": "NodeFilterValueList",
+        "Type": "NodeFilterOperatorType"
+      }
+    },
+    "NodeFilterKey": {
+      "type": "string"
+    },
+    "NodeFilterList": {
+      "type": "list",
+      "member": "NodeFilter"
+    },
+    "NodeFilterOperatorType": {
+      "type": "string"
+    },
+    "NodeFilterValue": {
+      "type": "string"
+    },
+    "NodeFilterValueList": {
+      "type": "list",
+      "member": "NodeFilterValue"
+    },
+    "NodeTypeName": {
+      "type": "string"
+    },
+    "NotificationArn": {
+      "type": "string"
+    },
+    "NotificationConfig": {
+      "type": "structure",
+      "members": {
+        "NotificationArn": "NotificationArn",
+        "NotificationEvents": "NotificationEventList",
+        "NotificationType": "NotificationType"
+      }
+    },
+    "NotificationEvent": {
+      "type": "string"
+    },
+    "NotificationEventList": {
+      "type": "list",
+      "member": "NotificationEvent"
+    },
+    "NotificationType": {
+      "type": "string"
+    },
+    "OperatingSystem": {
+      "type": "string"
+    },
+    "OpsAggregator": {
+      "type": "structure",
+      "members": {
+        "AggregatorType": "OpsAggregatorType",
+        "TypeName": "OpsDataTypeName",
+        "AttributeName": "OpsDataAttributeName",
+        "Values": "OpsAggregatorValueMap",
+        "Filters": "OpsFilterList",
+        "Aggregators": "OpsAggregatorList"
+      }
+    },
+    "OpsAggregatorList": {
+      "type": "list",
+      "member": "OpsAggregator"
+    },
+    "OpsAggregatorType": {
+      "type": "string"
+    },
+    "OpsAggregatorValue": {
+      "type": "string"
+    },
+    "OpsAggregatorValueMap": {
+      "type": "map",
+      "value": "OpsAggregatorValue"
+    },
+    "OpsDataAttributeName": {
+      "type": "string"
+    },
+    "OpsDataTypeName": {
+      "type": "string"
+    },
+    "OpsFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "OpsFilterKey",
+        "Values": "OpsFilterValueList",
+        "Type": "OpsFilterOperatorType"
+      }
+    },
+    "OpsFilterKey": {
+      "type": "string"
+    },
+    "OpsFilterList": {
+      "type": "list",
+      "member": "OpsFilter"
+    },
+    "OpsFilterOperatorType": {
+      "type": "string"
+    },
+    "OpsFilterValue": {
+      "type": "string"
+    },
+    "OpsFilterValueList": {
+      "type": "list",
+      "member": "OpsFilterValue"
+    },
+    "OpsItemAccountId": {
+      "type": "string"
+    },
+    "OpsItemArn": {
+      "type": "string"
+    },
+    "OpsItemCategory": {
+      "type": "string"
+    },
+    "OpsItemDataType": {
+      "type": "string"
+    },
+    "OpsItemDataValue": {
+      "type": "structure",
+      "members": {
+        "Value": "OpsItemDataValueString",
+        "Type": "OpsItemDataType"
+      }
+    },
+    "OpsItemDataValueString": {
+      "type": "string"
+    },
+    "OpsItemDescription": {
+      "type": "string"
+    },
+    "OpsItemEventFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "OpsItemEventFilterKey",
+        "Values": "OpsItemEventFilterValues",
+        "Operator": "OpsItemEventFilterOperator"
+      }
+    },
+    "OpsItemEventFilterKey": {
+      "type": "string"
+    },
+    "OpsItemEventFilterOperator": {
+      "type": "string"
+    },
+    "OpsItemEventFilterValue": {
+      "type": "string"
+    },
+    "OpsItemEventFilterValues": {
+      "type": "list",
+      "member": "OpsItemEventFilterValue"
+    },
+    "OpsItemEventFilters": {
+      "type": "list",
+      "member": "OpsItemEventFilter"
+    },
+    "OpsItemEventMaxResults": {
+      "type": "integer"
+    },
+    "OpsItemFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "OpsItemFilterKey",
+        "Values": "OpsItemFilterValues",
+        "Operator": "OpsItemFilterOperator"
+      }
+    },
+    "OpsItemFilterKey": {
+      "type": "string"
+    },
+    "OpsItemFilterOperator": {
+      "type": "string"
+    },
+    "OpsItemFilterValue": {
+      "type": "string"
+    },
+    "OpsItemFilterValues": {
+      "type": "list",
+      "member": "OpsItemFilterValue"
+    },
+    "OpsItemFilters": {
+      "type": "list",
+      "member": "OpsItemFilter"
+    },
+    "OpsItemId": {
+      "type": "string"
+    },
+    "OpsItemMaxResults": {
+      "type": "integer"
+    },
+    "OpsItemNotification": {
+      "type": "structure",
+      "members": {
+        "Arn": "String"
+      }
+    },
+    "OpsItemNotifications": {
+      "type": "list",
+      "member": "OpsItemNotification"
+    },
+    "OpsItemOperationalData": {
+      "type": "map",
+      "value": "OpsItemDataValue"
+    },
+    "OpsItemOpsDataKeysList": {
+      "type": "list",
+      "member": "String"
+    },
+    "OpsItemPriority": {
+      "type": "integer"
+    },
+    "OpsItemRelatedItemAssociationId": {
+      "type": "string"
+    },
+    "OpsItemRelatedItemAssociationResourceType": {
+      "type": "string"
+    },
+    "OpsItemRelatedItemAssociationResourceUri": {
+      "type": "string"
+    },
+    "OpsItemRelatedItemAssociationType": {
+      "type": "string"
+    },
+    "OpsItemRelatedItemsFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "OpsItemRelatedItemsFilterKey",
+        "Values": "OpsItemRelatedItemsFilterValues",
+        "Operator": "OpsItemRelatedItemsFilterOperator"
+      }
+    },
+    "OpsItemRelatedItemsFilterKey": {
+      "type": "string"
+    },
+    "OpsItemRelatedItemsFilterOperator": {
+      "type": "string"
+    },
+    "OpsItemRelatedItemsFilterValue": {
+      "type": "string"
+    },
+    "OpsItemRelatedItemsFilterValues": {
+      "type": "list",
+      "member": "OpsItemRelatedItemsFilterValue"
+    },
+    "OpsItemRelatedItemsFilters": {
+      "type": "list",
+      "member": "OpsItemRelatedItemsFilter"
+    },
+    "OpsItemRelatedItemsMaxResults": {
+      "type": "integer"
+    },
+    "OpsItemSeverity": {
+      "type": "string"
+    },
+    "OpsItemSource": {
+      "type": "string"
+    },
+    "OpsItemStatus": {
+      "type": "string"
+    },
+    "OpsItemTitle": {
+      "type": "string"
+    },
+    "OpsItemType": {
+      "type": "string"
+    },
+    "OpsMetadataArn": {
+      "type": "string"
+    },
+    "OpsMetadataFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "OpsMetadataFilterKey",
+        "Values": "OpsMetadataFilterValueList"
+      }
+    },
+    "OpsMetadataFilterKey": {
+      "type": "string"
+    },
+    "OpsMetadataFilterList": {
+      "type": "list",
+      "member": "OpsMetadataFilter"
+    },
+    "OpsMetadataFilterValue": {
+      "type": "string"
+    },
+    "OpsMetadataFilterValueList": {
+      "type": "list",
+      "member": "OpsMetadataFilterValue"
+    },
+    "OpsMetadataResourceId": {
+      "type": "string"
+    },
+    "OpsResultAttribute": {
+      "type": "structure",
+      "members": {
+        "TypeName": "OpsDataTypeName"
+      }
+    },
+    "OpsResultAttributeList": {
+      "type": "list",
+      "member": "OpsResultAttribute"
+    },
+    "OwnerInformation": {
+      "type": "string"
+    },
+    "PSParameterName": {
+      "type": "string"
+    },
+    "PSParameterValue": {
+      "type": "string"
+    },
+    "PSParameterVersion": {
+      "type": "long"
+    },
+    "ParameterDataType": {
+      "type": "string"
+    },
+    "ParameterDescription": {
+      "type": "string"
+    },
+    "ParameterKeyId": {
+      "type": "string"
+    },
+    "ParameterLabel": {
+      "type": "string"
+    },
+    "ParameterLabelList": {
+      "type": "list",
+      "member": "ParameterLabel"
+    },
+    "ParameterNameList": {
+      "type": "list",
+      "member": "PSParameterName"
+    },
+    "ParameterPolicies": {
+      "type": "string"
+    },
+    "ParameterStringFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "ParameterStringFilterKey",
+        "Option": "ParameterStringQueryOption",
+        "Values": "ParameterStringFilterValueList"
+      }
+    },
+    "ParameterStringFilterKey": {
+      "type": "string"
+    },
+    "ParameterStringFilterList": {
+      "type": "list",
+      "member": "ParameterStringFilter"
+    },
+    "ParameterStringFilterValue": {
+      "type": "string"
+    },
+    "ParameterStringFilterValueList": {
+      "type": "list",
+      "member": "ParameterStringFilterValue"
+    },
+    "ParameterStringQueryOption": {
+      "type": "string"
+    },
+    "ParameterTier": {
+      "type": "string"
+    },
+    "ParameterType": {
+      "type": "string"
+    },
+    "ParameterValue": {
+      "type": "string"
+    },
+    "ParameterValueList": {
+      "type": "list",
+      "member": "ParameterValue"
+    },
+    "Parameters": {
+      "type": "map",
+      "value": "ParameterValueList"
+    },
+    "ParametersFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "ParametersFilterKey",
+        "Values": "ParametersFilterValueList"
+      }
+    },
+    "ParametersFilterKey": {
+      "type": "string"
+    },
+    "ParametersFilterList": {
+      "type": "list",
+      "member": "ParametersFilter"
+    },
+    "ParametersFilterValue": {
+      "type": "string"
+    },
+    "ParametersFilterValueList": {
+      "type": "list",
+      "member": "ParametersFilterValue"
+    },
+    "PatchAction": {
+      "type": "string"
+    },
+    "PatchBaselineMaxResults": {
+      "type": "integer"
+    },
+    "PatchComplianceLevel": {
+      "type": "string"
+    },
+    "PatchComplianceMaxResults": {
+      "type": "integer"
+    },
+    "PatchComplianceStatus": {
+      "type": "string"
+    },
+    "PatchFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "PatchFilterKey",
+        "Values": "PatchFilterValueList"
+      }
+    },
+    "PatchFilterGroup": {
+      "type": "structure",
+      "members": {
+        "PatchFilters": "PatchFilterList"
+      }
+    },
+    "PatchFilterKey": {
+      "type": "string"
+    },
+    "PatchFilterList": {
+      "type": "list",
+      "member": "PatchFilter"
+    },
+    "PatchFilterValue": {
+      "type": "string"
+    },
+    "PatchFilterValueList": {
+      "type": "list",
+      "member": "PatchFilterValue"
+    },
+    "PatchGroup": {
+      "type": "string"
+    },
+    "PatchId": {
+      "type": "string"
+    },
+    "PatchIdList": {
+      "type": "list",
+      "member": "PatchId"
+    },
+    "PatchOrchestratorFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "PatchOrchestratorFilterKey",
+        "Values": "PatchOrchestratorFilterValues"
+      }
+    },
+    "PatchOrchestratorFilterKey": {
+      "type": "string"
+    },
+    "PatchOrchestratorFilterList": {
+      "type": "list",
+      "member": "PatchOrchestratorFilter"
+    },
+    "PatchOrchestratorFilterValue": {
+      "type": "string"
+    },
+    "PatchOrchestratorFilterValues": {
+      "type": "list",
+      "member": "PatchOrchestratorFilterValue"
+    },
+    "PatchProperty": {
+      "type": "string"
+    },
+    "PatchRule": {
+      "type": "structure",
+      "members": {
+        "PatchFilterGroup": "PatchFilterGroup",
+        "ComplianceLevel": "PatchComplianceLevel",
+        "ApproveAfterDays": "ApproveAfterDays",
+        "ApproveUntilDate": "PatchStringDateTime",
+        "EnableNonSecurity": "Boolean"
+      }
+    },
+    "PatchRuleGroup": {
+      "type": "structure",
+      "members": {
+        "PatchRules": "PatchRuleList"
+      }
+    },
+    "PatchRuleList": {
+      "type": "list",
+      "member": "PatchRule"
+    },
+    "PatchSet": {
+      "type": "string"
+    },
+    "PatchSource": {
+      "type": "structure",
+      "members": {
+        "Name": "PatchSourceName",
+        "Products": "PatchSourceProductList",
+        "Configuration": "PatchSourceConfiguration"
+      }
+    },
+    "PatchSourceConfiguration": {
+      "type": "string"
+    },
+    "PatchSourceList": {
+      "type": "list",
+      "member": "PatchSource"
+    },
+    "PatchSourceName": {
+      "type": "string"
+    },
+    "PatchSourceProduct": {
+      "type": "string"
+    },
+    "PatchSourceProductList": {
+      "type": "list",
+      "member": "PatchSourceProduct"
+    },
+    "PatchStringDateTime": {
+      "type": "string"
+    },
+    "Policy": {
+      "type": "string"
+    },
+    "PolicyHash": {
+      "type": "string"
+    },
+    "PolicyId": {
+      "type": "string"
+    },
+    "PutComplianceItemsRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceId": "ComplianceResourceId",
+        "ResourceType": "ComplianceResourceType",
+        "ComplianceType": "ComplianceTypeName",
+        "ExecutionSummary": "ComplianceExecutionSummary",
+        "Items": "ComplianceItemEntryList",
+        "ItemContentHash": "ComplianceItemContentHash",
+        "UploadType": "ComplianceUploadType"
+      }
+    },
+    "PutInventoryRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceId": "InstanceId",
+        "Items": "InventoryItemList"
+      }
+    },
+    "PutParameterRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "PSParameterName",
+        "Description": "ParameterDescription",
+        "Value": "PSParameterValue",
+        "Type": "ParameterType",
+        "KeyId": "ParameterKeyId",
+        "Overwrite": "Boolean",
+        "AllowedPattern": "AllowedPattern",
+        "Tags": "TagList",
+        "Tier": "ParameterTier",
+        "Policies": "ParameterPolicies",
+        "DataType": "ParameterDataType"
+      }
+    },
+    "PutResourcePolicyRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "ResourceArnString",
+        "Policy": "Policy",
+        "PolicyId": "PolicyId",
+        "PolicyHash": "PolicyHash"
+      }
+    },
+    "Region": {
+      "type": "string"
+    },
+    "Regions": {
+      "type": "list",
+      "member": "Region"
+    },
+    "RegisterDefaultHostManagementConfigurationRequest": {
+      "type": "structure",
+      "members": {
+        "PermissionModel": "DHMCPermissionModel",
+        "RoleArn": "DHMCRoleArn",
+        "Overwrite": "Boolean"
+      }
+    },
+    "RegisterDefaultPatchBaselineRequest": {
+      "type": "structure",
+      "members": {
+        "BaselineId": "BaselineId"
+      }
+    },
+    "RegisterPatchBaselineForPatchGroupRequest": {
+      "type": "structure",
+      "members": {
+        "BaselineId": "BaselineId",
+        "PatchGroup": "PatchGroup"
+      }
+    },
+    "RegisterTargetWithMaintenanceWindowRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "ResourceType": "MaintenanceWindowResourceType",
+        "Targets": "Targets",
+        "OwnerInformation": "OwnerInformation",
+        "Name": "MaintenanceWindowName",
+        "Description": "MaintenanceWindowDescription",
+        "ClientToken": "ClientToken"
+      }
+    },
+    "RegisterTaskWithMaintenanceWindowRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "Targets": "Targets",
+        "TaskArn": "MaintenanceWindowTaskArn",
+        "ServiceRoleArn": "ServiceRole",
+        "TaskType": "MaintenanceWindowTaskType",
+        "TaskParameters": "MaintenanceWindowTaskParameters",
+        "TaskInvocationParameters": "MaintenanceWindowTaskInvocationParameters",
+        "Priority": "MaintenanceWindowTaskPriority",
+        "MaxConcurrency": "MaxConcurrency",
+        "MaxErrors": "MaxErrors",
+        "LoggingInfo": "LoggingInfo",
+        "Name": "MaintenanceWindowName",
+        "Description": "MaintenanceWindowDescription",
+        "ClientToken": "ClientToken",
+        "CutoffBehavior": "MaintenanceWindowTaskCutoffBehavior",
+        "AlarmConfiguration": "AlarmConfiguration"
+      }
+    },
+    "RegistrationLimit": {
+      "type": "integer"
+    },
+    "RegistrationMetadataItem": {
+      "type": "structure",
+      "members": {
+        "Key": "RegistrationMetadataKey",
+        "Value": "RegistrationMetadataValue"
+      }
+    },
+    "RegistrationMetadataKey": {
+      "type": "string"
+    },
+    "RegistrationMetadataList": {
+      "type": "list",
+      "member": "RegistrationMetadataItem"
+    },
+    "RegistrationMetadataValue": {
+      "type": "string"
+    },
+    "RelatedOpsItem": {
+      "type": "structure",
+      "members": {
+        "OpsItemId": "String"
+      }
+    },
+    "RelatedOpsItems": {
+      "type": "list",
+      "member": "RelatedOpsItem"
+    },
+    "RemoveTagsFromResourceRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceType": "ResourceTypeForTagging",
+        "ResourceId": "ResourceId",
+        "TagKeys": "KeyList"
+      }
+    },
+    "RequireType": {
+      "type": "string"
+    },
+    "ResetServiceSettingRequest": {
+      "type": "structure",
+      "members": {
+        "SettingId": "ServiceSettingId"
+      }
+    },
+    "ResourceArnString": {
+      "type": "string"
+    },
+    "ResourceDataSyncAWSKMSKeyARN": {
+      "type": "string"
+    },
+    "ResourceDataSyncAwsOrganizationsSource": {
+      "type": "structure",
+      "members": {
+        "OrganizationSourceType": "ResourceDataSyncOrganizationSourceType",
+        "OrganizationalUnits": "ResourceDataSyncOrganizationalUnitList"
+      }
+    },
+    "ResourceDataSyncDestinationDataSharing": {
+      "type": "structure",
+      "members": {
+        "DestinationDataSharingType": "ResourceDataSyncDestinationDataSharingType"
+      }
+    },
+    "ResourceDataSyncDestinationDataSharingType": {
+      "type": "string"
+    },
+    "ResourceDataSyncEnableAllOpsDataSources": {
+      "type": "boolean"
+    },
+    "ResourceDataSyncIncludeFutureRegions": {
+      "type": "boolean"
+    },
+    "ResourceDataSyncName": {
+      "type": "string"
+    },
+    "ResourceDataSyncOrganizationSourceType": {
+      "type": "string"
+    },
+    "ResourceDataSyncOrganizationalUnit": {
+      "type": "structure",
+      "members": {
+        "OrganizationalUnitId": "ResourceDataSyncOrganizationalUnitId"
+      }
+    },
+    "ResourceDataSyncOrganizationalUnitId": {
+      "type": "string"
+    },
+    "ResourceDataSyncOrganizationalUnitList": {
+      "type": "list",
+      "member": "ResourceDataSyncOrganizationalUnit"
+    },
+    "ResourceDataSyncS3BucketName": {
+      "type": "string"
+    },
+    "ResourceDataSyncS3Destination": {
+      "type": "structure",
+      "members": {
+        "BucketName": "ResourceDataSyncS3BucketName",
+        "Prefix": "ResourceDataSyncS3Prefix",
+        "SyncFormat": "ResourceDataSyncS3Format",
+        "Region": "ResourceDataSyncS3Region",
+        "AWSKMSKeyARN": "ResourceDataSyncAWSKMSKeyARN",
+        "DestinationDataSharing": "ResourceDataSyncDestinationDataSharing"
+      }
+    },
+    "ResourceDataSyncS3Format": {
+      "type": "string"
+    },
+    "ResourceDataSyncS3Prefix": {
+      "type": "string"
+    },
+    "ResourceDataSyncS3Region": {
+      "type": "string"
+    },
+    "ResourceDataSyncSource": {
+      "type": "structure",
+      "members": {
+        "SourceType": "ResourceDataSyncSourceType",
+        "AwsOrganizationsSource": "ResourceDataSyncAwsOrganizationsSource",
+        "SourceRegions": "ResourceDataSyncSourceRegionList",
+        "IncludeFutureRegions": "ResourceDataSyncIncludeFutureRegions",
+        "EnableAllOpsDataSources": "ResourceDataSyncEnableAllOpsDataSources"
+      }
+    },
+    "ResourceDataSyncSourceRegion": {
+      "type": "string"
+    },
+    "ResourceDataSyncSourceRegionList": {
+      "type": "list",
+      "member": "ResourceDataSyncSourceRegion"
+    },
+    "ResourceDataSyncSourceType": {
+      "type": "string"
+    },
+    "ResourceDataSyncType": {
+      "type": "string"
+    },
+    "ResourceId": {
+      "type": "string"
+    },
+    "ResourcePolicyMaxResults": {
+      "type": "integer"
+    },
+    "ResourceTypeForTagging": {
+      "type": "string"
+    },
+    "ResultAttribute": {
+      "type": "structure",
+      "members": {
+        "TypeName": "InventoryItemTypeName"
+      }
+    },
+    "ResultAttributeList": {
+      "type": "list",
+      "member": "ResultAttribute"
+    },
+    "ResumeSessionRequest": {
+      "type": "structure",
+      "members": {
+        "SessionId": "SessionId"
+      }
+    },
+    "Runbook": {
+      "type": "structure",
+      "members": {
+        "DocumentName": "DocumentARN",
+        "DocumentVersion": "DocumentVersion",
+        "Parameters": "AutomationParameterMap",
+        "TargetParameterName": "AutomationParameterKey",
+        "Targets": "Targets",
+        "TargetMaps": "TargetMaps",
+        "MaxConcurrency": "MaxConcurrency",
+        "MaxErrors": "MaxErrors",
+        "TargetLocations": "TargetLocations"
+      }
+    },
+    "Runbooks": {
+      "type": "list",
+      "member": "Runbook"
+    },
+    "S3BucketName": {
+      "type": "string"
+    },
+    "S3KeyPrefix": {
+      "type": "string"
+    },
+    "S3OutputLocation": {
+      "type": "structure",
+      "members": {
+        "OutputS3Region": "S3Region",
+        "OutputS3BucketName": "S3BucketName",
+        "OutputS3KeyPrefix": "S3KeyPrefix"
+      }
+    },
+    "S3Region": {
+      "type": "string"
+    },
+    "ScheduleExpression": {
+      "type": "string"
+    },
+    "ScheduleOffset": {
+      "type": "integer"
+    },
+    "SendAutomationSignalRequest": {
+      "type": "structure",
+      "members": {
+        "AutomationExecutionId": "AutomationExecutionId",
+        "SignalType": "SignalType",
+        "Payload": "AutomationParameterMap"
+      }
+    },
+    "SendCommandRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceIds": "InstanceIdList",
+        "Targets": "Targets",
+        "DocumentName": "DocumentARN",
+        "DocumentVersion": "DocumentVersion",
+        "DocumentHash": "DocumentHash",
+        "DocumentHashType": "DocumentHashType",
+        "TimeoutSeconds": "TimeoutSeconds",
+        "Comment": "Comment",
+        "Parameters": "Parameters",
+        "OutputS3Region": "S3Region",
+        "OutputS3BucketName": "S3BucketName",
+        "OutputS3KeyPrefix": "S3KeyPrefix",
+        "MaxConcurrency": "MaxConcurrency",
+        "MaxErrors": "MaxErrors",
+        "ServiceRoleArn": "ServiceRole",
+        "NotificationConfig": "NotificationConfig",
+        "CloudWatchOutputConfig": "CloudWatchOutputConfig",
+        "AlarmConfiguration": "AlarmConfiguration"
+      }
+    },
+    "ServiceRole": {
+      "type": "string"
+    },
+    "ServiceSettingId": {
+      "type": "string"
+    },
+    "ServiceSettingValue": {
+      "type": "string"
+    },
+    "SessionFilter": {
+      "type": "structure",
+      "members": {
+        "key": "SessionFilterKey",
+        "value": "SessionFilterValue"
+      }
+    },
+    "SessionFilterKey": {
+      "type": "string"
+    },
+    "SessionFilterList": {
+      "type": "list",
+      "member": "SessionFilter"
+    },
+    "SessionFilterValue": {
+      "type": "string"
+    },
+    "SessionId": {
+      "type": "string"
+    },
+    "SessionManagerParameterValue": {
+      "type": "string"
+    },
+    "SessionManagerParameterValueList": {
+      "type": "list",
+      "member": "SessionManagerParameterValue"
+    },
+    "SessionManagerParameters": {
+      "type": "map",
+      "value": "SessionManagerParameterValueList"
+    },
+    "SessionMaxResults": {
+      "type": "integer"
+    },
+    "SessionReason": {
+      "type": "string"
+    },
+    "SessionState": {
+      "type": "string"
+    },
+    "SessionTarget": {
+      "type": "string"
+    },
+    "SharedDocumentVersion": {
+      "type": "string"
+    },
+    "SignalType": {
+      "type": "string"
+    },
+    "SnapshotId": {
+      "type": "string"
+    },
+    "StartAccessRequestRequest": {
+      "type": "structure",
+      "members": {
+        "Reason": "String1to256",
+        "Targets": "Targets",
+        "Tags": "TagList"
+      }
+    },
+    "StartAssociationsOnceRequest": {
+      "type": "structure",
+      "members": {
+        "AssociationIds": "AssociationIdList"
+      }
+    },
+    "StartAutomationExecutionRequest": {
+      "type": "structure",
+      "members": {
+        "DocumentName": "DocumentARN",
+        "DocumentVersion": "DocumentVersion",
+        "Parameters": "AutomationParameterMap",
+        "ClientToken": "IdempotencyToken",
+        "Mode": "ExecutionMode",
+        "TargetParameterName": "AutomationParameterKey",
+        "Targets": "AutomationTargets",
+        "TargetMaps": "TargetMaps",
+        "MaxConcurrency": "MaxConcurrency",
+        "MaxErrors": "MaxErrors",
+        "TargetLocations": "TargetLocations",
+        "Tags": "TagList",
+        "AlarmConfiguration": "AlarmConfiguration",
+        "TargetLocationsURL": "TargetLocationsURL"
+      }
+    },
+    "StartChangeRequestExecutionRequest": {
+      "type": "structure",
+      "members": {
+        "ScheduledTime": "DateTime",
+        "DocumentName": "DocumentARN",
+        "DocumentVersion": "DocumentVersion",
+        "Parameters": "AutomationParameterMap",
+        "ChangeRequestName": "ChangeRequestName",
+        "ClientToken": "IdempotencyToken",
+        "AutoApprove": "Boolean",
+        "Runbooks": "Runbooks",
+        "Tags": "TagList",
+        "ScheduledEndTime": "DateTime",
+        "ChangeDetails": "ChangeDetailsValue"
+      }
+    },
+    "StartExecutionPreviewRequest": {
+      "type": "structure",
+      "members": {
+        "DocumentName": "DocumentName",
+        "DocumentVersion": "DocumentVersion",
+        "ExecutionInputs": "ExecutionInputs"
+      }
+    },
+    "StartSessionRequest": {
+      "type": "structure",
+      "members": {
+        "Target": "SessionTarget",
+        "DocumentName": "DocumentARN",
+        "Reason": "SessionReason",
+        "Parameters": "SessionManagerParameters"
+      }
+    },
+    "StatusAdditionalInfo": {
+      "type": "string"
+    },
+    "StatusMessage": {
+      "type": "string"
+    },
+    "StepExecutionFilter": {
+      "type": "structure",
+      "members": {
+        "Key": "StepExecutionFilterKey",
+        "Values": "StepExecutionFilterValueList"
+      }
+    },
+    "StepExecutionFilterKey": {
+      "type": "string"
+    },
+    "StepExecutionFilterList": {
+      "type": "list",
+      "member": "StepExecutionFilter"
+    },
+    "StepExecutionFilterValue": {
+      "type": "string"
+    },
+    "StepExecutionFilterValueList": {
+      "type": "list",
+      "member": "StepExecutionFilterValue"
+    },
+    "StopAutomationExecutionRequest": {
+      "type": "structure",
+      "members": {
+        "AutomationExecutionId": "AutomationExecutionId",
+        "Type": "StopType"
+      }
+    },
+    "StopType": {
+      "type": "string"
+    },
+    "String": {
+      "type": "string"
+    },
+    "String1to256": {
+      "type": "string"
+    },
+    "StringList": {
+      "type": "list",
+      "member": "String"
+    },
+    "Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string"
+    },
+    "TagList": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string"
+    },
+    "Target": {
+      "type": "structure",
+      "members": {
+        "Key": "TargetKey",
+        "Values": "TargetValues"
+      }
+    },
+    "TargetKey": {
+      "type": "string"
+    },
+    "TargetLocation": {
+      "type": "structure",
+      "members": {
+        "Accounts": "Accounts",
+        "Regions": "Regions",
+        "TargetLocationMaxConcurrency": "MaxConcurrency",
+        "TargetLocationMaxErrors": "MaxErrors",
+        "ExecutionRoleName": "ExecutionRoleName",
+        "TargetLocationAlarmConfiguration": "AlarmConfiguration",
+        "IncludeChildOrganizationUnits": "Boolean",
+        "ExcludeAccounts": "ExcludeAccounts",
+        "Targets": "AutomationTargets",
+        "TargetsMaxConcurrency": "MaxConcurrency",
+        "TargetsMaxErrors": "MaxErrors"
+      }
+    },
+    "TargetLocations": {
+      "type": "list",
+      "member": "TargetLocation"
+    },
+    "TargetLocationsURL": {
+      "type": "string"
+    },
+    "TargetMap": {
+      "type": "map",
+      "value": "TargetMapValueList"
+    },
+    "TargetMapValue": {
+      "type": "string"
+    },
+    "TargetMapValueList": {
+      "type": "list",
+      "member": "TargetMapValue"
+    },
+    "TargetMaps": {
+      "type": "list",
+      "member": "TargetMap"
+    },
+    "TargetType": {
+      "type": "string"
+    },
+    "TargetValue": {
+      "type": "string"
+    },
+    "TargetValues": {
+      "type": "list",
+      "member": "TargetValue"
+    },
+    "Targets": {
+      "type": "list",
+      "member": "Target"
+    },
+    "TerminateSessionRequest": {
+      "type": "structure",
+      "members": {
+        "SessionId": "SessionId"
+      }
+    },
+    "TimeoutSeconds": {
+      "type": "integer"
+    },
+    "UUID": {
+      "type": "string"
+    },
+    "UnlabelParameterVersionRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "PSParameterName",
+        "ParameterVersion": "PSParameterVersion",
+        "Labels": "ParameterLabelList"
+      }
+    },
+    "UpdateAssociationRequest": {
+      "type": "structure",
+      "members": {
+        "AssociationId": "AssociationId",
+        "Parameters": "Parameters",
+        "DocumentVersion": "DocumentVersion",
+        "ScheduleExpression": "ScheduleExpression",
+        "OutputLocation": "InstanceAssociationOutputLocation",
+        "Name": "DocumentARN",
+        "Targets": "Targets",
+        "AssociationName": "AssociationName",
+        "AssociationVersion": "AssociationVersion",
+        "AutomationTargetParameterName": "AutomationTargetParameterName",
+        "MaxErrors": "MaxErrors",
+        "MaxConcurrency": "MaxConcurrency",
+        "ComplianceSeverity": "AssociationComplianceSeverity",
+        "SyncCompliance": "AssociationSyncCompliance",
+        "ApplyOnlyAtCronInterval": "ApplyOnlyAtCronInterval",
+        "CalendarNames": "CalendarNameOrARNList",
+        "TargetLocations": "TargetLocations",
+        "ScheduleOffset": "ScheduleOffset",
+        "Duration": "Duration",
+        "TargetMaps": "TargetMaps",
+        "AlarmConfiguration": "AlarmConfiguration",
+        "AssociationDispatchAssumeRole": "AssociationDispatchAssumeRoleArn"
+      }
+    },
+    "UpdateAssociationStatusRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentARN",
+        "InstanceId": "InstanceId",
+        "AssociationStatus": "AssociationStatus"
+      }
+    },
+    "UpdateCloudConnectorRequest": {
+      "type": "structure",
+      "members": {
+        "CloudConnectorId": "CloudConnectorId",
+        "DisplayName": "DisplayName",
+        "Configuration": "CloudConnectorConfiguration",
+        "Description": "CloudConnectorDescription"
+      }
+    },
+    "UpdateDocumentDefaultVersionRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentName",
+        "DocumentVersion": "DocumentVersionNumber"
+      }
+    },
+    "UpdateDocumentMetadataRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "DocumentName",
+        "DocumentVersion": "DocumentVersion",
+        "DocumentReviews": "DocumentReviews"
+      }
+    },
+    "UpdateDocumentRequest": {
+      "type": "structure",
+      "members": {
+        "Content": "DocumentContent",
+        "Attachments": "AttachmentsSourceList",
+        "Name": "DocumentName",
+        "DisplayName": "DocumentDisplayName",
+        "VersionName": "DocumentVersionName",
+        "DocumentVersion": "DocumentVersion",
+        "DocumentFormat": "DocumentFormat",
+        "TargetType": "TargetType",
+        "CloudProviders": "CloudProviderList"
+      }
+    },
+    "UpdateMaintenanceWindowRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "Name": "MaintenanceWindowName",
+        "Description": "MaintenanceWindowDescription",
+        "StartDate": "MaintenanceWindowStringDateTime",
+        "EndDate": "MaintenanceWindowStringDateTime",
+        "Schedule": "MaintenanceWindowSchedule",
+        "ScheduleTimezone": "MaintenanceWindowTimezone",
+        "ScheduleOffset": "MaintenanceWindowOffset",
+        "Duration": "MaintenanceWindowDurationHours",
+        "Cutoff": "MaintenanceWindowCutoff",
+        "AllowUnassociatedTargets": "MaintenanceWindowAllowUnassociatedTargets",
+        "Enabled": "MaintenanceWindowEnabled",
+        "Replace": "Boolean"
+      }
+    },
+    "UpdateMaintenanceWindowTargetRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "WindowTargetId": "MaintenanceWindowTargetId",
+        "Targets": "Targets",
+        "OwnerInformation": "OwnerInformation",
+        "Name": "MaintenanceWindowName",
+        "Description": "MaintenanceWindowDescription",
+        "Replace": "Boolean"
+      }
+    },
+    "UpdateMaintenanceWindowTaskRequest": {
+      "type": "structure",
+      "members": {
+        "WindowId": "MaintenanceWindowId",
+        "WindowTaskId": "MaintenanceWindowTaskId",
+        "Targets": "Targets",
+        "TaskArn": "MaintenanceWindowTaskArn",
+        "ServiceRoleArn": "ServiceRole",
+        "TaskParameters": "MaintenanceWindowTaskParameters",
+        "TaskInvocationParameters": "MaintenanceWindowTaskInvocationParameters",
+        "Priority": "MaintenanceWindowTaskPriority",
+        "MaxConcurrency": "MaxConcurrency",
+        "MaxErrors": "MaxErrors",
+        "LoggingInfo": "LoggingInfo",
+        "Name": "MaintenanceWindowName",
+        "Description": "MaintenanceWindowDescription",
+        "Replace": "Boolean",
+        "CutoffBehavior": "MaintenanceWindowTaskCutoffBehavior",
+        "AlarmConfiguration": "AlarmConfiguration"
+      }
+    },
+    "UpdateManagedInstanceRoleRequest": {
+      "type": "structure",
+      "members": {
+        "InstanceId": "ManagedInstanceId",
+        "IamRole": "IamRole"
+      }
+    },
+    "UpdateOpsItemRequest": {
+      "type": "structure",
+      "members": {
+        "Description": "OpsItemDescription",
+        "OperationalData": "OpsItemOperationalData",
+        "OperationalDataToDelete": "OpsItemOpsDataKeysList",
+        "Notifications": "OpsItemNotifications",
+        "Priority": "OpsItemPriority",
+        "RelatedOpsItems": "RelatedOpsItems",
+        "Status": "OpsItemStatus",
+        "OpsItemId": "OpsItemId",
+        "Title": "OpsItemTitle",
+        "Category": "OpsItemCategory",
+        "Severity": "OpsItemSeverity",
+        "ActualStartTime": "DateTime",
+        "ActualEndTime": "DateTime",
+        "PlannedStartTime": "DateTime",
+        "PlannedEndTime": "DateTime",
+        "OpsItemArn": "OpsItemArn"
+      }
+    },
+    "UpdateOpsMetadataRequest": {
+      "type": "structure",
+      "members": {
+        "OpsMetadataArn": "OpsMetadataArn",
+        "MetadataToUpdate": "MetadataMap",
+        "KeysToDelete": "MetadataKeysToDeleteList"
+      }
+    },
+    "UpdatePatchBaselineRequest": {
+      "type": "structure",
+      "members": {
+        "BaselineId": "BaselineId",
+        "Name": "BaselineName",
+        "GlobalFilters": "PatchFilterGroup",
+        "ApprovalRules": "PatchRuleGroup",
+        "ApprovedPatches": "PatchIdList",
+        "ApprovedPatchesComplianceLevel": "PatchComplianceLevel",
+        "ApprovedPatchesEnableNonSecurity": "Boolean",
+        "RejectedPatches": "PatchIdList",
+        "RejectedPatchesAction": "PatchAction",
+        "Description": "BaselineDescription",
+        "Sources": "PatchSourceList",
+        "AvailableSecurityUpdatesComplianceStatus": "PatchComplianceStatus",
+        "Replace": "Boolean"
+      }
+    },
+    "UpdateResourceDataSyncRequest": {
+      "type": "structure",
+      "members": {
+        "SyncName": "ResourceDataSyncName",
+        "SyncType": "ResourceDataSyncType",
+        "SyncSource": "ResourceDataSyncSource"
+      }
+    },
+    "UpdateServiceSettingRequest": {
+      "type": "structure",
+      "members": {
+        "SettingId": "ServiceSettingId",
+        "SettingValue": "ServiceSettingValue"
+      }
+    },
+    "ValidateCloudConnectorMaxResults": {
+      "type": "integer"
+    },
+    "ValidateCloudConnectorRequest": {
+      "type": "structure",
+      "members": {
+        "CloudConnectorId": "CloudConnectorId",
+        "MaxResults": "ValidateCloudConnectorMaxResults",
+        "NextToken": "NextToken"
+      }
+    }
+  }
+}

@@ -15,7 +15,8 @@ import java.util.Map;
  * <p>The overrides, and who relies on them:
  * <ul>
  *   <li>{@code floci.services.iam.enforcement-enabled=true} evaluates every request against the
- *   caller's IAM policies. Every class here asserts a decision it makes, except
+ *   caller's IAM policies. Every class here asserts a decision it makes
+ *   ({@code AccessKeyLastUsedIntegrationTest}, that a call it refuses is still a use of the key), except
  *   {@code EnforcementFixturesIntegrationTest} and {@code StsPresignedIdentityIntegrationTest},
  *   which pass with it off.</li>
  *   <li>{@code floci.services.organizations.scp-enforcement-enabled=true} caps a member account's

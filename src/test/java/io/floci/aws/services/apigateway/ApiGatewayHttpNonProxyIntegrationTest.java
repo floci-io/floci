@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.methodDeclaring;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
@@ -114,7 +115,8 @@ class ApiGatewayHttpNonProxyIntegrationTest {
                 .then().statusCode(201).extract().path("id");
 
         given().contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"NONE\"}")
+                .body(methodDeclaring("NONE",
+                        List.of("method.request.querystring.tenant", "method.request.querystring.mode")))
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/POST")
                 .then().statusCode(201);
 

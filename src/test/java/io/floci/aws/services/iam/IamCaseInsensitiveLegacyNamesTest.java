@@ -4,13 +4,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.InstanceProfile;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +18,8 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.Map;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -50,6 +52,15 @@ class IamCaseInsensitiveLegacyNamesTest {
         for (ResourceType type : ResourceType.values()) {
             create(legacyService, type, LEGACY_NAME);
         }
+    }
+
+    @Test
+    void unmigratedUserAndRoleBoundariesCountOnlyInTheDefaultAccount() {
+        users.get(LEGACY_NAME).orElseThrow().setPermissionsBoundaryArn(LEGACY_POLICY_ARN);
+        roles.get(LEGACY_NAME).orElseThrow().setPermissionsBoundaryArn(LEGACY_POLICY_ARN);
+
+        assertEquals(Map.of(), serviceFor(OTHER_ACCOUNT).permissionsBoundaryUsageCounts());
+        assertEquals(Map.of(LEGACY_POLICY_ARN, 2), serviceFor(DEFAULT_ACCOUNT).permissionsBoundaryUsageCounts());
     }
 
     @ParameterizedTest

@@ -107,14 +107,79 @@ class CloudWatchMetricStreamsIntegrationTest {
     }
 
     @Test
-    void stoppingAnUnknownStreamIsInvalidParameterValue() {
+    void startAndStopSkipUnknownNamesAndAcceptAnEmptyList() {
+        putStream("skip-one");
+
         query("StopMetricStreams")
-                .formParam("Names.member.1", "no-such-stream")
-            .when()
-                .post("/")
+                .formParam("Names.member.1", "skip-one")
+                .formParam("Names.member.2", "skip-missing")
+            .when().post("/").then().statusCode(200);
+        assertState("skip-one", "stopped");
+
+        query("StartMetricStreams")
+                .formParam("Names.member.1", "skip-missing")
+                .formParam("Names.member.2", "skip-one")
+            .when().post("/").then().statusCode(200);
+        assertState("skip-one", "running");
+
+        json("StopMetricStreams", "{\"Names\": []}").when().post("/").then().statusCode(200);
+        json("StartMetricStreams", "{\"Names\": []}").when().post("/").then().statusCode(200);
+
+        query("GetMetricStream").formParam("Name", "skip-missing")
+            .when().post("/").then().statusCode(404);
+
+        putStream("skip-two");
+        json("StopMetricStreams", "{\"Names\": [\"skip-two\", \"skip-missing-2\"]}")
+                .when().post("/").then().statusCode(200);
+        assertState("skip-two", "stopped");
+        json("StartMetricStreams", "{\"Names\": [\"skip-missing-2\", \"skip-two\"]}")
+                .when().post("/").then().statusCode(200);
+        assertState("skip-two", "running");
+    }
+
+    @Test
+    void startAndStopRefuseAnAbsentNamesList() {
+        String message = "1 validation error detected: Value null at 'names' failed to satisfy constraint: "
+                + "Member must not be null";
+        query("StopMetricStreams").when().post("/").then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo(message));
+        json("StartMetricStreams", "{}").when().post("/").then().statusCode(400)
+                .header("x-amzn-query-error", equalTo("ValidationError;Sender"))
+                .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+                .body("message", equalTo(message));
+    }
+
+    @Test
+    void startAndStopRefuseANamesValueThatIsNotAnArray() {
+        for (String op : new String[] {"StartMetricStreams", "StopMetricStreams"}) {
+            json(op, "{\"Names\": \"ops\"}").when().post("/").then().statusCode(400)
+                    .body("__type", equalTo("SerializationException"));
+        }
+    }
+
+    @Test
+    void startAndStopRefuseANameOutsideOneTo255Characters() {
+        String name = "x".repeat(300);
+        String message = "1 validation error detected: Value '[" + name + "]' at 'names' failed to satisfy "
+                + "constraint: Member must satisfy constraint: [Member must have length less than or equal to 255, "
+                + "Member must have length greater than or equal to 1]";
+        query("StartMetricStreams").formParam("Names.member.1", name).when().post("/").then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo(message));
+        json("StopMetricStreams", "{\"Names\": [\"" + name + "\"]}").when().post("/").then().statusCode(400)
+                .header("x-amzn-query-error", equalTo("ValidationError;Sender"))
+                .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+                .body("message", equalTo(message));
+    }
+
+    private static void assertState(String name, String state) {
+        query("GetMetricStream")
+                .formParam("Name", name)
+            .when().post("/")
             .then()
-                .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"));
+                .statusCode(200)
+                .body("GetMetricStreamResponse.GetMetricStreamResult.State", equalTo(state));
     }
 
     @Test

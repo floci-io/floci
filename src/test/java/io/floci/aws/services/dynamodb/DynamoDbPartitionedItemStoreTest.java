@@ -7,11 +7,11 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.PartitionedFileStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -118,6 +118,65 @@ class DynamoDbPartitionedItemStoreTest {
         rekeyed.deleteItem("Nodes", key("node-9"), REGION);
 
         assertNull(restart().getItem("Nodes", key("node-9"), REGION));
+    }
+
+    @Test
+    void itemsStoredUnderKeysWithoutAHashAreReadUpdatedAndDeletedAfterALoad() {
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        itemStore.put(REGION + "::Nodes", Map.of(
+                "node-7", item("node-7", "old"),
+                "node-8", item("node-8", "old"),
+                "node-9", item("node-9", "old")));
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals("old", value(loaded.getItem("Nodes", key("node-7"), REGION)));
+        loaded.updateItem("Nodes", key("node-8"), null, "SET v = :v", null,
+                mapper.createObjectNode().set(":v", attribute("new")), "NONE", REGION);
+        loaded.deleteItem("Nodes", key("node-9"), REGION);
+
+        assertEquals(2, loaded.scan("Nodes", null, null, null, null, null, null, REGION).items().size());
+        DynamoDbService restarted = restart();
+        assertEquals("old", value(restarted.getItem("Nodes", key("node-7"), REGION)));
+        assertEquals("new", value(restarted.getItem("Nodes", key("node-8"), REGION)));
+        assertNull(restarted.getItem("Nodes", key("node-9"), REGION));
+        assertEquals(2, restarted.scan("Nodes", null, null, null, null, null, null, REGION).items().size());
+    }
+
+    @Test
+    void itemsOfATableWithANumberSortKeyStoredUnderOlderKeysAreReadUpdatedAndDeletedAfterALoad() {
+        service.createTable("Series", List.of(new KeySchemaElement("id", "HASH"), new KeySchemaElement("n", "RANGE")),
+                List.of(new AttributeDefinition("id", "S"), new AttributeDefinition("n", "N")), 5L, 5L, REGION);
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        itemStore.put(REGION + "::Series", Map.of(
+                "s#-3.5", seriesItem("-3.5", "old"),
+                "s#10", seriesItem("10", "old"),
+                "s#100", seriesItem("100", "old")));
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals("old", value(loaded.getItem("Series", seriesKey("-3.5"), REGION)));
+        loaded.updateItem("Series", seriesKey("10"), null, "SET v = :v", null,
+                mapper.createObjectNode().set(":v", attribute("new")), "NONE", REGION);
+        loaded.deleteItem("Series", seriesKey("100"), REGION);
+
+        DynamoDbService restarted = restart();
+        assertEquals("old", value(restarted.getItem("Series", seriesKey("-3.5"), REGION)));
+        assertEquals("new", value(restarted.getItem("Series", seriesKey("10"), REGION)));
+        assertNull(restarted.getItem("Series", seriesKey("100"), REGION));
+        assertEquals(2, restarted.scan("Series", null, null, null, null, null, null, REGION).items().size());
+    }
+
+    @Test
+    void aStoreHoldingAnItemWithABinaryKeyThatIsNotBase64StillLoads() {
+        service.createTable("Blobs", List.of(new KeySchemaElement("id", "HASH")),
+                List.of(new AttributeDefinition("id", "B")), 5L, 5L, REGION);
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        ObjectNode stored = mapper.createObjectNode();
+        stored.set("id", mapper.createObjectNode().put("B", "!!!"));
+        itemStore.put(REGION + "::Blobs", Map.of("!!!", stored));
+
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals(1, loaded.scan("Blobs", null, null, null, null, null, null, REGION).items().size());
     }
 
     @Test
@@ -352,6 +411,36 @@ class DynamoDbPartitionedItemStoreTest {
 
     private ObjectNode item(String id, String value) {
         ObjectNode item = key(id);
+        item.set("v", attribute(value));
+        return item;
+    }
+
+    @Test
+    void storedBinarySortKeysWithTheSameBytesStaySeparateItemsAfterALoad() {
+        service.createTable("Blobs", List.of(new KeySchemaElement("id", "HASH"), new KeySchemaElement("b", "RANGE")),
+                List.of(new AttributeDefinition("id", "S"), new AttributeDefinition("b", "B")), 5L, 5L, REGION);
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        ObjectNode notBase64 = key("s");
+        notBase64.set("b", mapper.createObjectNode().put("B", "!!!"));
+        ObjectNode base64 = key("s");
+        base64.set("b", mapper.createObjectNode().put("B", "ISEh"));
+        itemStore.put(REGION + "::Blobs", Map.of("s#!!!", notBase64, "s#ISEh", base64));
+
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals(2, loaded.scan("Blobs", null, null, null, null, null, null, REGION).items().size());
+        assertEquals(2, restart().scan("Blobs", null, null, null, null, null, null, REGION).items().size());
+        assertEquals(base64, loaded.getItem("Blobs", base64, REGION));
+    }
+
+    private ObjectNode seriesKey(String n) {
+        ObjectNode key = key("s");
+        key.set("n", mapper.createObjectNode().put("N", n));
+        return key;
+    }
+
+    private ObjectNode seriesItem(String n, String value) {
+        ObjectNode item = seriesKey(n);
         item.set("v", attribute(value));
         return item;
     }

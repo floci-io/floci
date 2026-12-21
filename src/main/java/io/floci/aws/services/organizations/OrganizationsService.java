@@ -31,6 +31,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -45,6 +46,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -151,6 +153,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     /** AWS holds an unaccepted handshake open for 15 days. */
     private static final int HANDSHAKE_TTL_DAYS = 15;
 
+    /** AWS keeps a closed account in its organization for 90 days before closing it permanently. */
+    private static final Duration DEFAULT_POST_CLOSURE_PERIOD = Duration.ofDays(90);
+
     private static final Pattern ACCOUNT_ID_PATTERN = Pattern.compile("\\d{12}");
     private static final Pattern ROOT_ID_PATTERN = Pattern.compile("r-[0-9a-z]{4,32}");
     private static final Pattern OU_ID_PATTERN = Pattern.compile("ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}");
@@ -174,6 +179,10 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     private final AccountAwareStorageBackend<OrganizationPolicy> policies;
     private final AccountAwareStorageBackend<CreateAccountStatus> createAccountStatuses;
     private final AccountAwareStorageBackend<Handshake> handshakes;
+    private final Consumer<String> storagePurge;
+    // A permanently closed account is one the storage purge has recorded: its record outlives the organization.
+    private final Predicate<String> purgedAccounts;
+    private final Duration postClosurePeriod;
     private final RegionResolver regionResolver;
     private final boolean scpEnforcementEnabled;
     private final String managementAccountEmail;
@@ -206,6 +215,10 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 new TypeReference<Map<String, CreateAccountStatus>>() {});
         this.handshakes = storageFactory.create("organizations", "organizations-handshakes.json",
                 new TypeReference<Map<String, Handshake>>() {});
+        this.storagePurge = storageFactory::purgeAccount;
+        this.purgedAccounts = storageFactory::isPurged;
+        this.postClosurePeriod = requireValidPostClosurePeriod(
+                Duration.ofDays(organizationsConfig.postClosurePeriodDays()));
     }
 
     OrganizationsService(ObjectMapper objectMapper,
@@ -259,6 +272,25 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                          boolean scpEnforcementEnabled,
                          String managementAccountEmail,
                          AccountAccessRoleProvisioner accountAccessRoleProvisioner) {
+        this(objectMapper, regionResolver, organizations, accounts, organizationalUnits, policies,
+                createAccountStatuses, handshakes, scpEnforcementEnabled, managementAccountEmail,
+                accountAccessRoleProvisioner, accountId -> { }, accountId -> false, DEFAULT_POST_CLOSURE_PERIOD);
+    }
+
+    OrganizationsService(ObjectMapper objectMapper,
+                         RegionResolver regionResolver,
+                         AccountAwareStorageBackend<Organization> organizations,
+                         AccountAwareStorageBackend<OrganizationAccount> accounts,
+                         AccountAwareStorageBackend<OrganizationalUnit> organizationalUnits,
+                         AccountAwareStorageBackend<OrganizationPolicy> policies,
+                         AccountAwareStorageBackend<CreateAccountStatus> createAccountStatuses,
+                         AccountAwareStorageBackend<Handshake> handshakes,
+                         boolean scpEnforcementEnabled,
+                         String managementAccountEmail,
+                         AccountAccessRoleProvisioner accountAccessRoleProvisioner,
+                         Consumer<String> storagePurge,
+                         Predicate<String> purgedAccounts,
+                         Duration postClosurePeriod) {
         this.objectMapper = objectMapper;
         this.regionResolver = regionResolver;
         this.organizations = organizations;
@@ -273,6 +305,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 : requireValidConfiguredEmail(managementAccountEmail);
         this.accountAccessRoleProvisioner = accountAccessRoleProvisioner;
         this.placementListeners = List.of();
+        this.storagePurge = storagePurge;
+        this.purgedAccounts = purgedAccounts;
+        this.postClosurePeriod = requireValidPostClosurePeriod(postClosurePeriod);
     }
 
     /** A parent reference as returned by {@code ListParents}. */
@@ -786,6 +821,10 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                     "You can't remove a closed account from the organization until its post-closure period ends.",
                     400);
         }
+        dropMember(organization, account);
+    }
+
+    private void dropMember(Organization organization, OrganizationAccount account) {
         detachAllPoliciesFrom(organization, account.getId());
         accounts.deleteForAccount(organization.getMasterAccountId(), account.getId());
         placementChanged(organization, account.getId());
@@ -803,9 +842,49 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                     "You attempted to close an account that is already closed.", 400);
         }
         // AWS holds the account in PENDING_CLOSURE for the few minutes closing takes, which Floci does not wait out.
+        account.setClosedTimestamp(Instant.now());
         account.setStatus(STATUS_SUSPENDED);
         accounts.putForAccount(organization.getMasterAccountId(), accountId, account);
         return account;
+    }
+
+    /**
+     * Ends the post-closure period of each closed account whose period is over at {@code now}, as AWS does after 90
+     * days (AWS Account Management Guide, "Close an AWS account"): the account is permanently closed, its resources
+     * are deleted and it leaves its organization. An account that fails is tried again by the next sweep.
+     */
+    public void endPostClosurePeriods(Instant now) {
+        for (OrganizationAccount account : accounts.scanAllAccounts()) {
+            if (isClosed(account)) {
+                try {
+                    endPostClosurePeriod(account, now);
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "Could not end the post-closure period of account {0}; the next sweep tries again",
+                            account.getId());
+                }
+            }
+        }
+    }
+
+    private void endPostClosurePeriod(OrganizationAccount account, Instant now) {
+        Organization organization = organizationById(account.getOrganizationId()).orElse(null);
+        if (organization == null) {
+            return;
+        }
+        if (account.getClosedTimestamp() == null) {
+            // Closed before closing was timed: its period starts with the first sweep that sees it.
+            account.setClosedTimestamp(now);
+            accounts.putForAccount(organization.getMasterAccountId(), account.getId(), account);
+        }
+        if (now.isBefore(account.getClosedTimestamp().plus(postClosurePeriod))) {
+            return;
+        }
+        // The purge records the account before it deletes anything, and the account leaves its organization last:
+        // an interrupted sweep leaves a closed member whose period is over, which the next sweep takes up again.
+        storagePurge.accept(account.getId());
+        dropMember(organization, account);
+        LOG.infov("Account {0} is permanently closed and has left organization {1}", account.getId(),
+                organization.getId());
     }
 
     /**
@@ -816,9 +895,15 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return isClosed(account) ? STATE_CLOSED : account.getStatus();
     }
 
+    /** Closed, whether in its post-closure period or permanently: either way its credentials are refused. */
     @Override
     public boolean isClosed(String accountId) {
-        return findAccount(accountId).filter(OrganizationsService::isClosed).isPresent();
+        return isPermanentlyClosed(accountId)
+                || findAccount(accountId).filter(OrganizationsService::isClosed).isPresent();
+    }
+
+    private boolean isPermanentlyClosed(String accountId) {
+        return accountId != null && purgedAccounts.test(accountId);
     }
 
     private static boolean isClosed(OrganizationAccount account) {
@@ -1196,7 +1281,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 ? organizationManagedBy(accountId)
                 : organizationById(member.getOrganizationId());
         return organization.map(found -> new OrganizationContext(
-                found.getId(), found.getMasterAccountId(), parentPath(found, member)));
+                found.getId(), Map.of(Organization.STRUCTURE, found.description()), parentPath(found, member)));
     }
 
     /** The organization this account manages, which is the one holding no member row for it. */
@@ -1244,6 +1329,118 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 target.putAll(tags);
             }
         });
+    }
+
+    // ──────────────────────────── What IAM reads ────────────────────────────
+
+    /** The ARN of the account in the caller's organization, as DescribeAccount finds it; empty for none. */
+    public Optional<String> findAccountArn(String callerAccountId, String accountId) {
+        return findOrganizationForAccount(callerAccountId)
+                .flatMap(organization -> accountIn(organization, accountId))
+                .map(OrganizationAccount::getArn);
+    }
+
+    /** The ARN of the OU in the caller's organization, as DescribeOrganizationalUnit finds it; empty for none. */
+    public Optional<String> findOrganizationalUnitArn(String callerAccountId, String ouId) {
+        return findOrganizationForAccount(callerAccountId)
+                .flatMap(organization -> organizationalUnitIn(organization, ouId))
+                .map(OrganizationalUnit::getArn);
+    }
+
+    /** The ARN of the root of the caller's organization, when {@code rootId} is its id; empty otherwise. */
+    public Optional<String> findRootArn(String callerAccountId, String rootId) {
+        return findOrganizationForAccount(callerAccountId)
+                .map(Organization::getRoot)
+                .filter(root -> root.getId().equals(rootId))
+                .map(Root::getArn);
+    }
+
+    /**
+     * The ARN of the policy in the caller's organization, its AWS managed {@code p-FullAWSAccess} among them, as
+     * DescribePolicy finds it; empty for none.
+     */
+    public Optional<String> findPolicyArn(String callerAccountId, String policyId) {
+        return findOrganizationForAccount(callerAccountId)
+                .flatMap(organization -> policyIn(organization, policyId))
+                .map(OrganizationPolicy::getArn);
+    }
+
+    /**
+     * The ARN of the handshake when the caller is its organization's management account or one of its recipients
+     * ({@link #isRecipient}), the accounts its handlers let act on it; empty otherwise.
+     */
+    public Optional<String> findHandshakeArn(String callerAccountId, String handshakeId) {
+        return handshakes.scanAllAccounts().stream()
+                .filter(handshake -> handshake.getId().equals(handshakeId))
+                .filter(handshake -> isRecipient(handshake, callerAccountId)
+                        || organizationById(handshake.getOrganizationId())
+                                .map(organization -> organization.getMasterAccountId().equals(callerAccountId))
+                                .orElse(false))
+                .findFirst()
+                .map(Handshake::getArn);
+    }
+
+    /**
+     * Whether {@code arn} names a handshake, held in the management account the ARN names, that {@code accountId}
+     * receives ({@link #isRecipient}): the recipient accepts, declines or reads it in that account on its own policies,
+     * which no delegation policy governs, an invitee belonging to no organization and accepting or declining a
+     * handshake being no action a delegation policy grants.
+     */
+    public boolean handshakeSentTo(String arn, String accountId) {
+        String[] path = AwsArnUtils.resourceIfArnFor(arn, "organizations")
+                .map(resource -> resource.split("/", -1)).orElse(new String[0]);
+        if (path.length != 4 || !"handshake".equals(path[0])) {
+            return false;
+        }
+        return AccountAwareStorageBackend.readInAccount(handshakes, AwsArnUtils.parse(arn).accountId(), path[3])
+                .filter(handshake -> arn.equals(handshake.getArn()) && isRecipient(handshake, accountId))
+                .isPresent();
+    }
+
+    /**
+     * The tags Organizations keeps on the account, root, OU, policy or resource policy {@code arn} names, in the
+     * organization and management account it names, matched on the whole ARN, as ListTagsForResource lists them;
+     * none for an ARN naming nothing it keeps tags on. IAM reads them for an {@code aws:ResourceTag} condition.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "organizations")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] parts = parsed.resource().split("/");
+        if (parts.length < 3) {
+            return Map.of();
+        }
+        String id = parts[parts.length - 1];
+        return organizationById(parts[1])
+                .filter(organization -> organization.getMasterAccountId().equals(parsed.accountId()))
+                .flatMap(organization -> heldTags(organization, id, arn))
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
+    private Optional<Map<String, String>> heldTags(Organization organization, String id, String arn) {
+        if (id.equals(organization.getResourcePolicyId())) {
+            return arn.equals(organization.getResourcePolicyArn())
+                    ? Optional.ofNullable(organization.getResourcePolicyTags()) : Optional.empty();
+        }
+        if (ROOT_ID_PATTERN.matcher(id).matches()) {
+            return Optional.ofNullable(organization.getRoot()).filter(root -> arn.equals(root.getArn()))
+                    .map(Root::getTags);
+        }
+        if (ACCOUNT_ID_PATTERN.matcher(id).matches()) {
+            return accountIn(organization, id).filter(account -> arn.equals(account.getArn()))
+                    .map(OrganizationAccount::getTags);
+        }
+        if (OU_ID_PATTERN.matcher(id).matches()) {
+            return organizationalUnitIn(organization, id).filter(unit -> arn.equals(unit.getArn()))
+                    .map(OrganizationalUnit::getTags);
+        }
+        if (POLICY_ID_PATTERN.matcher(id).matches()) {
+            return policyIn(organization, id).filter(policy -> arn.equals(policy.getArn()))
+                    .map(OrganizationPolicy::getTags);
+        }
+        return Optional.empty();
     }
 
     public void untagResource(String callerAccountId, String resourceId, List<String> tagKeys) {
@@ -1727,6 +1924,18 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 .findFirst();
     }
 
+    private Optional<OrganizationalUnit> organizationalUnitIn(Organization organization, String ouId) {
+        return organizationalUnitsIn(organization).stream()
+                .filter(ou -> ou.getId().equals(ouId))
+                .findFirst();
+    }
+
+    private Optional<OrganizationPolicy> policyIn(Organization organization, String policyId) {
+        return policiesIn(organization).stream()
+                .filter(policy -> policy.getId().equals(policyId))
+                .findFirst();
+    }
+
     private List<OrganizationalUnit> organizationalUnitsIn(Organization organization) {
         return organizationalUnits.scanAllAccounts().stream()
                 .filter(ou -> organization.getId().equals(ou.getOrganizationId()))
@@ -1766,9 +1975,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         if (ouId == null || !OU_ID_PATTERN.matcher(ouId).matches()) {
             throw invalidInput("OrganizationalUnitId must match ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}.");
         }
-        return organizationalUnitsIn(organization).stream()
-                .filter(ou -> ouId.equals(ou.getId()))
-                .findFirst()
+        return organizationalUnitIn(organization, ouId)
                 .orElseThrow(() -> new AwsException("OrganizationalUnitNotFoundException",
                         "We can't find an OU with the OrganizationalUnitId " + ouId + ".", 400));
     }
@@ -1777,9 +1984,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         if (policyId == null || !POLICY_ID_PATTERN.matcher(policyId).matches()) {
             throw invalidInput("PolicyId must match p-[0-9a-zA-Z_]{8,128}.");
         }
-        return policiesIn(organization).stream()
-                .filter(policy -> policyId.equals(policy.getId()))
-                .findFirst()
+        return policyIn(organization, policyId)
                 .orElseThrow(() -> new AwsException("PolicyNotFoundException",
                         "We can't find a policy with the PolicyId " + policyId + ".", 400));
     }
@@ -2020,7 +2225,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 builder.append(random.nextInt(10));
             }
             String candidate = builder.toString();
-            boolean taken = existing.stream().anyMatch(account -> candidate.equals(account.getId()));
+            // AWS never hands out the id of a closed account again.
+            boolean taken = isPermanentlyClosed(candidate)
+                    || existing.stream().anyMatch(account -> candidate.equals(account.getId()));
             if (!taken) {
                 return candidate;
             }
@@ -2082,14 +2289,32 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     }
 
     private void requireInvitee(Handshake handshake, String callerAccountId) {
-        // An EMAIL-targeted invitation names no account up front, so any account outside the
-        // organization may claim it — which is exactly how the real console flow behaves.
-        if (handshake.getTargetAccountId() == null && handshake.getTargetEmail() != null) {
-            return;
-        }
-        if (!isInvitee(handshake, callerAccountId)) {
+        if (!isInviteeOrClaimant(handshake, callerAccountId)) {
             throw accessDenied("This handshake was not sent to your account.");
         }
+    }
+
+    /**
+     * Whether the account is the one an invitation invites or, for one by email that names no account yet, any
+     * account, which may claim it: an EMAIL-targeted invitation names no account up front, so any account outside the
+     * organization may claim it, which is exactly how the real console flow behaves.
+     */
+    private boolean isInviteeOrClaimant(Handshake handshake, String accountId) {
+        return handshake.getTargetAccountId() == null && handshake.getTargetEmail() != null
+                || isInvitee(handshake, accountId);
+    }
+
+    /**
+     * Whether the account receives the handshake, as AcceptHandshake lets it act on it: a member of its organization
+     * for one enabling all features, and otherwise the account it invites or may claim it
+     * ({@link #isInviteeOrClaimant}).
+     */
+    private boolean isRecipient(Handshake handshake, String accountId) {
+        if (HANDSHAKE_ENABLE_ALL_FEATURES.equals(handshake.getAction())) {
+            return organizationById(handshake.getOrganizationId())
+                    .map(organization -> isMember(organization, accountId)).orElse(false);
+        }
+        return isInviteeOrClaimant(handshake, accountId);
     }
 
     private boolean isMember(Organization organization, String accountId) {
@@ -2233,6 +2458,16 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                             + " email address between 6 and 64 characters, got \"" + email + "\"");
         }
         return email;
+    }
+
+    private static Duration requireValidPostClosurePeriod(Duration period) {
+        if (period.isNegative()) {
+            throw new IllegalArgumentException(
+                    "floci.services.organizations.post-closure-period-days"
+                            + " (FLOCI_SERVICES_ORGANIZATIONS_POST_CLOSURE_PERIOD_DAYS) must be 0 or more, got "
+                            + period.toDays());
+        }
+        return period;
     }
 
     private void validateServicePrincipal(String servicePrincipal) {

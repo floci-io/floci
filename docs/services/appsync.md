@@ -9,7 +9,10 @@ Floci implements the AWS AppSync Management API, providing local emulation of Gr
 
 GraphQL APIs and custom domain names are Regional, as on AWS: each is listed and reached only in the Region it was
 created in, and so are an API's data sources, resolvers, functions, types, API keys, channel namespaces and merged-API
-associations. Another Region's is answered for as one that doesn't exist. A domain name stays unique across the account's Regions:
+associations. Another Region's is answered for as one that doesn't exist. `ListDataSources`, `ListResolvers`,
+`ListResolversByFunction`, `ListFunctions`, `ListTypes`, `ListApiKeys` and `ListChannelNamespaces` refuse an `apiId`
+that names no API in the request's Region with `NotFoundException` (404), as the API reference declares, rather than
+answering an empty list. A domain name stays unique across the account's Regions:
 creating one that another Region holds is refused. An API's endpoint, `/v1/apis/{apiId}/graphql`, names no
 Region, so a query reaches the API whatever Region it is signed for, or none with an API key, and runs in the API's.
 
@@ -37,9 +40,9 @@ targets and HTTP URLs that use a literal private or loopback address.
 
 | Operation | Description |
 |---|---|
-| `StartSchemaCreation` | Start schema creation: validates and parses SDL via the GraphQL sidecar (invalid SDL returns 400) |
+| `StartSchemaCreation` | Submit SDL for asynchronous validation by the GraphQL sidecar |
 | `GetSchemaCreationStatus` | Get schema creation status |
-| `GetIntrospectionSchema` | Get the introspection schema |
+| `GetIntrospectionSchema` | Get the schema; `format=SDL` returns the SDL as the raw response body (the `JSON` format is not emulated) |
 
 ### Data Sources
 
@@ -154,7 +157,7 @@ Cedar sidecar pattern already used for Verified Permissions, avoids paying that 
 build regardless of whether AppSync is ever used. The sidecar is `floci/floci-sidecar-graphql`,
 published from [floci-io/floci-sidecars](https://github.com/floci-io/floci-sidecars) and pinned to
 an exact version (a cached `latest` is never re-pulled): pull it ahead of time on an air-gapped
-host with `docker pull floci/floci-sidecar-graphql:0.2.0`. `GraphqlSidecarManager` lazily starts
+host with `docker pull floci/floci-sidecar-graphql:0.2.1`. `GraphqlSidecarManager` lazily starts
 the sidecar container on first use and checks the contract version it reports on `/health`; a
 sidecar speaking another contract major is refused immediately with an `InternalServerException`
 naming the image and the variable to change. `floci.services.appsync.graphql-url` points at an
@@ -170,6 +173,21 @@ asynchronously (status `FAILED` with details after `PROCESSING`), using the side
 per-problem errors to build the same `codeErrors` shape this API always returned. Valid schemas
 are registered in Floci's own `SchemaRegistry` (now just a raw-SDL cache; nothing is compiled
 in-process) and persisted to the schema store.
+
+After `StartSchemaCreation` reaches `SUCCESS`, `GetType` and `ListTypes` return types from that schema.
+Floci prints descriptions above their types, fields and enum values in SDL. For `format=JSON`, Floci returns a compact
+type definition with directive names and nested type references. It omits null members and reports a
+named type reference by name alone. Directive arguments are not included.
+An unknown format such as `YAML` returns HTTP 200 with the requested format and an SDL definition.
+Floci also accepts an omitted format and defaults to SDL. A missing type returns HTTP 404 with
+`NotFoundException` and the message `Type not found.`
+A failed update keeps the previous schema. A successful update replaces its types.
+
+Before the first successful upload, you can create individual types with `CreateType`. A successful upload
+replaces these definitions. After that, `CreateType`, `UpdateType` and `DeleteType` change the active SDL
+schema. A duplicate name returns HTTP 400 with `BadRequestException`. Floci validates the full schema
+before saving it for introspection and query execution. For example, deleting a type still referenced
+by a field fails and leaves the schema unchanged.
 
 At execution time, Floci calls the sidecar's `/v1/plan` to learn which `(type, field)` coordinates
 a query will visit and what directives are on each, computes `@aws_auth`/IAM/Cognito/Lambda
@@ -211,7 +229,7 @@ The following **AppSync directives** are pre-defined and recognized in schemas:
 |-----------|-----------|---------|
 | `@aws_api_key` | OBJECT, FIELD_DEFINITION | Require API key auth |
 | `@aws_iam` | OBJECT, FIELD_DEFINITION | Require IAM auth |
-| `@aws_cognito_user_pools(cognito_groups: [String!])` | OBJECT, FIELD_DEFINITION | Require Cognito user pool auth |
+| `@aws_cognito_user_pools(cognito_groups: [String!])` | OBJECT, FIELD_DEFINITION, INPUT_OBJECT | Require Cognito user pool auth on objects and fields. Input objects accept the directive without additional authorization checks. |
 | `@aws_oidc` | OBJECT, FIELD_DEFINITION | Require OIDC auth |
 | `@aws_lambda` | OBJECT, FIELD_DEFINITION | Require Lambda auth |
 | `@aws_subscribe(mutations: [String!]!)` | FIELD_DEFINITION | Link subscription to mutation |
@@ -234,7 +252,7 @@ Responses are `application/json` with AWS AppSync wire shapes (`data` / `errors[
 
 | Case | HTTP | Notes |
 |---|---|---|
-| Query / introspection / validation / syntax (incl. blank `query`) | 200 | Fields with an `APPSYNC_JS` resolver or a VTL UNIT resolver over `NONE` are resolved (see [Resolver execution](#resolver-execution)). A field with no resolver is `null` |
+| Query / introspection / validation / syntax (incl. blank `query`) | 200 | Fields with an `APPSYNC_JS` or VTL resolver are resolved (see [Resolver execution](#resolver-execution)). A field with no resolver is `null` |
 | HTTP subscription operation | 200 | `OperationNotSupported` (realtime WebSocket is a later phase) |
 | Empty body / `{}` / `[]` / unparseable JSON / bad Content-Type | 400 | `MalformedHttpRequestException` |
 | Missing `operationName` with multiple operations | 400 | `BadRequestException` — `Missing operation name.` |
@@ -270,7 +288,7 @@ Configured modes are the API default `authenticationType` plus `additionalAuthen
 |---|---|
 | API_KEY | Lookup by `ApiKey.id`, which is the key value (`da2-…`). Identity is absent (not `{}`). Default key expiry is 7 days when `expires` is omitted; stored `expires` is rounded down to the nearest hour. Create/UpdateApiKey require `expires` between 1 and 365 days from now (`ApiKeyValidityOutOfBoundsException`, 400). `deletes` is `expires` plus 60 days. |
 | AWS_IAM | Verifies a real header-signed SigV4 request (`appsync` service, fixed `/v1/apis/{apiId}/graphql` canonical path, 5-minute clock skew): the `Credential=` access key must resolve to a secret via `IamService`, and the signature must match. The legacy `test`/`test` pair is still emulator ALLOW, but it must be signed with secret `test` like any other key, and it is not a bypass. A temporary (`ASIA...`) credential must also present the `X-Amz-Security-Token` header issued with it, and a long-term key must present none, as on AWS. The `test` key takes any token. An unknown key is 403 and an unsigned one 401, and neither becomes the account-root identity. The checks run in AppSync's order. The scope's region is not checked: the query runs in its API's Region, whatever Region it is signed for. Known keys additionally evaluate `appsync:GraphQL`. |
-| Cognito / OIDC | JWT signature is verified, not just decoded. Cognito checks the token against the issuing user pool's own RS256 signing key (`alg`, `kid`, issuer, audience/`clientId`, expiry); OIDC checks it against the configured issuer's published JWKS (via OIDC discovery), the same way the HTTP API JWT authorizer does. Both fail closed: an unreachable issuer, unsupported algorithm (including `none`), unmatched `kid`, or bad signature is 401. OIDC as the sole mode still skips the token's own `iss` claim check, but the signature is always verified against the configured issuer's keys. OIDC identity is `{sub, issuer, claims}` (no `sourceIp`). |
+| Cognito / OIDC | JWT signature is verified, not just decoded. Cognito checks the token against the issuing user pool's own RS256 signing key (`alg`, `kid`, issuer, audience/`clientId`, expiry); OIDC checks it against the configured issuer's published JWKS (via OIDC discovery), the same way the HTTP API JWT authorizer does. Both fail closed: an unreachable issuer, unsupported algorithm (including `none`), missing or unmatched `kid`, or bad signature is 401, and a JWKS key declared for another purpose is never used (see [JWT signing keys](api-gateway.md#jwt-signing-keys)). OIDC as the sole mode still skips the token's own `iss` claim check, but the signature is always verified against the configured issuer's keys. OIDC identity is `{sub, issuer, claims}` (no `sourceIp`). |
 | Lambda | AppSync `isAuthorized` contract via `LambdaService.invoke` (not an API Gateway policy document). |
 
 SDL field auth: unmarked fields require the API **default** mode. Additional modes unlock fields tagged `@aws_api_key` / `@aws_iam` / `@aws_oidc` / `@aws_cognito_user_pools` / `@aws_lambda`. Multiple directives on a field are OR. Field-level directives override type-level. `@aws_auth` is allowed on `OBJECT \| FIELD_DEFINITION` and is ignored when additional modes exist.
@@ -281,9 +299,7 @@ Duplicate `API_KEY` / `AWS_IAM` / `AWS_LAMBDA` (and the same Cognito pool or OID
 
 A field with an `APPSYNC_JS` resolver is executed, not stubbed: the resolver's own code runs, its
 data source is called, and the field gets the value the code returned. Floci also executes
-`2018-05-29` VTL request and response templates for UNIT and PIPELINE resolvers backed by `NONE`,
-DynamoDB, Lambda, or RDS data sources. VTL resolvers over other data sources remain explicit
-unsupported operations rather than silently resolving to `null`.
+[VTL request and response templates](#vtl-resolvers) for UNIT and PIPELINE resolvers.
 
 ### How a resolver gets called
 
@@ -362,11 +378,21 @@ than running.
 
 ### VTL resolvers
 
-A VTL UNIT resolver evaluates the request mapping template, sends the rendered request through the
-same data source invoker used by APPSYNC_JS, and evaluates the response mapping template with the
-answer in `ctx.result`. Request templates must render a JSON object with
-`version: "2018-05-29"`; invalid JSON, unsupported versions, and malformed data source requests
-fail the field with `errorType: MappingTemplate`.
+A VTL UNIT request template must render a JSON object with a `version` field. The
+[template version](https://docs.aws.amazon.com/appsync/latest/devguide/resolver-mapping-template-changelog.html)
+determines when the response template runs and how AppSync reports data source errors:
+
+- `2017-02-28` supports `NONE`, DynamoDB, and Lambda. If a successful call returns `null`
+  (for example, DynamoDB `GetItem` finds no item), the field is `null` and the response template
+  does not run. On a data source error the template runs with `ctx.error` set. The field is `null`
+  and the original error carries the template's output in `errors[].data`.
+- `2018-05-29` also supports HTTP and RDS. The response template runs even for a `null` result.
+  It receives data source failures in `ctx.error` and can raise the error, append it beside response
+  data, or suppress it by returning a value.
+
+Both versions pass a successful non-null result to the response template as `ctx.result`.
+For UNIT resolvers, a missing or unsupported version, or a request that fails to render a JSON
+object, fails the field with `errorType: MappingTemplate`.
 
 A VTL PIPELINE resolver evaluates its request mapping template as the before step, then runs each
 configured function's request template, data source, and response template before evaluating the
@@ -374,26 +400,24 @@ resolver response template as the after step. The previous stage's value is avai
 `ctx.prev.result`, and one shared `ctx.stash` survives across every stage. VTL and APPSYNC_JS stages
 can be mixed in the same pipeline.
 
-VTL functions use their configured `functionVersion`, currently `2018-05-29`. Like UNIT resolvers,
-their request templates must render a `version: "2018-05-29"` member for the data source request.
+VTL functions use their configured `functionVersion`, currently `2018-05-29`. You can omit
+`version` from a function's request template. If you include it, `functionVersion` takes precedence.
 
 Supported request documents are:
 
-- `NONE`: `version` plus an optional `payload`, which is unwrapped into `ctx.result`.
+- `NONE`: an optional `payload`, which is unwrapped into `ctx.result`.
 - DynamoDB: `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, and `Scan` requests.
 - Lambda: `Invoke` with synchronous `RequestResponse` invocation. The function receives
   only the resolved `payload`; `version` and `operation` stay in the AppSync request document.
   When `payload` is omitted, Floci invokes the function with an empty object.
-  VTL `BatchInvoke`
-  requires batching field requests and is not implemented by the per-field resolver callback.
+  VTL `BatchInvoke` requires batching field requests and is not implemented by the per-field
+  resolver callback.
+- HTTP: `method`, `resourcePath`, and optional `params`. See [HTTP requests](#http-requests).
 - RDS: one or two `statements`, with optional `variableMap` and `variableTypeHintMap`.
   Statements run sequentially without a transaction. If the second fails, the first
   statement's effects remain committed.
 
-A backing-service failure is exposed as `ctx.error` in the response template. The template may
-raise it, append it beside response data, or return a value and suppress it, matching the existing
-APPSYNC_JS execution path. Valid AppSync operations that the invoker does not implement fail with
-`errorType: UnsupportedOperation` instead of running with altered semantics.
+Valid AppSync operations that the invoker does not implement fail with `errorType: UnsupportedOperation`.
 
 The VTL context includes `ctx.arguments` / `ctx.args`, `ctx.source`, `ctx.stash`, `ctx.result`,
 `ctx.error`, `ctx.identity`, `ctx.request`, `ctx.info`, and `ctx.prev`. Stash mutations survive from
@@ -403,9 +427,8 @@ function, skips any remaining work in the function, and continues with the next 
 after template. `$util.error` fails the field with its selected type and details, and
 `$util.appendError` reports an error beside the returned data.
 
-The existing VTL loop, output-size, timeout, and reflection-sandbox limits apply. The
-`2017-02-28` template version and VTL-backed EventBridge, OpenSearch, and Bedrock data sources
-are not included.
+The existing VTL loop, output-size, timeout, and reflection-sandbox limits apply. VTL-backed
+EventBridge, OpenSearch, and Bedrock data sources are not implemented.
 
 | Setting | Env | Default |
 |---|---|---|
@@ -451,16 +474,22 @@ request / data source / response, then its `response()` as the after step.
 
 `ctx` carries `arguments` / `args`, `source`, `stash`, `prev`, `identity`, `request.authType`,
 `info` (`fieldName`, `parentTypeName`, `variables`, `selectionSetList`) and `env` (the API's
-environment variables). `ctx.request.headers` is empty: the GraphQL context does not carry them.
+environment variables).
+
+`ctx.request.headers` exposes the current GraphQL request's headers to resolvers and pipeline
+functions, including VTL templates. Names are lowercase: `X-Demo: marker-42` gives
+`ctx.request.headers['x-demo']` the string `marker-42`. Repeated headers form an array in arrival
+order. A comma within a single value stays part of that value. Floci omits `cookie`. Internal
+service mutations without an HTTP request see an empty header map.
 
 ### Data sources
 
 | Type | Behaviour |
 |---|---|
-| `NONE` | The request is the result; a `payload` member is unwrapped, as on AWS. Supports APPSYNC_JS plus `2018-05-29` VTL UNIT resolvers and pipeline functions. |
-| `AWS_LAMBDA` | `Invoke` and `BatchInvoke` for APPSYNC_JS, and `Invoke` for `2018-05-29` VTL UNIT resolvers and pipeline functions. Both runtimes send only the resolved `payload` to the function; `BatchInvoke` sends the payload list. A function error fails the field rather than resolving to the error object: `ctx.error.type` is `Lambda:` and the invoke's `FunctionError` (`Lambda:Unhandled` for a thrown error), and `ctx.error.message` is the function's `errorMessage`, or the raw error payload when it has none. |
+| `NONE` | The request is the result; a `payload` member is unwrapped, as on AWS. Supports APPSYNC_JS plus both VTL versions on UNIT resolvers and `2018-05-29` on pipeline functions. |
+| `AWS_LAMBDA` | `Invoke` and `BatchInvoke` for APPSYNC_JS, and `Invoke` for both VTL versions on UNIT resolvers and `2018-05-29` on pipeline functions. Both runtimes send only the resolved `payload` to the function; `BatchInvoke` sends the payload list. On a function error, `ctx.error.type` is `Lambda:` followed by the invoke's `FunctionError` (`Lambda:Unhandled` for a thrown error), and `ctx.error.message` is the function's `errorMessage`, or the raw error payload when it has none. |
 | `RELATIONAL_DATABASE` | Statements run over the RDS Data API against `rdsHttpEndpointConfig`. Accepts `{statements, variableMap}`, the `{statement, parameters}` the `/rds` helpers build, a list of either, or a bare SQL string. `variableTypeHintMap` is honoured, without it a bound date binds as text and PostgreSQL refuses the comparison (`operator does not exist: timestamp with time zone >= character varying`), so a resolver's date filters need it. The result is wrapped as `{sqlStatementResults: […]}`, which is what `toJsonObject()` reads. Supports APPSYNC_JS plus `2018-05-29` VTL UNIT resolvers and pipeline functions. |
-| `AMAZON_DYNAMODB` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`, through the native DynamoDB path so expressions, conditions and indexes all apply. Items come back as **plain JSON**, not attribute values, as AppSync returns them. `nextToken` is an opaque encoding of `LastEvaluatedKey`. `BatchGetItem`, `TransactWriteItems` and `Sync` are not implemented and say so. Supports APPSYNC_JS plus `2018-05-29` VTL UNIT resolvers and pipeline functions. |
+| `AMAZON_DYNAMODB` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`, through the native DynamoDB path so expressions, conditions and indexes all apply. Items come back as **plain JSON**, not attribute values, as AppSync returns them. `nextToken` is an opaque encoding of `LastEvaluatedKey`. `BatchGetItem`, `TransactWriteItems` and `Sync` are not implemented and say so. Supports APPSYNC_JS plus both VTL versions on UNIT resolvers and `2018-05-29` on pipeline functions. |
 | `HTTP` | HTTP requests from APPSYNC_JS and `2018-05-29` VTL UNIT resolvers and pipeline functions. Returns `{statusCode, headers, body}`, including non-success responses. See [HTTP requests](#http-requests) for endpoint and signing limits. |
 | `AMAZON_EVENTBRIDGE`, `AMAZON_OPENSEARCH_SERVICE`, `AMAZON_BEDROCK_RUNTIME` | Not implemented; a resolver using one fails its field naming the type. |
 
@@ -489,6 +518,30 @@ are disabled. Supported response charsets are respected; a missing, blank, or un
 falls back to UTF-8. HTTPS keeps certificate and hostname verification enabled.
 HTTP resolver callbacks use separate batches so independent query fields can run concurrently;
 root mutation fields retain their selection order.
+
+VTL response templates render JSON. If the upstream body is a JSON object and the GraphQL
+field returns an object, a template can emit the body directly with `$ctx.result.body`.
+Bare non-JSON text causes a mapping error, a blank body yields `null`, and a JSON array is
+suited to a matching GraphQL list field.
+For a GraphQL `String` field that should contain the original HTTP response text, encode the
+body as a JSON string:
+
+```vtl
+$util.toJson($ctx.result.body)
+```
+
+To extract a value from a JSON response body, parse the body inside the template and encode
+the value the field should return:
+
+```vtl
+#set($body = $util.parseJson($ctx.result.body))
+$util.toJson($body.status)
+```
+
+Use the extraction example with a JSON object that contains `status`. Floci's
+`$util.parseJson` returns an empty map for malformed JSON or an empty string, so there is
+no `status` to extract in those cases. Choose a GraphQL field type compatible with the
+value the template emits, or convert the value explicitly before calling `$util.toJson`.
 
 Unsigned requests support public HTTP(S) endpoints and local development services on localhost
 or private container networks. Floci rejects IPv4 and IPv6 link-local addresses
@@ -582,6 +635,11 @@ Floci provisions these AppSync resource types:
 configure an [EventBridge AppSync target](eventbridge.md#appsync-targets); the API's `Arn`
 continues to identify `apis/<apiId>` for IAM permissions.
 
+`Ref` on a `GraphQLApi` or an `ApiKey` returns its ARN, as on AWS: `apis/<apiId>` or
+`apis/<apiId>/apikeys/<keyId>`. The child resources take the bare id from `Fn::GetAtt ApiId`, and
+`Fn::GetAtt ApiKey` is the `da2-` value a client sends. Stacks created before Floci returned the ARN
+move to it on their next update.
+
 One template with all six types (an API with `API_KEY` plus `AWS_IAM` auth, `LogConfig`,
 `XrayEnabled`, an inline schema, an `AWS_LAMBDA` data source, a direct Lambda resolver, an
 `APPSYNC_JS` resolver, a function and an API key) was deployed to AWS and to Floci, and so was a
@@ -590,11 +648,6 @@ reached `CREATE_COMPLETE` on both, and the auth, `LogConfig` and `XrayEnabled` s
 `GetGraphqlApi` returns afterwards are the same. `Ref` and `Fn::GetAtt` agree except for these
 differences:
 
-- `Ref` on a `GraphQLApi` returns the API id. AWS returns the API ARN, the value of
-  `Fn::GetAtt Arn`. Use `Fn::GetAtt ApiId` or `Fn::GetAtt Arn` to get the same value on both.
-- `Ref` on an `ApiKey` returns the key id. AWS returns the key ARN,
-  `arn:<partition>:appsync:<region>:<account>:apis/<apiId>/apikeys/<keyId>`, the value of
-  `Fn::GetAtt Arn`. `ApiKey` and `ApiKeyId` are the same `da2-` string on both.
 - `GraphQLUrl` and `RealtimeUrl` point at Floci: `<base-url>/v1/apis/<apiId>/graphql` and the
   matching WebSocket URL ending in `/graphql/realtime`. `GraphQLDns` and `RealtimeDns` are the
   host of `base-url`. AWS returns `https://<id>.appsync-api.<region>.amazonaws.com/graphql` and
@@ -622,7 +675,6 @@ reaches `CREATE_COMPLETE` and nothing is created for it. Set
 
 These AWS AppSync capabilities are not yet implemented and are tracked in future phases:
 
-- **VTL resolver expansion**: the `2017-02-28` version and the remaining data sources
 - **Data source adapters**: EventBridge, OpenSearch, and Bedrock connectors
 - **Guardrails** (Phase 10): query depth / complexity limits and related errors
 - **Realtime subscriptions** (Phase 11+): WebSocket real-time subscriptions

@@ -277,6 +277,88 @@ class XrayIntegrationTest {
                 .statusCode(200);
     }
 
+    @Test
+    void samplingRuleTagsWorkThroughTheWire() throws Exception {
+        String arn = "arn:aws:xray:us-east-1:000000000000:sampling-rule/tagged-rule";
+        xray().body(bodyOf(Map.of("SamplingRule", samplingRule("tagged-rule"),
+                        "Tags", List.of(Map.of("Key", "team", "Value", "orders")))))
+        .when()
+                .post("/CreateSamplingRule")
+        .then()
+                .statusCode(200)
+                .body("SamplingRuleRecord.SamplingRule.RuleARN", equalTo(arn));
+
+        xray().body(bodyOf(Map.of("ResourceARN", arn)))
+        .when()
+                .post("/ListTagsForResource")
+        .then()
+                .statusCode(200)
+                .body("Tags", hasSize(1))
+                .body("Tags[0].Key", equalTo("team"))
+                .body("Tags[0].Value", equalTo("orders"));
+
+        xray().body(bodyOf(Map.of("ResourceARN", arn,
+                        "Tags", List.of(Map.of("Key", "env", "Value", "local")))))
+        .when()
+                .post("/TagResource")
+        .then()
+                .statusCode(200);
+
+        xray().body(bodyOf(Map.of("ResourceARN", arn, "TagKeys", List.of("team"))))
+        .when()
+                .post("/UntagResource")
+        .then()
+                .statusCode(200);
+
+        xray().body(bodyOf(Map.of("ResourceARN", arn)))
+        .when()
+                .post("/ListTagsForResource")
+        .then()
+                .statusCode(200)
+                .body("Tags", hasSize(1))
+                .body("Tags[0].Key", equalTo("env"))
+                .body("Tags[0].Value", equalTo("local"));
+
+        xray().body(bodyOf(Map.of("ResourceARN", "arn:aws:xray:us-east-1:000000000000:sampling-rule/ghost")))
+        .when()
+                .post("/ListTagsForResource")
+        .then()
+                .statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void aTagCallSignedForAnotherServiceIsNotClaimedByXray() throws Exception {
+        String arn = "arn:aws:xray:us-east-1:000000000000:sampling-rule/unclaimed-rule";
+        xray().body(bodyOf(Map.of("SamplingRule", samplingRule("unclaimed-rule"))))
+        .when()
+                .post("/CreateSamplingRule")
+        .then()
+                .statusCode(200);
+
+        given()
+                .contentType("application/json")
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT_ID
+                        + "/20260101/" + REGION + "/s3/aws4_request")
+                .body(bodyOf(Map.of("ResourceARN", arn,
+                        "Tags", List.of(Map.of("Key", "team", "Value", "s3-claim")))))
+        .when()
+                .post("/TagResource");
+
+        xray().body(bodyOf(Map.of("ResourceARN", arn)))
+        .when()
+                .post("/ListTagsForResource")
+        .then()
+                .statusCode(200)
+                .body("Tags", hasSize(0));
+    }
+
+    private static Map<String, Object> samplingRule(String name) {
+        return Map.of("RuleName", name, "Priority", 5, "FixedRate", 0.5, "ReservoirSize", 4,
+                "ServiceName", "*", "ServiceType", "*", "Host", "*",
+                "HTTPMethod", "*", "URLPath", "*", "Version", 1);
+    }
+
     private static RequestSpecification xray() {
         return xray(REGION);
     }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
@@ -58,7 +59,7 @@ class ElbV2TlsCohortTest {
         String region = "us-west-2";
         String certificateArn = "arn:aws:acm:us-west-2:000000000000:certificate/shared";
         String alias = "replacement.example.test";
-        ElbV2DataPlane dataPlane = new ElbV2DataPlane();
+        ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ProxyPeerAddresses());
         dataPlane.config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.ElbV2ServiceConfig elb = mock(EmulatorConfig.ElbV2ServiceConfig.class);

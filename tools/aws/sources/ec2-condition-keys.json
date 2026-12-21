@@ -1,0 +1,75 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html",
+      "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-launch-template-permissions.html"
+    ],
+    "fetcher": "tools/aws/fetch_ec2_conditions.py",
+    "retrieved": "2026-12-19",
+    "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a request uses, with the thing, on whether users are able to override resources a thing specifies, with the thing, or on one of a few aliases or an AWS account ID, with the aliases, each with the row; and each action whose description in the page's table of actions says the resources a thing specifies are checked under another action's statement, with the thing and that action, each with the description; and each sentence of the second page listing the resources a thing specifies, with the thing and the resources, each with the sentence; copied as they stand."
+  },
+  "keys": [
+    {
+      "key": "ec2:InstanceProfile",
+      "arnOf": "instance profile",
+      "row": "Filters access by the ARN of an instance profile"
+    },
+    {
+      "key": "ec2:IsLaunchTemplateResource",
+      "specifiedIn": "launch template",
+      "row": "Filters access by whether users are able to override resources that are specified in the launch template"
+    },
+    {
+      "key": "ec2:LaunchTemplate",
+      "arnOf": "launch template",
+      "row": "Filters access by the ARN of a launch template"
+    },
+    {
+      "key": "ec2:Owner",
+      "aliases": [
+        "amazon",
+        "aws-marketplace"
+      ],
+      "row": "Filters access by the owner of the resource (amazon, aws-marketplace, or an AWS account ID)"
+    },
+    {
+      "key": "ec2:VpceServiceOwner",
+      "aliases": [
+        "amazon",
+        "aws-marketplace"
+      ],
+      "row": "Filters access by the service owner of the VPC endpoint service (amazon, aws-marketplace, or an AWS account ID)"
+    }
+  ],
+  "actions": [
+    {
+      "action": "CreateFleet",
+      "thing": "launch template",
+      "checkedAs": "RunInstances",
+      "row": "Grants permission to launch an EC2 Fleet. Resource-level permissions for this action do not include the resources specified in a launch template. To specify resource-level permissions for resources specified in a launch template, you must include the resources in the RunInstances action statement"
+    }
+  ],
+  "specified": [
+    {
+      "thing": "launch template",
+      "resources": [
+        "AMIs",
+        "instance types",
+        "volumes",
+        "key pairs",
+        "network interfaces",
+        "security groups"
+      ],
+      "row": "It also gives users access to the resources specified in a launch template: AMIs, instance types, volumes, key pairs, network interfaces, and security groups."
+    },
+    {
+      "thing": "launch template",
+      "resources": [
+        "network interfaces",
+        "key pairs",
+        "volumes"
+      ],
+      "row": "It also gives users access to the resources specified in a launch template: network interfaces, key pairs, and volumes."
+    }
+  ]
+}

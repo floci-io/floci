@@ -3,10 +3,12 @@ package io.floci.aws.services.athena;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
+import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.ResultConfiguration;
@@ -25,12 +27,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.ZoneId;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.athena.AthenaResultSets.values;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -181,7 +187,7 @@ class AthenaServiceTest {
             release.await(10, TimeUnit.SECONDS);
             finished.countDown();
             return null;
-        }).when(duckClient).execute(anyString(), any(), any(), any());
+        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
 
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
@@ -205,7 +211,7 @@ class AthenaServiceTest {
             release.await(10, TimeUnit.SECONDS);
             finished.countDown();
             throw new IllegalStateException("duck failed");
-        }).when(duckClient).execute(anyString(), any(), any(), any());
+        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
 
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
@@ -232,7 +238,7 @@ class AthenaServiceTest {
     void stopAfterFailureLeavesTheExecutionFailed() throws Exception {
         doAnswer(invocation -> {
             throw new IllegalStateException("duck failed");
-        }).when(duckClient).execute(anyString(), any(), any(), any());
+        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
 
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
 
@@ -256,7 +262,7 @@ class AthenaServiceTest {
             started.countDown();
             release.await(10, TimeUnit.SECONDS);
             return null;
-        }).when(duckClient).execute(anyString(), any(), any(), any());
+        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
 
@@ -348,27 +354,98 @@ class AthenaServiceTest {
                 List.of("ts", "ts_ms", "ts_us", "ts_tz", "s"),
                 List.of("2026-03-14 09:30:00.000", "2026-11-12 20:22:54.300", "2026-11-12 20:22:54.385678",
                         "2026-03-14 09:30:00.000 UTC", "2026-03-14 09:30:00"),
-                List.of("", "infinity", "", "", "")),
-                results.getRows().stream()
-                        .map(row -> row.getData().stream().map(ResultSet.Datum::getVarCharValue).toList())
-                        .toList());
+                Arrays.asList(null, "infinity", null, null, null)),
+                values(results));
+    }
+
+    /** floci-duck quotes a value holding a line break, and Athena returns it whole, in one row. */
+    @Test
+    void getQueryResultsKeepsAValueHoldingALineBreakInOneRow() throws Exception {
+        assertEquals(List.of(List.of("t", "i"), List.of("a\nb", "1")),
+                values(results("SELECT 'a' || chr(10) || 'b' AS t, 1 AS i", "t,i\n\"a\nb\",1\n")));
+    }
+
+    /**
+     * DuckDB writes a NULL as an empty field and an empty string as {@code ""}. Athena returns a NULL as a datum
+     * without a value, so a client can tell it from an empty string.
+     */
+    @Test
+    void getQueryResultsReturnsANullAsADatumWithoutAValue() throws Exception {
+        ResultSet results = results("SELECT CAST(NULL AS VARCHAR) AS n, '' AS e", "n,e\n,\"\"\n");
+
+        assertEquals(Arrays.asList(null, ""), values(results).get(1));
+        assertEquals("[{},{\"VarCharValue\":\"\"}]",
+                JacksonConfig.jsonMapperBuilder().build().writeValueAsString(results.getRows().get(1).getData()));
     }
 
     @Test
     void aTimestampWithTimeZoneIsRenderedWithMillisecondsAndItsZone() {
-        assertEquals("2026-12-02 08:22:50.000 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50+00"));
-        assertEquals("2026-12-02 08:22:50.900 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.9+00"));
+        assertEquals("2026-12-02 08:22:50.000 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50+00", null));
+        assertEquals("2026-12-02 08:22:50.900 UTC", AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.9+00", null));
         assertEquals("2026-12-02 08:22:50.946123 UTC",
-                AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.946123+00"));
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 08:22:50.946123+00", null));
     }
 
     @Test
     void aTimestampWithTimeZoneThatIsNotAUtcTimeKeepsDuckDbsForm() {
-        assertEquals("2026-12-02 17:22:50+09", AthenaService.athenaTimestampWithTimeZone("2026-12-02 17:22:50+09"));
-        assertEquals("2026-12-02 13:52:50+05:30", AthenaService.athenaTimestampWithTimeZone("2026-12-02 13:52:50+05:30"));
-        assertEquals("infinity", AthenaService.athenaTimestampWithTimeZone("infinity"));
-        assertEquals("", AthenaService.athenaTimestampWithTimeZone(""));
-        assertNull(AthenaService.athenaTimestampWithTimeZone(null));
+        assertEquals("2026-12-02 17:22:50+09", AthenaService.athenaTimestampWithTimeZone("2026-12-02 17:22:50+09", null));
+        assertEquals("2026-12-02 13:52:50+05:30", AthenaService.athenaTimestampWithTimeZone("2026-12-02 13:52:50+05:30", null));
+        assertEquals("infinity", AthenaService.athenaTimestampWithTimeZone("infinity", null));
+        assertEquals("", AthenaService.athenaTimestampWithTimeZone("", null));
+        assertNull(AthenaService.athenaTimestampWithTimeZone(null, null));
+    }
+
+    @Test
+    void aTimestampWithTimeZoneIsMovedToTheZoneItsColumnCarries() {
+        assertEquals("2026-12-03 05:00:00.946 Asia/Tokyo",
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 20:00:00.946+00", ZoneId.of("Asia/Tokyo")));
+        assertEquals("2026-12-02 15:00:00.000 America/New_York",
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 20:00:00+00", ZoneId.of("America/New_York")));
+        assertEquals("2026-12-03 05:00:00.946123 +09:00",
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 20:00:00.946123+00", ZoneId.of("+09:00")));
+        assertEquals("2026-12-03 01:45:00.900 +05:45",
+                AthenaService.athenaTimestampWithTimeZone("2026-12-02 20:00:00.9+00", ZoneId.of("+05:45")));
+        assertEquals("2026-03-08 03:30:00.000 America/New_York",
+                AthenaService.athenaTimestampWithTimeZone("2026-03-08 07:30:00+00", ZoneId.of("America/New_York")));
+    }
+
+    @Test
+    void aValueThatIsNotATimeKeepsItsFormInAZoneToo() {
+        assertEquals("infinity", AthenaService.athenaTimestampWithTimeZone("infinity", ZoneId.of("Asia/Tokyo")));
+        assertNull(AthenaService.athenaTimestampWithTimeZone(null, ZoneId.of("Asia/Tokyo")));
+    }
+
+    /** floci-duck keeps a zone name as the query spells it, and reads it in any letter case. */
+    @Test
+    void theZoneAColumnIsShownInIsTheOneItsTypeCarries() {
+        assertEquals(ZoneId.of("Asia/Tokyo"), AthenaService.displayZone("tstz_Asia_sTokyo"));
+        assertEquals(ZoneId.of("Asia/Tokyo"), AthenaService.displayZone("tstz_asia_stokyo"));
+        assertEquals("+09:00", AthenaService.displayZone("tstz__p09_c00").getId());
+        assertNull(AthenaService.displayZone("tstz_Nowhere_sZone"));
+        assertNull(AthenaService.displayZone("TIMESTAMP WITH TIME ZONE"));
+    }
+
+    /** floci-duck reports the zone a value is shown in as its column's type, and writes the instant in UTC. */
+    @Test
+    void getQueryResultsShowsAZoneTypedColumnInItsZone() throws Exception {
+        String query = "SELECT tokyo, offset, plain FROM zoned";
+        when(duckClient.query(eq("DESCRIBE " + query), any(), any())).thenReturn(List.of(
+                Map.of("column_name", "tokyo", "column_type", "tstz_Asia_sTokyo"),
+                Map.of("column_name", "offset", "column_type", "tstz__p09_c00"),
+                Map.of("column_name", "plain", "column_type", "TIMESTAMP WITH TIME ZONE")));
+
+        ResultSet results = results(query, "tokyo,offset,plain\n"
+                + "2026-12-02 20:00:00.946+00,2026-12-02 20:00:00.946+00,2026-12-02 20:00:00.946+00\n"
+                + ",,\n");
+
+        assertEquals(List.of("timestamp with time zone", "timestamp with time zone", "timestamp with time zone"),
+                results.getMetadata().getColumnInfo().stream().map(ResultSet.ColumnInfo::getType).toList());
+        assertEquals(List.of(
+                List.of("tokyo", "offset", "plain"),
+                List.of("2026-12-03 05:00:00.946 Asia/Tokyo", "2026-12-03 05:00:00.946 +09:00",
+                        "2026-12-02 20:00:00.946 UTC"),
+                Arrays.asList(null, null, null)),
+                values(results));
     }
 
     @Test
@@ -400,7 +477,7 @@ class AthenaServiceTest {
         awaitState(id, QueryExecutionState.SUCCEEDED);
 
         assertEquals("SELECT 1 AS a -- done", service.getQueryExecution(REGION, id).getQuery());
-        verify(duckClient).execute(eq("SELECT 1 AS a -- done\n"), any(), any(), any());
+        verify(duckClient).execute(eq("SELECT 1 AS a -- done\n"), any(), any(), any(), eq(List.of()));
     }
 
     @Test
@@ -410,7 +487,7 @@ class AthenaServiceTest {
         awaitState(id, QueryExecutionState.SUCCEEDED);
 
         assertEquals("SELECT ? AS region, ? AS n", service.getQueryExecution(REGION, id).getQuery());
-        verify(duckClient).execute(eq("SELECT 'eu' AS region, 10 AS n\n"), any(), any(), any());
+        verify(duckClient).execute(eq("SELECT 'eu' AS region, 10 AS n\n"), any(), any(), any(), any());
     }
 
     @Test
@@ -452,7 +529,7 @@ class AthenaServiceTest {
         String filtered = service.startQueryExecution(query, "primary", context("analytics"),
                 new ResultConfiguration("s3://athena-results/"), List.of("'tenant'"));
         awaitState(filtered, QueryExecutionState.SUCCEEDED);
-        verify(duckClient).execute(eq("SELECT id FROM audit_events WHERE tenant = 'tenant'\n"), any(), any(), any());
+        verify(duckClient).execute(eq("SELECT id FROM audit_events WHERE tenant = 'tenant'\n"), any(), any(), any(), any());
     }
 
     /** A value bound as an expression can name a table the query doesn't, and its view is set up all the same. */
@@ -465,7 +542,7 @@ class AthenaServiceTest {
         String bound = "SELECT ((SELECT count(*) FROM events)) AS n";
         verify(ddlBuilder).build("analytics", bound);
         verify(icebergStatements).s3TablesAttachment(eq(bound), any(), eq("analytics"));
-        verify(duckClient).execute(eq(bound + "\n"), any(), any(), any());
+        verify(duckClient).execute(eq(bound + "\n"), any(), any(), any(), any());
     }
 
     private static QueryExecutionContext context(String database) {
@@ -498,14 +575,49 @@ class AthenaServiceTest {
         return service.getQueryResults(REGION, id);
     }
 
-    private void awaitState(String id, QueryExecutionState expected) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            if (service.getQueryExecution(REGION, id).getStatus().getState() == expected) {
-                return;
-            }
-            Thread.sleep(10);
+    private void awaitState(String id, QueryExecutionState expectedTerminalState) {
+        QueryExecutionState actual = await("Athena query " + id + " to finish")
+                .pollInSameThread()
+                .pollInterval(10, TimeUnit.MILLISECONDS)
+                .atMost(10, TimeUnit.SECONDS)
+                .until(() -> readQueryState(id),
+                        state -> state != QueryExecutionState.QUEUED && state != QueryExecutionState.RUNNING);
+        assertEquals(expectedTerminalState, actual, "final state of query " + id);
+    }
+
+    private QueryExecutionState readQueryState(String id) {
+        QueryExecution execution = service.getQueryExecution(REGION, id);
+        // The worker holds this lock until it finishes writing the reason or completion time.
+        synchronized (execution) {
+            return execution.getStatus().getState();
         }
-        assertEquals(expected, service.getQueryExecution(REGION, id).getStatus().getState());
+    }
+
+    @Test
+    void engineStatementTypesNameTheStatementsThatReturnNoRows() {
+        assertEquals(List.of("INSERT"), AthenaService.engineStatementTypes("INSERT INTO t VALUES (1)"));
+        assertEquals(List.of("UPDATE"), AthenaService.engineStatementTypes("-- note\n update t SET a = 1"));
+        assertEquals(List.of("DELETE"), AthenaService.engineStatementTypes("/* x */ DELETE FROM t WHERE a = 1"));
+        assertEquals(List.of("MERGE_INTO"),
+                AthenaService.engineStatementTypes("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE"));
+        assertEquals(List.of("CREATE"), AthenaService.engineStatementTypes("CREATE TABLE t AS SELECT 1 AS a"));
+        assertEquals(List.of("CREATE"), AthenaService.engineStatementTypes(
+                "CREATE TABLE t WITH (format = 'PARQUET') AS SELECT 1 AS a"));
+        assertEquals(List.of(), AthenaService.engineStatementTypes("(SELECT 1)"));
+        assertEquals(List.of(), AthenaService.engineStatementTypes("DROP TABLE t"));
+    }
+
+    @Test
+    void engineStatementTypesAdmitNoCreateButACreateTableAs() {
+        assertEquals(List.of(), AthenaService.engineStatementTypes("CREATE SCHEMA s"));
+        assertEquals(List.of(), AthenaService.engineStatementTypes("CREATE MACRO m(a) AS a + 1"));
+        assertEquals(List.of(), AthenaService.engineStatementTypes("CREATE TABLE t (a INT)"));
+        assertEquals(List.of(), AthenaService.engineStatementTypes("CREATE SECRET s (TYPE s3)"));
+    }
+
+    @Test
+    void engineStatementTypesEndALeadingLineCommentAtACarriageReturn() {
+        assertEquals(List.of("INSERT"), AthenaService.engineStatementTypes("-- c\rINSERT INTO t VALUES (1)"));
+        assertEquals(List.of("CREATE"), AthenaService.engineStatementTypes("-- c\rCREATE TABLE t AS SELECT 1 AS a"));
     }
 }

@@ -297,9 +297,10 @@ public final class ChoiceOperators {
     }
 
     /**
-     * Compiles an ASL {@code StringMatches} pattern to an anchored regex. The only wildcard is {@code *};
-     * {@code \\*} is a literal asterisk, {@code \\\\} a literal backslash, and a backslash followed by
-     * anything else (or a dangling backslash) is an error, per the ASL specification.
+     * Compiles an ASL {@code StringMatches} pattern to an anchored regex. The only wildcard is {@code *},
+     * which matches any run of characters, line terminators included; {@code \\*} is a literal asterisk,
+     * {@code \\\\} a literal backslash, and a backslash followed by anything else (or a dangling backslash)
+     * is an error, per the ASL specification.
      */
     static String stringMatchesToRegex(String glob) {
         StringBuilder regex = new StringBuilder();
@@ -322,7 +323,7 @@ public final class ChoiceOperators {
                     regex.append(Pattern.quote(literal.toString()));
                     literal.setLength(0);
                 }
-                regex.append(".*");
+                regex.append("(?s:.*)");
             } else {
                 literal.append(c);
             }

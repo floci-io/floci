@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
@@ -633,7 +634,7 @@ class ElbV2ListenerOwnershipTest {
         private volatile int failNextListenPort = -1;
 
         private Fixture(Registry registry) {
-            plane = new ElbV2DataPlane(registry);
+            plane = new ElbV2DataPlane(registry, new ProxyPeerAddresses());
             plane.config = mock(EmulatorConfig.class);
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
             EmulatorConfig.ElbV2ServiceConfig config = mock(EmulatorConfig.ElbV2ServiceConfig.class);

@@ -531,6 +531,70 @@ class StepFunctionsJobTaskIamIntegrationTest {
         assertEquals(1, runningTasks(cluster).size());
     }
 
+    /**
+     * A runTask is checked with the cluster it runs on as {@code ecs:cluster}, as a direct RunTask is: a Deny of
+     * RunTask on that cluster refuses it and launches nothing, and one on another cluster does not.
+     */
+    @Test
+    void aRunTaskIsCheckedWithItsCluster() throws Exception {
+        String family = family();
+        registerRevision(family);
+        String cluster = ecsCluster();
+        Map<String, Object> task = task("ecs:runTask", Map.of("Cluster", cluster, "TaskDefinition", family + ":1"));
+
+        assertFailed(terminal(start(machine(task, role(STATES_TRUST, deniedOnCluster(family, cluster))), "{}")),
+                "ECS.AccessDeniedException");
+        assertEquals(0, runningTasks(cluster).size());
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST,
+                deniedOnCluster(family, cluster + "-other"))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertEquals(1, runningTasks(cluster).size());
+    }
+
+    /** {@code ecs:RunTask} on the family's first revision, with a Deny of it on {@code cluster}. */
+    private static String deniedOnCluster(String family, String cluster) {
+        return policy(List.of(
+                Map.of("Effect", "Allow", "Action", List.of("ecs:RunTask"),
+                        "Resource", List.of(taskDefinitionArn(family, 1))),
+                Map.of("Effect", "Deny", "Action", List.of("ecs:RunTask"), "Resource", List.of("*"),
+                        "Condition", Map.of("StringEquals", Map.of("ecs:cluster",
+                                "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":cluster/" + cluster)))));
+    }
+
+    /**
+     * An addStep is checked with the runtime role its step runs as, its {@code ExecutionRoleArn}, as
+     * {@code elasticmapreduce:ExecutionRoleArn}, as a direct AddJobFlowSteps is: a Deny of it for that role refuses the
+     * step and adds nothing, and one for another role does not.
+     */
+    @Test
+    void anAddStepIsCheckedWithItsExecutionRole() throws Exception {
+        Target target = addStepTarget();
+        String executionRole = "arn:aws:iam::" + ACCOUNT + ":role/step-runtime-" + UUID.randomUUID();
+        Map<String, Object> arguments = new LinkedHashMap<>(target.arguments());
+        arguments.put("ExecutionRoleArn", executionRole);
+        Target withRole = new Target(target.integration(), target.error(), target.resourceArn(), arguments,
+                target.reached(), target.notReached(), target.actions());
+
+        assertFailed(terminal(start(machine(jsonPathTask(withRole, null), role(STATES_TRUST,
+                deniedForExecutionRole(withRole, executionRole))), "{}")), withRole.error());
+        withRole.notReached().check();
+
+        Response allowed = terminal(start(machine(jsonPathTask(withRole, null), role(STATES_TRUST,
+                deniedForExecutionRole(withRole, executionRole + "-other"))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        withRole.reached().check();
+    }
+
+    /** {@code target}'s action on its resource, with a Deny of it for a request naming {@code role} to run as. */
+    private static String deniedForExecutionRole(Target target, String role) {
+        return policy(List.of(
+                Map.of("Effect", "Allow", "Action", List.of(target.action()),
+                        "Resource", List.of(target.resourceArn())),
+                Map.of("Effect", "Deny", "Action", List.of(target.action()), "Resource", List.of("*"),
+                        "Condition", Map.of("StringEquals", Map.of("elasticmapreduce:ExecutionRoleArn", role)))));
+    }
+
     /** The CDK grants {@code ecs:RunTask} on {@code <family>:*} without its fix's feature flag. */
     @Test
     void aGrantOnEveryRevisionOfAFamilyCovers() throws Exception {

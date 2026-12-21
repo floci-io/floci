@@ -78,7 +78,7 @@ class SsmShellExecutionBudgetIntegrationTest extends SsmCommandIntegrationFixtur
                     () -> commandService.listCommands(null, instance, REGION));
             assertAll("refuse before any allocation or dispatch",
                     () -> assertEquals(400, response.statusCode()),
-                    () -> assertEquals("InvalidParameters", response.jsonPath().getString("__type")),
+                    () -> assertEquals(refusal(json), response.jsonPath().getString("__type")),
                     () -> assertTrue(commands.isEmpty()),
                     () -> verifyNoInteractions(executor));
             request.withObject("Parameters").putArray("executionTimeout").add("5");
@@ -103,13 +103,21 @@ class SsmShellExecutionBudgetIntegrationTest extends SsmCommandIntegrationFixtur
             Response response = call("AmazonSSM.SendCommand", request);
             assertAll("parameters conversion must not discard the explicit limit",
                     () -> assertEquals(400, response.statusCode()),
-                    () -> assertEquals("InvalidParameters", response.jsonPath().getString("__type")),
+                    () -> assertEquals(refusal(commands), response.jsonPath().getString("__type")),
                     () -> assertTrue(RequestScopes.callAs(ACCOUNT, REGION,
                             () -> commandService.listCommands(null, instance, REGION)).isEmpty()),
                     () -> verifyNoInteractions(executor));
         } finally {
             cleanup(instance);
         }
+    }
+
+    /**
+     * How a parameter value given as {@code json} is refused: one that is not the list the model gives a parameter's
+     * values as, by the body check before SendCommand reads it, any other by SendCommand itself.
+     */
+    private static String refusal(String json) {
+        return json.startsWith("[") || "null".equals(json) ? "InvalidParameters" : "SerializationException";
     }
 
     @ParameterizedTest

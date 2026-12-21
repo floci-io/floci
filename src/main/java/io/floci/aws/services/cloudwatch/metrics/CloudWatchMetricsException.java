@@ -23,12 +23,34 @@ class CloudWatchMetricsException extends AwsException {
     }
 
     static CloudWatchMetricsException missingParameter(String parameter) {
-        return new CloudWatchMetricsException("MissingParameter", "MissingRequiredParameterException",
-                "The parameter " + parameter + " is required.", 400);
+        return missingParameterMessage("The parameter " + parameter + " is required.");
+    }
+
+    static CloudWatchMetricsException noMetricDatum() {
+        return missingParameterMessage("At least one MetricDatum object must be present in the request.");
+    }
+
+    private static CloudWatchMetricsException missingParameterMessage(String message) {
+        return new CloudWatchMetricsException("MissingParameter", "MissingRequiredParameterException", message, 400);
+    }
+
+    static CloudWatchMetricsException valueWithStatisticValues(String memberPath) {
+        return invalidParameterCombination("The parameters " + memberPath + ".Value and " + memberPath
+                + ".StatisticValues are mutually exclusive and you have specified both.");
     }
 
     static CloudWatchMetricsException invalidParameterValue(String message) {
         return new CloudWatchMetricsException("InvalidParameterValue", "InvalidParameterValueException", message, 400);
+    }
+
+    /**
+     * A request its operation's validation refuses, where the body names the shape in its Coral namespace,
+     * {@code com.amazon.coral.validate#ValidationException}, as recorded for the resource metrics configuration
+     * operations.
+     */
+    static CloudWatchMetricsException validationError(String message) {
+        return new CloudWatchMetricsException("ValidationError", "com.amazon.coral.validate#ValidationException",
+                message, 400);
     }
 
     static CloudWatchMetricsException invalidParameterCombination(String message) {

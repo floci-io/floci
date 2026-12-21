@@ -1,5 +1,6 @@
 package io.floci.aws.services.mwaa.proxy;
 
+import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -58,10 +59,6 @@ public class MwaaWebProxy {
     // slow Docker execs cannot occupy the Vert.x worker pool the rest of the emulator uses.
     private static final String CLI_WORKER_POOL_NAME = "mwaa-cli";
     private static final int CLI_WORKER_POOL_SIZE = 4;
-
-    private static final List<String> HOP_BY_HOP_HEADERS = List.of(
-            "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailers",
-            "proxy-authorization", "proxy-authenticate");
 
     private final String environmentName;
     private final Vertx vertx;
@@ -286,36 +283,8 @@ public class MwaaWebProxy {
     }
 
     private void forward(HttpServerRequest req) {
-        req.bodyHandler(body -> {
-            RequestOptions opts = new RequestOptions()
-                    .setHost(backendHost)
-                    .setPort(backendPort)
-                    .setURI(req.uri())
-                    .setMethod(req.method());
-            client.request(opts)
-                    .onSuccess(clientReq -> {
-                        req.headers().forEach(h -> {
-                            if (!HOP_BY_HOP_HEADERS.contains(h.getKey().toLowerCase())) {
-                                clientReq.putHeader(h.getKey(), h.getValue());
-                            }
-                        });
-                        clientReq.putHeader("Host", backendHost + ":" + backendPort);
-                        clientReq.send(body)
-                                .onSuccess(resp -> {
-                                    req.response().setStatusCode(resp.statusCode());
-                                    resp.headers().forEach(h -> {
-                                        if (!HOP_BY_HOP_HEADERS.contains(h.getKey().toLowerCase())) {
-                                            req.response().putHeader(h.getKey(), h.getValue());
-                                        }
-                                    });
-                                    resp.body()
-                                            .onSuccess(req.response()::end)
-                                            .onFailure(err -> req.response().setStatusCode(502).end("Body error"));
-                                })
-                                .onFailure(err -> req.response().setStatusCode(502).end("Bad gateway"));
-                    })
-                    .onFailure(err -> req.response().setStatusCode(503).end("Service unavailable"));
-        });
+        req.bodyHandler(body -> HttpRelay.forward(client, req, body, backendHost, backendPort,
+                HttpRelay.endToEnd(req.headers())));
     }
 
     static String extractBearerToken(String authorizationHeader) {

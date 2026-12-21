@@ -4,8 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -13,6 +11,8 @@ import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.ssm.SsmCommandService;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 
@@ -160,6 +160,22 @@ class CodeDeployServicePersistenceTest {
 
         CodeDeployService reloaded = serviceWithStorage(storage);
         assertEquals(List.of(), reloaded.listTagsForResource(arn));
+    }
+
+    @Test
+    void deregisteredRecordsSavedByOlderVersionsDoNotBlockReRegistration() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        CodeDeployService first = serviceWithStorage(storage);
+        first.registerOnPremisesInstance(REGION, "old-host", "arn:aws:sts::000000000000:session/s", null);
+        first.registerOnPremisesInstance(REGION, "live-host", "arn:aws:sts::000000000000:session/s", null);
+        // Older versions kept the record on deregister, marked Deregistered.
+        first.getOnPremisesInstance(REGION, "old-host").setRegistrationStatus("Deregistered");
+
+        CodeDeployService reloaded = serviceWithStorage(storage);
+
+        assertEquals(List.of("live-host"), reloaded.listOnPremisesInstances(REGION, null, null));
+        assertNotNull(reloaded.registerOnPremisesInstance(REGION, "old-host",
+                "arn:aws:sts::000000000000:session/s", null));
     }
 
     private static CodeDeployService serviceWithStorage(StorageFactory storage) {

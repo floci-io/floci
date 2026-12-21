@@ -28,6 +28,7 @@ public class SamplingRule {
     private String urlPath;
     private Integer version;
     private Map<String, String> attributes = new LinkedHashMap<>();
+    private Map<String, String> tags = new LinkedHashMap<>();
     private long createdAt;
     private long modifiedAt;
 
@@ -50,6 +51,7 @@ public class SamplingRule {
         copy.urlPath = urlPath;
         copy.version = version;
         copy.attributes = new LinkedHashMap<>(attributes);
+        copy.tags = new LinkedHashMap<>(tags);
         copy.createdAt = createdAt;
         copy.modifiedAt = modifiedAt;
         return copy;
@@ -157,6 +159,14 @@ public class SamplingRule {
 
     public void setAttributes(Map<String, String> attributes) {
         this.attributes = attributes == null ? new LinkedHashMap<>() : attributes;
+    }
+
+    public Map<String, String> getTags() {
+        return tags;
+    }
+
+    public void setTags(Map<String, String> tags) {
+        this.tags = tags == null ? new LinkedHashMap<>() : tags;
     }
 
     public long getCreatedAt() {

@@ -10,7 +10,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupConfigurationRequest;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
@@ -37,6 +36,7 @@ import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.StorageBackend;
 import io.smallrye.common.vertx.VertxContext;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -44,11 +44,13 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
-import java.io.BufferedReader;
-import java.io.ByteArrayInputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -76,6 +78,7 @@ public class AthenaService {
     private static final Pattern DUCKDB_TIMESTAMP = Pattern.compile(
             "(\\d{4,}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?");
     private static final String DUCKDB_UTC_OFFSET = "+00";
+    private static final DateTimeFormatter DUCKDB_SECONDS = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     public static final String DEFAULT_CATALOG = "AwsDataCatalog";
     private static final String DEFAULT_OUTPUT_BUCKET = "floci-athena-results";
     private static final String DEFAULT_WORKGROUP = "primary";
@@ -108,6 +111,17 @@ public class AthenaService {
     private static final Pattern RESULT_STATEMENT_PATTERN = Pattern.compile(
             "^(?:SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|VALUES)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    /**
+     * The writes to an Iceberg table the engine runs, by their first word, with the type floci-duck admits each as.
+     * The C API names no type for {@code MERGE INTO}, so floci-duck calls it {@code MERGE_INTO}. A {@code CREATE} is
+     * admitted only as a {@code CREATE TABLE AS} (see {@link #engineStatementTypes}).
+     */
+    private static final Map<String, String> ENGINE_STATEMENT_TYPES = Map.of(
+            "INSERT", "INSERT",
+            "UPDATE", "UPDATE",
+            "DELETE", "DELETE",
+            "MERGE", "MERGE_INTO");
+    private static final Pattern FIRST_WORD = Pattern.compile("^([A-Za-z]+)\\b");
 
     private final StorageBackend<String, QueryExecution> queryStore;
     private final StorageBackend<String, WorkGroup> workGroupStore;
@@ -337,7 +351,8 @@ public class AthenaService {
                         }
                         // floci-duck runs a query that returns rows as COPY (<query>) TO ... on one line, so a line
                         // comment ending the query would comment out the ) TO ... after it; a line break ends it.
-                        duckClient.execute(duckQuery + "\n", setupDdl, outputLocation, accountId);
+                        duckClient.execute(duckQuery + "\n", setupDdl, outputLocation, accountId,
+                                outputLocation != null ? List.of() : engineStatementTypes(duckQuery));
                         if (outputLocation != null) {
                             resultColumnTypeStore.put(id, describeColumnTypes(duckQuery, setupDdl, accountId));
                         }
@@ -843,11 +858,42 @@ public class AthenaService {
         return RESULT_STATEMENT_PATTERN.matcher(statementText(query)).find();
     }
 
+    /**
+     * The type floci-duck has to admit {@code statement} as, when it returns no rows and so runs on its own rather than
+     * inside a result {@code COPY}: none for a statement of another kind, which floci-duck then admits only as a
+     * {@code SELECT} and otherwise refuses, failing the query.
+     */
+    static List<String> engineStatementTypes(String statement) {
+        String text = statementText(statement);
+        Matcher word = FIRST_WORD.matcher(text);
+        if (!word.find()) {
+            return List.of();
+        }
+        String first = word.group(1).toUpperCase(Locale.ROOT);
+        if (first.equals("CREATE")) {
+            // Only a CREATE TABLE AS reaches the engine as Athena SQL; any other CREATE (a schema, a macro, a
+            // secret) is DuckDB's own and stays refused.
+            return AthenaHiveDdl.isCreateTableAs(text) ? List.of("CREATE") : List.of();
+        }
+        String type = ENGINE_STATEMENT_TYPES.get(first);
+        return type == null ? List.of() : List.of(type);
+    }
+
+    private static int lineEnd(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == '\n' || text.charAt(i) == '\r') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     private static String statementText(String query) {
         String statement = query == null ? "" : query.stripLeading();
         while (true) {
             if (statement.startsWith("--")) {
-                int lineEnd = statement.indexOf('\n');
+                // A line comment ends at a carriage return as at a line feed, in Trino as in DuckDB.
+                int lineEnd = lineEnd(statement);
                 statement = lineEnd >= 0 ? statement.substring(lineEnd + 1).stripLeading() : "";
                 continue;
             }
@@ -1484,6 +1530,9 @@ public class AthenaService {
     }
 
     static String athenaType(String duckType) {
+        if (ZonedTimestampTypes.zoneOf(duckType.trim()) != null) {
+            return "timestamp with time zone";
+        }
         String type = duckType.toUpperCase(Locale.ROOT).trim();
         if (type.endsWith("[]")) {
             return "array";
@@ -1541,37 +1590,30 @@ public class AthenaService {
     }
 
     private ResultSet parseCsv(byte[] data, List<String> columnTypes) {
-        List<ResultSet.Row> rows = new ArrayList<>();
-        List<ResultSet.ColumnInfo> columns = new ArrayList<>();
-
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(new ByteArrayInputStream(data), StandardCharsets.UTF_8))) {
-
-            String headerLine = reader.readLine();
-            if (headerLine == null) {
-                return emptyResultSet();
-            }
-
-            String[] headers = CsvParser.parseLine(headerLine).toArray(String[]::new);
-            List<String> athenaTypes = new ArrayList<>();
-            for (int i = 0; i < headers.length; i++) {
-                ResultSet.ColumnInfo column = columnInfo(headers[i],
-                        i < columnTypes.size() ? columnTypes.get(i) : "VARCHAR");
-                columns.add(column);
-                athenaTypes.add(column.getType());
-            }
-
-            // Header row is included in GetQueryResults per AWS spec
-            rows.add(toRow(headers, List.of()));
-
-            String line;
-            while ((line = reader.readLine()) != null) {
-                rows.add(toRow(CsvParser.parseLine(line).toArray(String[]::new), athenaTypes));
-            }
-        } catch (Exception e) {
-            LOG.debugv("CSV parse error: {0}", e.getMessage());
+        List<List<String>> records = CsvParser.parseRecordsWithNulls(new String(data, StandardCharsets.UTF_8));
+        if (records.isEmpty()) {
+            return emptyResultSet();
         }
 
+        List<ResultSet.Row> rows = new ArrayList<>();
+        List<ResultSet.ColumnInfo> columns = new ArrayList<>();
+        String[] headers = records.getFirst().toArray(String[]::new);
+        List<String> athenaTypes = new ArrayList<>();
+        List<ZoneId> zones = new ArrayList<>();
+        for (int i = 0; i < headers.length; i++) {
+            String duckType = i < columnTypes.size() ? columnTypes.get(i) : "VARCHAR";
+            ResultSet.ColumnInfo column = columnInfo(headers[i], duckType);
+            columns.add(column);
+            athenaTypes.add(column.getType());
+            zones.add(displayZone(duckType));
+        }
+
+        // Header row is included in GetQueryResults per AWS spec
+        rows.add(toRow(headers, List.of(), List.of()));
+
+        for (List<String> values : records.subList(1, records.size())) {
+            rows.add(toRow(values.toArray(String[]::new), athenaTypes, zones));
+        }
         return new ResultSet(rows, new ResultSet.ResultSetMetadata(columns));
     }
 
@@ -1615,14 +1657,18 @@ public class AthenaService {
         return type;
     }
 
-    /** One result row, each value rendered as Athena renders a value of its column's type. */
-    private ResultSet.Row toRow(String[] values, List<String> athenaTypes) {
+    /**
+     * One result row, each value rendered as Athena renders a value of its column's type, and in the zone its
+     * column's type carries: {@code zones} holds that zone, or null, for each column.
+     */
+    private ResultSet.Row toRow(String[] values, List<String> athenaTypes, List<ZoneId> zones) {
         List<ResultSet.Datum> data = new ArrayList<>();
         for (int i = 0; i < values.length; i++) {
             String type = i < athenaTypes.size() ? athenaTypes.get(i) : "varchar";
+            ZoneId zone = i < zones.size() ? zones.get(i) : null;
             data.add(new ResultSet.Datum(switch (type) {
                 case "timestamp" -> athenaTimestamp(values[i]);
-                case "timestamp with time zone" -> athenaTimestampWithTimeZone(values[i]);
+                case "timestamp with time zone" -> athenaTimestampWithTimeZone(values[i], zone);
                 default -> values[i];
             }));
         }
@@ -1665,16 +1711,58 @@ public class AthenaService {
      *
      * <p>DuckDB writes the session's offset, {@code 2026-03-14 09:30:00+00}. A query's session is pinned to
      * UTC, Athena's own zone ({@link TrinoSqlCompatibility#FUNCTION_MACROS}), so that is the only offset
-     * rendered; a value with another one keeps DuckDB's form. Trino renders a value in the zone it was written with, which
-     * DuckDB's type does not keep, so a value Athena shows as {@code 17:22:50.000 +09:00} is shown here
-     * as the same instant in UTC.
+     * read; a value with another one keeps DuckDB's form. Trino renders a value in the zone it was written
+     * with, {@code 17:22:50.000 Asia/Tokyo} or {@code 17:22:50.000 +09:00}. DuckDB's value holds the instant
+     * alone, so that zone is {@code zone}, the one the column's type carries ({@link ZonedTimestampTypes}), and
+     * the time is moved to it here. A column whose type carries none (null) is shown in UTC.
      */
-    static String athenaTimestampWithTimeZone(String value) {
+    static String athenaTimestampWithTimeZone(String value, ZoneId zone) {
         if (value == null || !value.endsWith(DUCKDB_UTC_OFFSET)) {
             return value;
         }
         String time = value.substring(0, value.length() - DUCKDB_UTC_OFFSET.length());
-        return DUCKDB_TIMESTAMP.matcher(time).matches() ? athenaTimestamp(time) + " UTC" : value;
+        if (!DUCKDB_TIMESTAMP.matcher(time).matches()) {
+            return value;
+        }
+        String zoned = zone == null ? null : atZone(time, zone);
+        return zoned != null ? athenaTimestamp(zoned) + " " + zone.getId() : athenaTimestamp(time) + " UTC";
+    }
+
+    /**
+     * The zone the DuckDB type {@code duckType} carries, to show its values in; null when it carries none or
+     * this JVM knows no such zone, which leaves the column in UTC. A name is matched in any letter case, as
+     * floci-duck and Trino match it, and shown as the zone database spells it.
+     */
+    static ZoneId displayZone(String duckType) {
+        String zone = ZonedTimestampTypes.zoneOf(duckType.trim());
+        if (zone == null) {
+            return null;
+        }
+        try {
+            return ZoneId.of(zone);
+        } catch (DateTimeException e) {
+            Optional<String> known = ZonedTimestampTypes.databaseSpelling(zone);
+            if (known.isEmpty()) {
+                LOG.debugv(e, "Showing a {0} column in UTC: {1} is not a zone this JVM knows", duckType, zone);
+            }
+            return known.map(ZoneId::of).orElse(null);
+        }
+    }
+
+    /** The UTC wall time {@code time}, in DuckDB's form, as the wall time of {@code zone}; null when it cannot be read. */
+    private static String atZone(String time, ZoneId zone) {
+        int fractionAt = time.indexOf('.');
+        String seconds = fractionAt < 0 ? time : time.substring(0, fractionAt);
+        try {
+            LocalDateTime moved = LocalDateTime.parse(seconds, DUCKDB_SECONDS)
+                    .atOffset(ZoneOffset.UTC)
+                    .atZoneSameInstant(zone)
+                    .toLocalDateTime();
+            return DUCKDB_SECONDS.format(moved) + (fractionAt < 0 ? "" : time.substring(fractionAt));
+        } catch (DateTimeException e) {
+            LOG.debugv(e, "Showing {0} in UTC: the time is out of range in {1}", time, zone);
+            return null;
+        }
     }
 
     private String extractBucket(String s3Path) {

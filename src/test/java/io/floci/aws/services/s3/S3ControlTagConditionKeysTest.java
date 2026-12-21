@@ -1,23 +1,17 @@
 package io.floci.aws.services.s3;
 
-import jakarta.ws.rs.core.MultivaluedHashMap;
-import jakarta.ws.rs.core.MultivaluedMap;
+import io.floci.aws.core.common.RequestSigning;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class S3ControlTagConditionKeysTest {
-
-    private static final String TAGS = "<TagResourceRequest><Tags>"
-            + "<Tag><Key>Owner</Key><Value>team</Value></Tag>"
-            + "<Tag><Key>Env</Key><Value>dev</Value></Tag>"
-            + "</Tags></TagResourceRequest>";
 
     @Test
     void resourceAccountCoverageComesFromTheActionTable() {
@@ -29,26 +23,35 @@ class S3ControlTagConditionKeysTest {
         assertFalse(S3ControlTagConditionKeys.takes(null, "s3:ResourceAccount"));
     }
 
+    /** The S3 user guide's "You can use either the aws:ResourceAccount or s3:ResourceAccount condition key". */
     @Test
-    void tagResourceTakesEachTagOfItsBodyAndTheirKeys() {
-        assertEquals(Map.of("aws:RequestTag/Owner", List.of("team"), "aws:RequestTag/Env", List.of("dev"),
-                        "aws:TagKeys", List.of("Owner", "Env")),
-                S3ControlTagConditionKeys.conditions("s3:TagResource", () -> TAGS, new MultivaluedHashMap<>()));
+    void theKeysTheGuideEquatesWithAGlobalKeyComeFromTheTable() {
+        assertEquals(Map.of("s3:ResourceAccount", "aws:ResourceAccount"), S3ControlTagConditionKeys.equatedKeys());
+    }
+
+    /**
+     * The pages' "REST-QUERY-STRING is the s3:authType value for query strings, and POST is the s3:authType value for
+     * POST", "\"AWS4-HMAC-SHA256\" identifies Signature Version 4", and of a request signed in its Authorization header
+     * "you can use either AWS Signature Version 4 or AWS Signature Version 4A".
+     */
+    @Test
+    void theSigningKeysComeFromTheTable() {
+        Map<String, S3ControlTagConditionKeys.SigningKey> signing = S3ControlTagConditionKeys.signingKeys();
+        assertEquals(Map.of(RequestSigning.AUTHORIZATION_HEADER, "REST-HEADER", RequestSigning.QUERY_STRING,
+                "REST-QUERY-STRING", RequestSigning.POST_FORM, "POST"), signing.get("s3:authType").values());
+        assertEquals(TimeUnit.MILLISECONDS, signing.get("s3:signatureAge").unit());
+        assertEquals("x-amz-content-sha256", signing.get("s3:x-amz-content-sha256").header());
+        assertEquals(Set.of("x-amz-content-sha256"), S3ControlTagConditionKeys.signingHeaders());
+        assertEquals(Map.of("4", "AWS4-HMAC-SHA256", "4A", "AWS4-ECDSA-P256-SHA256"),
+                signing.get("s3:x-amz-content-sha256").signatureVersions());
+        assertEquals(Map.of("2", "AWS", "4", "AWS4-HMAC-SHA256"), signing.get("s3:signatureversion").values());
+        assertTrue(S3ControlTagConditionKeys.takes("s3:GetObject", "s3:authType"));
+        assertFalse(S3ControlTagConditionKeys.takes("s3:GetBucketObjectLockConfiguration", "s3:x-amz-content-sha256"));
     }
 
     @Test
-    void untagResourceTakesTheKeysItsQueryNamesAndNoRequestTag() {
-        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
-        query.addAll("tagKeys", "Owner", "Env");
-        assertEquals(Map.of("aws:TagKeys", List.of("Owner", "Env")),
-                S3ControlTagConditionKeys.conditions("s3:UntagResource", () -> TAGS, query));
-    }
-
-    @Test
-    void aRequestCarryingNoTagsAndAnActionTakingNoKeyGetNothing() {
-        assertNull(S3ControlTagConditionKeys.conditions("s3:TagResource", () -> "", new MultivaluedHashMap<>()));
-        assertNull(S3ControlTagConditionKeys.conditions("s3:UntagResource", () -> "", new MultivaluedHashMap<>()));
-        assertNull(S3ControlTagConditionKeys.conditions("s3:ListAccessPoints", () -> TAGS,
-                new MultivaluedHashMap<>()));
+    void noActionTakesARequestTagKeyFromThisTable() {
+        assertFalse(S3ControlTagConditionKeys.takes("s3:TagResource", "aws:RequestTag/${TagKey}"));
+        assertFalse(S3ControlTagConditionKeys.takes("s3:UntagResource", "aws:TagKeys"));
     }
 }

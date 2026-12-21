@@ -601,7 +601,7 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         // termination and two devices that are not; the second finds no capacity left, so the
         // fleet undoes the first.
         request(account, "CreateFleet", "Type", "instant",
-                "LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", template,
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template,
                 "TargetCapacitySpecification.TotalTargetCapacity", "2",
                 "TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .post("/").then().statusCode(400)

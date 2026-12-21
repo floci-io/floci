@@ -4,6 +4,7 @@ import io.restassured.path.xml.XmlPath;
 import io.restassured.path.xml.element.Node;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import org.awaitility.core.ConditionTimeoutException;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.DeleteStackRequest;
 import software.amazon.awssdk.services.cloudformation.model.DescribeStacksRequest;
@@ -12,11 +13,14 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -93,7 +97,16 @@ public final class CfnStackWaits {
     }
 
     public static StackState awaitStatus(String stackName, String expectedStatus, String authorization) {
-        long deadline = System.currentTimeMillis() + 10_000;
+        return awaitStatus(stackName, expectedStatus, authorization, Duration.ofSeconds(10));
+    }
+
+    /** Like {@link #awaitStatus(String, String)}, with a caller-supplied timeout. */
+    public static StackState awaitStatusWithin(String stackName, String expectedStatus, Duration timeout) {
+        return awaitStatus(stackName, expectedStatus, null, timeout);
+    }
+
+    private static StackState awaitStatus(String stackName, String expectedStatus, String authorization, Duration timeout) {
+        long deadline = System.currentTimeMillis() + timeout.toMillis();
         StackState last = new StackState(null, "");
         while (System.currentTimeMillis() < deadline) {
             RequestSpecification request = given()
@@ -121,7 +134,7 @@ public final class CfnStackWaits {
                 throw new AssertionError("Interrupted while waiting for stack " + stackName, e);
             }
         }
-        fail("Stack " + stackName + " did not reach " + expectedStatus + " within ten seconds, last: " + last);
+        fail("Stack " + stackName + " did not reach " + expectedStatus + " within " + timeout + ", last: " + last);
         return last;
     }
 
@@ -131,9 +144,12 @@ public final class CfnStackWaits {
         return await("Stack " + stackName + " to reach " + expectedStatus)
                 .atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(50))
                 .until(() -> describeStack(client, request),
-                        stack -> hasExpectedStatus(stackName, expectedStatus,
-                        new StackState(stack.stackStatusAsString(),
-                                stack.stackStatusReason() == null ? "" : stack.stackStatusReason())));
+                        stack -> hasExpectedStatus(stackName, expectedStatus, stateOf(stack)));
+    }
+
+    private static StackState stateOf(Stack stack) {
+        return new StackState(stack.stackStatusAsString(),
+                stack.stackStatusReason() == null ? "" : stack.stackStatusReason());
     }
 
     /** Creates {@code stackName} from {@code template} through the SDK and waits for {@code expectedStatus}. */
@@ -161,7 +177,8 @@ public final class CfnStackWaits {
             return;
         }
         String stackId = stack.stackId();
-        client.deleteStack(DeleteStackRequest.builder().stackName(stackId).build());
+        String token = UUID.randomUUID().toString();
+        client.deleteStack(DeleteStackRequest.builder().stackName(stackId).clientRequestToken(token).build());
         awaitStatus(client, stackId, "DELETE_COMPLETE");
     }
 
@@ -250,11 +267,27 @@ public final class CfnStackWaits {
         return child == null ? "" : child.value();
     }
 
+    /**
+     * Deletes the stack by name, waits for the name to disappear, and checks the retained stack by ID.
+     * A {@code null} authorization sends all requests unsigned.
+     */
+    public static void deleteStackAndVerifyStatus(String stackName, String stackId, String authorization) {
+        deleteStack(stackName, authorization);
+        XmlPath retained = CfnRequests.describe(stackId, authorization);
+        assertThat(retained.getString("DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus"),
+                equalTo("DELETE_COMPLETE"));
+    }
+
     public static void deleteStack(String stackName) {
         deleteStack(stackName, null);
     }
 
     public static void deleteStack(String stackName, String authorization) {
+        deleteStack(stackName, authorization, Duration.ofSeconds(10));
+    }
+
+    /** Deletes in the caller's account and waits up to the specified duration for the stack name to disappear. */
+    public static void deleteStack(String stackName, String authorization, Duration deadline) {
         RequestSpecification request = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DeleteStack")
@@ -263,7 +296,7 @@ public final class CfnStackWaits {
             request.header("Authorization", authorization);
         }
         request.when().post("/").then().statusCode(200);
-        awaitStackDeleted(stackName, authorization);
+        awaitStackDeleted(stackName, authorization, deadline);
     }
 
     /**
@@ -286,37 +319,42 @@ public final class CfnStackWaits {
     }
 
     /**
-     * Waits until DescribeStacks answers 400, which is how a missing stack is reported. Fails on
-     * DELETE_FAILED or after ten seconds.
+     * Waits until DescribeStacks reports ValidationError for this missing stack. Fails on
+     * other errors, DELETE_FAILED or after ten seconds.
      */
     public static void awaitStackDeleted(String stackName) {
         awaitStackDeleted(stackName, null);
     }
 
     public static void awaitStackDeleted(String stackName, String authorization) {
-        long deadline = System.currentTimeMillis() + 10_000;
-        String body = "";
-        while (System.currentTimeMillis() < deadline) {
-            RequestSpecification request = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName);
-            if (authorization != null) {
-                request.header("Authorization", authorization);
-            }
-            Response response = request.when().post("/");
-            body = response.asString();
-            assertThat(body, not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
-            if (response.statusCode() == 400) {
-                return;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted while waiting for stack " + stackName + " to be deleted", e);
-            }
+        awaitStackDeleted(stackName, authorization, Duration.ofSeconds(10));
+    }
+
+    static void awaitStackDeleted(String stackName, String authorization, Duration deadline) {
+        AtomicReference<String> lastResponse = new AtomicReference<>("No completed DescribeStacks response");
+        Response response;
+        try {
+            response = await("DescribeStacks to stop resolving " + stackName)
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(deadline)
+                    .until(() -> {
+                        RequestSpecification request = given()
+                                .contentType("application/x-www-form-urlencoded")
+                                .formParam("Action", "DescribeStacks")
+                                .formParam("StackName", stackName);
+                        if (authorization != null) {
+                            request.header("Authorization", authorization);
+                        }
+                        Response probe = request.when().post("/");
+                        lastResponse.set(probe.asString());
+                        assertThat(probe.asString(), not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
+                        return probe;
+                    }, probe -> probe.statusCode() != 200);
+        } catch (ConditionTimeoutException timeout) {
+            throw new AssertionError("Stack " + stackName + " was not deleted: " + lastResponse.get(), timeout);
         }
-        fail("Stack " + stackName + " was not deleted within ten seconds: " + body);
+        response.then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message",
+                        equalTo("Stack with id " + stackName + " does not exist"));
     }
 }

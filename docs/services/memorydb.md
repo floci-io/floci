@@ -63,6 +63,26 @@ snapshot and multi-Region cluster when it names them. The reference lists no ACL
 `CreateUser`, so a new ACL is checked on the users its `UserNames` lists, and a new user, or an ACL
 listing none, on `*`.
 
+A user whose authentication mode is IAM signs in only when the credential that signed its token may
+connect, as the MemoryDB guide says: "The IAM identity needs an associated policy to grant the
+`memorydb:Connect` action to the MemoryDB cluster and MemoryDB user". The proxy checks
+`memorydb:Connect` on the cluster's ARN and on the user's, with each one's tags as
+`aws:ResourceTag/<key>`, and the token's long-term key has to belong to the cluster's account. The
+guide says only that "IAM authentication doesn't support all global condition context keys", naming
+none, so Floci gives the check no `aws:SourceIp`.
+
+## Request bodies
+
+Every management request body of an operation Floci serves is checked against botocore's MemoryDB
+request shapes, vendored by `tools/aws/regen_memorydb_shapes.py`, before it is read; an operation
+Floci does not serve is answered with `UnknownOperationException` whatever its body holds. A boolean
+member given anything but a JSON boolean or the text `true` or `false` in any case, such as
+`"TLSEnabled": 1`, is refused with `SerializationException`, so it cannot create a cluster as `true`
+while its condition key, `memorydb:TLSEnabled`, carries no value. A structure, list or map of the
+wrong kind is refused the same way. MemoryDB's own wording for this error has not been measured;
+Floci answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be converted to a
+Boolean` for a number.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -116,7 +136,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      FLOCI_SERVICES_DOCKER_NETWORK: my-project_default
+      FLOCI_DOCKER_NETWORK: my-project_default
 ```
 
 ## Examples

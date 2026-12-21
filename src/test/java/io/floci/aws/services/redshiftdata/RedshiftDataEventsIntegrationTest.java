@@ -51,7 +51,7 @@ class RedshiftDataEventsIntegrationTest {
                 "detail", Map.of("statementName", List.of(name))));
         String queue = createRuleAndQueue(ACCOUNT, name, pattern);
         String otherQueue = createRuleAndQueue(OTHER_ACCOUNT, name, pattern);
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:" + ACCOUNT + ":cluster:analytics",
                 "localhost", 5439, "dev", "admin", "password"));
         when(factory.open(any())).thenThrow(new SQLException("connection refused"));

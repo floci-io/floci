@@ -79,26 +79,30 @@ public class CodeArtifactCargoController {
     private final CodeArtifactCargoExternalConnectionImporter externalConnectionImporter;
     private final CodeArtifactCargoUpstreamRepositoryImporter upstreamRepositoryImporter;
     private final ObjectMapper mapper;
+    private final CodeArtifactPackageAuthorizer packageAuthorizer;
 
     @Inject
     public CodeArtifactCargoController(CodeArtifactService service, KellnrSidecarClient kellnr,
             CodeArtifactCargoExternalConnectionImporter externalConnectionImporter,
-            CodeArtifactCargoUpstreamRepositoryImporter upstreamRepositoryImporter, ObjectMapper mapper) {
+            CodeArtifactCargoUpstreamRepositoryImporter upstreamRepositoryImporter, ObjectMapper mapper,
+            CodeArtifactPackageAuthorizer packageAuthorizer) {
         this.service = service;
         this.kellnr = kellnr;
         this.externalConnectionImporter = externalConnectionImporter;
         this.upstreamRepositoryImporter = upstreamRepositoryImporter;
         this.mapper = mapper;
+        this.packageAuthorizer = packageAuthorizer;
     }
 
-    private record RepositoryHandle(String repoId, String region, String owner, String publicBaseUrl) {
+    private record RepositoryHandle(String repoId, String region, String owner, String publicBaseUrl,
+                                    AuthorizationTokenScope token) {
     }
 
     @GET
     @Produces(MediaType.WILDCARD)
     public Response get(@Context HttpHeaders headers, @PathParam("domain") String domain,
                          @PathParam("repository") String repository, @PathParam("path") String path) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         AtomicBoolean leaseTransferred = new AtomicBoolean();
         try {
             return getWithLease(handle, domain, repository, path, leaseTransferred);
@@ -244,7 +248,7 @@ public class CodeArtifactCargoController {
         if (!PUBLISH_PATH.equals(path)) {
             return Response.status(404).build();
         }
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, false);
         try {
             return publishWithLease(handle, domain, repository, body);
         } finally {
@@ -287,6 +291,8 @@ public class CodeArtifactCargoController {
         if (crateLength > CodeArtifactService.MAX_ASSET_FILE_SIZE_BYTES) {
             return Response.status(413).build();
         }
+        packageAuthorizer.requirePublish(handle.token(), domain, repository, "cargo",
+                new CodeArtifactPackageAuthorizer.PackageName(null, metadata.name()));
         try {
             service.requireContainerBackedPackagePublishAllowed(handle.region(), domain, handle.owner(), repository,
                     "cargo", null, metadata.name());
@@ -363,7 +369,8 @@ public class CodeArtifactCargoController {
         kellnr.endUse(repoId);
     }
 
-    private RepositoryHandle requireRepository(HttpHeaders headers, String domain, String repository) {
+    /** The repository's handle, its read checked first when {@code read}; 401 for no live token. */
+    private RepositoryHandle requireRepository(HttpHeaders headers, String domain, String repository, boolean read) {
         String token = CodeArtifactTokenExtractor.extractToken(headers);
         // No WWW-Authenticate scheme challenge: unlike Maven/pypi/NuGet (genuinely Basic, per
         // AWS's own docs) or npm (genuinely Bearer), a real cargo client's own token has no named
@@ -371,6 +378,9 @@ public class CodeArtifactCargoController {
         // would misleadingly suggest a scheme real CodeArtifact doesn't actually expect for Cargo.
         AuthorizationTokenScope scope = service.resolveAuthorizationToken(token, domain)
                 .orElseThrow(() -> new NotAuthorizedException(Response.status(401).build()));
+        if (read) {
+            packageAuthorizer.requireRead(scope, domain, repository);
+        }
         String repoId;
         try {
             repoId = service.resolveContainerIdAndBeginUse("cargo", scope.region(), domain, scope.owner(), repository,
@@ -382,7 +392,7 @@ public class CodeArtifactCargoController {
             String endpoint = service.getRepositoryEndpoint(scope.region(), domain, scope.owner(), repository,
                     "cargo", null);
             String publicBaseUrl = endpoint.endsWith("/") ? endpoint.substring(0, endpoint.length() - 1) : endpoint;
-            return new RepositoryHandle(repoId, scope.region(), scope.owner(), publicBaseUrl);
+            return new RepositoryHandle(repoId, scope.region(), scope.owner(), publicBaseUrl, scope);
         } catch (RuntimeException e) {
             endUse(repoId);
             throw e;

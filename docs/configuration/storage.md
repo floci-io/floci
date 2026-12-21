@@ -41,9 +41,6 @@ This is a batch/replay guarantee, not a claim of hardware power-loss durability.
 | `FLOCI_STORAGE_PERSISTENT_PATH` | `./data` | Base directory for all persistent data |
 | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval (milliseconds) |
 
-!!! note "Code default vs shipped default"
-    The Java `@WithDefault` for `storage.mode` is `hybrid`, but the published Docker image ships with `memory` set in `application.yml`. Running the stock image gives you `memory` unless you set `FLOCI_STORAGE_MODE`.
-
 ### Journaled stores under `persistent` mode
 
 Most stores under `persistent` mode are rewritten in full on every change, which keeps the file
@@ -173,6 +170,7 @@ floci-aws-rds-a1b2c3         # RDS instance container and volume
 floci-aws-opensearch-b4c5d6  # OpenSearch domain container and volume
 floci-aws-msk-e7f8a9         # MSK cluster container and volume
 floci-aws-ecr-registry-data  # ECR shared registry volume (singleton)
+floci-aws-aps-cortex-data    # AMP shared Cortex volume (singleton, persistent storage modes only)
 ```
 
 ### Upgrading from a version that used the `floci-` prefix

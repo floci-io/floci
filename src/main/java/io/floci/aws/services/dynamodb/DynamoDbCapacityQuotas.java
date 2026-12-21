@@ -36,16 +36,21 @@ final class DynamoDbCapacityQuotas {
             if ("PAY_PER_REQUEST".equals(table.getBillingMode())) {
                 return NONE;
             }
-            ProvisionedThroughput throughput = table.getProvisionedThroughput();
-            Capacity total = new Capacity(throughput.getReadCapacityUnits(), throughput.getWriteCapacityUnits());
+            Capacity total = of(table.getProvisionedThroughput());
             for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
                 total = total.plus(of(gsi.getProvisionedThroughput()));
             }
             return total;
         }
 
+        // A change still UPDATING holds the larger of the old and the new capacity.
         private static Capacity of(ProvisionedThroughput throughput) {
-            return new Capacity(throughput.getReadCapacityUnits(), throughput.getWriteCapacityUnits());
+            return new Capacity(held(throughput.getReadCapacityUnits(), throughput.getPendingReadCapacityUnits()),
+                    held(throughput.getWriteCapacityUnits(), throughput.getPendingWriteCapacityUnits()));
+        }
+
+        private static long held(long current, Long pending) {
+            return pending != null ? Math.max(current, pending) : current;
         }
 
         Capacity plus(Capacity other) {
@@ -79,9 +84,9 @@ final class DynamoDbCapacityQuotas {
                                           List<GlobalSecondaryIndex> creates, List<String> deletes,
                                           List<GsiThroughputUpdate> updates, Capacity reserved, String region) {
         Capacity current = Capacity.of(table);
-        ProvisionedThroughput tableThroughput = table.getProvisionedThroughput();
-        Capacity requested = new Capacity(read != null ? read : tableThroughput.getReadCapacityUnits(),
-                write != null ? write : tableThroughput.getWriteCapacityUnits());
+        Capacity tableHeld = Capacity.of(table.getProvisionedThroughput());
+        Capacity requested = new Capacity(read != null ? read : tableHeld.read(),
+                write != null ? write : tableHeld.write());
         for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
             if (!deletes.contains(gsi.getIndexName())) {
                 requested = requested.plus(updated(gsi, updates));

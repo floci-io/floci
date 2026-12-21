@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -62,8 +63,8 @@ class Ec2CredentialRetirementStorageTest {
             Instance instance = instance("i-retiring");
             instance.setIamInstanceProfileArn(profile);
             credentials.register(instance);
-            issued.add(credentials.get(instance, "worker", NOW).orElseThrow());
-            issued.add(credentials.get(instance, "worker", NOW.plusSeconds(3300)).orElseThrow());
+            issued.add(credentials.get(instance, "worker", RoleDelivery.IMDS_V2, NOW).orElseThrow());
+            issued.add(credentials.get(instance, "worker", RoleDelivery.IMDS_V2, NOW.plusSeconds(3300)).orElseThrow());
             issued.add(credentials.identity(instance, ACCOUNT, NOW).orElseThrow());
             issued.add(credentials.identity(instance, ACCOUNT, NOW.plusSeconds(3300)).orElseThrow());
             Ec2InstanceCredentials unrelated = clear ? new Ec2InstanceCredentials(iam) : credentials;
@@ -85,7 +86,7 @@ class Ec2CredentialRetirementStorageTest {
             assertTrue(iam.findSecretKey(issued.get(failedDeletion - 1).getAccessKeyId(),
                     issued.get(failedDeletion - 1).getSessionToken()).isEmpty());
             assertAll(
-                    () -> assertTrue(credentials.get(instance, "worker", NOW).isEmpty()),
+                    () -> assertTrue(credentials.get(instance, "worker", RoleDelivery.IMDS_V2, NOW).isEmpty()),
                     () -> assertTrue(credentials.identity(instance, ACCOUNT, NOW).isEmpty()),
                     () -> assertTrue(credentials.role(instance).isEmpty()),
                     () -> assertTrue(credentials.profile(instance).isEmpty()),

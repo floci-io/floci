@@ -18,5 +18,8 @@ public interface WafV2Resource {
 
     Map<String, String> getTags();
 
+    /** The token an update or a delete must give, which each change replaces. */
+    String getLockToken();
+
     void setLockToken(String lockToken);
 }

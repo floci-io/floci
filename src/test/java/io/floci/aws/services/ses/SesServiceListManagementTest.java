@@ -2,7 +2,6 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ses.model.Contact;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.ListManagementOptions;
@@ -11,6 +10,7 @@ import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.ses.model.Topic;
 import io.floci.aws.services.ses.model.TopicPreference;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;

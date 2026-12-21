@@ -2,6 +2,8 @@ package io.floci.aws.services.efs;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.efs.model.CreateFileSystemRequest;
 import io.floci.aws.services.efs.model.CreateMountTargetRequest;
 import io.floci.aws.services.efs.model.IpAddressType;
@@ -9,6 +11,7 @@ import io.floci.aws.services.efs.model.MountTarget;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -24,7 +27,8 @@ class EfsServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
+        service = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                EfsTestSubnets.ec2WithEverySubnet(REGION));
         fileSystemId = service.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId();
     }
 
@@ -34,6 +38,143 @@ class EfsServiceTest {
         request.setSubnetId(subnetId);
         request.setIpAddressType(type);
         return request;
+    }
+
+    private static Subnet subnetIn(String id, String vpcId, String zone) {
+        Subnet subnet = new Subnet();
+        subnet.setSubnetId(id);
+        subnet.setVpcId(vpcId);
+        subnet.setAvailabilityZone(zone);
+        subnet.setAvailabilityZoneId("use1-az1");
+        return subnet;
+    }
+
+    private EfsService serviceWith(Subnet... subnets) {
+        Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+        for (Subnet subnet : subnets) {
+            Mockito.when(ec2.requireSubnet(REGION, subnet.getSubnetId())).thenReturn(subnet);
+        }
+        return new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), ec2);
+    }
+
+    private static CreateMountTargetRequest mountTargetIn(String fileSystemId, String subnetId) {
+        CreateMountTargetRequest request = new CreateMountTargetRequest();
+        request.setFileSystemId(fileSystemId);
+        request.setSubnetId(subnetId);
+        return request;
+    }
+
+    @Test
+    void aOneZoneFileSystemRefusesASubnetOfAnotherZone() {
+        EfsService efs = serviceWith(subnetIn("subnet-a", "vpc-1", "us-east-1a"), subnetIn("subnet-b", "vpc-1", "us-east-1b"));
+        CreateFileSystemRequest oneZone = new CreateFileSystemRequest();
+        oneZone.setAvailabilityZoneName("us-east-1b");
+        String id = efs.createFileSystem(oneZone, REGION).getFileSystemId();
+
+        AwsException refused = assertThrows(AwsException.class, () -> efs.createMountTarget(mountTargetIn(id, "subnet-a"), REGION));
+
+        assertEquals("AvailabilityZonesMismatch", refused.getErrorCode());
+        assertEquals(0, efs.getFileSystem(REGION, id).getNumberOfMountTargets());
+        assertEquals("us-east-1b", efs.createMountTarget(mountTargetIn(id, "subnet-b"), REGION).getAvailabilityZoneName());
+    }
+
+    @Test
+    void theMountTargetsOfAFileSystemMustAllBeInOneVpc() {
+        EfsService efs = serviceWith(subnetIn("subnet-a", "vpc-1", "us-east-1a"), subnetIn("subnet-b", "vpc-1", "us-east-1b"),
+                subnetIn("subnet-c", "vpc-2", "us-east-1a"));
+        String id = efs.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId();
+        efs.createMountTarget(mountTargetIn(id, "subnet-a"), REGION);
+
+        efs.createMountTarget(mountTargetIn(id, "subnet-b"), REGION);
+        AwsException refused = assertThrows(AwsException.class, () -> efs.createMountTarget(mountTargetIn(id, "subnet-c"), REGION));
+
+        assertEquals("MountTargetConflict", refused.getErrorCode());
+        assertEquals(2, efs.getFileSystem(REGION, id).getNumberOfMountTargets());
+    }
+
+    @Test
+    void aFileSystemHasOneMountTargetPerAvailabilityZone() {
+        EfsService efs = serviceWith(subnetIn("subnet-a", "vpc-1", "us-east-1a"), subnetIn("subnet-a2", "vpc-1", "us-east-1a"),
+                subnetIn("subnet-b", "vpc-1", "us-east-1b"));
+        String id = efs.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId();
+        efs.createMountTarget(mountTargetIn(id, "subnet-a"), REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () -> efs.createMountTarget(mountTargetIn(id, "subnet-a2"), REGION));
+
+        assertEquals("MountTargetConflict", refused.getErrorCode());
+        assertEquals(1, efs.getFileSystem(REGION, id).getNumberOfMountTargets());
+        efs.createMountTarget(mountTargetIn(id, "subnet-b"), REGION);
+        assertEquals(2, efs.getFileSystem(REGION, id).getNumberOfMountTargets());
+    }
+
+    @Test
+    void anotherFileSystemMayHaveAMountTargetInTheSameZone() {
+        EfsService efs = serviceWith(subnetIn("subnet-a", "vpc-1", "us-east-1a"));
+        String first = efs.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId();
+        String second = efs.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId();
+        efs.createMountTarget(mountTargetIn(first, "subnet-a"), REGION);
+
+        assertEquals("us-east-1a", efs.createMountTarget(mountTargetIn(second, "subnet-a"), REGION).getAvailabilityZoneName());
+    }
+
+    @Test
+    void aTargetStoredWithTheMadeUpVpcAndZoneOfAnOlderVersionDoesNotBlockARealOne() {
+        EfsService efs = serviceWith(subnetIn("subnet-old", "vpc-12345678", "us-east-1a"),
+                subnetIn("subnet-new", "vpc-real", "us-east-1a"));
+        String id = efs.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId();
+        efs.createMountTarget(mountTargetIn(id, "subnet-old"), REGION);
+
+        assertEquals("vpc-real", efs.createMountTarget(mountTargetIn(id, "subnet-new"), REGION).getVpcId());
+    }
+
+    @Test
+    void aMissingFileSystemIsReportedBeforeAMissingSubnet() {
+        Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+        Mockito.when(ec2.requireSubnet(Mockito.anyString(), Mockito.anyString()))
+                .thenThrow(new AwsException("InvalidSubnetID.NotFound", "no such subnet", 400));
+        EfsService efs = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), ec2);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> efs.createMountTarget(mountTargetIn("fs-0123456789abcdef0", "subnet-unknown"), REGION));
+
+        assertEquals("FileSystemNotFound", refused.getErrorCode());
+    }
+
+    @Test
+    void mountTargetTakesTheZoneAndVpcOfItsSubnet() {
+        Subnet subnet = new Subnet();
+        subnet.setSubnetId("subnet-b");
+        subnet.setVpcId("vpc-abc");
+        subnet.setAvailabilityZone("us-east-1b");
+        subnet.setAvailabilityZoneId("use1-az2");
+        Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+        Mockito.when(ec2.requireSubnet(REGION, "subnet-b")).thenReturn(subnet);
+        EfsService withEc2 = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), ec2);
+        CreateMountTargetRequest request = new CreateMountTargetRequest();
+        request.setFileSystemId(withEc2.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId());
+        request.setSubnetId("subnet-b");
+
+        MountTarget created = withEc2.createMountTarget(request, REGION);
+
+        assertEquals("us-east-1b", created.getAvailabilityZoneName());
+        assertEquals("use1-az2", created.getAvailabilityZoneId());
+        assertEquals("vpc-abc", created.getVpcId());
+    }
+
+    @Test
+    void aMountTargetInASubnetEc2DoesNotHoldIsRefusedAndNothingIsStored() {
+        Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+        Mockito.when(ec2.requireSubnet(REGION, "subnet-unknown"))
+                .thenThrow(new AwsException("InvalidSubnetID.NotFound", "The subnet ID 'subnet-unknown' does not exist", 400));
+        EfsService withEc2 = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), ec2);
+        CreateMountTargetRequest request = new CreateMountTargetRequest();
+        request.setFileSystemId(withEc2.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId());
+        request.setSubnetId("subnet-unknown");
+
+        AwsException refused = assertThrows(AwsException.class, () -> withEc2.createMountTarget(request, REGION));
+
+        assertEquals("SubnetNotFound", refused.getErrorCode());
+        assertEquals(0, withEc2.getFileSystem(REGION, request.getFileSystemId()).getNumberOfMountTargets());
     }
 
     @Test

@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.bedrock.model.ValidationException;
 
 import java.util.UUID;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.createGuardrail;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,7 +29,7 @@ class BedrockResourcePolicyIntegrationTest {
     @Test
     void putGetAndDeleteRoundTripOnAGuardrail() {
         try (BedrockClient client = client(ACCOUNT, Region.US_EAST_1)) {
-            CreateGuardrailResponse created = create(client);
+            CreateGuardrailResponse created = createGuardrail(client);
             String arn = created.guardrailArn();
             try {
                 assertNull(client.getResourcePolicy(r -> r.resourceArn(arn)).resourcePolicy());
@@ -58,7 +59,7 @@ class BedrockResourcePolicyIntegrationTest {
             "unsupported-condition", "trailing-content", "extra-principal", "org-paths-object"})
     void aPolicyOutsideTheGuardrailPolicyLanguageIsRejected(String invalid) {
         try (BedrockClient client = client(ACCOUNT, Region.US_EAST_1)) {
-            CreateGuardrailResponse created = create(client);
+            CreateGuardrailResponse created = createGuardrail(client);
             String arn = created.guardrailArn();
             try {
                 String valid = rootPolicy(arn, "\"bedrock:ApplyGuardrail\"");
@@ -108,7 +109,7 @@ class BedrockResourcePolicyIntegrationTest {
             assertEquals(404, put.statusCode());
             assertEquals("ResourceNotFoundException", put.awsErrorDetails().errorCode());
 
-            CreateGuardrailResponse created = create(client);
+            CreateGuardrailResponse created = createGuardrail(client);
             try {
                 assertThrows(ResourceNotFoundException.class,
                         () -> otherAccount.getResourcePolicy(r -> r.resourceArn(created.guardrailArn())));
@@ -122,7 +123,7 @@ class BedrockResourcePolicyIntegrationTest {
     void deletingTheGuardrailDeletesItsPolicy() {
         try (BedrockClient client = client(ACCOUNT, Region.US_EAST_1)) {
             String name = "rp-" + UUID.randomUUID();
-            CreateGuardrailResponse created = create(client, name);
+            CreateGuardrailResponse created = createGuardrail(client, name);
             String arn = created.guardrailArn();
             String policy = rootPolicy(arn, "\"bedrock:ApplyGuardrail\"");
             client.putResourcePolicy(r -> r.resourceArn(arn).resourcePolicy(policy));
@@ -130,7 +131,7 @@ class BedrockResourcePolicyIntegrationTest {
             client.deleteGuardrail(r -> r.guardrailIdentifier(created.guardrailId()));
 
             assertThrows(ResourceNotFoundException.class, () -> client.getResourcePolicy(r -> r.resourceArn(arn)));
-            CreateGuardrailResponse recreated = create(client, name);
+            CreateGuardrailResponse recreated = createGuardrail(client, name);
             try {
                 assertNull(client.getResourcePolicy(r -> r.resourceArn(recreated.guardrailArn())).resourcePolicy());
             } finally {
@@ -164,15 +165,6 @@ class BedrockResourcePolicyIntegrationTest {
                 source.deleteResourcePolicy(r -> r.resourceArn(profile));
             }
         }
-    }
-
-    private static CreateGuardrailResponse create(BedrockClient client) {
-        return create(client, "rp-" + UUID.randomUUID());
-    }
-
-    private static CreateGuardrailResponse create(BedrockClient client, String name) {
-        return client.createGuardrail(r -> r.name(name)
-                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked"));
     }
 
     private static String rootPolicy(String resourceArn, String actions) {

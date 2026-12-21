@@ -2,6 +2,7 @@ package io.floci.aws.services.s3.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.Digests;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -10,6 +11,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -26,8 +28,17 @@ public class S3Object {
     private String contentEncoding;
     private String contentDisposition;
     private String cacheControl;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String websiteRedirectLocation;
     private String serverSideEncryption;
     private String sseKmsKeyId;
+    // Whether the object or upload is encrypted with an S3 Bucket Key, and the encryption context pairs its request
+    // provided (x-amz-server-side-encryption-context), which S3 sends AWS KMS beside its own pair. Left out where
+    // unset, so an object written without either persists as before.
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean bucketKeyEnabled;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, String> sseKmsEncryptionContext;
     private String sseCustomerAlgorithm;
     private String sseCustomerKeyMd5;
     private long size;
@@ -36,6 +47,9 @@ public class S3Object {
     private String storageClass;
     private Instant restoreCompletionAt;
     private Instant restoreExpiryAt;
+    // Left out where unset, so an object never restored persists as before.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String restoreTier;
     private S3Checksum checksum;
     private List<Part> parts;
     private String versionId;
@@ -46,6 +60,12 @@ public class S3Object {
     private String objectLockMode;       // "GOVERNANCE" | "COMPLIANCE" | null
     private Instant retainUntilDate;     // null if no retention
     private String legalHoldStatus;      // "ON" | "OFF" | null
+    /** When the retention was last set, which CloudTrail reports; null when not known. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant retentionModifiedAt;
+    /** When the legal hold was last set, which CloudTrail reports; null when not known. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant legalHoldModifiedAt;
     private String acl;
     private String ownerAccountId;
 
@@ -104,8 +124,12 @@ public class S3Object {
         this.contentEncoding = source.contentEncoding;
         this.contentDisposition = source.contentDisposition;
         this.cacheControl = source.cacheControl;
+        this.websiteRedirectLocation = source.websiteRedirectLocation;
         this.serverSideEncryption = source.serverSideEncryption;
         this.sseKmsKeyId = source.sseKmsKeyId;
+        this.bucketKeyEnabled = source.bucketKeyEnabled;
+        this.sseKmsEncryptionContext = source.sseKmsEncryptionContext == null ? null
+                : new LinkedHashMap<>(source.sseKmsEncryptionContext);
         this.sseCustomerAlgorithm = source.sseCustomerAlgorithm;
         this.sseCustomerKeyMd5 = source.sseCustomerKeyMd5;
         this.size = source.size;
@@ -114,6 +138,7 @@ public class S3Object {
         this.storageClass = source.storageClass;
         this.restoreCompletionAt = source.restoreCompletionAt;
         this.restoreExpiryAt = source.restoreExpiryAt;
+        this.restoreTier = source.restoreTier;
         this.checksum = source.checksum == null ? null : source.checksum.copy();
         this.parts = Part.copyAll(source.parts);
         this.versionId = source.versionId;
@@ -123,6 +148,8 @@ public class S3Object {
         this.objectLockMode = source.objectLockMode;
         this.retainUntilDate = source.retainUntilDate;
         this.legalHoldStatus = source.legalHoldStatus;
+        this.retentionModifiedAt = source.retentionModifiedAt;
+        this.legalHoldModifiedAt = source.legalHoldModifiedAt;
         this.acl = source.acl;
         this.ownerAccountId = source.ownerAccountId;
         this.dataGeneration = source.dataGeneration;
@@ -153,11 +180,22 @@ public class S3Object {
     public String getCacheControl() { return cacheControl; }
     public void setCacheControl(String cacheControl) { this.cacheControl = cacheControl; }
 
+    public String getWebsiteRedirectLocation() { return websiteRedirectLocation; }
+    public void setWebsiteRedirectLocation(String websiteRedirectLocation) { this.websiteRedirectLocation = websiteRedirectLocation; }
+
     public String getServerSideEncryption() { return serverSideEncryption; }
     public void setServerSideEncryption(String serverSideEncryption) { this.serverSideEncryption = serverSideEncryption; }
 
     public String getSseKmsKeyId() { return sseKmsKeyId; }
     public void setSseKmsKeyId(String sseKmsKeyId) { this.sseKmsKeyId = sseKmsKeyId; }
+
+    public boolean isBucketKeyEnabled() { return bucketKeyEnabled; }
+    public void setBucketKeyEnabled(boolean bucketKeyEnabled) { this.bucketKeyEnabled = bucketKeyEnabled; }
+
+    public Map<String, String> getSseKmsEncryptionContext() { return sseKmsEncryptionContext; }
+    public void setSseKmsEncryptionContext(Map<String, String> sseKmsEncryptionContext) {
+        this.sseKmsEncryptionContext = sseKmsEncryptionContext;
+    }
 
     public String getSseCustomerAlgorithm() { return sseCustomerAlgorithm; }
     public void setSseCustomerAlgorithm(String sseCustomerAlgorithm) { this.sseCustomerAlgorithm = sseCustomerAlgorithm; }
@@ -179,6 +217,9 @@ public class S3Object {
 
     public Instant getRestoreCompletionAt() { return restoreCompletionAt; }
     public void setRestoreCompletionAt(Instant restoreCompletionAt) { this.restoreCompletionAt = restoreCompletionAt; }
+
+    public String getRestoreTier() { return restoreTier; }
+    public void setRestoreTier(String restoreTier) { this.restoreTier = restoreTier; }
 
     public Instant getRestoreExpiryAt() { return restoreExpiryAt; }
     public void setRestoreExpiryAt(Instant restoreExpiryAt) { this.restoreExpiryAt = restoreExpiryAt; }
@@ -209,6 +250,12 @@ public class S3Object {
 
     public String getLegalHoldStatus() { return legalHoldStatus; }
     public void setLegalHoldStatus(String legalHoldStatus) { this.legalHoldStatus = legalHoldStatus; }
+
+    public Instant getRetentionModifiedAt() { return retentionModifiedAt; }
+    public void setRetentionModifiedAt(Instant retentionModifiedAt) { this.retentionModifiedAt = retentionModifiedAt; }
+
+    public Instant getLegalHoldModifiedAt() { return legalHoldModifiedAt; }
+    public void setLegalHoldModifiedAt(Instant legalHoldModifiedAt) { this.legalHoldModifiedAt = legalHoldModifiedAt; }
 
     public String getAcl() { return acl; }
     public void setAcl(String acl) { this.acl = acl; }

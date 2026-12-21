@@ -796,6 +796,28 @@ class IamListPaginationIntegrationTest {
         }
     }
 
+    /**
+     * Whether Floci's IAM serves the action: one it does not serve answers UnsupportedOperation once its request passes
+     * the model's checks, so each member the model requires is given an ARN, as the ARN members those operations
+     * require take. A served one answers anything else, a validation error included.
+     */
+    private static boolean served(String action, JsonNode shapes) {
+        RequestSpecification request = iam(action);
+        JsonNode input = shapes.path("shapes").path(shapes.path("operations").path(action).asText());
+        input.path("required").forEach(member -> request.formParam(member.asText(),
+                "arn:aws:iam::000000000000:probe/" + action));
+        return !"UnsupportedOperation".equals(request.when().post("/").then().extract()
+                .path("ErrorResponse.Error.Code"));
+    }
+
+    /** The vendored IAM request shapes, as IamRequestShapes holds a request to them. */
+    private static JsonNode requestShapes() throws IOException {
+        try (InputStream in = Thread.currentThread().getContextClassLoader()
+                .getResourceAsStream("aws/iam-request-shapes.json")) {
+            return JacksonConfig.jsonMapper().readTree(in);
+        }
+    }
+
     private static RequestSpecification listRequest(String action, Fixture fixture, String maxItems, String marker) {
         RequestSpecification request = iam(action);
         for (int i = 0; i < fixture.params().size(); i += 2) {
@@ -874,6 +896,10 @@ class IamListPaginationIntegrationTest {
     @Test
     void everyPaginatedOperationHonoursMaxItemsAndMarker() throws IOException {
         Map<String, JsonNode> paginators = paginators();
+        // An operation Floci does not serve (IAM's workload identity lists) answers UnsupportedOperation and pages
+        // nothing, so every one it serves has a fixture.
+        JsonNode shapes = requestShapes();
+        paginators.keySet().removeIf(action -> !served(action, shapes));
         Map<String, Supplier<Fixture>> fixtures = fixtures();
         assertEquals(paginators.keySet(), new TreeSet<>(fixtures.keySet()),
                 "every operation the table pages has a fixture, and nothing else does");

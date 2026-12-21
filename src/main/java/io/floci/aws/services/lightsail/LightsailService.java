@@ -1,5 +1,6 @@
 package io.floci.aws.services.lightsail;
 
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
@@ -9,8 +10,9 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -27,6 +29,8 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -38,6 +42,8 @@ public class LightsailService implements ResourceProvider {
     private static final String RESOURCE_DISK = "Disk";
     private static final String RESOURCE_STATIC_IP = "StaticIp";
     private static final String RESOURCE_KEY_PAIR = "KeyPair";
+    private static final Set<String> RESOURCE_TYPES =
+            Set.of(RESOURCE_INSTANCE, RESOURCE_DISK, RESOURCE_STATIC_IP, RESOURCE_KEY_PAIR);
 
     private final StorageBackend<String, ObjectNode> resourceStore;
     private final StorageBackend<String, ObjectNode> operationStore;
@@ -277,7 +283,7 @@ public class LightsailService implements ResourceProvider {
     public ObjectNode allocateStaticIp(String region, String name) {
         requireName(name, "staticIpName");
         ensureNotExists(region, RESOURCE_STATIC_IP, name);
-        ObjectNode ip = baseResource(region, region + "a", RESOURCE_STATIC_IP, name);
+        ObjectNode ip = baseResource(region, AvailabilityZones.first(region), RESOURCE_STATIC_IP, name);
         ip.put("ipAddress", publicIpFor(name));
         ip.put("isAttached", false);
         resourceStore.put(resourceKey(region, RESOURCE_STATIC_IP, name), ip);
@@ -541,6 +547,45 @@ public class LightsailService implements ResourceProvider {
                 new SupportedResourceType(SERVICE + ":" + RESOURCE_STATIC_IP, SERVICE, false));
     }
 
+    /**
+     * The ARN of the caller's instance, disk, static IP or key pair of the name in the Region, the resource a request
+     * naming it so acts on, as its handler finds it, read without moving it; empty for none, or for a type Floci keeps
+     * none of.
+     */
+    public Optional<String> findArn(String region, String resourceType, String name) {
+        if (!RESOURCE_TYPES.contains(resourceType) || name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(resourceStore, regionResolver.getAccountId(),
+                        resourceKey(region, resourceType, name))
+                .map(resource -> JsonNodes.asText(resource.path("arn"), null))
+                .filter(Objects::nonNull);
+    }
+
+    /**
+     * The tags Lightsail keeps on the instance, disk, static IP or key pair {@code arn} names, read in the account and
+     * Region the ARN names without moving it, a pre-multi-account one of the default account included, and matched on
+     * the whole ARN; none for an ARN naming nothing it keeps. IAM reads them for an {@code aws:ResourceTag} condition.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        int slash = parsed.resource().indexOf('/');
+        String resourceType = slash < 0 ? "" : parsed.resource().substring(0, slash);
+        if (!RESOURCE_TYPES.contains(resourceType)) {
+            return Map.of();
+        }
+        String prefix = resourceKeyPrefix(parsed.region(), resourceType);
+        return AccountAwareStorageBackend.readAllInAccount(resourceStore, parsed.accountId(),
+                        key -> key.startsWith(prefix)).stream()
+                .filter(resource -> arn.equals(JsonNodes.asText(resource.path("arn"), null)))
+                .findFirst()
+                .map(LightsailService::tagsOf)
+                .orElse(Map.of());
+    }
+
     private static Instant reportedAt(ObjectNode node) {
         double createdAt = JsonNodes.asDouble(node.path("createdAt"), 0);
         return createdAt > 0 ? Instant.ofEpochMilli(Math.round(createdAt * 1000)) : Instant.now();
@@ -561,7 +606,7 @@ public class LightsailService implements ResourceProvider {
         Instant now = Instant.now();
         ObjectNode resource = mapper.createObjectNode();
         resource.put("name", name);
-        resource.put("arn", arn(region, resourceType, name));
+        resource.put("arn", arn(region, resourceType, UUID.randomUUID().toString()));
         resource.put("supportCode", region + "/" + name);
         resource.put("createdAt", EpochSeconds.fromInstant(now));
         resource.set("location", location(region, availabilityZone));
@@ -577,7 +622,7 @@ public class LightsailService implements ResourceProvider {
         operation.put("resourceName", resourceName);
         operation.put("resourceType", resourceType);
         operation.put("createdAt", EpochSeconds.fromInstant(now));
-        operation.set("location", location(region, region + "a"));
+        operation.set("location", location(region, AvailabilityZones.first(region)));
         operation.put("isTerminal", true);
         operation.put("operationDetails", operationType + " completed locally");
         operation.put("operationType", operationType);
@@ -671,7 +716,7 @@ public class LightsailService implements ResourceProvider {
     }
 
     private ObjectNode keyPair(String region, String name, String publicKeyBase64, ArrayNode tags) {
-        ObjectNode keyPair = baseResource(region, region + "a", RESOURCE_KEY_PAIR, name);
+        ObjectNode keyPair = baseResource(region, AvailabilityZones.first(region), RESOURCE_KEY_PAIR, name);
         keyPair.set("tags", tags);
         keyPair.put("fingerprint", Base64.getEncoder().encodeToString(("fingerprint:" + name).getBytes(StandardCharsets.UTF_8)));
         keyPair.put("publicKeyBase64", publicKeyBase64 == null ? publicKeyBase64(name) : publicKeyBase64);
@@ -839,8 +884,13 @@ public class LightsailService implements ResourceProvider {
         return false;
     }
 
-    private String arn(String region, String resourceType, String name) {
-        return regionResolver.buildArn("lightsail", region, resourceType + "/" + name);
+    /**
+     * The ARN of a resource of the type, carrying the id Lightsail mints for it rather than its name, as AWS's do
+     * ({@code Instance/244ad76f-8aad-4741-809f-12345EXAMPLE}); a request names the resource by its name, and a tag call
+     * by either.
+     */
+    private String arn(String region, String resourceType, String id) {
+        return regionResolver.buildArn("lightsail", region, resourceType + "/" + id);
     }
 
     private static String requireText(JsonNode request, String field) {

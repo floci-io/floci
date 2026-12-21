@@ -1,0 +1,36 @@
+{
+  "_source": {
+    "namespace": "rds",
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_OptionSetting.html",
+      "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Appendix.SQLServer.Options.Audit.html",
+      "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/create-db-instance-in-preview-environment.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists or a guide's table describes (when, whenSentence). The endpoint a page says the namespace's preview environment is served at, with its service (previews)."
+  },
+  "members": [
+    {
+      "type": "OptionSetting",
+      "member": "Value",
+      "whenSentence": "The ARN of the IAM role that grants access to the S3 bucket where you want to store your audit logs.",
+      "when": {
+        "Name": "IAM_ROLE_ARN"
+      },
+      "whenPage": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Appendix.SQLServer.Options.Audit.html",
+      "page": "https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_OptionSetting.html",
+      "description": "The current value of the option setting.",
+      "sentence": "The current value of the option setting.",
+      "namesRole": true
+    }
+  ],
+  "previews": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/create-db-instance-in-preview-environment.html",
+      "sentence": "To create an instance in the Database Preview Environment using the RDS API or the AWS CLI, use the following endpoint. rds-preview.us-east-2.amazonaws.com",
+      "endpoint": "rds-preview.us-east-2.amazonaws.com",
+      "service": "rds-preview"
+    }
+  ]
+}

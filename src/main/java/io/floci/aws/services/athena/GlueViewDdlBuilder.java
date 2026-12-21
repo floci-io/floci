@@ -297,7 +297,8 @@ public class GlueViewDdlBuilder {
     /**
      * The dotted names {@code query} references, each part lowercased, a quoted part decoded ({@code "a""b"} is
      * {@code a"b}), in the order they appear: keywords too, since a table may share a keyword's name. String
-     * literals and comments are skipped, so a name only they hold is no reference.
+     * literals and comments are skipped, so a name only they hold is no reference; a comment counts as whitespace, so a
+     * name may span one around its dots.
      */
     static List<List<String>> references(String query) {
         List<List<String>> names = new ArrayList<>();
@@ -310,11 +311,11 @@ public class GlueViewDdlBuilder {
             if (c == '-' && i + 1 < n && query.charAt(i + 1) == '-') {
                 int end = query.indexOf('\n', i);
                 i = end < 0 ? n : end + 1;
-                current = null;
+                continue;
             } else if (c == '/' && i + 1 < n && query.charAt(i + 1) == '*') {
                 int end = query.indexOf("*/", i + 2);
                 i = end < 0 ? n : end + 2;
-                current = null;
+                continue;
             } else if (c == '\'') {
                 i = skipQuoted(query, i, '\'');
                 current = null;
@@ -345,7 +346,7 @@ public class GlueViewDdlBuilder {
                 i++;
                 continue;
             } else if (Character.isWhitespace(c)) {
-                // A name may span whitespace around its dots (db . t); anything else between parts ends it.
+                // A name may span whitespace or a comment around its dots (db . t); anything else between parts ends it.
                 i++;
                 continue;
             } else {

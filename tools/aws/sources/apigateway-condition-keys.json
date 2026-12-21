@@ -1,0 +1,653 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html"
+    ],
+    "fetcher": "tools/aws/fetch_apigateway_conditions.py",
+    "retrieved": "2026-12-20",
+    "note": "Each API Gateway Request/ and Resource/ key of the two pages' tables of condition keys, with the SDK client the page's actions are listed for and the operations its row says it is available during, and the row, copied as it stands."
+  },
+  "keys": [
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/AccessAssociationSource",
+      "operations": [
+        "CreateDomainNameAccessAssociation"
+      ],
+      "row": "Filters access by access association source. Available during the CreateDomainNameAccessAssociation operation"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/AccessLoggingDestination",
+      "operations": [
+        "CreateStage",
+        "UpdateStage"
+      ],
+      "row": "Filters access by access log destination. Available during the CreateStage and UpdateStage operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/AccessLoggingFormat",
+      "operations": [
+        "CreateStage",
+        "UpdateStage"
+      ],
+      "row": "Filters access by access log format. Available during the CreateStage and UpdateStage operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/ApiKeyRequired",
+      "operations": [
+        "CreateMethod",
+        "PutMethod"
+      ],
+      "row": "Filters access by whether an API key is required or not. Available during the CreateMethod and PutMethod operations. Also available as a collection during import and reimport"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/ApiName",
+      "operations": [
+        "CreateRestApi",
+        "UpdateRestApi"
+      ],
+      "row": "Filters access by API name. Available during the CreateRestApi and UpdateRestApi operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/AuthorizerType",
+      "operations": [
+        "CreateAuthorizer",
+        "UpdateAuthorizer"
+      ],
+      "row": "Filters access by type of authorizer in the request, for example TOKEN, REQUEST, JWT. Available during CreateAuthorizer and UpdateAuthorizer. Also available during import and reimport as an ArrayOfString"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/DisableExecuteApiEndpoint",
+      "operations": [
+        "CreateRestApi",
+        "DeleteRestApi"
+      ],
+      "row": "Filters access by status of the default execute-api endpoint. Available during the CreateRestApi and DeleteRestApi operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/DomainNameArn",
+      "operations": [
+        "CreateDomainNameAccessAssociation"
+      ],
+      "row": "Filters access by domain name ARN. Available during the CreateDomainNameAccessAssociation operation"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/EndpointType",
+      "operations": [
+        "CreateDomainName",
+        "UpdateDomainName",
+        "CreateRestApi",
+        "UpdateRestApi"
+      ],
+      "row": "Filters access by endpoint type. Available during the CreateDomainName, UpdateDomainName, CreateRestApi, and UpdateRestApi operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/MtlsTrustStoreUri",
+      "operations": [
+        "CreateDomainName",
+        "UpdateDomainName"
+      ],
+      "row": "Filters access by URI of the truststore used for mutual TLS authentication. Available during the CreateDomainName and UpdateDomainName operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/MtlsTrustStoreVersion",
+      "operations": [
+        "CreateDomainName",
+        "UpdateDomainName"
+      ],
+      "row": "Filters access by version of the truststore used for mutual TLS authentication. Available during the CreateDomainName and UpdateDomainName operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/RouteAuthorizationType",
+      "operations": [
+        "CreateMethod",
+        "PutMethod"
+      ],
+      "row": "Filters access by authorization type, for example NONE, AWS_IAM, CUSTOM, JWT, COGNITO_USER_POOLS. Available during the CreateMethod and PutMethod operations Also available as a collection during import"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/RoutingMode",
+      "operations": [
+        "CreateDomainName",
+        "UpdateDomainName"
+      ],
+      "row": "Filters access by routing mode of the domain name. Available during the CreateDomainName and UpdateDomainName operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/SecurityPolicy",
+      "operations": [
+        "CreateDomain",
+        "UpdateDomain"
+      ],
+      "row": "Filters access by TLS version. Available during the CreateDomain and UpdateDomain operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Request/StageName",
+      "operations": [
+        "CreateDeployment"
+      ],
+      "row": "Filters access by stage name of the deployment that you attempt to create. Available during the CreateDeployment operation"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/AccessLoggingDestination",
+      "operations": [
+        "UpdateStage",
+        "DeleteStage"
+      ],
+      "row": "Filters access by access log destination of the current Stage resource. Available during the UpdateStage and DeleteStage operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/AccessLoggingFormat",
+      "operations": [
+        "UpdateStage",
+        "DeleteStage"
+      ],
+      "row": "Filters access by access log format of the current Stage resource. Available during the UpdateStage and DeleteStage operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/ApiKeyRequired",
+      "operations": [
+        "PutMethod",
+        "DeleteMethod"
+      ],
+      "row": "Filters access by whether an API key is required or not for the existing Method resource. Available during the PutMethod and DeleteMethod operations. Also available as a collection during reimport"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/ApiName",
+      "operations": [
+        "UpdateRestApi",
+        "DeleteRestApi"
+      ],
+      "row": "Filters access by API name of the existing RestApi resource. Available during UpdateRestApi and DeleteRestApi operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/AuthorizerType",
+      "operations": [
+        "UpdateAuthorizer",
+        "DeleteAuthorizer"
+      ],
+      "row": "Filters access by the current type of authorizer, for example TOKEN, REQUEST, JWT. Available during UpdateAuthorizer and DeleteAuthorizer operations. Also available during reimport as an ArrayOfString"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/DisableExecuteApiEndpoint",
+      "operations": [
+        "UpdateRestApi",
+        "DeleteRestApi"
+      ],
+      "row": "Filters access by status of the default execute-api endpoint of the current RestApi resource. Available during UpdateRestApi and DeleteRestApi operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/EndpointType",
+      "operations": [
+        "UpdateDomainName",
+        "DeleteDomainName",
+        "UpdateRestApi",
+        "DeleteRestApi"
+      ],
+      "row": "Filters access by endpoint type. Available during the UpdateDomainName, DeleteDomainName, UpdateRestApi, and DeleteRestApi operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/MtlsTrustStoreUri",
+      "operations": [
+        "UpdateDomainName",
+        "DeleteDomainName"
+      ],
+      "row": "Filters access by URI of the truststore used for mutual TLS authentication. Available during UpdateDomainName and DeleteDomainName operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/MtlsTrustStoreVersion",
+      "operations": [
+        "UpdateDomainName",
+        "DeleteDomainName"
+      ],
+      "row": "Filters access by version of the truststore used for mutual TLS authentication. Available during UpdateDomainName and DeleteDomainName operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/RouteAuthorizationType",
+      "operations": [
+        "PutMethod",
+        "DeleteMethod"
+      ],
+      "row": "Filters access by authorization type of the existing Method resource, for example NONE, AWS_IAM, CUSTOM, JWT, COGNITO_USER_POOLS. Available during the PutMethod and DeleteMethod operations. Also available as a collection during reimport"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/RoutingMode",
+      "operations": [
+        "UpdateDomainName",
+        "DeleteDomainName"
+      ],
+      "row": "Filters access by routing mode of the domain name. Available during the UpdateDomainName and DeleteDomainName operations"
+    },
+    {
+      "model": "apigateway",
+      "key": "apigateway:Resource/SecurityPolicy",
+      "operations": [
+        "UpdateDomain",
+        "DeleteDomain"
+      ],
+      "row": "Filters access by TLS version. Available during UpdateDomain and DeleteDomain operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/AccessLoggingDestination",
+      "operations": [
+        "CreateStage",
+        "UpdateStage"
+      ],
+      "row": "Filters access by access log destination. Available during the CreateStage and UpdateStage operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/AccessLoggingFormat",
+      "operations": [
+        "CreateStage",
+        "UpdateStage"
+      ],
+      "row": "Filters access by access log format. Available during the CreateStage and UpdateStage operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/ApiKeyRequired",
+      "operations": [
+        "CreateRoute",
+        "UpdateRoute"
+      ],
+      "row": "Filters access by the requirement of API. Available during the CreateRoute and UpdateRoute operations. Also available as a collection during import and reimport"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/ApiName",
+      "operations": [
+        "CreateApi",
+        "UpdateApi"
+      ],
+      "row": "Filters access by API name. Available during the CreateApi and UpdateApi operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/AuthorizerType",
+      "operations": [
+        "CreateAuthorizer",
+        "UpdateAuthorizer"
+      ],
+      "row": "Filters access by type of authorizer in the request, for example REQUEST or JWT. Available during CreateAuthorizer and UpdateAuthorizer. Also available during import and reimport as an ArrayOfString"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/AuthorizerUri",
+      "operations": [
+        "CreateAuthorizer",
+        "UpdateAuthorizer"
+      ],
+      "row": "Filters access by URI of a Lambda authorizer function. Available during CreateAuthorizer and UpdateAuthorizer. Also available during import and reimport as an ArrayOfString"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/CognitoUserPoolArn",
+      "operations": [],
+      "row": "Filters access by a Portal's CognitoUserPoolArn that is passed in the request"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/ConditionBasePaths",
+      "operations": [
+        "CreateRoutingRule",
+        "UpdateRoutingRule"
+      ],
+      "row": "Filters access by base paths defined on the condition of a routing rule. Available during the CreateRoutingRule and UpdateRoutingRule operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/DisableExecuteApiEndpoint",
+      "operations": [
+        "CreateApi",
+        "UpdateApi"
+      ],
+      "row": "Filters access by status of the default execute-api endpoint. Available during the CreateApi and UpdateApi operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/EndpointType",
+      "operations": [
+        "CreateDomainName",
+        "UpdateDomainName",
+        "CreateApi",
+        "UpdateApi"
+      ],
+      "row": "Filters access by endpoint type. Available during the CreateDomainName, UpdateDomainName, CreateApi, and UpdateApi operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/Method",
+      "operations": [],
+      "row": "Filters access by a ProductRestEndpointPage's HTTP Method that is passed in the request"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/MtlsTrustStoreUri",
+      "operations": [
+        "CreateDomainName",
+        "UpdateDomainName"
+      ],
+      "row": "Filters access by URI of the truststore used for mutual TLS authentication. Available during the CreateDomainName and UpdateDomainName operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/MtlsTrustStoreVersion",
+      "operations": [
+        "CreateDomainName",
+        "UpdateDomainName"
+      ],
+      "row": "Filters access by version of the truststore used for mutual TLS authentication. Available during the CreateDomainName and UpdateDomainName operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/PortalDisplayName",
+      "operations": [],
+      "row": "Filters access by a Portal's Display Name that is passed in the request"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/PortalDomainName",
+      "operations": [],
+      "row": "Filters access by a Portal's vanity domain name that is passed in the request"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/PortalProductDisplayName",
+      "operations": [],
+      "row": "Filters access by a PortalProduct's Display Name that is passed in the request"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/Priority",
+      "operations": [
+        "CreateRoutingRule",
+        "UpdateRoutingRule"
+      ],
+      "row": "Filters access by priority of the routing rule. Available during the CreateRoutingRule and UpdateRoutingRule operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/ProductPageTitle",
+      "operations": [],
+      "row": "Filters access by a ProductPage's Title that is passed in the request"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/ProductRestEndpointPageEndpointPrefix",
+      "operations": [],
+      "row": "Filters access by a ProductRestEndpointPage's EndpointPrefix that is passed in the request"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/RestApiId",
+      "operations": [],
+      "row": "Filters access by a ProductRestEndpointPage's Amazon API Gateway API ID that is passed in the request"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/RouteAuthorizationType",
+      "operations": [
+        "CreateRoute",
+        "UpdateRoute"
+      ],
+      "row": "Filters access by authorization type, for example NONE, AWS_IAM, CUSTOM, JWT. Available during the CreateRoute and UpdateRoute operations. Also available as a collection during import"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/RoutingMode",
+      "operations": [
+        "CreateDomainName",
+        "UpdateDomainName"
+      ],
+      "row": "Filters access by routing mode of the domain name. Available during the CreateDomainName and UpdateDomainName operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/SecurityPolicy",
+      "operations": [
+        "CreateDomain",
+        "UpdateDomain"
+      ],
+      "row": "Filters access by TLS version. Available during the CreateDomain and UpdateDomain operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/Stage",
+      "operations": [],
+      "row": "Filters access by a ProductRestEndpointPage's Amazon API Gateway Stage Name that is passed in the request"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Request/StageName",
+      "operations": [
+        "CreateDeployment"
+      ],
+      "row": "Filters access by stage name of the deployment that you attempt to create. Available during the CreateDeployment operation"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/AccessLoggingDestination",
+      "operations": [
+        "UpdateStage",
+        "DeleteStage"
+      ],
+      "row": "Filters access by access log destination of the current Stage resource. Available during the UpdateStage and DeleteStage operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/AccessLoggingFormat",
+      "operations": [
+        "UpdateStage",
+        "DeleteStage"
+      ],
+      "row": "Filters access by access log format of the current Stage resource. Available during the UpdateStage and DeleteStage operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/ApiKeyRequired",
+      "operations": [
+        "UpdateRoute",
+        "DeleteRoute"
+      ],
+      "row": "Filters access by the requirement of API key for the existing Route resource. Available during the UpdateRoute and DeleteRoute operations. Also available as a collection during reimport"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/ApiName",
+      "operations": [
+        "UpdateApi",
+        "DeleteApi"
+      ],
+      "row": "Filters access by API name. Available during the UpdateApi and DeleteApi operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/AuthorizerType",
+      "operations": [
+        "UpdateAuthorizer",
+        "DeleteAuthorizer"
+      ],
+      "row": "Filters access by the current type of authorizer, for example REQUEST or JWT. Available during UpdateAuthorizer and DeleteAuthorizer operations. Also available during import and reimport as an ArrayOfString"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/AuthorizerUri",
+      "operations": [
+        "UpdateAuthorizer",
+        "DeleteAuthorizer"
+      ],
+      "row": "Filters access by the URI of the current Lambda authorizer associated with the current API. Available during UpdateAuthorizer and DeleteAuthorizer. Also available as a collection during reimport"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/CognitoUserPoolArn",
+      "operations": [],
+      "row": "Filters access by a Portal's CognitoUserPoolArn associated with the resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/ConditionBasePaths",
+      "operations": [
+        "UpdateRoutingRule",
+        "DeleteRoutingRule"
+      ],
+      "row": "Filters access by base paths defined on the condition of the existing routing rule. Available during the UpdateRoutingRule and DeleteRoutingRule operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/DisableExecuteApiEndpoint",
+      "operations": [
+        "UpdateApi",
+        "DeleteApi"
+      ],
+      "row": "Filters access by status of the default execute-api endpoint. Available during the UpdateApi and DeleteApi operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/EndpointType",
+      "operations": [
+        "UpdateDomainName",
+        "DeleteDomainName",
+        "UpdateApi",
+        "DeleteApi"
+      ],
+      "row": "Filters access by endpoint type. Available during the UpdateDomainName, DeleteDomainName, UpdateApi, and DeleteApi operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/Method",
+      "operations": [],
+      "row": "Filters access by a ProductRestEndpointPage's HTTP Method associated with the resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/MtlsTrustStoreUri",
+      "operations": [
+        "UpdateDomainName",
+        "DeleteDomainName"
+      ],
+      "row": "Filters access by URI of the truststore used for mutual TLS authentication. Available during the UpdateDomainName and DeleteDomainName operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/MtlsTrustStoreVersion",
+      "operations": [
+        "UpdateDomainName",
+        "DeleteDomainName"
+      ],
+      "row": "Filters access by version of the truststore used for mutual TLS authentication. Available during the UpdateDomainName and DeleteDomainName operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/PortalDisplayName",
+      "operations": [],
+      "row": "Filters access by a Portal's Display Name associated with the resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/PortalDomainName",
+      "operations": [],
+      "row": "Filters access by a Portal's vanity domain name associated with the resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/PortalProductDisplayName",
+      "operations": [],
+      "row": "Filters access by a PortalProduct's Display Name associated with the resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/PortalPublishStatus",
+      "operations": [],
+      "row": "Filters access by a Portal's published status associated with the resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/Priority",
+      "operations": [
+        "UpdateRoutingRule",
+        "DeleteRoutingRule"
+      ],
+      "row": "Filters access by priority of the existing routing rule. Available during the UpdateRoutingRule and DeleteRoutingRule operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/ProductPageTitle",
+      "operations": [],
+      "row": "Filters access by a ProductPage's Title associated with the resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/ProductRestEndpointPageEndpointPrefix",
+      "operations": [],
+      "row": "Filters access by a ProductRestEndpointPage's EndpointPrefix associated with the resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/RestApiId",
+      "operations": [],
+      "row": "Filters access by a ProductRestEndpointPage's Amazon API Gateway API ID associated with the resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/RouteAuthorizationType",
+      "operations": [
+        "UpdateRoute",
+        "DeleteRoute"
+      ],
+      "row": "Filters access by authorization type of the existing Route resource, for example NONE, AWS_IAM, CUSTOM. Available during the UpdateRoute and DeleteRoute operations. Also available as a collection during reimport"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/RoutingMode",
+      "operations": [
+        "UpdateDomainName",
+        "DeleteDomainName"
+      ],
+      "row": "Filters access by routing mode of the existing domain name. Available during the UpdateDomainName and DeleteDomainName operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/SecurityPolicy",
+      "operations": [
+        "UpdateDomainName",
+        "DeleteDomainName"
+      ],
+      "row": "Filters access by TLS version. Available during the UpdateDomainName and DeleteDomainName operations"
+    },
+    {
+      "model": "apigatewayv2",
+      "key": "apigateway:Resource/Stage",
+      "operations": [],
+      "row": "Filters access by a ProductRestEndpointPage's Amazon API Gateway Stage Name associated with the resource"
+    }
+  ]
+}

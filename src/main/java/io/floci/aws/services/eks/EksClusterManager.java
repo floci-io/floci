@@ -9,9 +9,14 @@ import com.github.dockerjava.api.model.Info;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.aws.config.TlsProxyServer;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
@@ -23,9 +28,9 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
 import io.floci.aws.core.common.dns.DnsForwardingRuleSource;
+import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -36,21 +41,24 @@ import io.floci.aws.core.common.docker.ContainerNetworks;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImageProvider;
+import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.ClusterNodeInstanceProvider;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
+import io.floci.aws.services.ec2.Ec2ImageCatalog.CatalogImage;
+import io.floci.aws.services.ec2.Ec2InstanceNetworkListener;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataProxy;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.VpcRouteTableListener;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -61,6 +69,7 @@ import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.net.Cidr4;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
@@ -73,6 +82,10 @@ import io.floci.aws.services.eks.model.NodegroupStatus;
 import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.FlociLabels;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -98,6 +111,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -112,11 +126,13 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -129,6 +145,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
@@ -144,7 +161,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class EksClusterManager
         implements ClusterNodeInstanceProvider, VpcRouteTableListener, DnsClientVpcSource,
-        DnsRecordSource, DnsForwardingRuleSource {
+        DnsRecordSource, DnsForwardingRuleSource, Ec2InstanceNetworkListener {
 
     private static final Logger LOG = Logger.getLogger(EksClusterManager.class);
     private static final ObjectMapper NODE_MAPPER = JacksonConfig.jsonMapper();
@@ -155,9 +172,17 @@ public class EksClusterManager
     static final String DEFAULT_NODE_INSTANCE_TYPE = "m5.large";
     /** The tag naming the cluster, on the cluster's node and on its node groups' Auto Scaling groups. */
     static final String CLUSTER_NAME_TAG = "eks:cluster-name";
+    /** The tag a cluster's nodes carry, {@code kubernetes.io/cluster/<name>=owned}, as EKS tags them. */
+    static final String CLUSTER_OWNERSHIP_TAG_PREFIX = "kubernetes.io/cluster/";
     private static final String NODE_CAPACITY_LABEL = "io.floci.eks.node-capacity";
     private static final String DEFAULT_STORAGE_CLASS_LABEL = "io.floci.eks.default-storage-class";
     private static final String ENDPOINT_HOST_LABEL = "io.floci.eks.endpoint-host";
+    // The private endpoint's host name the API server's certificate names (EksService.privateEndpointHost).
+    private static final String PRIVATE_ENDPOINT_HOST_LABEL = FlociLabels.key("eks.private-endpoint-host");
+    /** The part of every private endpoint's host name between its id and its Region. */
+    private static final String PRIVATE_ENDPOINT_LABEL_INFIX = ".gr7.";
+    /** How long a surviving node's adoption waits for the TLS proxy's bind of port 443 to resolve. */
+    private static final long PUBLIC_ENDPOINT_BIND_WAIT_MILLIS = 5_000;
     /** Marks a node started behind {@link #RSHARE_ENTRYPOINT}, whose mounts are shared. */
     private static final String SHARED_MOUNTS_LABEL = "io.floci.eks.shared-mounts";
     /** The pod network a node was started with: {@link #FLANNEL_POD_NETWORK}, or {@code vpc:} and its prefixes. */
@@ -201,6 +226,8 @@ public class EksClusterManager
             # k3s deletes the MutatingWebhookConfiguration an earlier version of this file created.
             """;
     static final String BLOCK_STORAGE_MANIFEST_FILE = "floci-eks-auto-mode-block-storage.yaml";
+    /** Floci's own build of EKS Auto Mode's EBS CSI driver, the default of its driver image. */
+    static final String BLOCK_STORAGE_DRIVER_DEFAULT_IMAGE = "floci/eks-auto-mode-ebs-csi:local";
     static final String BLOCK_STORAGE_MANIFEST_TAR_ENTRY = "server/manifests/" + BLOCK_STORAGE_MANIFEST_FILE;
     // The manifest once block storage is off: no objects, so k3s deletes the provisioner it held before.
     static final String BLOCK_STORAGE_MANIFEST_REMOVED = """
@@ -253,7 +280,8 @@ public class EksClusterManager
             "1.33", "rancher/k3s:v1.33.1-k3s1",
             "1.34", "rancher/k3s:v1.34.1-k3s1",
             "1.35", "rancher/k3s:v1.35.0-k3s1",
-            "1.36", "rancher/k3s:v1.36.0-k3s1"
+            "1.36", "rancher/k3s:v1.36.0-k3s1",
+            "1.37", "rancher/k3s:v1.37.0-k3s1"
     );
 
     static final String SA_SIGNING_KEY_FILE = "sa-signing-key.pem";
@@ -317,11 +345,93 @@ public class EksClusterManager
     /** Looked up on use, as {@link #ec2ServiceInstance} is, since the add-ons are read only then. */
     @Inject
     jakarta.enterprise.inject.Instance<EksAddonService> addonServiceInstance;
+    /** Reads a cluster as stored; looked up on use, as {@link #ec2ServiceInstance} is, since EksService holds this. */
+    @Inject
+    jakarta.enterprise.inject.Instance<EksService> eksServiceInstance;
+    /** Tokens the EKS Auto Mode EBS CSI controller takes the cluster role's credentials with; null in unit tests. */
+    private final EksBlockStorageCredentials blockStorageCredentials;
+    /** Pulls a block storage driver image other than Floci's own; null in unit tests. */
+    private final ImageProvider imageProvider;
+    /** Runs the route script in a server container's namespace; looked up on use, as {@link #ec2ServiceInstance} is. */
+    @Inject
+    // CDI's Instance shares its simple name with the imported EC2 model Instance.
+    jakarta.enterprise.inject.Instance<SecurityGroupFirewallManager> firewallManagerInstance;
+    /** Routes the clusters' public endpoints on port 443; looked up on use, as {@link #ec2ServiceInstance} is. */
+    @Inject
+    jakarta.enterprise.inject.Instance<TlsProxyServer> tlsProxyServerInstance;
+    private TlsProxyServer tlsProxyServer;
+    private final AtomicBoolean publicEndpointRouteRegistered = new AtomicBoolean();
+    /** The endpoint name each running cluster's node certificate carries, from its label. */
+    private final Map<String, String> certificateEndpointNames = new ConcurrentHashMap<>();
     private EksAddonService addonService;
     private final StorageBackend<String, Nodegroup> nodeGroupStorage;
-    private final Map<String, Set<String>> programmedClusterRoutes = new ConcurrentHashMap<>();
+    /**
+     * By cluster: whether its server container's namespace may hold Floci's routes. A cluster not yet in it is
+     * inspected first, for routes an earlier Floci set.
+     */
+    private final Map<String, Boolean> routedClusters = new ConcurrentHashMap<>();
+    /**
+     * By cluster: the routes its node's namespace holds from Floci's last programming that succeeded, the container
+     * it ran in and that container's last start then ({@link #containerStarts}). Dropped when a programming starts;
+     * one made before its container started again is of a namespace that is gone.
+     */
+    private final Map<String, ProgrammedRoutes> programmedRoutes = new ConcurrentHashMap<>();
+    /**
+     * By container: its last start ({@link #deferGuestSetup}), each with a fresh namespace, numbered from
+     * {@link #containerStartNumbers}, so a start never takes the number of an earlier one, even once forgotten.
+     */
+    private final Map<String, Long> containerStarts = new ConcurrentHashMap<>();
+    private final AtomicLong containerStartNumbers = new AtomicLong();
+
+    private record ProgrammedRoutes(String containerId, long start, List<EksVpcRouteProgramming.VpcRouteEntry> routes) {}
+    private static final String ROUTES_FOUND_MARK = "--floci-routes--";
+    private static final String DOCKER_HOST_NAME = "host.docker.internal";
     private final ConcurrentHashMap<String, Object> clusterRouteLocks = new ConcurrentHashMap<>();
     private final StripedLocks podIdentityForwardLocks = new StripedLocks(256);
+    /** By cluster: one start or stop of its EKS Auto Mode block storage driver at a time. */
+    private final StripedLocks blockStorageDriverLocks = new StripedLocks(256);
+    /** Clusters this Floci started a block storage driver in, until a stop removed it from the node. */
+    private final Set<String> blockStorageDriversStarted = ConcurrentHashMap.newKeySet();
+    /** Held to mint or revoke a cluster's block storage token, briefly, unlike {@link #blockStorageDriverLocks}. */
+    private final StripedLocks blockStorageTokenLocks = new StripedLocks(256);
+    /**
+     * By {@link #workerKey}: how many times the worker instance's namespace came up or went, so a start of the driver's
+     * node part done before the instance stopped, started again or rebooted isn't taken for one in the new boot.
+     */
+    private final Map<String, Long> workerBoots = new ConcurrentHashMap<>();
+    /** By {@link #workerKey}: whether the driver's node part runs in the worker, as known in the boot recorded. */
+    private final Map<String, WorkerDriver> blockStorageWorkerDrivers = new ConcurrentHashMap<>();
+    /** By {@link #workerKey}: the workers with a start or stop of the driver's node part queued or running. */
+    private final Set<String> blockStorageWorkerTasks = ConcurrentHashMap.newKeySet();
+
+    /** Whether the driver's node part runs in a worker ({@code running}), as known in the worker's boot {@code boot}. */
+    private record WorkerDriver(long boot, boolean running) {
+    }
+    /**
+     * By account, Region and instance id: the running worker nodes, EC2 instances a cluster owns, whose namespace holds
+     * the Pod Identity forward while the cluster runs with the add-on. Kept for a cluster not running yet, as when EC2
+     * restores its instances before EKS adopts its clusters: they get the forward once its node starts or is adopted.
+     */
+    private final Map<String, WorkerNode> podIdentityWorkers = new ConcurrentHashMap<>();
+    /**
+     * Worker keys of instances seen terminating, which never run again: a reboot's late namespace event must not
+     * bring one back. Bounded, oldest first out; guarded by itself, as are the changes to {@link #podIdentityWorkers}.
+     */
+    private final Map<String, Boolean> terminatedWorkers = new LinkedHashMap<>(16, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+            return size() > MAX_TERMINATED_WORKERS;
+        }
+    };
+    private static final int MAX_TERMINATED_WORKERS = 4096;
+
+    /** A worker node of cluster {@code clusterName} in the account and Region, in its container, reaching Floci there. */
+    record WorkerNode(String accountId, String region, String clusterName, Instance instance, String flociHost) {
+
+        String instanceId() {
+            return instance.getInstanceId();
+        }
+    }
     private final StripedLocks joinLocks = new StripedLocks(256);
     /**
      * By cluster: its control plane taint is decided and written under one lock, so two node group changes can't
@@ -351,6 +461,8 @@ public class EksClusterManager
      * setup is slow must not hold back the others' readiness.
      */
     private final ExecutorService guestSetupExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    /** Orders the changes to a cluster's private endpoint, one lock per cluster resource name. */
+    private final ConcurrentHashMap<String, Object> privateEndpointLocks = new ConcurrentHashMap<>();
 
     /**
      * The setup a k3s container waits for, run once its API server answers. Its monitor is held for the whole setup,
@@ -540,6 +652,25 @@ public class EksClusterManager
         this.addonService = addonService;
     }
 
+    /**
+     * {@code cluster} as stored now, since a caller may hold a copy read before a concurrent UpdateClusterConfig; the
+     * copy given when there is no EKS service to read it from (unit tests) or it is no longer stored (deleted). Empty
+     * when the read fails: the node is then left as it is rather than decided from a copy that may be stale.
+     */
+    private Optional<Cluster> storedCluster(Cluster cluster) {
+        if (eksServiceInstance == null || eksServiceInstance.isUnsatisfied() || cluster.getName() == null) {
+            return Optional.of(cluster);
+        }
+        try {
+            return Optional.of(eksServiceInstance.get().findAuthenticationCluster(resolveClusterAccountId(cluster),
+                    clusterRegion(cluster), cluster.getName()).orElse(cluster));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not read EKS cluster {0} as stored, leaving its Pod Identity address as it is",
+                    cluster.getName());
+            return Optional.empty();
+        }
+    }
+
     private EksAddonService addonService() {
         if (addonService != null) {
             return addonService;
@@ -574,6 +705,223 @@ public class EksClusterManager
         }
         return Optional.ofNullable(clusterNodeVpcs.get(clientAddress.trim()))
                 .map(ClusterNodeVpc::clientVpc);
+    }
+
+    /** As below, for a query whose listener and origin are unknown: a private endpoint's node address, as on main. */
+    @Override
+    public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
+        return resolveAuthoritative(name, type, null, null);
+    }
+
+    /**
+     * A cluster's endpoint name ({@link EksService#privateEndpointHost}), answered as EKS answers it: the node's address
+     * for a client in the cluster's VPC while private access is on; the public endpoint's address
+     * ({@link #publicEndpointAnswer}), where Floci's port 443 passes the connection to the cluster's API server
+     * ({@link #publicEndpointTarget}), for any other client while public access is on and that route is live; else, while private access is on, the node's address
+     * for every client, as public DNS resolves a private endpoint's name on AWS. Authoritative, so it is answered ahead
+     * of a spoofed AWS domain.
+     */
+    @Override
+    public Optional<DnsAnswer> resolveAuthoritative(String name, int type, String listenerAddress, ClientVpc origin) {
+        if (name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        String queried = name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+        // Every name Floci's DNS is asked comes here: only an endpoint's is worth a look at the clusters.
+        if (!queried.toLowerCase(Locale.ROOT).contains(PRIVATE_ENDPOINT_LABEL_INFIX)) {
+            return Optional.empty();
+        }
+        for (Cluster cluster : activeClusters.values()) {
+            Optional<String> host = EksService.privateEndpointHost(cluster);
+            if (host.isEmpty() || !host.get().equalsIgnoreCase(queried)) {
+                continue;
+            }
+            String address = cluster.getNodePrivateIp();
+            boolean privateAnswer = privateAccess(cluster) && address != null && !address.isBlank();
+            Optional<DnsAnswer> publicAnswer = servesPublicEndpoint(cluster) && publicEndpointRouteLive()
+                    ? publicEndpointAnswer(listenerAddress, type) : Optional.empty();
+            if (privateAnswer && (publicAnswer.isEmpty() || EksService.inClusterVpc(cluster, origin))) {
+                return Optional.of(type == 1 ? DnsAnswer.records(List.of(address), DnsAnswer.DEFAULT_TTL_SECONDS)
+                        : DnsAnswer.noData());
+            }
+            if (publicAnswer.isPresent()) {
+                return publicAnswer;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The public endpoint's answer: the configured endpoint host when it is an IP address, the address a client on
+     * another machine reaches Floci's port 443 at (an A record for IPv4, AAAA for IPv6); else the address the query
+     * reached Floci's DNS on, as Floci answers its own endpoint names. Empty without either, and when the proxy
+     * doesn't listen on that address ({@link TlsProxyServer#listensOn}), as for a native Floci on its loopback default
+     * asked on its Docker bridge: a client there keeps the private answer where there is one.
+     */
+    private Optional<DnsAnswer> publicEndpointAnswer(String listenerAddress, int type) {
+        String host = endpointHost();
+        String answered = isIpv4Literal(host) || isIpv6Literal(host) ? host : listenerAddress;
+        TlsProxyServer proxy = tlsProxyServer();
+        if (proxy == null || !proxy.listensOn(answered)) {
+            return Optional.empty();
+        }
+        if (isIpv4Literal(host)) {
+            return Optional.of(type == 1 ? DnsAnswer.records(List.of(host), DnsAnswer.DEFAULT_TTL_SECONDS)
+                    : DnsAnswer.noData());
+        }
+        if (isIpv6Literal(host)) {
+            return Optional.of(type == 28 ? DnsAnswer.typedRecords(List.of(new DnsRecord.Address(28, host)),
+                    DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData());
+        }
+        if (listenerAddress == null || !isIpv4Literal(listenerAddress)) {
+            return Optional.empty();
+        }
+        return Optional.of(type == 1 ? DnsAnswer.records(List.of(listenerAddress), DnsAnswer.DEFAULT_TTL_SECONDS)
+                : DnsAnswer.noData());
+    }
+
+    /**
+     * Whether a cluster's public endpoint is served on Floci's port 443: its public access is on (the default), and its
+     * node's certificate names its endpoint, as the node's label says ({@link #recordCertificateEndpointName}). A
+     * surviving node started without the name isn't served until it is replaced ({@link #privateEndpointUnnamed}).
+     */
+    private boolean servesPublicEndpoint(Cluster cluster) {
+        Optional<String> host = EksService.privateEndpointHost(cluster);
+        return publicAccessInVpc(cluster) && host.isPresent()
+                && host.get().equals(certificateEndpointNames.get(clusterResourceName(cluster)));
+    }
+
+    /**
+     * The endpoint every caller is given, {@code https://<endpoint name>}, as on EKS, while
+     * {@code floci.services.eks.report-endpoint-name} is on, the cluster nodes resolve names through Floci's DNS
+     * ({@link #privateEndpointResolves}), and Floci's port 443 serves the cluster's public endpoint
+     * ({@link #servesPublicEndpoint}), so the name reaches the API server from outside its VPC too; empty otherwise,
+     * leaving each caller the endpoint {@link EksService#reportedEndpoint} gives it.
+     */
+    public Optional<String> endpointNameForEveryCaller(Cluster cluster) {
+        if (!config.services().eks().reportEndpointName() || cluster == null || cluster.getEndpoint() == null
+                || !servesPublicEndpoint(cluster) || !publicEndpointRouteLive() || !privateEndpointResolves()) {
+            return Optional.empty();
+        }
+        return EksService.privateEndpointHost(cluster).map(host -> "https://" + host);
+    }
+
+    /** Whether the cluster's public access is on (the default) and its node holds an address in its VPC. */
+    private static boolean publicAccessInVpc(Cluster cluster) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        String nodeAddress = cluster.getNodePrivateIp();
+        return vpc != null && vpc.getVpcId() != null && nodeAddress != null && !nodeAddress.isBlank()
+                && !Boolean.FALSE.equals(vpc.getEndpointPublicAccess());
+    }
+
+    /** Records the endpoint name the cluster's node certificate carries, or that it carries none. */
+    private void recordCertificateEndpointName(Cluster cluster, String name) {
+        if (name == null) {
+            certificateEndpointNames.remove(clusterResourceName(cluster));
+        } else {
+            certificateEndpointNames.put(clusterResourceName(cluster), name);
+        }
+    }
+
+    /**
+     * Whether {@code client} may reach the cluster's public endpoint: a client whose address is in one of its
+     * {@code publicAccessCidrs} blocks of the client's own address family, with none stored read as EKS's default for
+     * the cluster's {@code ipFamily} ({@link EksService#defaultPublicAccessCidrs}), so {@code 0.0.0.0/0} alone admits no
+     * IPv6 client. A client whose address is unknown may only when the list holds every block of that default.
+     */
+    private static boolean publicAccessAllows(Cluster cluster, String client) {
+        List<String> stored = cluster.getResourcesVpcConfig().getPublicAccessCidrs();
+        List<String> defaults = EksService.defaultPublicAccessCidrs(cluster);
+        List<String> cidrs = stored == null || stored.isEmpty() ? defaults : stored;
+        if (client == null) {
+            Set<String> held = new HashSet<>();
+            cidrs.forEach(cidr -> held.add(CidrCanonicalizer.canonicalOrSelf(cidr)));
+            return defaults.stream().map(CidrCanonicalizer::canonicalOrSelf).allMatch(held::contains);
+        }
+        return cidrs.stream().anyMatch(cidr -> CidrCanonicalizer.contains(cidr, client));
+    }
+
+    /** Whether Floci's port 443 routes TLS connections by server name, which the public endpoints need. */
+    private boolean publicEndpointRouteLive() {
+        TlsProxyServer proxy = tlsProxyServer();
+        return proxy != null && proxy.routesServerNamesOn443();
+    }
+
+    /**
+     * As {@link #publicEndpointRouteLive}, waiting briefly for the proxy's bind of port 443 when it is still pending, as
+     * at startup: a node is replaced for the public endpoint only once the port is bound, never for a Floci that can't
+     * bind it.
+     */
+    private boolean publicEndpointRouteBound() {
+        TlsProxyServer proxy = tlsProxyServer();
+        return proxy != null && proxy.routesServerNamesOn443(PUBLIC_ENDPOINT_BIND_WAIT_MILLIS);
+    }
+
+    /**
+     * Sends a TLS connection on Floci's port 443 whose server name is a running cluster's endpoint name to that
+     * cluster's API server, at the address Floci reaches it on ({@code internalEndpoint}), while its public access is
+     * on, as EKS's public endpoint answers on port 443. The ClientHello passes through: the API server's own
+     * certificate, which names the endpoint, answers it. A client outside the cluster's {@code publicAccessCidrs} is
+     * refused ({@link TlsProxyServer.ServerNameTarget#REFUSED}): the proxy closes its connection, as EKS's public
+     * endpoint answers no client outside them.
+     */
+    TlsProxyServer.ServerNameTarget publicEndpointTarget(String serverName, String client) {
+        if (serverName == null) {
+            return null;
+        }
+        for (Cluster cluster : activeClusters.values()) {
+            Optional<String> host = EksService.privateEndpointHost(cluster);
+            if (host.isEmpty() || !host.get().equalsIgnoreCase(serverName) || !servesPublicEndpoint(cluster)
+                    || cluster.getInternalEndpoint() == null) {
+                continue;
+            }
+            try {
+                if (!publicAccessAllows(cluster, client)) {
+                    return TlsProxyServer.ServerNameTarget.REFUSED;
+                }
+                URI internal = URI.create(cluster.getInternalEndpoint());
+                if (internal.getHost() != null && internal.getPort() > 0) {
+                    return new TlsProxyServer.ServerNameTarget(internal.getHost(), internal.getPort(), cluster.getArn());
+                }
+            } catch (IllegalArgumentException e) {
+                LOG.debugv("EKS cluster {0} has no usable internal endpoint: {1}", cluster.getName(), e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    /** Adds the public endpoints' route to Floci's port 443, once, when the first cluster starts or is adopted. */
+    private void registerPublicEndpointRoute() {
+        TlsProxyServer proxy = tlsProxyServer();
+        if (proxy != null && publicEndpointRouteRegistered.compareAndSet(false, true)) {
+            proxy.routeOwnedServerNames(port -> port == 443, new TlsProxyServer.ServerNameRoute() {
+                @Override
+                public TlsProxyServer.ServerNameTarget resolve(int port, String serverName, boolean allowAliases) {
+                    return publicEndpointTarget(serverName, null);
+                }
+
+                @Override
+                public TlsProxyServer.ServerNameTarget resolve(int port, String serverName, boolean allowAliases,
+                                                               String client) {
+                    return publicEndpointTarget(serverName, client);
+                }
+            });
+        }
+    }
+
+    /** Visible for testing, as {@link #setEc2Service} is. */
+    void setTlsProxyServer(TlsProxyServer tlsProxyServer) {
+        this.tlsProxyServer = tlsProxyServer;
+    }
+
+    private TlsProxyServer tlsProxyServer() {
+        if (tlsProxyServer != null) {
+            return tlsProxyServer;
+        }
+        if (tlsProxyServerInstance != null && !tlsProxyServerInstance.isUnsatisfied()) {
+            return tlsProxyServerInstance.get();
+        }
+        return null;
     }
 
     @Override
@@ -689,6 +1037,32 @@ public class EksClusterManager
                       long archiveRetryBackoffMillis,
                       Ec2ImageCatalog imageCatalog,
                       ContainerReachableEndpoint reachableEndpoint) {
+        this(containerBuilder, lifecycleManager, containerDetector, portAllocator, dockerHostResolver,
+                ecrRegistryManager, config, regionResolver, metadataServer, oidcService, certificateAuthority,
+                logStreamer, nodeGroupStorage, archiveRetryBackoffMillis, imageCatalog, reachableEndpoint, null, null);
+    }
+
+    /** As above; with the block storage driver's credentials and image provider. */
+    EksClusterManager(ContainerBuilder containerBuilder,
+                      ContainerLifecycleManager lifecycleManager,
+                      ContainerDetector containerDetector,
+                      PortAllocator portAllocator,
+                      DockerHostResolver dockerHostResolver,
+                      EcrRegistryManager ecrRegistryManager,
+                      EmulatorConfig config,
+                      RegionResolver regionResolver,
+                      Ec2MetadataServer metadataServer,
+                      EksOidcService oidcService,
+                      FlociCertificateAuthority certificateAuthority,
+                      ContainerLogStreamer logStreamer,
+                      StorageBackend<String, Nodegroup> nodeGroupStorage,
+                      long archiveRetryBackoffMillis,
+                      Ec2ImageCatalog imageCatalog,
+                      ContainerReachableEndpoint reachableEndpoint,
+                      EksBlockStorageCredentials blockStorageCredentials,
+                      ImageProvider imageProvider) {
+        this.blockStorageCredentials = blockStorageCredentials;
+        this.imageProvider = imageProvider;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
@@ -722,14 +1096,17 @@ public class EksClusterManager
                              ContainerLogStreamer logStreamer,
                              StorageFactory storageFactory,
                              Ec2ImageCatalog imageCatalog,
-                             ContainerReachableEndpoint reachableEndpoint) {
+                             ContainerReachableEndpoint reachableEndpoint,
+                             EksBlockStorageCredentials blockStorageCredentials,
+                             ImageProvider imageProvider) {
         this(containerBuilder, lifecycleManager, containerDetector, portAllocator,
                 dockerHostResolver, ecrRegistryManager, config, regionResolver, metadataServer,
                 oidcService, certificateAuthority, logStreamer,
                 storageFactory != null
                         ? storageFactory.create("eks", "eks-nodegroups.json",
                                 new TypeReference<Map<String, Nodegroup>>() {})
-                        : null, RetryingTarCopier.DEFAULT_BACKOFF_MS, imageCatalog, reachableEndpoint);
+                        : null, RetryingTarCopier.DEFAULT_BACKOFF_MS, imageCatalog, reachableEndpoint,
+                blockStorageCredentials, imageProvider);
     }
 
     /**
@@ -886,6 +1263,7 @@ public class EksClusterManager
 
         List<String> serverArgs;
         String endpointHost;
+        String privateEndpointHost = privateEndpointHost(cluster, vpcLease);
         boolean serviceLb = serviceLb(cluster);
         ContainerBuilder.Builder specBuilder;
         String webhookLocalFile = null;
@@ -908,6 +1286,9 @@ public class EksClusterManager
             endpointHost = endpointHost();
             if (!"localhost".equals(endpointHost)) {
                 serverArgs.add("--tls-san=" + endpointHost);
+            }
+            if (privateEndpointHost != null) {
+                serverArgs.add("--tls-san=" + privateEndpointHost);
             }
             if (!serviceLb) {
                 serverArgs.add("--disable=servicelb");
@@ -972,6 +1353,9 @@ public class EksClusterManager
             labels.put(EGRESS_SELECTOR_LABEL, "disabled");
             if (!"localhost".equals(endpointHost)) {
                 labels.put(ENDPOINT_HOST_LABEL, endpointHost);
+            }
+            if (privateEndpointHost != null) {
+                labels.put(PRIVATE_ENDPOINT_HOST_LABEL, privateEndpointHost);
             }
             specBuilder = containerBuilder.newContainer(image)
                     .withName(containerName)
@@ -1146,6 +1530,7 @@ public class EksClusterManager
             info = lifecycleManager.startCreated(containerId, spec);
         } catch (Exception e) {
             abandonGuestSetup(containerId, "its container could not be started");
+            forgetContainerStart(containerId);
             try {
                 lifecycleManager.removeIfExistsStrict(containerName, true);
             } catch (RuntimeException cleanup) {
@@ -1172,7 +1557,10 @@ public class EksClusterManager
 
         applyEndpoints(cluster, containerName, hostPort, info, endpointHost);
         recordClusterNodeInstance(cluster, containerId);
-        activeClusters.put(clusterResourceName(cluster), cluster);
+        // Only once the node runs: a replacement that fails goes back to the old node, whose certificate it doesn't name.
+        recordCertificateEndpointName(cluster, privateEndpointHost);
+        markRunning(cluster);
+        registerPublicEndpointRoute();
         attachClusterLogs(cluster, false, true, false);
 
         LOG.infov("k3s container {0} started for cluster {1} on port {2} (internal: {3})",
@@ -1223,6 +1611,9 @@ public class EksClusterManager
             cluster.setDefaultStorageClass(true);
             LOG.infov("Adopting pre-upgrade EKS cluster {0} with local-storage enabled", cluster.getName());
         }
+        // A replacement below records its own name when it's created.
+        recordCertificateEndpointName(cluster,
+                existingLabels == null ? null : existingLabels.get(PRIVATE_ENDPOINT_HOST_LABEL));
         if (!adoptSurvivingCluster(cluster, existing.get().getId(), certificateHost(existingLabels))) {
             // The survivor is replaced, and it may still publish the port the endpoint names: it goes before a
             // port is chosen, so the new container can take that port and the endpoint stays.
@@ -1245,7 +1636,7 @@ public class EksClusterManager
                 || !"disabled".equals(existingLabels.get(EGRESS_SELECTOR_LABEL)));
         if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || onAnotherNetwork(existing.get())
                 || !endpointHost.equals(certificateHost(existingLabels)) || podNetworkChanged(cluster, existingLabels)
-                || registryMirrorChanged(cluster, existingLabels)) {
+                || registryMirrorChanged(cluster, existingLabels) || privateEndpointUnnamed(cluster, existingLabels)) {
             replaceClusterContainer(cluster, null);
         }
     }
@@ -1270,6 +1661,7 @@ public class EksClusterManager
                     containerBuilder.resolveDockerNetwork(config.services().eks().dockerNetwork()));
         } catch (Exception e) {
             abandonGuestSetup(containerId, "its container could not be adopted");
+            forgetContainerStart(containerId);
             LOG.warnv("Could not adopt surviving k3s container {0} for EKS cluster {1} ({2}); recreating it",
                     cluster.getDockerName(), cluster.getName(), e.getMessage());
             return false;
@@ -1278,6 +1670,7 @@ public class EksClusterManager
         var publishedPort = info.publishedHostPort(K3S_API_SERVER_PORT);
         if (publishedPort.isEmpty()) {
             abandonGuestSetup(containerId, "its container publishes no API server port");
+            forgetContainerStart(containerId);
             LOG.warnv("Surviving k3s container {0} publishes no API server port; recreating it",
                     cluster.getDockerName());
             return false;
@@ -1300,7 +1693,8 @@ public class EksClusterManager
         applyCompute(info.containerId(), cluster);
         applyLoadBalancing(info.containerId(), cluster);
         applyComputeLabel(cluster, info.containerId());
-        activeClusters.put(clusterResourceName(cluster), cluster);
+        markRunning(cluster);
+        registerPublicEndpointRoute();
         attachClusterLogs(cluster, true, true, false);
 
         LOG.infov("Adopted surviving k3s container {0} for EKS cluster {1} on port {2} (internal: {3})",
@@ -1333,6 +1727,8 @@ public class EksClusterManager
             docker.renameContainerCmd(oldId).withName(backupName).exec();
             renamed = true;
             flociStoppedNodeContainers.add(oldId);
+            // What the stopped node's namespace held is gone; a rollback that adopts it numbers its start again.
+            forgetContainerStart(oldId);
             docker.stopContainerCmd(oldId).exec();
             if (lease != null && ec2 != null) {
                 ec2.detachContainerFromVpc(lease.accountId(), lease.region(), lease.vpcId(), oldId);
@@ -1361,6 +1757,8 @@ public class EksClusterManager
                         throw new IllegalStateException("Could not reattach previous EKS container " + oldId);
                     }
                 }
+                recordCertificateEndpointName(cluster,
+                        oldLabels == null ? null : oldLabels.get(PRIVATE_ENDPOINT_HOST_LABEL));
                 if (!adoptSurvivingCluster(cluster, oldId, oldCertificateHost)) {
                     throw new IllegalStateException("Could not adopt previous EKS container " + oldId);
                 }
@@ -1466,10 +1864,27 @@ public class EksClusterManager
 
     /** Holds a container's guest setup until its API server answers, which {@link #isReady} checks. */
     void deferGuestSetup(String containerId, boolean logsFromNow) {
+        // A container started again has a fresh namespace: none of the routes programmed in it before.
+        numberContainerStart(containerId);
         GuestSetup previous = pendingGuestSetups.put(containerId, new GuestSetup(logsFromNow));
         if (previous != null) {
             abandon(previous, "its container was started again");
         }
+    }
+
+    /**
+     * A container that failed to start or to be adopted, exited, or that a delete or a replacement stops (even one
+     * that then fails) is one no programming is recorded for any more: what its namespace holds isn't known. A start
+     * numbers it again ({@link #deferGuestSetup}).
+     */
+    void forgetContainerStart(String containerId) {
+        if (containerId != null) {
+            containerStarts.remove(containerId);
+        }
+    }
+
+    private void numberContainerStart(String containerId) {
+        containerStarts.compute(containerId, (id, earlier) -> containerStartNumbers.incrementAndGet());
     }
 
     void abandonGuestSetup(String containerId, String reason) {
@@ -1490,6 +1905,11 @@ public class EksClusterManager
     private boolean guestReachable(String containerId) {
         GuestSetup setup = pendingGuestSetups.get(containerId);
         return setup == null || setup.apiAnswered;
+    }
+
+    /** For tests: the container's current start number, as a background task records it. */
+    Long containerStart(String containerId) {
+        return containerStarts.get(containerId);
     }
 
     /** For tests: whether the container's guest setup still waits. */
@@ -1532,7 +1952,9 @@ public class EksClusterManager
                 if (containerId.equals(cluster.getContainerId())) {
                     configureLinkLocalMetadataEndpoint(cluster, containerId);
                     configurePodIdentityForward(cluster, containerId);
+                    blockStorageDriverChanged(cluster);
                     configureVpcRoutes(cluster, containerId);
+                    configurePrivateEndpoint(cluster, containerId);
                     attachClusterLogs(cluster, setup.logsFromNow, false, true);
                     notifyNodeRegistrationListeners(cluster);
                     LOG.infov("Set up the node of EKS cluster {0} once its API server answered", cluster.getName());
@@ -1632,12 +2054,15 @@ public class EksClusterManager
     public void stopCluster(Cluster cluster) {
         String resourceName = clusterResourceName(cluster);
         abandonGuestSetup(cluster.getContainerId(), "its cluster was deleted");
+        revokeBlockStorageToken(cluster);
+        blockStorageDriversStarted.remove(resourceName);
         // A cluster made again under the name starts with no restarts of its own.
         restartedNodes.remove(resourceName);
         nodeRestarts.remove(resourceName);
         if (cluster.getContainerId() == null) {
             releaseClusterVpcLease(cluster, resourceName);
             unregisterMetadataEndpoint(cluster);
+            revokeBlockStorageToken(cluster);
             closeQuietly(clusterLogHandles.remove(resourceName));
             return;
         }
@@ -1645,10 +2070,15 @@ public class EksClusterManager
         // Strict: a container Docker could not remove may still be running and publishing the
         // port, so the delete fails and keeps the cluster record, its metadata endpoint, log
         // handle and port reservation; a retried delete releases them once the container is gone.
-        flociStoppedNodeContainers.add(cluster.getContainerId());
-        lifecycleManager.stopAndRemoveStrict(cluster.getContainerId(), logStream, 5, true);
+        String containerId = cluster.getContainerId();
+        flociStoppedNodeContainers.add(containerId);
+        // From the stop on, none of the routes programmed in it are known to be there, even if the delete fails.
+        forgetContainerStart(containerId);
+        lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
         releaseClusterVpcLease(cluster, resourceName);
         unregisterMetadataEndpoint(cluster);
+        // Again once the node isn't the cluster's running one: a driver start that minted meanwhile is undone.
+        revokeBlockStorageToken(cluster);
         // Removed by value so an overlapping delete cannot drop a handle it does not own.
         if (logStream != null) {
             clusterLogHandles.remove(resourceName, logStream);
@@ -1802,6 +2232,22 @@ public class EksClusterManager
                 .map(Container::getLabels)
                 .map(labels -> "false".equals(labels.get(SERVICE_LB_LABEL)))
                 .orElse(false);
+    }
+
+    /**
+     * The VPC prefixes the cluster's running node hands its pods, by the pod network it was started with: none when
+     * it runs k3s's own network, leaves the pod network to an external CNI ({@code disable-cni}), or isn't there. A
+     * prefix the cluster leases is not enough: a node that declined the VPC pod network still holds its lease.
+     * Null when the node can't be looked up, as a failed Docker lookup finds nothing too: the caller then can't tell
+     * which pod network it runs, and should leave what depends on it as it is.
+     */
+    public List<String> runningPodPrefixes(Cluster cluster) {
+        if (cluster.getDockerName() == null) {
+            return null;
+        }
+        return lifecycleManager.findByName(cluster.getDockerName())
+                .map(container -> labelPodPrefixes(startedPodNetwork(container.getLabels())))
+                .orElse(null);
     }
 
     /**
@@ -2215,7 +2661,37 @@ public class EksClusterManager
      * node plugin or an external CNI, will fail later in a much more confusing way.
      */
     static final List<String> RSHARE_ENTRYPOINT = List.of("sh", "-c",
-            SharedMounts.thenExec("/bin/k3s", "CSI drivers and an external CNI may not work"));
+            nodeEntrypointScript("/proc/self/uid_map", "/sys/fs/cgroup", "/bin/k3s"));
+
+    /**
+     * The script of {@link #RSHARE_ENTRYPOINT}. The files it reads are parameters so a test can give it its own.
+     * In a user namespace, where a rootless Docker daemon starts its containers, k3s does not bring the node
+     * up by itself, for two reasons this removes before it hands over to {@code program}:
+     * <ul>
+     *   <li>k3s moves itself out of the root cgroup only outside a user namespace, and the kubelet cannot
+     *       create {@code kubepods} beside processes there ("cannot enter cgroupv2 ... with domain
+     *       controllers -- it is in an invalid state"). The processes move to {@code init} and the
+     *       controllers are delegated to the subtree, as k3d's entrypoint does.</li>
+     *   <li>the kubelet cannot open {@code /dev/kmsg} and exits ("open /dev/kmsg: operation not
+     *       permitted") unless {@code KubeletInUserNamespace} is on, which k3s turns on only in its own
+     *       rootless mode.</li>
+     * </ul>
+     * The test for a user namespace is the one kind's entrypoint uses: a {@code uid_map} that is not the
+     * initial namespace's identity map.
+     */
+    static String nodeEntrypointScript(String uidMap, String cgroupRoot, String program) {
+        return """
+                if grep -Eqv '0[[:space:]]+0[[:space:]]+4294967295' '%1$s'; then
+                  if [ -f '%2$s/cgroup.controllers' ]; then
+                    mkdir -p '%2$s/init'
+                    xargs -rn1 < '%2$s/cgroup.procs' > '%2$s/init/cgroup.procs' || :
+                    sed -e 's/ / +/g' -e 's/^/+/' < '%2$s/cgroup.controllers' > '%2$s/cgroup.subtree_control'
+                  fi
+                  set -- "$@" --kubelet-arg=feature-gates=KubeletInUserNamespace=true
+                fi
+                """.formatted(uidMap, cgroupRoot)
+                + SharedMounts.thenExec(program, "CSI drivers and an external CNI may not work");
+    }
 
     /**
      * {@link #RSHARE_ENTRYPOINT}, preceded by the node's side of the VPC pod network, from what
@@ -2333,6 +2809,25 @@ public class EksClusterManager
     }
 
     /**
+     * The private endpoint's host name a node's certificate names, for a node in its VPC: the only one it answers on
+     * (see {@link #configurePrivateEndpoint}). Null without a VPC, or for a cluster without an issuer.
+     */
+    private static String privateEndpointHost(Cluster cluster, VpcLease vpcLease) {
+        return cluster == null || vpcLease == null ? null : EksService.privateEndpointHost(cluster).orElse(null);
+    }
+
+    /**
+     * Whether a surviving node of a cluster with its private endpoint on, or its public endpoint served on port 443
+     * ({@link #publicAccessInVpc}, once the proxy has bound the port), has a certificate that doesn't name it, as one
+     * started by a Floci before private endpoints: a client of the endpoint would refuse the certificate.
+     */
+    private boolean privateEndpointUnnamed(Cluster cluster, Map<String, String> existingLabels) {
+        String host = privateEndpointHost(cluster, resolveClusterVpcLease(cluster));
+        return host != null && (privateAccess(cluster) || publicAccessInVpc(cluster) && publicEndpointRouteBound())
+                && (existingLabels == null || !host.equals(existingLabels.get(PRIVATE_ENDPOINT_HOST_LABEL)));
+    }
+
+    /**
      * Whether a surviving node runs another pod network than it should: k3s's flannel network while the VPC pod network
      * is on, the VPC while it is off, or prefixes it no longer holds all of. A replacement leases the prefixes a node
      * lacks. A node on k3s's network is replaced only when its replacement would run the VPC's: it leases the prefixes
@@ -2438,6 +2933,15 @@ public class EksClusterManager
     }
 
     /**
+     * Whether a cluster's private endpoint is given out: its nodes resolve names through Floci's embedded DNS
+     * ({@link #nodeDnsServerIp}), which answers the endpoint's name. Without it, the nodes and their pods couldn't
+     * resolve it, so every caller is given the published endpoint.
+     */
+    public boolean privateEndpointResolves() {
+        return nodeDnsServerIp().isPresent();
+    }
+
+    /**
      * Floci's embedded DNS server, when the cluster's node resolves through it: embedded DNS is on for EKS, so
      * the node gets it as its resolver, and the server is running and reachable from the cluster's Docker network.
      */
@@ -2511,9 +3015,7 @@ public class EksClusterManager
     static String endpointHostFrom(Optional<String> configured) {
         String host = configured.map(String::strip).filter(value -> !value.isEmpty()).orElse("localhost")
                 .toLowerCase(Locale.ROOT);
-        if (host.startsWith("[") && host.endsWith("]")) {
-            host = host.substring(1, host.length() - 1);
-        }
+        host = NetworkExposureGuard.unbracket(host);
         boolean numeric = host.chars().allMatch(c -> c == '.' || Character.isDigit(c));
         if (numeric ? isIpv4Literal(host) : host.length() <= 253 && HOSTNAME.matcher(host).matches()
                 || isIpv6Literal(host)) {
@@ -2818,7 +3320,10 @@ public class EksClusterManager
     /**
      * Builds the API server arguments configuring k3s to sign service account tokens with the
      * cluster's OIDC keypair and advertise the cluster's OIDC issuer URL. api-audiences includes
-     * both the standard Kubernetes in-cluster audience and STS_AUDIENCE.
+     * both the standard Kubernetes in-cluster audience and STS_AUDIENCE. The controller manager signs the tokens it puts
+     * in {@code kubernetes.io/service-account-token} Secrets with the same key: the API server checks tokens against
+     * that key alone, so a Secret's token signed with k3s's own key, as by default, was refused (401), as the node
+     * CoreDNS's was. One key signs every token of the cluster, as on EKS.
      */
     static List<String> buildIrsaServerArgs(String issuerUrl) {
         if (issuerUrl == null || issuerUrl.isBlank()) {
@@ -2829,7 +3334,8 @@ public class EksClusterManager
                 "--kube-apiserver-arg=service-account-key-file=" + SA_PUBLIC_KEY_CONTAINER_PATH,
                 "--kube-apiserver-arg=service-account-issuer=" + issuerUrl,
                 "--kube-apiserver-arg=service-account-issuer=" + KUBERNETES_DEFAULT_ISSUER,
-                "--kube-apiserver-arg=api-audiences=" + KUBERNETES_DEFAULT_ISSUER + "," + EksOidcService.STS_AUDIENCE
+                "--kube-apiserver-arg=api-audiences=" + KUBERNETES_DEFAULT_ISSUER + "," + EksOidcService.STS_AUDIENCE,
+                "--kube-controller-manager-arg=service-account-private-key-file=" + SA_SIGNING_KEY_CONTAINER_PATH
         );
     }
 
@@ -3233,6 +3739,411 @@ public class EksClusterManager
     }
 
     /**
+     * Starts EKS Auto Mode's EBS CSI driver ({@link EksAutoModeBlockStorageDriver}) in the cluster's running node while
+     * its block storage is on, or stops it, in the background: the driver's image is built the first time, which takes
+     * about three minutes cold, and claims stay Pending meanwhile, as on AWS while the capability starts.
+     */
+    void blockStorageDriverChanged(Cluster cluster) {
+        String containerId = cluster.getContainerId();
+        if (containerId == null || config.services().eks().mock()) {
+            return;
+        }
+        // The node's boot it is asked for: a task still queued when the node restarts isn't the next boot's.
+        Long start = containerStarts.get(containerId);
+        guestSetupExecutor.execute(() -> reconcileBlockStorageDriver(cluster, containerId, start));
+    }
+
+    /**
+     * Brings the driver to what the stored cluster says, trying a start that failed again (the node not registered
+     * yet, the API briefly refusing) with a growing wait, each try against the cluster as then stored.
+     */
+    private void reconcileBlockStorageDriver(Cluster cluster, String containerId, Long start) {
+        if (!EksAutoModeBlockStorageDriver.untilDone(() -> reconcileBlockStorageDriverOnce(cluster, containerId, start),
+                EksAutoModeBlockStorageDriver.START_ATTEMPTS, EksAutoModeBlockStorageDriver.FIRST_RETRY_WAIT,
+                Thread::sleep)) {
+            LOG.warnv("EKS cluster {0} gets no Auto Mode block storage driver after {1} tries; turning block storage"
+                    + " off and on again, or restarting Floci, tries again", cluster.getName(),
+                    EksAutoModeBlockStorageDriver.START_ATTEMPTS);
+        }
+    }
+
+    /** One try of {@link #reconcileBlockStorageDriver}: false when a start failed and is worth trying again. */
+    boolean reconcileBlockStorageDriverOnce(Cluster cluster, String containerId, Long start) {
+        // The image is built or pulled first, outside the cluster's lock, so a build of minutes doesn't hold up a
+        // stop, or another cluster's driver; the state is read again under the lock.
+        String dockerImage = null;
+        try {
+            Cluster stored = clusterStillStored(cluster).orElse(null);
+            if (stored != null && StorageConfig.blockStorageOn(stored.getStorageConfig())) {
+                dockerImage = blockStorageDriverDockerImage();
+            }
+        } catch (Exception e) {
+            // The relabelling below still runs, so the renamed provisioner keeps the volumes it made; then this try
+            // counts as failed.
+            LOG.warnv("Could not prepare the EKS Auto Mode block storage driver's image for cluster {0}: {1}",
+                    cluster.getName(), e.getMessage());
+            dockerImage = null;
+        }
+        synchronized (blockStorageDriverLocks.lockFor(clusterResourceName(cluster))) {
+            try {
+                Cluster current = clusterStillStored(cluster).orElse(null);
+                Cluster active = activeClusters.get(clusterResourceName(cluster));
+                // Block storage off ends the controller's token whatever the node's state: revoking needs no node.
+                if (current != null && !StorageConfig.blockStorageOn(current.getStorageConfig())) {
+                    revokeBlockStorageToken(cluster);
+                }
+                // A cluster deleted, or a node replaced, stopped or restarted meanwhile (Docker keeps the container's
+                // ID), isn't this task's any more.
+                if (current == null || active == null || !containerId.equals(active.getContainerId())
+                        || !Objects.equals(start, containerStarts.get(containerId))) {
+                    return true;
+                }
+                // A node whose API hasn't answered since it started is tried again later.
+                if (!guestReachable(containerId)) {
+                    return false;
+                }
+                if (!StorageConfig.blockStorageOn(current.getStorageConfig())) {
+                    // A cluster whose driver this Floci started is known, until a stop succeeds, even where the
+                    // manifest's install failed; one that had block storage before a restart has its manifest.
+                    // Whether the driver still runs is read from the node.
+                    String key = clusterResourceName(cluster);
+                    if (!blockStorageDriversStarted.contains(key)
+                            && !Files.exists(localClusterFile(cluster, "auto-mode", BLOCK_STORAGE_MANIFEST_FILE))) {
+                        return true;
+                    }
+                    long present = execInContainerForResult(containerId, EksAutoModeBlockStorageDriver.presentCommand(),
+                            30).exitCode();
+                    if (present != 0 && present != 1) {
+                        LOG.warnv("Could not tell whether EKS cluster {0} runs a block storage driver", cluster.getName());
+                        return false;
+                    }
+                    if (present == 0) {
+                        ContainerExec.Result stopped = execInContainerForResult(containerId,
+                                EksAutoModeBlockStorageDriver.stopCommand(),
+                                EksAutoModeBlockStorageDriver.STOP_TIMEOUT_SECONDS);
+                        if (stopped.exitCode() != 0) {
+                            LOG.warnv("Could not stop the EKS Auto Mode block storage driver for cluster {0}: {1}",
+                                    cluster.getName(), stopped.summary());
+                            return false;
+                        }
+                    }
+                    // The forward a start set up goes too, whether or not a driver was still there (a failed start
+                    // was undone already), unless the add-on or Auto Mode compute keeps it; without the webhook
+                    // nothing else forwards.
+                    if (podIdentityForwardEnabled()) {
+                        reconcilePodIdentityForward(cluster, containerId);
+                    } else {
+                        synchronized (podIdentityForwardLocks.lockFor(clusterResourceName(cluster))) {
+                            removePodIdentityForward(cluster, containerId);
+                        }
+                    }
+                    blockStorageDriversStarted.remove(key);
+                    return true;
+                }
+                // First, and apart from the image's build, so the local-path provisioner, renamed with the manifest,
+                // keeps the volumes it made before the driver even while the build fails.
+                ContainerExec.Result relabelled = execInContainerForResult(containerId,
+                        EksAutoModeBlockStorageDriver.relabelCommand(),
+                        EksAutoModeBlockStorageDriver.RELABEL_TIMEOUT_SECONDS);
+                if (relabelled.exitCode() != 0) {
+                    LOG.warnv("Could not hand EKS cluster {0}''s local-path volumes to their provisioner: {1}",
+                            cluster.getName(), relabelled.summary());
+                    return false;
+                }
+                if (dockerImage == null) {
+                    // Turned on since the image was prepared: the next try prepares it.
+                    return false;
+                }
+                String image = importBlockStorageDriverImage(containerId, dockerImage);
+                // The controller takes the cluster role's credentials from the EKS Pod Identity address.
+                synchronized (podIdentityForwardLocks.lockFor(clusterResourceName(cluster))) {
+                    if (!forwardPodIdentityAddress(cluster, containerId)) {
+                        return false;
+                    }
+                }
+                Optional<String> token = mintBlockStorageToken(cluster, containerId);
+                if (token.isEmpty()) {
+                    return false;
+                }
+                blockStorageDriversStarted.add(clusterResourceName(cluster));
+                ContainerExec.Result started;
+                try {
+                    writeBlockStorageToken(containerId, token.get());
+                    started = execInContainerForResult(containerId,
+                            EksAutoModeBlockStorageDriver.startCommand(image, cluster.getName(), clusterRegion(cluster),
+                                    "http://" + dockerHostResolver.resolve() + ":" + config.port(),
+                                    nodeIsAutoMode(current)), EksAutoModeBlockStorageDriver.START_TIMEOUT_SECONDS);
+                } catch (IOException | RuntimeException e) {
+                    undoFailedBlockStorageStart(cluster, containerId);
+                    throw e;
+                }
+                if (started.exitCode() != 0) {
+                    LOG.warnv("Could not start the EKS Auto Mode block storage driver for cluster {0}: {1}",
+                            cluster.getName(), started.summary());
+                    undoFailedBlockStorageStart(cluster, containerId);
+                    return false;
+                }
+                LOG.infov("Started the EKS Auto Mode block storage driver for cluster {0}", cluster.getName());
+                // Once more, for a volume the local-path provisioner's last pod under the driver's name made meanwhile.
+                ContainerExec.Result again = execInContainerForResult(containerId,
+                        EksAutoModeBlockStorageDriver.relabelCommand(),
+                        EksAutoModeBlockStorageDriver.RELABEL_TIMEOUT_SECONDS);
+                if (again.exitCode() != 0) {
+                    LOG.warnv("Could not hand EKS cluster {0}''s local-path volumes to their provisioner: {1}",
+                            cluster.getName(), again.summary());
+                }
+                return true;
+            } catch (Exception e) {
+                // Logged with its stack trace, so an error no retry can mend is told apart from a node that refused.
+                LOG.warnv(e, "Could not start the EKS Auto Mode block storage driver for cluster {0}",
+                        cluster.getName());
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Brings the driver's node part in each of {@code workers}, the cluster's Auto Mode instances whose kubelet
+     * registered a Ready node, by the node's name, to what the cluster's block storage says: started in a worker that
+     * doesn't run it since its namespace last came up, stopped in one that does while block storage is off. In the
+     * background, one task per worker at a time; a worker already as it should be takes nothing. The cluster's own node
+     * is {@link #blockStorageDriverChanged}'s.
+     */
+    void reconcileBlockStorageWorkers(Cluster cluster, String region, Map<Instance, String> workers) {
+        if (config.services().eks().mock() || workers.isEmpty()) {
+            return;
+        }
+        boolean on = StorageConfig.blockStorageOn(cluster.getStorageConfig());
+        // Off in a cluster whose driver never ran, as this Floci or the manifest a run left knows: a worker has the node
+        // part only if this Floci started it there.
+        boolean driverRan = on || blockStorageDriversStarted.contains(clusterResourceName(cluster))
+                || Files.exists(localClusterFile(cluster, "auto-mode", BLOCK_STORAGE_MANIFEST_FILE));
+        workers.forEach((instance, nodeName) -> {
+            String key = workerKey(instance);
+            long boot = workerBoots.getOrDefault(key, 0L);
+            WorkerDriver known = blockStorageWorkerDrivers.get(key);
+            boolean upToDate = known != null && known.boot() == boot && known.running() == on;
+            boolean mayRun = driverRan || known != null && known.running();
+            if (instance.getDockerContainerId() == null || upToDate || !mayRun || !blockStorageWorkerTasks.add(key)) {
+                return;
+            }
+            guestSetupExecutor.execute(() -> {
+                try {
+                    if (reconcileBlockStorageWorker(cluster, region, instance, nodeName, on)) {
+                        // Recorded only for the boot it was done in.
+                        if (workerBoots.getOrDefault(key, 0L) == boot) {
+                            blockStorageWorkerDrivers.put(key, new WorkerDriver(boot, on));
+                        }
+                    }
+                } finally {
+                    blockStorageWorkerTasks.remove(key);
+                }
+            });
+        });
+    }
+
+    /** Whether a start or stop of the driver's node part in the worker {@code instance} is queued or running. */
+    boolean blockStorageWorkerTaskQueued(Instance instance) {
+        return blockStorageWorkerTasks.contains(workerKey(instance));
+    }
+
+    /**
+     * Starts ({@code on}) or stops the driver's node part in the worker {@code instance}, whose node is {@code nodeName};
+     * false when that failed, so the next reconcile tries again.
+     */
+    boolean reconcileBlockStorageWorker(Cluster cluster, String region, Instance instance, String nodeName,
+                                        boolean on) {
+        String containerId = instance.getDockerContainerId();
+        try {
+            if (!on) {
+                long present = execInContainerForResult(containerId, EksAutoModeBlockStorageDriver.presentCommand(),
+                        30).exitCode();
+                if (present == 1) {
+                    return true;
+                }
+                ContainerExec.Result stopped = present == 0 ? execInContainerForResult(containerId,
+                        EksAutoModeBlockStorageDriver.stopCommand(), EksAutoModeBlockStorageDriver.STOP_TIMEOUT_SECONDS)
+                        : null;
+                if (stopped == null || stopped.exitCode() != 0) {
+                    LOG.warnv("Could not stop the EKS Auto Mode block storage driver on node {0} of cluster {1}: {2}",
+                            nodeName, cluster.getName(), stopped == null ? "containerd can't be asked" : stopped.summary());
+                    return false;
+                }
+                return true;
+            }
+            String image = importBlockStorageDriverImage(containerId, blockStorageDriverDockerImage());
+            ContainerExec.Result started = execInContainerForResult(containerId,
+                    EksAutoModeBlockStorageDriver.workerStartCommand(image, region, nodeName),
+                    EksAutoModeBlockStorageDriver.START_TIMEOUT_SECONDS);
+            if (started.exitCode() != 0) {
+                LOG.warnv("Could not start the EKS Auto Mode block storage driver on node {0} of cluster {1}: {2}",
+                        nodeName, cluster.getName(), started.summary());
+                return false;
+            }
+            LOG.infov("Started the EKS Auto Mode block storage driver on node {0} of cluster {1}", nodeName,
+                    cluster.getName());
+            return true;
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not start or stop the EKS Auto Mode block storage driver on node {0} of cluster {1}",
+                    nodeName, cluster.getName());
+            return false;
+        }
+    }
+
+    /**
+     * The driver's image as Docker names it, built the first time when Floci's own recipe is configured, pulled when
+     * another image is and it is missing.
+     */
+    String blockStorageDriverDockerImage() {
+        String configured = config.services().eks().blockStorageDriverImage();
+        if (configured.contains("@")) {
+            // docker save writes no name for a digest, so containerd would hold the image under none.
+            throw new IllegalArgumentException("the block storage driver image must be named by a tag, not a digest: "
+                    + configured);
+        }
+        DockerClient docker = lifecycleManager.getDockerClient();
+        String image = containerBuilder.resolveImage(configured);
+        if (BLOCK_STORAGE_DRIVER_DEFAULT_IMAGE.equals(configured)) {
+            LocallyBuiltHelperImage.ensureBuilt(docker, containerBuilder, configured,
+                    BLOCK_STORAGE_DRIVER_DEFAULT_IMAGE, "/docker/eks-auto-mode-ebs-csi.Dockerfile",
+                    EksAutoModeBlockStorageDriver.BUILD_TIMEOUT);
+        } else {
+            // Pulled when missing, under the name launches resolve it to; containerd gets it by that name, not by the
+            // ID this returns.
+            imageProvider.ensureImageExists(image);
+        }
+        return image;
+    }
+
+    /**
+     * The driver's {@code image} as the node's containerd names it, imported into the node unless the node already
+     * holds the same image under that name.
+     */
+    String importBlockStorageDriverImage(String containerId, String image) throws Exception {
+        DockerClient docker = lifecycleManager.getDockerClient();
+        String imageId = docker.inspectImageCmd(image).exec().getId();
+        String containerdImage = containerdImageName(image);
+        // The node holds the image under the name it runs, so a new name for the same image is imported again.
+        String record = imageId + " " + containerdImage;
+        ContainerExec.Result held = execInContainerForResult(containerId,
+                new String[]{"cat", EksAutoModeBlockStorageDriver.IMAGE_ID_FILE}, 10);
+        if (held.exitCode() != 0 || held.stdout() == null || !held.stdout().trim().equals(record)) {
+            Path archive = Files.createTempFile("floci-eks-ebs-csi", ".tar");
+            try {
+                try (InputStream saved = docker.saveImageCmd(image).exec()) {
+                    Files.copy(saved, archive, StandardCopyOption.REPLACE_EXISTING);
+                }
+                execInContainerForResult(containerId,
+                        new String[]{"mkdir", "-p", EksAutoModeBlockStorageDriver.STATE_DIR}, 10);
+                RetryingTarCopier.copyFile(docker, containerId, EksAutoModeBlockStorageDriver.STATE_DIR,
+                        "image.tar", archive, 0600);
+                ContainerExec.Result imported = execInContainerForResult(containerId,
+                        EksAutoModeBlockStorageDriver.importCommand(
+                                EksAutoModeBlockStorageDriver.STATE_DIR + "/image.tar", imageId, containerdImage), 300);
+                if (imported.exitCode() != 0) {
+                    throw new IllegalStateException("could not import " + image + ": " + imported.summary());
+                }
+            } finally {
+                Files.deleteIfExists(archive);
+            }
+        }
+        return containerdImage;
+    }
+
+    /** {@code image} as containerd names an image Docker calls by it: with its registry, and docker.io's library. */
+    static String containerdImageName(String image) {
+        String name = image;
+        int slash = name.indexOf('/');
+        String first = slash < 0 ? "" : name.substring(0, slash);
+        if (slash < 0) {
+            name = "docker.io/library/" + name;
+        } else if (!first.contains(".") && !first.contains(":") && !"localhost".equals(first)) {
+            name = "docker.io/" + name;
+        }
+        int lastSlash = name.lastIndexOf('/');
+        return name.substring(lastSlash).contains(":") || name.contains("@") ? name : name + ":latest";
+    }
+
+    /**
+     * The cluster as stored, empty once it is deleted; the cluster itself where nothing reads stored clusters (unit
+     * tests). Unlike {@link #storedCluster}, a cluster no longer stored isn't read as the copy passed.
+     */
+    private Optional<Cluster> clusterStillStored(Cluster cluster) {
+        if (eksServiceInstance == null || eksServiceInstance.isUnsatisfied() || cluster.getName() == null) {
+            return Optional.of(cluster);
+        }
+        return eksServiceInstance.get().findAuthenticationCluster(resolveClusterAccountId(cluster),
+                clusterRegion(cluster), cluster.getName());
+    }
+
+    /**
+     * A token for the driver's controller in {@code containerId}, minted only while that container is the cluster's
+     * running node; empty when it isn't (yet). Checked and minted under the lock {@link #revokeBlockStorageToken}
+     * takes after {@link #stopCluster} retires the node, so no token outlives its cluster.
+     */
+    private Optional<String> mintBlockStorageToken(Cluster cluster, String containerId) {
+        synchronized (blockStorageTokenLocks.lockFor(clusterResourceName(cluster))) {
+            Cluster active = activeClusters.get(clusterResourceName(cluster));
+            if (active == null || !containerId.equals(active.getContainerId())) {
+                return Optional.empty();
+            }
+            return Optional.of(blockStorageCredentials == null ? "unavailable"
+                    : blockStorageCredentials.mint(blockStorageClusterRef(cluster)));
+        }
+    }
+
+    /**
+     * Writes the controller's {@code token} into the node's {@link EksAutoModeBlockStorageDriver#TOKEN_FILE}, readable by
+     * root only, through a file only Floci's user can read, removed at once.
+     */
+    private void writeBlockStorageToken(String containerId, String token) throws IOException {
+        Path file = Files.createTempFile("floci-eks-ebs-token", ".txt",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        try {
+            Files.writeString(file, token, StandardCharsets.UTF_8);
+            RetryingTarCopier.copyFile(lifecycleManager.getDockerClient(), containerId,
+                    EksAutoModeBlockStorageDriver.STATE_DIR, EksAutoModeBlockStorageDriver.TOKEN_FILE_NAME, file, 0600);
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
+    EksBlockStorageCredentials.ClusterRef blockStorageClusterRef(Cluster cluster) {
+        return new EksBlockStorageCredentials.ClusterRef(resolveClusterAccountId(cluster), clusterRegion(cluster),
+                cluster.getName());
+    }
+
+    /**
+     * Undoes a driver start that failed once its token was minted: the token goes first, as when block storage is
+     * turned off, then whatever the start left running. The stop ends a start script still running in the node first
+     * (one Floci stopped waiting for), so nothing starts after it. The next try mints another token.
+     */
+    private void undoFailedBlockStorageStart(Cluster cluster, String containerId) {
+        revokeBlockStorageToken(cluster);
+        try {
+            ContainerExec.Result stopped = execInContainerForResult(containerId,
+                    EksAutoModeBlockStorageDriver.stopCommand(), EksAutoModeBlockStorageDriver.STOP_TIMEOUT_SECONDS);
+            if (stopped.exitCode() != 0) {
+                LOG.warnv("Could not stop what a failed block storage driver start left on EKS cluster {0}: {1}",
+                        cluster.getName(), stopped.summary());
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not stop what a failed block storage driver start left on EKS cluster {0}: {1}",
+                    cluster.getName(), e.getMessage());
+        }
+    }
+
+    /** Revokes the cluster's block storage token; true when it had one. */
+    private boolean revokeBlockStorageToken(Cluster cluster) {
+        if (blockStorageCredentials != null && cluster.getName() != null) {
+            synchronized (blockStorageTokenLocks.lockFor(clusterResourceName(cluster))) {
+                return blockStorageCredentials.revoke(blockStorageClusterRef(cluster));
+            }
+        }
+        return false;
+    }
+
+    /**
      * Installs an EKS Auto Mode capability's manifest while it is {@code enabled}, or, if it was installed before,
      * replaces it with {@code removed}, which holds no objects: the manifest lives on the cluster's data volume,
      * which outlives a restart, and k3s prunes what it created.
@@ -3397,18 +4308,27 @@ public class EksClusterManager
      * hostname now, nor can one created when the server had another address.
      */
     private boolean survivingNodeResolvesThroughFloci(String containerId) {
+        Optional<Boolean> resolves = nodeResolvesThroughFloci(containerId);
+        if (resolves.isEmpty()) {
+            LOG.warnv("Could not read the resolvers of k3s container {0}, so its pod identity webhook is called "
+                    + "at the Docker host", containerId);
+        }
+        return resolves.orElse(false);
+    }
+
+    /** Whether the node resolves through Floci's embedded DNS server; empty when its resolvers can't be read. */
+    private Optional<Boolean> nodeResolvesThroughFloci(String containerId) {
         Optional<String> dnsServerIp = nodeDnsServerIp();
         if (dnsServerIp.isEmpty()) {
-            return false;
+            return Optional.of(false);
         }
         try {
             InspectContainerResponse inspect = lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
             String[] resolvers = inspect.getHostConfig() == null ? null : inspect.getHostConfig().getDns();
-            return resolvers != null && Arrays.asList(resolvers).contains(dnsServerIp.get());
+            return Optional.of(resolvers != null && Arrays.asList(resolvers).contains(dnsServerIp.get()));
         } catch (Exception e) {
-            LOG.warnv("Could not read the resolvers of k3s container {0}, so its pod identity webhook is called "
-                    + "at the Docker host: {1}", containerId, e.getMessage());
-            return false;
+            LOG.debugv("Could not read the resolvers of k3s container {0}: {1}", containerId, e.getMessage());
+            return Optional.empty();
         }
     }
 
@@ -3536,7 +4456,7 @@ public class EksClusterManager
                     appendMirror(yaml, accountId + ".dkr.ecr." + region + ".localhost.floci.io:" + advertisedPort,
                             endpoint);
                 }
-                appendMirror(yaml, accountId + ".dkr.ecr." + region + "." + AwsRegions.dnsSuffixFor(region), endpoint);
+                appendMirror(yaml, accountId + "." + AwsEndpoints.host("dkr.ecr", region), endpoint);
             }
         }
         appendMirror(yaml, "localhost:" + advertisedPort, endpoint);
@@ -3678,6 +4598,8 @@ public class EksClusterManager
         if (!containerId.equals(cluster.getContainerId()) || activeClusters.get(resourceName) != cluster) {
             return;
         }
+        // Exited, it holds none of the routes programmed in it; started again, it is numbered again.
+        forgetContainerStart(containerId);
         ContainerLiveness liveness = lifecycleManager.probeContainer(containerId);
         if (liveness == ContainerLiveness.UNKNOWN) {
             LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}), and Docker can't say whether "
@@ -3816,12 +4738,95 @@ public class EksClusterManager
     }
 
     /**
+     * Makes the API server answer on port 443 of the node's address in its VPC while the cluster's private access is
+     * on, where the private endpoint's host name resolves (see {@link #resolveAuthoritative}), as an EKS private
+     * endpoint answers, and stop answering there once it is off: NAT rules send the connections to the API server's own
+     * port. Runs whenever the node starts or is adopted, since the rules live in its network namespace, and when the
+     * cluster's endpoint access changes. A node outside a VPC has no private endpoint.
+     */
+    void configurePrivateEndpoint(Cluster cluster, String containerId) {
+        String address = cluster.getNodePrivateIp();
+        if (address == null || address.isBlank()) {
+            return;
+        }
+        String resourceName = clusterResourceName(cluster);
+        // One at a time per cluster, each reading the access as it is then: the guest setup and a change of access
+        // can run together, and the last to run has read the latest.
+        synchronized (privateEndpointLocks.computeIfAbsent(resourceName, key -> new Object())) {
+            Cluster current = activeClusters.get(resourceName);
+            if (current != null && current.getContainerId() != null && !containerId.equals(current.getContainerId())) {
+                return;
+            }
+            boolean answer = privateAccess(current != null ? current : cluster);
+            try {
+                ContainerExec.Result result = execInContainerForResult(containerId,
+                        EksPodNetworkRouting.buildPrivateEndpointCommand(address, K3S_API_SERVER_PORT, answer), 30);
+                if (result.exitCode() != 0) {
+                    LOG.warnv("Could not {0} the private endpoint of EKS cluster {1} on {2}: {3}",
+                            answer ? "answer" : "stop answering", cluster.getName(), address, result.summary());
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not {0} the private endpoint of EKS cluster {1} on {2}",
+                        answer ? "answer" : "stop answering", cluster.getName(), address);
+            }
+        }
+    }
+
+    /**
+     * UpdateClusterConfig, or a stack rollback, changed {@code updated}'s endpoint access: Floci's DNS and port 443 read
+     * the public and private access and the public access CIDRs at once. When the private access changed, the running
+     * node answers the private endpoint, or stops, off the caller's thread; a node whose API server has not answered
+     * yet reads the access in its guest setup instead.
+     */
+    public void endpointAccessChanged(Cluster updated) {
+        endpointAccessChanged(updated, true);
+    }
+
+    /**
+     * As above; {@code privateChanged} says whether the private access changed, which the caller knows from the record
+     * before the change: the store may hand back the active copy itself, already changed. Only then is the node's
+     * private endpoint rule set again.
+     */
+    public void endpointAccessChanged(Cluster updated, boolean privateChanged) {
+        String resourceName = clusterResourceName(updated);
+        Cluster active = activeClusters.get(resourceName);
+        if (active == null || updated.getResourcesVpcConfig() == null) {
+            return;
+        }
+        if (active != updated) {
+            ResourcesVpcConfig vpc = active.getResourcesVpcConfig();
+            if (vpc == null) {
+                return;
+            }
+            // Before the node's rule is set, which reads it under the cluster's lock, so the last change wins.
+            vpc.setPublicAccessCidrs(updated.getResourcesVpcConfig().getPublicAccessCidrs());
+            vpc.setEndpointPublicAccess(updated.getResourcesVpcConfig().getEndpointPublicAccess());
+            vpc.setEndpointPrivateAccess(updated.getResourcesVpcConfig().getEndpointPrivateAccess());
+        }
+        String containerId = active.getContainerId();
+        if (privateChanged && containerId != null && guestReachable(containerId)) {
+            guestSetupExecutor.execute(() -> {
+                // Not for a cluster deleted or stopped since; a replaced node is skipped in configurePrivateEndpoint.
+                if (activeClusters.get(resourceName) == active) {
+                    configurePrivateEndpoint(active, containerId);
+                }
+            });
+        }
+    }
+
+    private static boolean privateAccess(Cluster cluster) {
+        return cluster.getResourcesVpcConfig() != null
+                && Boolean.TRUE.equals(cluster.getResourcesVpcConfig().getEndpointPrivateAccess());
+    }
+
+    /**
      * Makes the EKS Pod Identity address, {@code 169.254.170.23:80}, answer in the node while the
      * {@code eks-pod-identity-agent} add-on is stored, as the agent's DaemonSet answers it on EKS
-     * while the add-on is installed, and removes the forward otherwise, including one an earlier
-     * Floci left. Runs whenever the node starts or is adopted, so a restart forwards only while the
-     * add-on is stored: one deleted with {@code preserve}, whose agent EKS would leave running,
-     * keeps its forward until then.
+     * while the add-on is installed, or while the node stands for EKS Auto Mode's nodes
+     * ({@link #nodeIsAutoMode}), which run the agent built in, and removes the forward otherwise,
+     * including one an earlier Floci left. Runs whenever the node starts or is adopted, so a restart
+     * forwards only while one of them holds: an add-on deleted with {@code preserve}, whose agent EKS
+     * would leave running, keeps its forward until then.
      *
      * <p>NAT rules send pod and node requests for the address straight to Floci's credentials
      * endpoint (see {@link EksPodNetworkRouting#buildPodIdentityForwardCommand}). No relay process
@@ -3831,27 +4836,280 @@ public class EksClusterManager
     void configurePodIdentityForward(Cluster cluster, String containerId) {
         if (podIdentityForwardEnabled()) {
             reconcilePodIdentityForward(cluster, containerId);
+            // Again once the node's API answers: a worker set up when the cluster started running may have been given
+            // an address read before Floci attached itself to its VPC networks again. The forward replaces the rules
+            // it finds, so applying it twice changes nothing.
+            reconcileWorkersPodIdentityForward(cluster);
         }
     }
 
     /**
      * CreateAddon stored, or DeleteAddon without {@code preserve} removed, the
-     * {@code eks-pod-identity-agent} add-on of {@code cluster}: its node answers on the Pod Identity
-     * address while the add-on is stored. A cluster without a node, as when EKS is mocked, is left
-     * alone.
+     * {@code eks-pod-identity-agent} add-on of {@code cluster}: its node answers on the Pod Identity address while the
+     * add-on is stored or the node stands for Auto Mode's ({@link #configurePodIdentityForward}). A cluster without a
+     * node, as when EKS is mocked, is left alone.
      */
     public void podIdentityAgentChanged(Cluster cluster) {
+        if (!podIdentityForwardEnabled()) {
+            return;
+        }
         // A node whose API has not answered yet reads the add-on store in its guest setup instead: Terraform sends
         // this add-on seconds after CreateCluster.
-        if (podIdentityForwardEnabled() && cluster.getContainerId() != null
-                && guestReachable(cluster.getContainerId())) {
+        if (cluster.getContainerId() != null && guestReachable(cluster.getContainerId())) {
             reconcilePodIdentityForward(cluster, cluster.getContainerId());
+        }
+        reconcileWorkersPodIdentityForward(cluster);
+    }
+
+    /**
+     * UpdateClusterConfig turned {@code cluster}'s Auto Mode compute on: its node answers on the Pod Identity address if
+     * it stands for Auto Mode's nodes ({@link #nodeIsAutoMode}), which run the agent built in. Only that node's status
+     * changes: the nodes Auto Mode launches answer whatever compute is, and other workers follow the add-on. Nothing is
+     * removed here, nor when compute is turned off: the address stays as it is until the node next starts or is adopted,
+     * as a {@code DeleteAddon} with {@code preserve} leaves it, since the add-on store can't tell a preserved agent from
+     * none.
+     */
+    public void autoModeComputeTurnedOn(Cluster cluster) {
+        if (!podIdentityForwardEnabled() || cluster.getContainerId() == null || !guestReachable(cluster.getContainerId())) {
+            return;
+        }
+        synchronized (podIdentityForwardLocks.lockFor(clusterResourceName(cluster))) {
+            if (storedCluster(cluster).map(EksClusterManager::nodeIsAutoMode).orElse(false)) {
+                forwardPodIdentityAddress(cluster, cluster.getContainerId());
+            }
+        }
+    }
+
+    /** The worker nodes of {@code cluster} Floci knows running, each queued as {@link #queueWorkerPodIdentityForward}. */
+    private void reconcileWorkersPodIdentityForward(Cluster cluster) {
+        for (WorkerNode worker : podIdentityWorkers.values()) {
+            if (isWorkerOf(worker, cluster)) {
+                queueWorkerPodIdentityForward(cluster, worker);
+            }
         }
     }
 
     /**
-     * Forwards the address while the add-on is stored and removes the forward otherwise, reading the
-     * store under the cluster's lock: of a CreateAddon and a DeleteAddon racing, or of either and a
+     * Sets a worker node's forward up in the background, as the cluster node's guest setup runs: each takes a helper
+     * container and up to its probe's seconds, which neither the cluster node's own setup, an add-on call, nor an EC2
+     * launch waits for. Each run reads the add-on store when it starts, so runs ending out of order still leave the
+     * node as the store ends.
+     */
+    private void queueWorkerPodIdentityForward(Cluster cluster, WorkerNode worker) {
+        try {
+            guestSetupExecutor.execute(() -> reconcileWorkerPodIdentityForward(cluster, worker));
+        } catch (RuntimeException e) {
+            LOG.debugv("Not setting up the Pod Identity address on node {0} of EKS cluster {1}: {2}",
+                    worker.instanceId(), cluster.getName(), e.getMessage());
+        }
+    }
+
+    private boolean isWorkerOf(WorkerNode worker, Cluster cluster) {
+        return worker.clusterName().equals(cluster.getName())
+                && Objects.equals(worker.accountId(), resolveClusterAccountId(cluster))
+                && Objects.equals(worker.region(), clusterRegion(cluster));
+    }
+
+    /**
+     * A worker node's namespace came up, or Floci found it running (an EC2 instance tagged
+     * {@code kubernetes.io/cluster/<name>=owned}, as Auto Mode and managed node groups launch them): while its cluster
+     * runs in the instance's account and Region, it answers on the Pod Identity address while the
+     * {@code eks-pod-identity-agent} add-on is stored, as every node of the cluster does on EKS, the cluster's own node
+     * included ({@link #configurePodIdentityForward}), and always if Auto Mode launched it ({@link #autoModeNode}), as
+     * its nodes run the agent built in. A new namespace holds no forward, so a node that starts again or
+     * reboots gets it again. A cluster not running yet sets it up when its node starts or is adopted.
+     */
+    @Override
+    public void instanceNetworkReady(Instance instance, String flociHost) {
+        if (instance != null) {
+            // A new boot, in which reconcileBlockStorageWorkers starts the driver's node part again.
+            workerBoots.merge(workerKey(instance), 1L, Long::sum);
+        }
+        if (!podIdentityForwardEnabled() || instance == null || instance.getDockerContainerId() == null) {
+            return;
+        }
+        String clusterName = ownerClusterName(instance);
+        if (clusterName == null) {
+            return;
+        }
+        WorkerNode worker = new WorkerNode(instance.getOwnerId(), instance.getRegion(), clusterName, instance,
+                flociHost);
+        synchronized (terminatedWorkers) {
+            // A namespace event that arrives late, a reboot's after the instance was terminated: it doesn't run.
+            if (!runsOrStarts(instance) || terminatedWorkers.containsKey(workerKey(instance))) {
+                return;
+            }
+            podIdentityWorkers.put(workerKey(instance), worker);
+        }
+        for (Cluster cluster : activeClusters.values()) {
+            if (isWorkerOf(worker, cluster)) {
+                queueWorkerPodIdentityForward(cluster, worker);
+                return;
+            }
+        }
+    }
+
+    @Override
+    public void instanceNetworkGone(Instance instance) {
+        if (instance == null) {
+            return;
+        }
+        synchronized (terminatedWorkers) {
+            podIdentityWorkers.remove(workerKey(instance));
+            String state = instance.getState() == null ? null : instance.getState().getName();
+            if (InstanceState.shuttingDown().getName().equals(state) || InstanceState.terminated().getName().equals(state)) {
+                terminatedWorkers.put(workerKey(instance), Boolean.TRUE);
+                // Gone for good, and the driver's node part with it.
+                blockStorageWorkerDrivers.remove(workerKey(instance));
+                workerBoots.remove(workerKey(instance));
+            } else {
+                workerBoots.merge(workerKey(instance), 1L, Long::sum);
+            }
+        }
+    }
+
+    /** Whether {@code instance} is pending or running, as one whose namespace comes up is; a state unknown counts. */
+    private static boolean runsOrStarts(Instance instance) {
+        String state = instance.getState() == null ? null : instance.getState().getName();
+        return state == null || InstanceState.running().getName().equals(state)
+                || InstanceState.pending().getName().equals(state);
+    }
+
+    /**
+     * {@code cluster} runs: its node started or was adopted. Its worker nodes Floci knows get the Pod Identity forward,
+     * the ones whose namespace came up while the cluster wasn't running yet included, since then.
+     */
+    void markRunning(Cluster cluster) {
+        activeClusters.put(clusterResourceName(cluster), cluster);
+        if (podIdentityForwardEnabled()) {
+            reconcileWorkersPodIdentityForward(cluster);
+        }
+    }
+
+    /** The worker node Floci knows for {@code instance}, or null. */
+    WorkerNode podIdentityWorker(Instance instance) {
+        return podIdentityWorkers.get(workerKey(instance));
+    }
+
+    private static String workerKey(Instance instance) {
+        return instance.getOwnerId() + "/" + instance.getRegion() + "/" + instance.getInstanceId();
+    }
+
+    /** The cluster {@code instance}'s ownership tag names, {@code kubernetes.io/cluster/<name>=owned}; else null. */
+    private static String ownerClusterName(Instance instance) {
+        if (instance.getTags() == null) {
+            return null;
+        }
+        for (Tag tag : instance.getTags()) {
+            if (tag.getKey() != null && tag.getKey().startsWith(CLUSTER_OWNERSHIP_TAG_PREFIX)
+                    && tag.getKey().length() > CLUSTER_OWNERSHIP_TAG_PREFIX.length() && "owned".equals(tag.getValue())) {
+                return tag.getKey().substring(CLUSTER_OWNERSHIP_TAG_PREFIX.length());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * As {@link #reconcilePodIdentityForward}, for a worker node, under the worker's own lock, against the cluster that
+     * runs as the worker's when it runs (the add-on calls hand over the cluster as stored): a run for a worker whose
+     * namespace went or came up again since, or after its cluster stopped or was deleted, is skipped. Best effort: a
+     * failure is logged, never thrown.
+     */
+    void reconcileWorkerPodIdentityForward(Cluster queued, WorkerNode worker) {
+        String key = workerKey(worker.instance());
+        synchronized (podIdentityForwardLocks.lockFor("worker/" + key)) {
+            Cluster cluster = runningClusterOf(worker);
+            if (podIdentityWorkers.get(key) != worker || cluster == null) {
+                return;
+            }
+            boolean installed;
+            try {
+                installed = autoModeNode(worker.instance()) || podIdentityAgentInstalled(cluster);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not read the {0} add-on of EKS cluster {1}, leaving the Pod Identity address of its"
+                                + " node {2} as it is: {3}",
+                        EksPodIdentityWebhook.POD_IDENTITY_ADDON, cluster.getName(), worker.instanceId(), e.getMessage());
+                return;
+            }
+            String[] command;
+            try {
+                command = installed
+                        ? EksPodNetworkRouting.buildPodIdentityForwardCommand(workerPodSourceCidrs(cluster),
+                                workerFlociHost(worker), config.port())
+                        : EksPodNetworkRouting.buildPodIdentityRemoveCommand();
+            } catch (RuntimeException e) {
+                warnForward(cluster, worker.instanceId(), e.getMessage());
+                return;
+            }
+            runOnWorker(cluster, worker, command, installed);
+        }
+    }
+
+    /**
+     * The running cluster {@code worker} belongs to, by account, Region and name: the key {@link #activeClusters} keeps
+     * a cluster under is its Docker name, which a restored cluster may keep from an older Floci.
+     */
+    private Cluster runningClusterOf(WorkerNode worker) {
+        for (Cluster cluster : activeClusters.values()) {
+            if (isWorkerOf(worker, cluster)) {
+                return cluster;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Runs a Pod Identity command in a worker node's network namespace from Floci's network helper, as EC2 programs
+     * the instance's routes there ({@link Ec2Service#runInInstanceNetworkNamespace}): an EC2 workload isn't privileged
+     * unless the operator allows it, and one whose security groups are enforced lives in its firewall helper's
+     * namespace. Without a network helper the command runs in the instance's container.
+     */
+    private void runOnWorker(Cluster cluster, WorkerNode worker, String[] command, boolean forwarding) {
+        int timeoutSeconds = forwarding ? 30 : 15;
+        applyPodIdentityCommand(cluster, worker.instanceId(), forwarding, () -> {
+            Ec2Service ec2 = ec2Service();
+            Optional<ContainerExec.Result> ran = ec2 == null ? Optional.empty()
+                    : ec2.runInInstanceNetworkNamespace(worker.instance(), command[2], timeoutSeconds);
+            return ran.isPresent() ? ran.get()
+                    : execInContainerForResult(worker.instance().getDockerContainerId(), command, timeoutSeconds);
+        });
+    }
+
+    /**
+     * Where a worker node's pods take addresses from: the cluster's pod CIDR, and on the VPC pod network the cluster
+     * VPC's range (its Docker network's), which covers the prefixes the worker's pods take addresses from. A VPC
+     * neighbour routing the link-local address through the worker would be forwarded too, to a credentials endpoint
+     * it reaches on the VPC network anyway.
+     */
+    private String workerPodSourceCidrs(Cluster cluster) {
+        String podCidr = cluster.getPodCidr() != null && !cluster.getPodCidr().isBlank()
+                ? cluster.getPodCidr().trim() : EksPodNetworkRouting.DEFAULT_POD_CIDR;
+        VpcPodNetwork podNetwork = vpcPodNetwork(cluster, resolveClusterVpcLease(cluster), false);
+        return podNetwork == null || podNetwork.vpcCidr() == null || podNetwork.vpcCidr().equals(podCidr)
+                ? podCidr : podCidr + "," + podNetwork.vpcCidr();
+    }
+
+    /**
+     * The address a worker node reaches Floci at, as EC2 gives it now: a worker restored at startup, before Floci
+     * attached itself to every VPC network again, was told the Docker host, though it is set up only later, once its
+     * cluster's node is adopted. Without EC2, the address it was told.
+     */
+    private String workerFlociHost(WorkerNode worker) {
+        Ec2Service ec2 = ec2Service();
+        String now = null;
+        try {
+            now = ec2 == null ? null : ec2.flociHostFor(worker.instance());
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not read where node {0} reaches Floci now, using {1}: {2}", worker.instanceId(),
+                    worker.flociHost(), e.getMessage());
+        }
+        return now != null && !now.isBlank() ? now : worker.flociHost();
+    }
+
+
+    /**
+     * Forwards the address while the add-on is stored or the node stands for Auto Mode's, and removes the forward
+     * otherwise, reading the store under the cluster's lock: of a CreateAddon and a DeleteAddon racing, or of either and a
      * restart's adoption, the later waits for the earlier's exec and then reads the store, so the node
      * ends as the store does. A store that can't be read leaves the node as it is.
      */
@@ -3859,7 +5117,17 @@ public class EksClusterManager
         synchronized (podIdentityForwardLocks.lockFor(clusterResourceName(cluster))) {
             boolean installed;
             try {
-                installed = podIdentityAgentInstalled(cluster);
+                if (podIdentityAgentInstalled(cluster)) {
+                    installed = true;
+                } else {
+                    Optional<Cluster> stored = storedCluster(cluster);
+                    if (stored.isEmpty()) {
+                        return;
+                    }
+                    // EKS Auto Mode's EBS CSI controller takes its credentials from the address while block storage is on.
+                    installed = nodeIsAutoMode(stored.get())
+                            || StorageConfig.blockStorageOn(stored.get().getStorageConfig());
+                }
             } catch (RuntimeException e) {
                 LOG.warnv("Could not read the {0} add-on of EKS cluster {1}, leaving its Pod Identity address as it is: {2}",
                         EksPodIdentityWebhook.POD_IDENTITY_ADDON, cluster.getName(), e.getMessage());
@@ -3878,42 +5146,117 @@ public class EksClusterManager
         return config.services().eks().podIdentityWebhook() && config.tls().enabled();
     }
 
+    /**
+     * Whether {@code instance} is a node EKS Auto Mode launched, which runs the EKS Pod Identity Agent built in, as AWS
+     * pre-installs it on Auto Mode clusters: Auto Mode tags its instances {@code aws:ec2:managed-launch=eks-auto} when it
+     * launches them, a key no caller can set ({@link Ec2Service#validateUserTagKeys}).
+     */
+    static boolean autoModeNode(Instance instance) {
+        return instance.getTags() != null && instance.getTags().stream()
+                .anyMatch(tag -> EksAutoModeCompute.MANAGED_LAUNCH_TAG.equals(tag.getKey())
+                        && EksAutoModeCompute.MANAGED_LAUNCH.equals(tag.getValue()));
+    }
+
     private boolean podIdentityAgentInstalled(Cluster cluster) {
         EksAddonService addons = addonService();
         return addons != null && addons.isInstalled(cluster, EksPodIdentityWebhook.POD_IDENTITY_ADDON);
     }
 
-    private void forwardPodIdentityAddress(Cluster cluster, String containerId) {
+    /** Forwards the Pod Identity address in {@code containerId}, the cluster's own node, to Floci; true when it did. */
+    private boolean forwardPodIdentityAddress(Cluster cluster, String containerId) {
+        return applyPodIdentityCommand(cluster, null, true, () -> execInContainerForResult(containerId,
+                EksPodNetworkRouting.buildPodIdentityForwardCommand(podSourceCidrs(cluster),
+                        dockerHostResolver.resolve(), config.port()), 30));
+    }
+
+    /** A Pod Identity command to run in a node, for {@link #applyPodIdentityCommand}. */
+    private interface PodIdentityCommand {
+        ContainerExec.Result run() throws Exception;
+    }
+
+    /**
+     * Runs {@code command}, the forward ({@code forwarding}) or its removal, on the cluster's own node ({@code workerId}
+     * null) or on a worker node, and logs its outcome: true when it succeeded.
+     */
+    private boolean applyPodIdentityCommand(Cluster cluster, String workerId, boolean forwarding,
+                                            PodIdentityCommand command) {
         try {
-            ContainerExec.Result forward = execInContainerForResult(containerId,
-                    EksPodNetworkRouting.buildPodIdentityForwardCommand(podSourceCidrs(cluster),
-                            dockerHostResolver.resolve(), config.port()), 30);
-            if (forward.exitCode() != 0) {
-                LOG.warnv("Could not forward the Pod Identity address for EKS cluster {0} to Floci: {1}",
-                        cluster.getName(), forward.summary());
-                return;
+            ContainerExec.Result result = command.run();
+            if (result.exitCode() != 0) {
+                if (forwarding) {
+                    warnForward(cluster, workerId, result.summary());
+                } else {
+                    warnRemoval(cluster, workerId, result.summary());
+                }
+                return false;
             }
-            LOG.infov("Forwarding the Pod Identity address {0}:{1,number,#} to Floci for EKS cluster {2}",
-                    EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.ip(), EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.port(),
-                    cluster.getName());
+            if (!forwarding) {
+                return true;
+            }
+            if (workerId == null) {
+                LOG.infov("Forwarding the Pod Identity address {0}:{1,number,#} to Floci for EKS cluster {2}",
+                        EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.ip(),
+                        EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.port(), cluster.getName());
+            } else {
+                LOG.infov("Forwarding the Pod Identity address {0}:{1,number,#} to Floci on node {2} of EKS cluster {3}",
+                        EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.ip(),
+                        EksPodNetworkRouting.POD_IDENTITY_ENDPOINT.port(), workerId, cluster.getName());
+            }
+            return true;
         } catch (Exception e) {
+            if (forwarding) {
+                warnForward(cluster, workerId, e.getMessage());
+            } else {
+                warnRemoval(cluster, workerId, e.getMessage());
+            }
+            return false;
+        }
+    }
+
+    private static void warnForward(Cluster cluster, String workerId, String reason) {
+        if (workerId == null) {
             LOG.warnv("Could not forward the Pod Identity address for EKS cluster {0} to Floci: {1}",
-                    cluster.getName(), e.getMessage());
+                    cluster.getName(), reason);
+        } else {
+            LOG.warnv("Could not forward the Pod Identity address on node {0} of EKS cluster {1} to Floci: {2}",
+                    workerId, cluster.getName(), reason);
         }
     }
 
     private void removePodIdentityForward(Cluster cluster, String containerId) {
-        try {
-            ContainerExec.Result removal = execInContainerForResult(containerId,
-                    EksPodNetworkRouting.buildPodIdentityRemoveCommand(), 15);
-            if (removal.exitCode() != 0) {
-                LOG.warnv("Could not remove the Pod Identity forward for EKS cluster {0}: {1}",
-                        cluster.getName(), removal.summary());
-            }
-        } catch (Exception e) {
-            LOG.warnv("Could not remove the Pod Identity forward for EKS cluster {0}: {1}",
-                    cluster.getName(), e.getMessage());
+        applyPodIdentityCommand(cluster, null, false, () -> execInContainerForResult(containerId,
+                EksPodNetworkRouting.buildPodIdentityRemoveCommand(), 15));
+    }
+
+    private static void warnRemoval(Cluster cluster, String workerId, String reason) {
+        if (workerId == null) {
+            LOG.warnv("Could not remove the Pod Identity forward for EKS cluster {0}: {1}", cluster.getName(), reason);
+        } else {
+            LOG.warnv("Could not remove the Pod Identity forward on node {0} of EKS cluster {1}: {2}",
+                    workerId, cluster.getName(), reason);
         }
+    }
+
+    /**
+     * The VPC routes {@code cluster}'s node holds from Floci's last programming that succeeded
+     * ({@link #configureVpcRoutes}), for the running cluster of its ARN and the container it runs in now; empty while
+     * route programming is off or EKS is mocked, before the node is programmed, after a programming that failed or
+     * started again, once its container exits or starts again, and from a delete's stop on, even one that failed,
+     * until the node starts again ({@link #forgetContainerStart}).
+     */
+    Optional<List<EksVpcRouteProgramming.VpcRouteEntry>> programmedVpcRoutes(Cluster cluster) {
+        if (!config.services().eks().vpcRouteProgramming() || config.services().eks().mock() || cluster == null
+                || cluster.getArn() == null) {
+            return Optional.empty();
+        }
+        return activeClusters.entrySet().stream()
+                .filter(active -> cluster.getArn().equals(active.getValue().getArn()))
+                .map(active -> Optional.ofNullable(programmedRoutes.get(active.getKey()))
+                        .filter(programmed -> programmed.containerId().equals(active.getValue().getContainerId())
+                                && Long.valueOf(programmed.start()).equals(containerStarts.get(programmed.containerId())))
+                        .map(ProgrammedRoutes::routes))
+                .flatMap(Optional::stream)
+                .findFirst();
     }
 
     void configureVpcRoutes(Cluster cluster, String containerId) {
@@ -3929,9 +5272,20 @@ public class EksClusterManager
         }
         String clusterKey = clusterResourceName(cluster);
         synchronized (routeLockFor(clusterKey)) {
-            if (!activeClusters.containsKey(clusterKey)) {
+            Cluster active = activeClusters.get(clusterKey);
+            if (active == null) {
                 return;
             }
+            // A late run for a container the cluster no longer runs in leaves the current one's record alone.
+            boolean currentContainer = containerId.equals(active.getContainerId());
+            if (currentContainer) {
+                // Until this run succeeds, nothing is known to be in the namespace.
+                programmedRoutes.remove(clusterKey);
+            }
+            // Read before the namespace is: a start after this makes what this run records stale. A container with no
+            // start known (one that failed to start or was replaced) has no namespace this run can be recorded for.
+            Long start = containerStarts.get(containerId);
+            currentContainer = currentContainer && start != null;
             try {
                 ResourcesVpcConfig vpcConfig = cluster.getResourcesVpcConfig();
                 String vpcId = vpcConfig.getVpcId();
@@ -3949,30 +5303,59 @@ public class EksClusterManager
                         ? List.of()
                         : EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, region, applicable, ec2);
 
-                Set<String> desiredDests = entries.stream()
-                        .map(EksVpcRouteProgramming.VpcRouteEntry::destinationCidrBlock)
-                        .collect(Collectors.toSet());
-                Set<String> previousDests = programmedClusterRoutes.get(clusterKey);
-                if (previousDests == null) {
-                    previousDests = inspectProgrammedRoutes(containerId);
+                Boolean mayHoldRoutes = routedClusters.get(clusterKey);
+                Set<String> recordedRoutes = Set.of();
+                Set<String> legacyRoutes = new LinkedHashSet<>();
+                if (mayHoldRoutes == null) {
+                    RoutesFound found = inspectProgrammedRoutes(containerId);
+                    recordedRoutes = found.legacy();
+                    legacyRoutes.addAll(recordedRoutes);
+                    // An earlier Floci wrote its record after setting the routes, so one that stopped in between
+                    // left them unrecorded: a route of the kernel's protocol to a destination due now is taken as its.
+                    entries.forEach(entry -> legacyRoutes.add(entry.destinationCidrBlock()));
+                    mayHoldRoutes = found.mayHoldFlociRoutes() || !recordedRoutes.isEmpty();
                 }
-                Set<String> toDelete = new LinkedHashSet<>(previousDests);
-                toDelete.removeAll(desiredDests);
-
-                Optional<String[]> cmd = EksVpcRouteProgramming.buildRoutingCommand(entries, toDelete);
-                if (cmd.isEmpty()) {
-                    programmedClusterRoutes.put(clusterKey, desiredDests);
+                if (entries.isEmpty() && !mayHoldRoutes) {
+                    routedClusters.put(clusterKey, false);
+                    if (currentContainer) {
+                        programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, start, List.of()));
+                    }
                     return;
                 }
-                ContainerExec.Result result = execInContainerForResult(containerId, cmd.get(), 30);
-                if (result.exitCode() != 0) {
-                    LOG.warnv("Could not program VPC routes for EKS cluster {0}: {1}",
-                            cluster.getName(), result.summary());
-                } else {
-                    programmedClusterRoutes.put(clusterKey, desiredDests);
-                    LOG.infov("Configured VPC routes for EKS cluster {0}: {1} programmed, {2} deleted",
-                            cluster.getName(), entries.size(), toDelete.size());
+                SecurityGroupFirewallManager firewall = firewallManager();
+                if (firewall == null) {
+                    LOG.warnv("Could not program VPC routes for EKS cluster {0}: no network namespace runner",
+                            cluster.getName());
+                    return;
                 }
+                // Until it has run, the namespace may hold routes, and a legacy record is read again next time.
+                routedClusters.remove(clusterKey);
+                ContainerExec.Result result = firewall.runInNamespace(containerId,
+                        vpcRouteScript(entries, legacyRoutes, containerId), 30);
+                if (result.exitCode() != 0 || result.timedOut()) {
+                    LOG.warnv("Could not program VPC routes for EKS cluster {0}: {1}",
+                            cluster.getName(), result.timedOut() ? "timed out" : result.summary());
+                    return;
+                }
+                if (!recordedRoutes.isEmpty()) {
+                    execInContainerForResult(containerId,
+                            new String[]{"rm", "-f", EksVpcRouteProgramming.LEGACY_ROUTES_FILE}, 15);
+                }
+                routedClusters.put(clusterKey, !entries.isEmpty());
+                String output = (result.stdout() + "\n" + result.stderr()).trim();
+                if (currentContainer) {
+                    // Only the routes the script set: not those it left out or kept as the namespace's own.
+                    List<VpcRoutes.Entry> set = VpcRoutes.setBy(EksVpcRouteProgramming.scriptEntries(entries), output);
+                    programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, start, entries.stream()
+                            .filter(entry -> set.stream().anyMatch(route ->
+                                    route.destinationCidrBlock().equals(entry.destinationCidrBlock())))
+                            .toList()));
+                }
+                String leftAsIs = VpcRoutes.unsetReports(output);
+                if (!leftAsIs.isEmpty()) {
+                    LOG.infov("Programming VPC routes for EKS cluster {0}: {1}", cluster.getName(), leftAsIs);
+                }
+                LOG.infov("Configured VPC routes for EKS cluster {0}: {1} due", cluster.getName(), entries.size());
             } catch (Exception e) {
                 LOG.warnv("Could not program VPC routes for EKS cluster {0}: {1}",
                         cluster.getName(), e.getMessage());
@@ -3980,25 +5363,78 @@ public class EksClusterManager
         }
     }
 
-    private Set<String> inspectProgrammedRoutes(String containerId) {
+    /**
+     * What the server container's namespace holds of Floci's: the destinations an earlier Floci recorded in
+     * {@link EksVpcRouteProgramming#LEGACY_ROUTES_FILE}, and whether it has routes with Floci's protocol, as one
+     * Floci set before it restarted. A namespace that can't be read may hold routes.
+     */
+    record RoutesFound(Set<String> legacy, boolean mayHoldFlociRoutes) {}
+
+    private RoutesFound inspectProgrammedRoutes(String containerId) {
         try {
-            String output = execInContainer(containerId,
-                    new String[]{"sh", "-c", "cat /run/floci-vpc-routes.txt 2>/dev/null || true"});
-            if (output == null || output.isBlank()) {
-                return Set.of();
+            ContainerExec.Result found = execInContainerForResult(containerId, new String[]{"sh", "-c",
+                    "cat " + EksVpcRouteProgramming.LEGACY_ROUTES_FILE + " 2>/dev/null; echo " + ROUTES_FOUND_MARK
+                            + "; ip -4 route show proto " + VpcRoutes.ROUTE_PROTOCOL}, 15);
+            String output = found.stdout() == null ? "" : found.stdout();
+            int mark = output.indexOf(ROUTES_FOUND_MARK);
+            if (mark < 0) {
+                return new RoutesFound(Set.of(), true);
             }
-            Set<String> routes = new LinkedHashSet<>();
-            for (String line : output.split("\\r?\\n")) {
+            Set<String> legacy = new LinkedHashSet<>();
+            for (String line : output.substring(0, mark).split("\\r?\\n")) {
                 String trimmed = line.trim();
                 if (EksVpcRouteProgramming.isValidIpv4Cidr(trimmed)) {
-                    routes.add(trimmed);
+                    legacy.add(trimmed);
                 }
             }
-            return routes;
+            // A namespace whose routes can't be listed may hold Floci's; the record before the mark is read either way.
+            return new RoutesFound(legacy, found.exitCode() != 0
+                    || !output.substring(mark + ROUTES_FOUND_MARK.length()).isBlank());
         } catch (Exception e) {
             LOG.debugv("Could not inspect programmed routes for container {0}: {1}", containerId, e.getMessage());
-            return Set.of();
+            return new RoutesFound(Set.of(), true);
         }
+    }
+
+    /**
+     * The names and addresses the server container reaches Floci at, {@link VpcRoutes#script}'s guard: the Docker
+     * host, the service endpoint's host as the container resolves it, and Floci's embedded DNS server when the
+     * container resolves through it. When that can't be told, both endpoint hosts and the DNS server are guarded, so
+     * the guard fails closed rather than open. {@code host.docker.internal} is guarded when the container resolves
+     * it (Docker Desktop, or the hosts file entry Floci adds on Linux for the features that use it).
+     */
+    private String vpcRouteScript(List<EksVpcRouteProgramming.VpcRouteEntry> entries, Set<String> legacyRoutes,
+            String containerId) {
+        Optional<Boolean> resolvesThroughFloci = nodeResolvesThroughFloci(containerId);
+        Set<String> hosts = new LinkedHashSet<>();
+        hosts.add(dockerHostResolver.resolve());
+        if (!resolvesThroughFloci.orElse(false)) {
+            hosts.add(endpointHost(false));
+        }
+        if (resolvesThroughFloci.orElse(true)) {
+            hosts.add(endpointHost(true));
+            nodeDnsServerIp().ifPresent(hosts::add);
+        }
+        List<String> required = hosts.stream().map(host -> host == null ? "" : host)
+                .filter(host -> !DOCKER_HOST_NAME.equalsIgnoreCase(host)).distinct().toList();
+        List<String> ifResolvable = hosts.stream().filter(DOCKER_HOST_NAME::equalsIgnoreCase).toList();
+        return EksVpcRouteProgramming.script(entries, legacyRoutes, required, ifResolvable);
+    }
+
+    private String endpointHost(boolean useEmbeddedDns) {
+        try {
+            return URI.create(reachableEndpoint.baseUrl(useEmbeddedDns)).getHost();
+        } catch (RuntimeException e) {
+            // A service endpoint that isn't a URI is no host to resolve; the guard fails closed on what is left blank.
+            return "";
+        }
+    }
+
+    private SecurityGroupFirewallManager firewallManager() {
+        if (firewallManagerInstance != null && !firewallManagerInstance.isUnsatisfied()) {
+            return firewallManagerInstance.get();
+        }
+        return null;
     }
 
     @Override
@@ -4036,12 +5472,20 @@ public class EksClusterManager
         if (lock != null) {
             synchronized (lock) {
                 activeClusters.remove(clusterKey);
-                programmedClusterRoutes.remove(clusterKey);
+                certificateEndpointNames.remove(clusterKey);
+                routedClusters.remove(clusterKey);
+                programmedRoutes.remove(clusterKey);
                 clusterRouteLocks.remove(clusterKey, lock);
             }
         } else {
             activeClusters.remove(clusterKey);
-            programmedClusterRoutes.remove(clusterKey);
+            certificateEndpointNames.remove(clusterKey);
+            routedClusters.remove(clusterKey);
+            programmedRoutes.remove(clusterKey);
+        }
+        privateEndpointLocks.remove(clusterKey);
+        if (cluster.getContainerId() != null) {
+            containerStarts.remove(cluster.getContainerId());
         }
         forgetClusterNodeVpcs(clusterKey);
         joinedClusterInstances.remove(clusterKey);
@@ -4053,8 +5497,8 @@ public class EksClusterManager
     }
 
     /**
-     * What a read of a service account found: the service account as {@code kubectl get --output json} prints it,
-     * null for one that does not exist; or that the read failed, which says nothing about the service account.
+     * What a read of a cluster's service accounts found: the list as {@code kubectl get --output json} prints it,
+     * null for a cluster with no container to ask; or that the read failed, which says nothing about them.
      */
     record ServiceAccountRead(boolean succeeded, String json) {
 
@@ -4072,34 +5516,35 @@ public class EksClusterManager
     }
 
     /**
-     * Reads the service account {@code name} in {@code namespace} with kubectl in the cluster's server container,
-     * for the pod identity webhook, which is handed only the pod. A cluster with no container has none to read. A
-     * failed read is logged as a warning, and a service account that does not exist at debug level.
+     * Reads the service accounts of every namespace with kubectl in the cluster's server container, for the pod
+     * identity webhook, which is handed only the pod. A cluster with no container has none to read. A failed read is
+     * logged as a warning. A cluster whose container is stopped or gone is not asked: it admits no pod, and the
+     * read, made again every few seconds, would only repeat that warning for as long as the cluster exists.
      */
-    ServiceAccountRead serviceAccount(Cluster cluster, String namespace, String name, int timeoutSeconds) {
+    ServiceAccountRead serviceAccounts(Cluster cluster, int timeoutSeconds) {
         String containerId = cluster.getContainerId();
         if (containerId == null) {
             return ServiceAccountRead.absent();
         }
+        if (lifecycleManager.probeContainer(containerId) == ContainerLiveness.NOT_RUNNING) {
+            LOG.debugv("Not reading the service accounts of cluster {0}: its container {1} is not running",
+                    cluster.getName(), containerId);
+            return ServiceAccountRead.failed();
+        }
         try {
             ContainerExec.Result result = execInContainerSeparatingStderr(containerId,
-                    new String[]{"kubectl", "--request-timeout=" + timeoutSeconds + "s", "get", "serviceaccount", name,
-                            "--namespace", namespace, "--output", "json"}, timeoutSeconds);
+                    new String[]{"kubectl", "--request-timeout=" + timeoutSeconds + "s", "get", "serviceaccounts",
+                            "--all-namespaces", "--output", "json"}, timeoutSeconds);
             if (!result.timedOut() && result.exitCode() == 0) {
                 return ServiceAccountRead.found(result.stdout());
             }
-            if (!result.timedOut() && result.stderr() != null && result.stderr().contains("(NotFound)")) {
-                LOG.debugv("Service account {0}/{1} does not exist in cluster {2}", namespace, name,
-                        cluster.getName());
-                return ServiceAccountRead.absent();
-            }
-            LOG.warnv("Could not read service account {0}/{1} in cluster {2}, so its pods get no IAM role "
-                    + "injected: {3}", namespace, name, cluster.getName(),
+            LOG.warnv("Could not read the service accounts of cluster {0}, so pods of the ones created or changed "
+                    + "since the last read get no IAM role injected: {1}", cluster.getName(),
                     result.timedOut() ? "kubectl did not answer in " + timeoutSeconds + "s" : result.summary());
             return ServiceAccountRead.failed();
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not read service account {0}/{1} in cluster {2}, so its pods get no IAM role "
-                    + "injected", namespace, name, cluster.getName());
+            LOG.warnv(e, "Could not read the service accounts of cluster {0}, so pods of the ones created or "
+                    + "changed since the last read get no IAM role injected", cluster.getName());
             return ServiceAccountRead.failed();
         }
     }
@@ -4279,14 +5724,22 @@ public class EksClusterManager
     /**
      * Whether the cluster's node runs no user pods, as an EKS control plane runs none. The node stands in for the nodes
      * of an active managed node group, and for Auto Mode's nodes unless they run pods themselves, by the cluster's
-     * NodePools {@code pools} ({@link #autoModeNodesRunPods}). A cluster with neither runs user pods on its node
+     * NodePools {@code pools}. A cluster with neither runs user pods on its node
      * unless Floci is set to leave them {@code Pending}, as EKS does ({@code control-plane-runs-pods-without-nodes}).
      */
     boolean controlPlaneRefusesPods(Cluster cluster, List<EksAutoModeNodes.NodePool> pools) {
+        if (!computeOn(cluster) || !listActiveNodegroups(cluster).isEmpty()) {
+            return controlPlaneRefusesPods(cluster, pools, Map.of());
+        }
+        return controlPlaneRefusesPods(cluster, pools, autoModeWorkerImages(cluster));
+    }
+
+    private boolean controlPlaneRefusesPods(Cluster cluster, List<EksAutoModeNodes.NodePool> pools,
+                                            Map<String, CatalogImage> workerImages) {
         if (!listActiveNodegroups(cluster).isEmpty()) {
             return false;
         }
-        return computeOn(cluster) ? autoModeNodesRunPods(cluster, pools)
+        return computeOn(cluster) ? autoModeNodesRunPods(pools, workerImages)
                 : !config.services().eks().controlPlaneRunsPodsWithoutNodes();
     }
 
@@ -4298,18 +5751,40 @@ public class EksClusterManager
      * {@code CriticalAddonsOnly}) takes no user pods, and a pool with no {@code kubernetes.io/arch} requirement can
      * launch either architecture.
      */
-    boolean autoModeNodesRunPods(Cluster cluster, List<EksAutoModeNodes.NodePool> pools) {
-        for (Map.Entry<String, String> architecture : AUTO_MODE_AMI_TYPES.entrySet()) {
+    private boolean autoModeNodesRunPods(List<EksAutoModeNodes.NodePool> pools,
+                                         Map<String, CatalogImage> workerImages) {
+        for (String architecture : AUTO_MODE_AMI_TYPES.keySet()) {
             boolean launched = pools.stream().anyMatch(pool -> takesUserPods(pool)
                     && pool.requirements().stream().filter(r -> ARCHITECTURE_LABEL.equals(r.key()))
-                            .allMatch(r -> r.matches(Map.of(ARCHITECTURE_LABEL, architecture.getKey()))));
-            if (launched && !EksAmiReleaseVersions.recommendedImage(imageCatalog, cluster.getVersion(),
-                    architecture.getValue()).map(image -> Boolean.TRUE.equals(image.kubeletRegistersNode))
-                    .orElse(false)) {
+                            .allMatch(r -> r.matches(Map.of(ARCHITECTURE_LABEL, architecture))));
+            if (launched && !workerImages.containsKey(architecture)) {
                 return false;
             }
         }
         return true;
+    }
+
+    /** The recommended Auto Mode image for {@code architecture}, only when it can register its own worker node. */
+    static Optional<CatalogImage> autoModeWorkerImage(Ec2ImageCatalog catalog, String kubernetesVersion,
+                                                      String architecture) {
+        return Optional.ofNullable(AUTO_MODE_AMI_TYPES.get(architecture))
+                .flatMap(type -> EksAmiReleaseVersions.recommendedImage(catalog, kubernetesVersion, type))
+                .filter(image -> Boolean.TRUE.equals(image.kubeletRegistersNode));
+    }
+
+    /** Resolve both worker-capable architectures once for a reconciliation pass. */
+    Map<String, CatalogImage> autoModeWorkerImages(Cluster cluster) {
+        return autoModeWorkerImages(imageCatalog, cluster.getVersion());
+    }
+
+    /** Use the same worker image selection in the manager and its compute fixture. */
+    static Map<String, CatalogImage> autoModeWorkerImages(Ec2ImageCatalog catalog, String kubernetesVersion) {
+        Map<String, CatalogImage> images = new LinkedHashMap<>();
+        for (String architecture : AUTO_MODE_AMI_TYPES.keySet()) {
+            autoModeWorkerImage(catalog, kubernetesVersion, architecture)
+                    .ifPresent(image -> images.put(architecture, image));
+        }
+        return Map.copyOf(images);
     }
 
     private static boolean takesUserPods(EksAutoModeNodes.NodePool pool) {
@@ -4342,7 +5817,7 @@ public class EksClusterManager
      * node only when it registers, so a node group created or deleted on a running cluster, Auto Mode compute turned
      * off, or a node restored from before (when the cluster is finalized) is set here. While Auto Mode compute is on
      * and nothing else decides, the taint is left to Auto Mode's pass, which reads the NodePools
-     * ({@link #applyControlPlaneTaint(Cluster, String, List, Map)}).
+     * ({@link #applyControlPlaneTaint(Cluster, String, List, Map, Map)}).
      */
     void applyControlPlaneTaint(Cluster cluster, String containerId) {
         if (cluster == null || containerId == null
@@ -4380,14 +5855,16 @@ public class EksClusterManager
      * {@code nodesByName}, so the node is written only when its taint should change.
      */
     void applyControlPlaneTaint(Cluster cluster, String containerId, List<EksAutoModeNodes.NodePool> pools,
-                                Map<String, JsonNode> nodesByName) {
+                                Map<String, JsonNode> nodesByName,
+                                Map<String, CatalogImage> workerImages) {
         synchronized (controlPlaneTaintLocks.lockFor(controlPlaneTaintKey(cluster))) {
-            applyControlPlaneTaintNow(cluster, containerId, pools, nodesByName);
+            applyControlPlaneTaintNow(cluster, containerId, pools, nodesByName, workerImages);
         }
     }
 
     private void applyControlPlaneTaintNow(Cluster cluster, String containerId, List<EksAutoModeNodes.NodePool> pools,
-                                           Map<String, JsonNode> nodesByName) {
+                                           Map<String, JsonNode> nodesByName,
+                                           Map<String, CatalogImage> workerImages) {
         try {
             String name = deriveClusterNodePrivateDnsName(cluster);
             JsonNode node = nodesByName.get(name);
@@ -4399,7 +5876,7 @@ public class EksClusterManager
                 tainted |= CONTROL_PLANE_TAINT.equals(
                         JsonNodes.asText(taint.path("key")) + ":" + JsonNodes.asText(taint.path("effect")));
             }
-            boolean refuses = controlPlaneRefusesPods(cluster, pools);
+            boolean refuses = controlPlaneRefusesPods(cluster, pools, workerImages);
             if (refuses != tainted) {
                 setControlPlaneTaint(cluster, containerId, name, refuses);
             }
@@ -4485,7 +5962,7 @@ public class EksClusterManager
 
     String deriveClusterNodeAvailabilityZone(Cluster cluster, String region) {
         String safeRegion = (region != null && !region.isBlank()) ? region : clusterRegion(cluster);
-        return safeRegion + "a";
+        return AvailabilityZones.first(safeRegion);
     }
 
     String deriveClusterNodeAvailabilityZone(Cluster cluster) {
@@ -4603,7 +6080,7 @@ public class EksClusterManager
         inst.setLaunchTime(cluster.getCreatedAt() != null ? cluster.getCreatedAt() : Instant.now());
         List<Tag> tags = new ArrayList<>();
         tags.add(new Tag("Name", safeClusterName + "-node"));
-        tags.add(new Tag("kubernetes.io/cluster/" + safeClusterName, "owned"));
+        tags.add(new Tag(CLUSTER_OWNERSHIP_TAG_PREFIX + safeClusterName, "owned"));
         tags.add(new Tag(CLUSTER_NAME_TAG, safeClusterName));
         inst.setTags(tags);
         addPrimaryNetworkInterface(inst, cluster, safeRegion, safeAccountId);
@@ -4717,7 +6194,7 @@ public class EksClusterManager
         String safeRegion = resolveInstanceRegion(instance, region);
         String az = (instance != null && instance.getPlacement() != null
                 && instance.getPlacement().getAvailabilityZone() != null)
-                ? instance.getPlacement().getAvailabilityZone() : safeRegion + "a";
+                ? instance.getPlacement().getAvailabilityZone() : AvailabilityZones.first(safeRegion);
         return "aws:///" + az + "/" + (instance != null && instance.getInstanceId() != null ? instance.getInstanceId() : "i-00000000000000000");
     }
 
@@ -4787,14 +6264,16 @@ public class EksClusterManager
         if (containerId != null && !containerId.isBlank() && guestReachable(containerId)) {
             try {
                 registerNodeInCluster(cluster, containerId, instance);
-            } catch (Exception e) {
-                String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
-                String nodeName = deriveInstanceNodeName(instance, region);
-                try {
-                    execInContainerForResult(containerId,
-                            new String[]{"kubectl", "delete", "node", nodeName, "--ignore-not-found=true"}, 15);
-                } catch (Exception ignored) {
-                    // Node cleanup best effort on join failure
+            } catch (NodeRegistrationFailure e) {
+                if (e.createdNode) {
+                    String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
+                    String nodeName = deriveInstanceNodeName(instance, region);
+                    try {
+                        execInContainerForResult(containerId,
+                                new String[]{"kubectl", "delete", "node", nodeName, "--ignore-not-found=true"}, 15);
+                    } catch (Exception ignored) {
+                        // A failed registration only cleans up the node this join created.
+                    }
                 }
                 throw e;
             }
@@ -4984,6 +6463,11 @@ public class EksClusterManager
         return new String[]{"sh", "-c", "echo '" + json.replace("'", "'\\''") + "' | kubectl apply -f -"};
     }
 
+    /** Creates a node only if absent, so replay cannot replace taints added to an existing node. */
+    private static String[] kubectlCreate(String json) {
+        return new String[]{"sh", "-c", "echo '" + json.replace("'", "'\\''") + "' | kubectl create -f -"};
+    }
+
     /** The Ready condition a kubelet posts, heartbeat at {@code now}. */
     private static String readyCondition(Instant now) {
         String time = DateTimeFormatter.ISO_INSTANT.format(now.truncatedTo(ChronoUnit.SECONDS));
@@ -5013,6 +6497,15 @@ public class EksClusterManager
                 .map(image -> Boolean.TRUE.equals(image.kubeletRegistersNode)).orElse(false);
     }
 
+    private static final class NodeRegistrationFailure extends IllegalStateException {
+        private final boolean createdNode;
+
+        private NodeRegistrationFailure(boolean createdNode, Exception cause) {
+            super(cause.getMessage(), cause);
+            this.createdNode = createdNode;
+        }
+    }
+
     private void registerNodeInCluster(Cluster cluster, String containerId, Instance instance) {
         if (kubeletRegistersNode(instance)) {
             // Do not race the guest kubelet with a status-less Node or synthetic Ready status.
@@ -5020,9 +6513,10 @@ public class EksClusterManager
         }
         String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
         String nodeName = deriveInstanceNodeName(instance, region);
+        boolean createdNode = false;
         try {
             String az = instance.getPlacement() != null && instance.getPlacement().getAvailabilityZone() != null
-                    ? instance.getPlacement().getAvailabilityZone() : region + "a";
+                    ? instance.getPlacement().getAvailabilityZone() : AvailabilityZones.first(region);
             String providerId = deriveInstanceNodeProviderId(instance, region);
             String instanceType = instance.getInstanceType() != null ? instance.getInstanceType() : DEFAULT_NODE_INSTANCE_TYPE;
             String privateIp = instance.getPrivateIpAddress() != null ? instance.getPrivateIpAddress() : "10.0.0.1";
@@ -5046,16 +6540,47 @@ public class EksClusterManager
             Map<String, Object> spec = new LinkedHashMap<>();
             spec.put("providerID", providerId);
             List<Map<String, String>> taints = EksBootstrapUserData.registerWithTaints(instance.getUserData());
+            if (autoModeInstance(instance)) {
+                // A synthetic node has no kubelet to run pods; keep it out of scheduling, including after replay.
+                taints.removeIf(taint -> "io.floci.eks/no-kubelet".equals(taint.get("key")));
+                taints.add(Map.of("key", "io.floci.eks/no-kubelet", "value", "", "effect", "NoSchedule"));
+                spec.put("unschedulable", true);
+            }
             if (!taints.isEmpty()) {
                 spec.put("taints", taints);
             }
             String nodeJson = NODE_MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "Node",
                     "metadata", Map.of("name", nodeName, "labels", labels), "spec", spec));
 
-            ContainerExec.Result applyRes = execInContainerForResult(containerId, kubectlApply(nodeJson), 15);
-            if (applyRes.exitCode() != 0) {
-                throw new IllegalStateException("Failed to apply node " + nodeName + " to cluster "
-                        + cluster.getName() + ": " + applyRes.stderr());
+            ContainerExec.Result createRes = execInContainerForResult(containerId, kubectlCreate(nodeJson), 15);
+            createdNode = createRes.exitCode() == 0;
+            if (createRes.exitCode() != 0) {
+                String error = createRes.stderr() == null ? "" : createRes.stderr();
+                if (!error.contains("(AlreadyExists)") || !error.contains("nodes \"" + nodeName + "\"")) {
+                    throw new IllegalStateException("Failed to create node " + nodeName + " on cluster "
+                            + cluster.getName() + ": " + error);
+                }
+                // JSON merge patch changes only Floci's fields; a taint is added separately to the live list.
+                Map<String, Object> replaySpec = new LinkedHashMap<>(spec);
+                replaySpec.remove("taints");
+                String update = NODE_MAPPER.writeValueAsString(Map.of("metadata", Map.of("labels", labels),
+                        "spec", replaySpec));
+                ContainerExec.Result updateRes = execInContainerForResult(containerId,
+                        new String[]{"kubectl", "patch", "node", nodeName, "--type=merge", "-p", update}, 15);
+                if (updateRes.exitCode() != 0) {
+                    throw new IllegalStateException("Failed to update node " + nodeName + " on cluster "
+                            + cluster.getName() + ": " + updateRes.stderr());
+                }
+                for (Map<String, String> taint : taints) {
+                    String value = taint.getOrDefault("value", "");
+                    String named = taint.get("key") + (value.isEmpty() ? "" : "=" + value) + ":" + taint.get("effect");
+                    ContainerExec.Result tainted = execInContainerForResult(containerId,
+                            new String[]{"kubectl", "taint", "node", nodeName, named, "--overwrite"}, 15);
+                    if (tainted.exitCode() != 0) {
+                        throw new IllegalStateException("Failed to restore taint " + named + " on node " + nodeName
+                                + " of cluster " + cluster.getName() + ": " + tainted.stderr());
+                    }
+                }
             }
 
             // An Auto Mode node, named by its instance ID, keeps its private DNS name among its addresses, as on AWS.
@@ -5066,8 +6591,9 @@ public class EksClusterManager
                     "{\"status\":{\"conditions\":[%s],"
                     + "\"addresses\":[{\"type\":\"InternalIP\",\"address\":\"%s\"},%s{\"type\":\"Hostname\",\"address\":\"%s\"}],"
                     + "\"capacity\":{\"cpu\":\"%s\",\"memory\":\"%s\",\"pods\":\"110\"},"
-                    + "\"allocatable\":{\"cpu\":\"%s\",\"memory\":\"%s\",\"pods\":\"110\"}}}",
-                    readyCondition(Instant.now()), privateIp, internalDns, dnsName, cpu, memory, cpu, memory);
+                    + "\"allocatable\":{\"cpu\":\"%s\",\"memory\":\"%s\",\"pods\":\"%s\"}}}",
+                    readyCondition(Instant.now()), privateIp, internalDns, dnsName, cpu, memory, cpu, memory,
+                    autoModeInstance(instance) ? "0" : "110");
 
             ContainerExec.Result patchRes = execInContainerForResult(containerId,
                     new String[]{"kubectl", "patch", "node", nodeName, "--subresource=status", "--type=merge",
@@ -5082,10 +6608,7 @@ public class EksClusterManager
         } catch (Exception e) {
             LOG.warnv("Failed to register node for instance {0} in cluster {1}: {2}",
                     instance.getInstanceId(), cluster.getName(), e.getMessage());
-            if (e instanceof RuntimeException re) {
-                throw re;
-            }
-            throw new RuntimeException(e);
+            throw new NodeRegistrationFailure(createdNode, e);
         }
     }
 
@@ -5147,9 +6670,15 @@ public class EksClusterManager
         return ContainerExec.runMerged(lifecycleManager.getDockerClient(), containerId, cmd, timeoutSeconds);
     }
 
-    /** {@link #execInContainerForResult} keeping stderr out of stdout, for output that is parsed. */
+    /**
+     * {@link #execInContainerForResult} keeping stderr out of stdout, for output that is parsed. The output is read
+     * over the streaming client, so a command that is slow to answer does not hold a control-plane connection.
+     */
     ContainerExec.Result execInContainerSeparatingStderr(String containerId, String[] cmd, int timeoutSeconds) {
-        return ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, timeoutSeconds);
+        DockerClient docker = lifecycleManager.getDockerClient();
+        DockerClient streaming = lifecycleManager.getStreamingDockerClient();
+        return ContainerExec.run(docker, streaming != null ? streaming : docker, containerId, cmd, List.of(),
+                timeoutSeconds);
     }
 
     /**

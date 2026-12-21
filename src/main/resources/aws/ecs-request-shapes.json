@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_ecs_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
     "AssociateGatewayWithCluster": "AssociateGatewayWithClusterRequest",
@@ -1843,8 +1843,17 @@
     "ManagedInstancesStorageConfiguration": {
       "type": "structure",
       "members": {
-        "storageSizeGiB": "TaskVolumeStorageGiB"
+        "storageSizeGiB": "TaskVolumeStorageGiB",
+        "volumeType": "String",
+        "iops": "ManagedInstancesStorageConfigurationIopsInteger",
+        "throughputMiBps": "ManagedInstancesStorageConfigurationThroughputMiBpsInteger"
       }
+    },
+    "ManagedInstancesStorageConfigurationIopsInteger": {
+      "type": "integer"
+    },
+    "ManagedInstancesStorageConfigurationThroughputMiBpsInteger": {
+      "type": "integer"
     },
     "ManagedScaling": {
       "type": "structure",

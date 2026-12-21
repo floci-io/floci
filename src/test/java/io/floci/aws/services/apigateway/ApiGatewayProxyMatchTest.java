@@ -50,12 +50,13 @@ class ApiGatewayProxyMatchTest {
     }
 
     @Test
-    void rootProxyMatchesEverything() {
+    void rootProxyMatchesEverythingBelowTheRoot() {
         ApiGatewayResource rootProxy = resource("r1", "root", "{proxy+}", "/{proxy+}");
 
         assertSame(rootProxy, ctrl.matchResource(List.of(rootProxy), "/anything"));
-        assertSame(rootProxy, ctrl.matchResource(List.of(rootProxy), "/"));
         assertSame(rootProxy, ctrl.matchResource(List.of(rootProxy), "/a/b/c"));
+        // AWS answers / from the root resource only, and with no method there refuses it (measured).
+        assertNull(ctrl.matchResource(List.of(rootProxy), "/"));
     }
 
     @Test
@@ -88,7 +89,7 @@ class ApiGatewayProxyMatchTest {
 
         assertSame(authProxy, ctrl.matchResource(resources, "/auth/login"));
         assertSame(rootProxy, ctrl.matchResource(resources, "/other"));
-        assertSame(rootProxy, ctrl.matchResource(resources, "/"));
+        assertNull(ctrl.matchResource(resources, "/"));
     }
 
     @Test
@@ -174,12 +175,12 @@ class ApiGatewayProxyMatchTest {
     }
 
     @Test
-    void rootGreedyWithNonProxyNameMatchesEverything() {
+    void rootGreedyWithNonProxyNameMatchesEverythingBelowTheRoot() {
         ApiGatewayResource rootGreedy = resource("r1", "root", "{path+}", "/{path+}");
 
         assertSame(rootGreedy, ctrl.matchResource(List.of(rootGreedy), "/anything"));
-        assertSame(rootGreedy, ctrl.matchResource(List.of(rootGreedy), "/"));
         assertSame(rootGreedy, ctrl.matchResource(List.of(rootGreedy), "/a/b/c"));
+        assertNull(ctrl.matchResource(List.of(rootGreedy), "/"));
     }
 
     @Test

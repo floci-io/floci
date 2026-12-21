@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Parses a {@code multipart/form-data} body into its plain text fields and, at most, one file
@@ -69,7 +70,7 @@ public final class MultipartFormParser {
         FilePart file = null;
 
         byte[] boundaryBytes = ("--" + boundary).getBytes(StandardCharsets.UTF_8);
-        for (byte[] part : splitParts(body, boundaryBytes)) {
+        for (byte[] part : splitParts(body, boundaryBytes, partEndDelimiter(boundary))) {
             int headerEnd = indexOfDoubleNewline(part);
             if (headerEnd < 0) {
                 continue;
@@ -77,13 +78,6 @@ public final class MultipartFormParser {
             String headers = new String(part, 0, headerEnd, StandardCharsets.UTF_8);
             int bodyStart = headerEnd + 4; // skip \r\n\r\n
             byte[] partBody = Arrays.copyOfRange(part, bodyStart, part.length);
-
-            // Trim the trailing CRLF the boundary split leaves on every part body.
-            if (partBody.length >= 2
-                    && partBody[partBody.length - 2] == '\r'
-                    && partBody[partBody.length - 1] == '\n') {
-                partBody = Arrays.copyOf(partBody, partBody.length - 2);
-            }
 
             String disposition = extractHeaderValue(headers, "Content-Disposition");
             if (disposition == null) {
@@ -106,7 +100,16 @@ public final class MultipartFormParser {
         return new ParsedForm(fields, file);
     }
 
-    private static List<byte[]> splitParts(byte[] body, byte[] boundary) {
+    /**
+     * What ends a part, for {@link #parse} and {@link #extractFilePart} alike: its boundary starting a line, after a
+     * CRLF, as RFC 2046 delimits it, so the boundary string elsewhere inside a part is the part's own content. That
+     * CRLF belongs to the delimiter, not to the part.
+     */
+    private static byte[] partEndDelimiter(String boundary) {
+        return ("\r\n--" + boundary).getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static List<byte[]> splitParts(byte[] body, byte[] boundary, byte[] partEnd) {
         List<byte[]> parts = new ArrayList<>();
         int pos = indexOf(body, boundary, 0);
         if (pos < 0) {
@@ -121,12 +124,12 @@ public final class MultipartFormParser {
         }
 
         while (pos < body.length) {
-            int nextBoundary = indexOf(body, boundary, pos);
+            int nextBoundary = indexOf(body, partEnd, pos);
             if (nextBoundary < 0) {
                 break;
             }
             parts.add(Arrays.copyOfRange(body, pos, nextBoundary));
-            pos = nextBoundary + boundary.length;
+            pos = nextBoundary + partEnd.length;
             if (pos < body.length - 1 && body[pos] == '-' && body[pos + 1] == '-') {
                 break;
             }
@@ -180,10 +183,38 @@ public final class MultipartFormParser {
     /** Small text fields plus, when present, the one file part's name/filename/content-type. */
     public record ExtractedFile(String fieldName, String filename, String contentType) {}
 
-    /** {@link ParsedForm}'s streamed sibling; see {@link #file()} for why this isn't a record component. */
-    public record ExtractedForm(Map<String, String> fields, ExtractedFile fileOrNull) {
+    /**
+     * {@link ParsedForm}'s streamed sibling; see {@link #file()} for why this isn't a record component.
+     * {@code smallFiles} holds, by field, the file parts {@link FileChoice#smallFields} keeps in memory.
+     */
+    public record ExtractedForm(Map<String, String> fields, ExtractedFile fileOrNull,
+                                Map<String, FilePart> smallFiles) {
         public Optional<ExtractedFile> file() {
             return Optional.ofNullable(fileOrNull);
+        }
+    }
+
+    /**
+     * Which file parts {@link #extractFilePart} reads, of those whose {@code Content-Disposition} carries a
+     * {@code filename}. The one it streams to the destination file is the last part of field {@code fieldOrNull},
+     * of any field when that is {@code null}, or the first such part when {@code first} is set. Each field in
+     * {@code smallFields} has its last file part held in memory instead, capped as a text field is. Every other
+     * file part is skipped.
+     */
+    public record FileChoice(String fieldOrNull, boolean first, Set<String> smallFields) {
+
+        /** The first file part of any field: the one nuget.org's server and BaGetter read a push from. */
+        public static FileChoice firstOfAnyField() {
+            return new FileChoice(null, true, Set.of());
+        }
+
+        /** The last file part of {@code field}, the one a form reader's single-value lookup returns. */
+        public static FileChoice lastOf(String field, Set<String> smallFields) {
+            return new FileChoice(field, false, smallFields);
+        }
+
+        private boolean streams(String fieldName) {
+            return fieldOrNull == null || fieldOrNull.equals(fieldName);
         }
     }
 
@@ -214,16 +245,17 @@ public final class MultipartFormParser {
      * fields (name/version and the like) are still buffered directly, since those are always a
      * handful of bytes in practice; a boundary marker is still found correctly even when it
      * straddles two separate chunk reads of the staged file, via an explicit carried-over overlap
-     * window (see {@link #copyUntilDelimiter}). If more than one part carries a {@code filename}
-     * parameter, the last one wins and is the one left in {@code destinationFile}, matching {@link
-     * #parse}'s own last-file-wins behavior. Inherits {@link #parse}'s own boundary-matching
-     * limitation as-is: a boundary string that happens to occur literally inside binary file
-     * content is not escaped against, the same as today.
+     * window (see {@link #copyUntilDelimiter}). Which part carrying a {@code filename} parameter is
+     * the one left in {@code destinationFile} is {@code choice}'s to say. A part ends only where
+     * its boundary starts a line, after a CRLF, as RFC 2046 delimits it, so the boundary string
+     * inside a file's content is content, as it is for {@link #parse}.
      */
-    public static ExtractedForm extractFilePart(Path stagedWholeBody, String boundary, Path destinationFile)
-            throws IOException {
+    public static ExtractedForm extractFilePart(Path stagedWholeBody, String boundary, Path destinationFile,
+            FileChoice choice) throws IOException {
         byte[] boundaryBytes = ("--" + boundary).getBytes(StandardCharsets.UTF_8);
+        byte[] partEnd = partEndDelimiter(boundary);
         Map<String, String> fields = new LinkedHashMap<>();
+        Map<String, FilePart> smallFiles = new LinkedHashMap<>();
         ExtractedFile file = null;
         long totalFieldBytes = 0;
         if (destinationFile.getParent() != null) {
@@ -234,42 +266,53 @@ public final class MultipartFormParser {
             // The body's own preamble (anything before the first boundary) is discarded, matching
             // parse's own indexOf-from-zero: a leading boundary need not be preceded by content.
             if (!skipToNextOccurrence(scanner, boundaryBytes)) {
-                return new ExtractedForm(fields, null);
+                return new ExtractedForm(fields, null, smallFiles);
             }
             while (!isClosingBoundary(scanner)) {
                 consumeOptionalCrlf(scanner);
                 ByteArrayOutputStream headerBytes = new ByteArrayOutputStream();
-                copyUntilDelimiter(scanner, CRLFCRLF, headerBytes, MAX_HEADER_BYTES, false);
+                copyUntilDelimiter(scanner, CRLFCRLF, headerBytes, MAX_HEADER_BYTES);
                 String headers = headerBytes.toString(StandardCharsets.UTF_8);
                 String disposition = extractHeaderValue(headers, "Content-Disposition");
                 String fieldName = disposition == null ? null : extractDispositionParam(disposition, "name");
                 String filename = disposition == null ? null : extractDispositionParam(disposition, "filename");
-                if (fieldName != null && filename != null) {
+                if (fieldName != null && filename != null && choice.smallFields().contains(fieldName)) {
+                    ByteArrayOutputStream value = new ByteArrayOutputStream();
+                    copyUntilDelimiter(scanner, partEnd, value, MAX_FIELD_VALUE_BYTES);
+                    totalFieldBytes = countFieldBytes(totalFieldBytes, value.size());
+                    String partContentType = extractHeaderValue(headers, "Content-Type");
+                    smallFiles.put(fieldName, new FilePart(fieldName, filename,
+                            partContentType == null ? null : partContentType.trim(), value.toByteArray()));
+                } else if (fieldName != null && filename != null && choice.streams(fieldName)
+                        && !(choice.first() && file != null)) {
                     String partContentType = extractHeaderValue(headers, "Content-Type");
                     try (OutputStream out = Files.newOutputStream(destinationFile, StandardOpenOption.CREATE,
                             StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                        copyUntilDelimiter(scanner, boundaryBytes, out, Long.MAX_VALUE, true);
+                        copyUntilDelimiter(scanner, partEnd, out, Long.MAX_VALUE);
                     }
                     file = new ExtractedFile(fieldName, filename, partContentType == null ? null
                             : partContentType.trim());
-                } else if (fieldName != null) {
+                } else if (fieldName != null && filename == null) {
                     ByteArrayOutputStream value = new ByteArrayOutputStream();
-                    copyUntilDelimiter(scanner, boundaryBytes, value, MAX_FIELD_VALUE_BYTES, true);
-                    totalFieldBytes += value.size();
-                    if (totalFieldBytes > MAX_TOTAL_FIELD_BYTES) {
-                        throw new IOException("Multipart body's text fields together exceeded the maximum "
-                                + "allowed combined size.");
-                    }
+                    copyUntilDelimiter(scanner, partEnd, value, MAX_FIELD_VALUE_BYTES);
+                    totalFieldBytes = countFieldBytes(totalFieldBytes, value.size());
                     fields.put(fieldName, value.toString(StandardCharsets.UTF_8));
                 } else {
                     // A part with no Content-Disposition name at all is skipped, matching parse's
-                    // own "no fieldName -> continue" behavior.
-                    copyUntilDelimiter(scanner, boundaryBytes, OutputStream.nullOutputStream(), Long.MAX_VALUE,
-                            true);
+                    // own "no fieldName -> continue" behavior, and so is a file part choice passes over.
+                    copyUntilDelimiter(scanner, partEnd, OutputStream.nullOutputStream(), Long.MAX_VALUE);
                 }
             }
         }
-        return new ExtractedForm(fields, file);
+        return new ExtractedForm(fields, file, smallFiles);
+    }
+
+    private static long countFieldBytes(long totalFieldBytes, int added) throws IOException {
+        long total = totalFieldBytes + added;
+        if (total > MAX_TOTAL_FIELD_BYTES) {
+            throw new IOException("Multipart body's text fields together exceeded the maximum allowed combined size.");
+        }
+        return total;
     }
 
     private static final byte[] CRLFCRLF = "\r\n\r\n".getBytes(StandardCharsets.UTF_8);
@@ -299,7 +342,7 @@ public final class MultipartFormParser {
     /** Discards everything up to and including the first occurrence of {@code delimiter}. */
     private static boolean skipToNextOccurrence(PushbackScanner scanner, byte[] delimiter) throws IOException {
         try {
-            copyUntilDelimiter(scanner, delimiter, OutputStream.nullOutputStream(), Long.MAX_VALUE, false);
+            copyUntilDelimiter(scanner, delimiter, OutputStream.nullOutputStream(), Long.MAX_VALUE);
             return true;
         } catch (IOException e) {
             return false;
@@ -311,15 +354,10 @@ public final class MultipartFormParser {
      * next occurrence of {@code delimiter}, leaving the scanner positioned exactly after the
      * matched delimiter bytes. Never holds more than one chunk plus {@code delimiter.length - 1}
      * carried-over bytes in memory at once, however far apart two reads of the underlying stream
-     * place a delimiter that straddles them. When {@code trimTrailingCrlf} is set (every real
-     * field/file part's content, never a header block), a {@code \r\n} immediately before the
-     * delimiter is dropped rather than written, matching the real content that preceded it: a
-     * carried-over window is always at least {@code delimiter.length - 1} bytes, several times
-     * larger than 2, so those two bytes are never written out before the delimiter they precede is
-     * confirmed to be the real match.
+     * place a delimiter that straddles them.
      */
     private static void copyUntilDelimiter(PushbackScanner scanner, byte[] delimiter, OutputStream sink,
-            long maxBytes, boolean trimTrailingCrlf) throws IOException {
+            long maxBytes) throws IOException {
         byte[] chunk = new byte[64 * 1024];
         byte[] carry = new byte[0];
         long written = 0;
@@ -333,29 +371,16 @@ public final class MultipartFormParser {
             System.arraycopy(chunk, 0, combined, carry.length, read);
             int idx = indexOf(combined, delimiter, 0);
             if (idx >= 0) {
-                int end = idx;
-                if (trimTrailingCrlf && end >= 2 && combined[end - 2] == '\r' && combined[end - 1] == '\n') {
-                    end -= 2;
-                }
-                written += end;
+                written += idx;
                 if (written > maxBytes) {
                     throw new IOException("Multipart part exceeded the maximum allowed size before its own "
                             + "delimiter was found.");
                 }
-                sink.write(combined, 0, end);
+                sink.write(combined, 0, idx);
                 scanner.unread(combined, idx + delimiter.length);
                 return;
             }
-            // When trimTrailingCrlf is set, the carried-over window must hold 2 bytes more than the
-            // minimum needed to find a split delimiter: a match can land as early as index 0 of the
-            // NEXT combined buffer (when a chunk read happens to end exactly delimiter.length - 1
-            // bytes before the delimiter's own start), and the trim check below only ever looks at
-            // bytes still inside combined. Without this extra margin, the CRLF immediately before
-            // such a match would already have been flushed to sink by a prior iteration as if it
-            // were real content, before this method ever gets a chance to inspect, let alone trim,
-            // it.
-            int reserve = delimiter.length - 1 + (trimTrailingCrlf ? 2 : 0);
-            int keep = Math.min(combined.length, reserve);
+            int keep = Math.min(combined.length, delimiter.length - 1);
             int flush = combined.length - keep;
             written += flush;
             if (written > maxBytes) {
@@ -434,29 +459,41 @@ public final class MultipartFormParser {
         }
     }
 
+    /**
+     * The value of {@code paramName} among a {@code Content-Disposition}'s {@code ;}-separated parameters, its name
+     * matched whole and in any case, so {@code name} is never read out of {@code filename}. A quoted value runs to
+     * its closing quote, a {@code ;} inside it included.
+     */
     private static String extractDispositionParam(String disposition, String paramName) {
-        String search = paramName + "=";
-        int idx = disposition.indexOf(search);
-        if (idx < 0) {
-            return null;
-        }
-        int valueStart = idx + search.length();
-        if (valueStart >= disposition.length()) {
-            return null;
-        }
-        if (disposition.charAt(valueStart) == '"') {
-            valueStart++;
-            int valueEnd = disposition.indexOf('"', valueStart);
-            if (valueEnd < 0) {
-                return disposition.substring(valueStart);
+        int separator = disposition.indexOf(';');
+        while (separator >= 0) {
+            int equals = disposition.indexOf('=', separator + 1);
+            int nextSeparator = disposition.indexOf(';', separator + 1);
+            if (equals < 0 || (nextSeparator >= 0 && nextSeparator < equals)) {
+                separator = nextSeparator;
+                continue;
             }
-            return disposition.substring(valueStart, valueEnd);
-        } else {
-            int valueEnd = disposition.indexOf(';', valueStart);
-            if (valueEnd < 0) {
-                valueEnd = disposition.length();
+            String name = disposition.substring(separator + 1, equals).trim();
+            int valueStart = equals + 1;
+            while (valueStart < disposition.length() && disposition.charAt(valueStart) == ' ') {
+                valueStart++;
             }
-            return disposition.substring(valueStart, valueEnd).trim();
+            String value;
+            int valueEnd;
+            if (valueStart < disposition.length() && disposition.charAt(valueStart) == '"') {
+                int closingQuote = disposition.indexOf('"', valueStart + 1);
+                valueEnd = closingQuote < 0 ? disposition.length() : closingQuote + 1;
+                value = disposition.substring(valueStart + 1, closingQuote < 0 ? disposition.length() : closingQuote);
+            } else {
+                int semicolon = disposition.indexOf(';', valueStart);
+                valueEnd = semicolon < 0 ? disposition.length() : semicolon;
+                value = disposition.substring(valueStart, valueEnd).trim();
+            }
+            if (name.equalsIgnoreCase(paramName)) {
+                return value;
+            }
+            separator = disposition.indexOf(';', valueEnd);
         }
+        return null;
     }
 }

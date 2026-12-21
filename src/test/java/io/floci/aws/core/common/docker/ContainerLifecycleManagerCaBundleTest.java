@@ -6,13 +6,22 @@ import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.InspectImageCmd;
 import com.github.dockerjava.api.command.InspectImageResponse;
+import com.github.dockerjava.api.command.InspectVolumeResponse;
+import com.github.dockerjava.api.command.ListContainersCmd;
+import com.github.dockerjava.api.command.ListVolumesCmd;
+import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
+import com.github.dockerjava.api.command.RemoveVolumeCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerConfig;
+import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Mount;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.AfterEach;
@@ -67,6 +76,9 @@ import static org.mockito.Mockito.when;
 class ContainerLifecycleManagerCaBundleTest {
 
     private static final String BUNDLE_PEM = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    private static final String HTTPS_FLOCI = "https://localhost.floci.io:4566";
+    private static final List<String> SDK_ENV = List.of("FLOCI_HOSTNAME=localhost.floci.io",
+            "FLOCI_ENDPOINT=http://localhost.floci.io:4566", "AWS_ENDPOINT_URL=http://localhost.floci.io:4566");
 
     @Mock DockerClient dockerClient;
     @Mock ImageCacheService imageCacheService;
@@ -200,6 +212,69 @@ class ContainerLifecycleManagerCaBundleTest {
         manager().create(new ContainerSpec("busybox:stable"));
 
         assertEquals(5, capturedEnv(createCmd).size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void recoveredSeedKeepsTaskTrustAndRetriesCleanupAfterLostRemoval(boolean targetRemoved) throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        Map<String, String> ownership = Map.of(ContainerStorageHelper.SERVICE_LABEL, "ecs",
+                ContainerStorageHelper.OWNER_LABEL, "test-owner");
+        ContainerSpec spec = new ContainerBuilder(config, null, null).newContainer("busybox:stable")
+                .withName("task").withReadonlyRootfs().withLabels(ownership).build();
+        CreateContainerCmd task = stubCreateContainer();
+        CreateContainerCmd seed = mock(CreateContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(task, seed);
+        ArgumentCaptor<HostConfig> host = ArgumentCaptor.forClass(HostConfig.class);
+        String volumeName = ContainerLifecycleManager.trustVolumeName("task");
+        Container helper = mock(Container.class);
+        when(seed.withName(anyString())).thenAnswer(inv -> {
+            when(helper.getNames()).thenReturn(new String[]{"/" + inv.getArgument(0)});
+            return seed;
+        });
+        when(seed.withLabels(any())).thenAnswer(inv -> {
+            Map<String, String> labels = inv.getArgument(0);
+            assertTrue(labels.entrySet().containsAll(ownership.entrySet()));
+            when(helper.getLabels()).thenReturn(labels);
+            return seed;
+        });
+        when(helper.getId()).thenReturn("helper-id");
+        when(seed.exec()).thenThrow(new RuntimeException(new IOException("Connection reset")));
+        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(dockerClient.listContainersCmd()).thenReturn(list);
+        when(list.exec()).thenReturn(List.of(helper));
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.copyArchiveToContainerCmd("helper-id")).thenReturn(copy);
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.removeContainerCmd("helper-id")).thenReturn(remove);
+        when(remove.exec()).thenThrow(new RuntimeException("Docker unavailable")).thenAnswer(inv -> null);
+
+        ContainerLifecycleManager lifecycle = manager();
+        assertEquals("container-id", lifecycle.create(spec));
+        verify(copy).exec();
+        verify(task).exec();
+        verify(task).withHostConfig(host.capture());
+        Mount mount = host.getValue().getMounts().getFirst();
+        assertEquals(volumeName, mount.getSource());
+        assertTrue(mount.getReadOnly());
+        assertTrue(mount.getVolumeOptions().getLabels().entrySet().containsAll(ownership.entrySet()));
+        verify(dockerClient, never()).removeContainerCmd("container-id");
+        ListVolumesCmd volumes = mock(ListVolumesCmd.class, RETURNS_SELF);
+        when(dockerClient.listVolumesCmd()).thenReturn(volumes);
+        ListVolumesResponse inventory = mock(ListVolumesResponse.class);
+        when(volumes.exec()).thenReturn(inventory);
+        if (targetRemoved) {
+            when(dockerClient.removeVolumeCmd(volumeName)).thenReturn(mock(RemoveVolumeCmd.class));
+        } else {
+            InspectVolumeResponse active = mock(InspectVolumeResponse.class);
+            when(active.getName()).thenReturn(volumeName);
+            when(inventory.getVolumes()).thenReturn(List.of(active));
+        }
+        lifecycle.retryTrustSeedCleanup();
+        lifecycle.retryTrustSeedCleanup();
+        verify(remove, times(2)).exec();
+        verify(dockerClient, times(targetRemoved ? 1 : 0)).removeVolumeCmd(volumeName);
     }
 
     @Test
@@ -425,6 +500,141 @@ class ContainerLifecycleManagerCaBundleTest {
         verify(dockerClient, never()).copyArchiveToContainerCmd("container-id-2");
     }
 
+    @Test
+    void aContainerThatTrustsTheBundleNamesFlociOverHttps() throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        CreateContainerCmd createCmd = stubCreateContainer();
+        stubCopies();
+        List<String> env = new ArrayList<>(SDK_ENV);
+        env.add("CALLBACK_URL=http://localhost.floci.io:4566");
+
+        manager().create(httpsSpecWithEnv(env, false));
+
+        List<String> expected = new ArrayList<>(List.of("FLOCI_HOSTNAME=localhost.floci.io",
+                "FLOCI_ENDPOINT=" + HTTPS_FLOCI, "AWS_ENDPOINT_URL=" + HTTPS_FLOCI,
+                "CALLBACK_URL=http://localhost.floci.io:4566"));
+        expected.addAll(ContainerCaBundle.env());
+        assertEquals(expected, capturedEnv(createCmd));
+    }
+
+    @Test
+    void anEndpointTheWorkloadSetItselfIsKept() {
+        List<String> env = List.of("AWS_ENDPOINT_URL=http://localhost.floci.io:4566/custom",
+                "FLOCI_ENDPOINT=http://other.example:4566");
+
+        assertEquals(env, ContainerLifecycleManager.withHttpsFlociEndpoint(env, HTTPS_FLOCI));
+    }
+
+    @Test
+    void anEndpointTheWorkloadSetToFlocisHttpEndpointIsKept() {
+        List<String> env = new ArrayList<>(SDK_ENV);
+        env.add("AWS_ENDPOINT_URL=http://localhost.floci.io:4566");
+
+        assertEquals(List.of("FLOCI_HOSTNAME=localhost.floci.io", "FLOCI_ENDPOINT=" + HTTPS_FLOCI,
+                "AWS_ENDPOINT_URL=" + HTTPS_FLOCI, "AWS_ENDPOINT_URL=http://localhost.floci.io:4566"),
+                ContainerLifecycleManager.withHttpsFlociEndpoint(env, HTTPS_FLOCI),
+                "the workload's entry comes last, so the container gets it as the workload set it");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS_CA_BUNDLE=/var/task/corporate.pem", "SSL_CERT_FILE",
+            "JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=/var/task/own.p12",
+            "JDK_JAVA_OPTIONS=-Djavax.net.ssl.trustStore=/var/task/own.p12",
+            "_JAVA_OPTIONS=-Djavax.net.ssl.trustStore=/var/task/own.p12"})
+    void aContainerThatNamesItsOwnTrustStoreKeepsFlociOverHttp(String own) throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        writeJavaTrustStore();
+        CreateContainerCmd createCmd = stubCreateContainer();
+        stubImageEnv();
+        stubCopies();
+        List<String> env = new ArrayList<>(SDK_ENV);
+        env.add(own);
+
+        manager().create(httpsSpecWithEnv(env, true));
+
+        assertTrue(capturedEnv(createCmd).containsAll(SDK_ENV));
+    }
+
+    @Test
+    void aJvmImageThatNamesItsOwnTrustStoreKeepsFlociOverHttp() throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        writeJavaTrustStore();
+        CreateContainerCmd createCmd = stubCreateContainer();
+        stubImageEnv("JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=/opt/own.p12");
+        stubCopies();
+
+        manager().create(httpsSpecWithEnv(SDK_ENV, true));
+
+        assertTrue(capturedEnv(createCmd).containsAll(SDK_ENV));
+    }
+
+    @Test
+    void aJvmContainerWithoutTheJavaTrustStoreKeepsFlociOverHttp() throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        CreateContainerCmd createCmd = stubCreateContainer();
+        stubCopies();
+
+        manager().create(httpsSpecWithEnv(SDK_ENV, true));
+
+        List<String> env = capturedEnv(createCmd);
+        assertTrue(env.containsAll(SDK_ENV));
+        assertTrue(env.containsAll(ContainerCaBundle.env()));
+    }
+
+    @Test
+    void aJvmContainerWithTheJavaTrustStoreNamesFlociOverHttps() throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        writeJavaTrustStore();
+        CreateContainerCmd createCmd = stubCreateContainer();
+        stubImageEnv();
+        stubCopies();
+
+        manager().create(httpsSpecWithEnv(SDK_ENV, true));
+
+        assertTrue(capturedEnv(createCmd).contains("AWS_ENDPOINT_URL=" + HTTPS_FLOCI));
+    }
+
+    @Test
+    void aBundleThatCannotBeCopiedLeavesFlociOverHttp() throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        CreateContainerCmd createCmd = mock(CreateContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(createCmd);
+        CreateContainerResponse first = mock(CreateContainerResponse.class);
+        when(first.getId()).thenReturn("container-id");
+        CreateContainerResponse second = mock(CreateContainerResponse.class);
+        when(second.getId()).thenReturn("container-id-2");
+        when(createCmd.exec()).thenReturn(first, second);
+        CopyArchiveToContainerCmd copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.copyArchiveToContainerCmd("container-id")).thenReturn(copyCmd);
+        when(copyCmd.exec()).thenThrow(new NotFoundException("Could not find the file /etc in container"));
+        RemoveContainerCmd removeCmd = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.removeContainerCmd("container-id")).thenReturn(removeCmd);
+
+        assertEquals("container-id-2", manager().create(httpsSpecWithEnv(SDK_ENV, false)));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass((Class<List<String>>) (Class<?>) List.class);
+        verify(createCmd, times(2)).withEnv(env.capture());
+        assertTrue(env.getAllValues().get(0).contains("AWS_ENDPOINT_URL=" + HTTPS_FLOCI));
+        assertEquals(SDK_ENV, env.getAllValues().get(1), "the retry trusts nothing of Floci's, so it names http");
+    }
+
+    @Test
+    void withTlsOffFlociStaysOverHttp() throws Exception {
+        when(tlsConfig.enabled()).thenReturn(false);
+        CreateContainerCmd createCmd = stubCreateContainer();
+
+        manager().create(httpsSpecWithEnv(SDK_ENV, false));
+
+        assertEquals(SDK_ENV, capturedEnv(createCmd));
+    }
+
     private Path writeBundle() throws Exception {
         Path tlsDir = Files.createDirectories(tempDir.resolve("tls"));
         return Files.writeString(tlsDir.resolve("floci-ca-bundle.pem"), BUNDLE_PEM);
@@ -493,6 +703,14 @@ class ContainerLifecycleManagerCaBundleTest {
         return new ContainerSpec("busybox:stable", null, env, null, null, null, Map.of(), List.of(), List.of(), null,
                 List.of(), List.of(), List.of(), List.of(), Map.of(), null, false, null, List.of(), null, null,
                 List.of(), List.of(), null, null, false, List.of(), Map.of(), false, LinuxOptions.NONE, true);
+    }
+
+    // As ContainerBuilder.Builder.withHttpsFlociEndpoint(HTTPS_FLOCI) builds it.
+    private static ContainerSpec httpsSpecWithEnv(List<String> env, boolean javaTrustStore) {
+        return new ContainerSpec("busybox:stable", null, env, null, null, null, Map.of(), List.of(), List.of(), null,
+                List.of(), List.of(), List.of(), List.of(), Map.of(), null, false, null, List.of(), null, null,
+                List.of(), List.of(), null, null, false, List.of(), Map.of(), false, LinuxOptions.NONE, javaTrustStore,
+                null, List.of(), null, HTTPS_FLOCI);
     }
 
     private CreateContainerCmd stubCreateContainer() {

@@ -167,8 +167,10 @@ class LogsGroupAuthorizationIntegrationTest {
         Response response = call(endpoint.getPort(), caller, "CreateLogGroup",
                 Map.of("logGroupName", selected, "tags", Map.of("team", "blue"))).extract().response();
         if (taggingAction.equals("none")) {
+            // Refused as the action the API reference names first, logs:TagResource.
             assertAll("tagged creation requires an alternative permission",
-                    () -> response.then().statusCode(400).body(containsString("AccessDeniedException")),
+                    () -> response.then().statusCode(400).body(containsString("AccessDeniedException"))
+                            .body(containsString("logs:TagResource")),
                     () -> assertNull(find(selected)));
         } else {
             response.then().statusCode(200);
@@ -216,12 +218,11 @@ class LogsGroupAuthorizationIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"array", "text", "number", "empty-object", "null"})
+    @ValueSource(strings = {"text", "number", "empty-object", "null"})
     void ignoredOrEmptyTagsDoNotRequireTaggingPermission(String kind) {
         String selected = group("CreateLogGroup");
         String caller = user(policy("Allow", "CreateLogGroup", arn(selected)));
         Object tags = switch (kind) {
-            case "array" -> List.of("team");
             case "text" -> "team";
             case "number" -> 42;
             case "empty-object" -> Map.of();
@@ -232,6 +233,23 @@ class LogsGroupAuthorizationIntegrationTest {
         body.put("logGroupName", selected);
         body.put("tags", tags);
         call(endpoint.getPort(), caller, "CreateLogGroup", body).statusCode(200);
+        assertEquals(Map.of(), call(endpoint.getPort(), ACCOUNT, "ListTagsLogGroup",
+                Map.of("logGroupName", selected)).statusCode(200).extract().path("tags"));
+    }
+
+    /**
+     * Tags sent as a list are checked as every create's are under any spelling a handler might read, each element a
+     * tag, so a tagging action is needed though the Logs handler applies none from a list.
+     */
+    @Test
+    void tagsSentAsAListNeedATaggingActionThoughTheHandlerAppliesNone() {
+        String selected = group("CreateLogGroup");
+        Map<String, Object> body = Map.of("logGroupName", selected, "tags", List.of("team"));
+        call(endpoint.getPort(), user(policy("Allow", "CreateLogGroup", arn(selected))), "CreateLogGroup", body)
+                .statusCode(400).body(containsString("AccessDeniedException"));
+        assertNull(find(selected));
+        call(endpoint.getPort(), user(policy("Allow", "CreateLogGroup", arn(selected)) + ","
+                + policy("Allow", "TagLogGroup", arn(selected))), "CreateLogGroup", body).statusCode(200);
         assertEquals(Map.of(), call(endpoint.getPort(), ACCOUNT, "ListTagsLogGroup",
                 Map.of("logGroupName", selected)).statusCode(200).extract().path("tags"));
     }

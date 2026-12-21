@@ -8,7 +8,9 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.Ec2ImageCatalog.CatalogImage;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceOperator;
@@ -30,12 +32,14 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -183,7 +187,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     synchronized void reconcile(Cluster cluster, String region) {
         List<Instance> launched = instancesOf(cluster, region, "pending", "running");
         JsonNode podList = read(cluster, "pods");
-        List<EksAutoModeNodes.PendingPod> pods = EksAutoModeNodes.unschedulablePods(podList);
+        // A pod's bound volumes decide which nodes can take it, as Karpenter reads them: where a node for it is
+        // launched, and where it could move when its node is consolidated.
+        EksAutoModeNodes.ClaimedVolumes volumes = EksAutoModeNodes.claimsVolumes(podList)
+                ? EksAutoModeNodes.ClaimedVolumes.of(read(cluster, "pvc"), read(cluster, "pv"))
+                : EksAutoModeNodes.ClaimedVolumes.NONE;
+        List<EksAutoModeNodes.PendingPod> pods = EksAutoModeNodes.unschedulablePods(podList, volumes);
         if (launched.isEmpty()) {
             emptySince.remove(cluster.getArn());
             consolidation.forget(cluster.getArn());
@@ -198,9 +207,11 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         // Read before the pass may stop, so a pool whose last node went shows none.
         JsonNode poolList = read(cluster, "nodepools");
         updatePoolStatus(cluster, region, poolList, launched, nodesByName);
+        clusterManager.reconcileBlockStorageWorkers(cluster, region, readyWorkers(region, launched, nodesByName));
         // The cluster's node runs user pods only while Auto Mode's nodes can't, by the pools as they are now.
+        Map<String, CatalogImage> workerImages = clusterManager.autoModeWorkerImages(cluster);
         clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId(), EksAutoModeNodes.nodePools(poolList),
-                nodesByName);
+                nodesByName, workerImages);
         if (launched.isEmpty() && pods.isEmpty()) {
             return;
         }
@@ -220,7 +231,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         Map<String, long[]> requests = EksAutoModeNodes.requestsByNode(podList);
         Map<String, List<EksAutoModeNodes.BoundPod>> boundPods = EksAutoModeNodes.boundPodsByNode(podList);
         Set<String> busy = EksAutoModeNodes.nodesWithWorkloads(podList);
-        Map<String, EksAutoModeNodes.NodeWorkload> workloads = EksAutoModeNodes.workloadPods(podList);
+        Map<String, EksAutoModeNodes.NodeWorkload> workloads = EksAutoModeNodes.workloadPods(podList, volumes);
         List<EksAutoModeConsolidation.Candidate> underutilized = new ArrayList<>();
         Set<String> readyIds = new HashSet<>();
         List<EksAutoModeNodes.PoolNode> poolNodes = new ArrayList<>();
@@ -340,7 +351,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         if (pods.isEmpty()) {
             // Consolidation waits while pods wait for room, as their nodes may be the room it would count on.
             consolidate(cluster, region, claims, underutilized, poolNodes, readyIds, disruptions, poolItems,
-                    poolUsed);
+                    poolUsed, workerImages);
         }
         if (withoutRoom.isEmpty()) {
             return;
@@ -353,10 +364,11 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
         Placing placing = placing(cluster, region);
         for (Launch launch : EksAutoModeNodes.plan(List.copyOf(pools.values()), withoutRoom,
-                instanceTypes.instanceTypes(), placing.zonesByNodeClass(), daemons, region, poolUsed, zones)) {
+                workerCapableTypes(workerImages), placing.zonesByNodeClass(), daemons, region, poolUsed, zones)) {
             try {
                 launch(cluster, region, launch, claims, placing.nodeClasses().get(launch.pool().nodeClass()),
-                        placing.subnetZones(), poolItems.getOrDefault(launch.pool().name(), MAPPER.createObjectNode()));
+                        placing.subnetZones(), poolItems.getOrDefault(launch.pool().name(), MAPPER.createObjectNode()),
+                        workerImages);
             } catch (RuntimeException e) {
                 LOG.warnv("EKS Auto Mode pool {0} of cluster {1} launched no node for {2}: {3}",
                         launch.pool().name(), cluster.getName(), podNames(launch), e.getMessage());
@@ -500,7 +512,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                              List<EksAutoModeConsolidation.Candidate> candidates,
                              List<EksAutoModeNodes.PoolNode> poolNodes, Set<String> readyIds,
                              Disruptions disruptions, Map<String, JsonNode> poolItems,
-                             Map<String, EksAutoModeNodes.Capacity> poolUsed) {
+                             Map<String, EksAutoModeNodes.Capacity> poolUsed,
+                             Map<String, CatalogImage> workerImages) {
         // A node the pass removed already is no candidate, and has no room for another's pods.
         candidates = candidates.stream()
                 .filter(candidate -> !disruptions.gone().contains(candidate.instance().getInstanceId())).toList();
@@ -562,7 +575,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 }
                 // Sized for its pods and the DaemonSet pods that would run there too, as a launch is.
                 List<Launch> launches = EksAutoModeNodes.plan(List.of(pool), candidate.pods(),
-                        instanceTypes.instanceTypes(), placing.zonesByNodeClass(), daemons, region, poolUsed);
+                        workerCapableTypes(workerImages), placing.zonesByNodeClass(), daemons, region, poolUsed);
                 // The plan sizes a node for the largest pod it can't place elsewhere, and may group others with it
                 // that need another type: the replacement must have room for every one of them.
                 if (launches.size() != 1
@@ -576,7 +589,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                         "taint node " + nodeName);
                 String replacement = launch(cluster, region, launches.getFirst(), claims,
                         placing.nodeClasses().get(pool.nodeClass()), placing.subnetZones(),
-                        poolItems.getOrDefault(pool.name(), MAPPER.createObjectNode()));
+                        poolItems.getOrDefault(pool.name(), MAPPER.createObjectNode()), workerImages);
                 if (replacement != null) {
                     replacing.put(candidate.instance().getInstanceId(), replacement);
                     acted.add(pool.name());
@@ -716,9 +729,17 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         return new Placing(nodeClasses, subnetZones, zonesByNodeClass);
     }
 
+    /** Only images whose own kubelet can register a worker can satisfy a pending pod or replace a node. */
+    private List<CatalogInstanceType> workerCapableTypes(Map<String, CatalogImage> workerImages) {
+        return instanceTypes.instanceTypes().stream()
+                .filter(type -> workerImages.containsKey(EksAutoModeNodes.architecture(type)))
+                .toList();
+    }
+
     /** Launches a node; the instance ID launched, or {@code null} when the cluster was deleted meanwhile. */
     private String launch(Cluster cluster, String region, Launch launch, ClaimSync claims, JsonNode nodeClass,
-                          Map<String, String> subnetZones, JsonNode poolItem) {
+                          Map<String, String> subnetZones, JsonNode poolItem,
+                          Map<String, CatalogImage> workerImages) {
         if (nodeClass == null) {
             throw new IllegalStateException("its NodeClass " + launch.pool().nodeClass() + " isn't there");
         }
@@ -731,11 +752,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 .findFirst().orElseThrow(() -> new IllegalStateException("its NodeClass has no subnet in "
                         + launch.zone()));
         String architecture = EksAutoModeNodes.architecture(launch.instanceType());
-        String imageId = EksAmiReleaseVersions.recommendedImage(clusterManager.imageCatalog(), cluster.getVersion(),
-                        "arm64".equals(architecture) ? "AL2023_ARM_64_STANDARD" : "AL2023_x86_64_STANDARD")
-                .map(image -> image.imageId)
-                .orElseThrow(() -> new IllegalStateException("the image catalog has no EKS optimized Amazon Linux "
-                        + "2023 " + architecture + " image for Kubernetes " + cluster.getVersion()));
+        CatalogImage image = workerImages.get(architecture);
+        if (image == null) {
+            throw new IllegalStateException("the image catalog has no worker-capable EKS optimized "
+                    + "Amazon Linux 2023 " + architecture + " image for Kubernetes " + cluster.getVersion());
+        }
+        String imageId = image.imageId;
         // A cluster deleted since the pass began keeps nothing this pass would make.
         if (!stillRunning(cluster)) {
             return null;
@@ -1310,6 +1332,23 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     /** The cluster's Auto Mode instances in one of {@code states}, found by the tags they were launched with. */
+    /**
+     * Of {@code launched}, the instances whose own kubelet registered a node that is Ready, by the node's name: where the
+     * block storage driver's node part runs.
+     */
+    private Map<Instance, String> readyWorkers(String region, List<Instance> launched, Map<String, JsonNode> nodesByName) {
+        Map<Instance, String> ready = new LinkedHashMap<>();
+        for (Instance instance : launched) {
+            String nodeName = clusterManager.deriveInstanceNodeName(instance, region);
+            JsonNode node = nodesByName.get(nodeName);
+            if (node != null && "True".equals(EksAutoModeNodes.conditionStatus(node, "Ready"))
+                    && clusterManager.kubeletRegistersNode(instance)) {
+                ready.put(instance, nodeName);
+            }
+        }
+        return ready;
+    }
+
     List<Instance> instancesOf(Cluster cluster, String region, String... states) {
         Map<String, List<String>> filters = Map.of(
                 "tag:" + CLUSTER_TAG, List.of(cluster.getName()),
@@ -1347,7 +1386,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     private static List<Tag> tags(Cluster cluster, NodePool pool) {
         return List.of(new Tag(CLUSTER_TAG, cluster.getName()), new Tag(AWS_CLUSTER_TAG, cluster.getName()),
                 new Tag(POOL_TAG, pool.name()),
-                new Tag(NODE_CLASS_TAG, pool.nodeClass()), new Tag("kubernetes.io/cluster/" + cluster.getName(), "owned"),
+                new Tag(NODE_CLASS_TAG, pool.nodeClass()),
+                new Tag(EksClusterManager.CLUSTER_OWNERSHIP_TAG_PREFIX + cluster.getName(), "owned"),
                 new Tag(MANAGED_LAUNCH_TAG, MANAGED_LAUNCH));
     }
 
@@ -1435,11 +1475,14 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
 
     /**
      * Keeps each pool's {@code status.resources} and {@code status.nodes} what its joined nodes have, as Karpenter
-     * reports them: the sum of their capacity's CPU, memory and pods, and how many they are. A pool whose status
-     * already says so isn't written.
+     * reports them: the sum of their capacity's CPU, memory and pods, and how many they are; and its
+     * {@code status.conditions} what Karpenter's say (see {@link #poolConditions}). A pool whose status already says
+     * so isn't written.
      */
     private void updatePoolStatus(Cluster cluster, String region, JsonNode poolList, List<Instance> launched,
                                   Map<String, JsonNode> nodesByName) {
+        Set<String> nodeClasses = poolList.path("items").isEmpty() ? Set.of() : nodeClassNames(cluster);
+        String now = clock.instant().truncatedTo(ChronoUnit.SECONDS).toString();
         Map<String, long[]> totals = new HashMap<>();
         for (Instance instance : launched) {
             JsonNode node = nodesByName.get(clusterManager.deriveInstanceNodeName(instance, region));
@@ -1462,13 +1505,25 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             resources.put("pods", String.valueOf(total[2]));
             resources.put("nodes", String.valueOf(total[3]));
             JsonNode status = item.path("status");
-            if (resources.equals(status.path("resources")) && JsonNodes.asLong(status.path("nodes"), -1) == total[3]) {
+            // NodeClasses that couldn't be read leave the pool's conditions as they are.
+            JsonNode conditions = nodeClasses == null ? status.path("conditions")
+                    : poolConditions(item, nodeClasses.contains(EksAutoModeNodes.nodeClassName(item)), now);
+            if (resources.equals(status.path("resources")) && JsonNodes.asLong(status.path("nodes"), -1) == total[3]
+                    && conditions.equals(status.path("conditions"))) {
                 continue;
             }
             ObjectNode patch = MAPPER.createObjectNode();
+            // The pool as listed: an edit since makes the patch conflict, and the next pass works from the edit.
+            JsonNode resourceVersion = item.path("metadata").path("resourceVersion");
+            if (resourceVersion.isString()) {
+                patch.putObject("metadata").set("resourceVersion", resourceVersion);
+            }
             ObjectNode patchStatus = patch.putObject("status");
             patchStatus.set("resources", resources);
             patchStatus.put("nodes", total[3]);
+            if (nodeClasses != null) {
+                patchStatus.set("conditions", conditions);
+            }
             try {
                 exec(cluster, List.of("kubectl", "patch", "nodepool", name, "--subresource=status", "--type=merge",
                         "-p", patch.toString()), "patch nodepool " + name);
@@ -1476,6 +1531,66 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 LOG.warnv("EKS Auto Mode NodePool {0} of cluster {1} doesn''t show its nodes yet: {2}", name,
                         cluster.getName(), e.getMessage());
             }
+        }
+    }
+
+    /** The names of the cluster's NodeClasses, or {@code null} when they can't be read. */
+    private Set<String> nodeClassNames(Cluster cluster) {
+        try {
+            Set<String> names = new HashSet<>();
+            for (JsonNode nodeClass : read(cluster, "nodeclasses").path("items")) {
+                names.add(JsonNodes.asText(nodeClass.path("metadata").path("name")));
+            }
+            return names;
+        } catch (RuntimeException e) {
+            LOG.warnv("EKS Auto Mode NodePools of cluster {0} keep their conditions until the next pass: {1}",
+                    cluster.getName(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * The {@code status.conditions} Karpenter keeps on a NodePool, as its nodepool validation and readiness
+     * controllers set them through operatorpkg's condition set: {@code ValidationSucceeded} (True: Floci doesn't run
+     * Karpenter's runtime validation), {@code NodeClassReady} (False with {@code NodeClassNotFound} while the pool's
+     * NodeClass doesn't exist, which is what Floci launches from), and their root {@code Ready}, True when both are,
+     * else False with {@code UnhealthyDependents} naming those that aren't. A condition whose status is unchanged
+     * keeps its {@code lastTransitionTime}, and each carries the pool's generation as its {@code observedGeneration}.
+     * They replace the pool's conditions of their types where those stand and are added after the others; conditions
+     * of other types stay as they are, as operatorpkg's condition set only sets its own.
+     */
+    private static ArrayNode poolConditions(JsonNode pool, boolean nodeClassFound, String now) {
+        ArrayNode conditions = MAPPER.createArrayNode();
+        poolCondition(conditions, pool, "ValidationSucceeded", "True", "ValidationSucceeded", "", now);
+        if (nodeClassFound) {
+            poolCondition(conditions, pool, "NodeClassReady", "True", "NodeClassReady", "", now);
+            poolCondition(conditions, pool, "Ready", "True", "Ready", "", now);
+        } else {
+            poolCondition(conditions, pool, "NodeClassReady", "False", "NodeClassNotFound",
+                    "NodeClass not found on cluster", now);
+            poolCondition(conditions, pool, "Ready", "False", "UnhealthyDependents", "NodeClassReady=False", now);
+        }
+        Map<String, JsonNode> byType = new LinkedHashMap<>();
+        conditions.forEach(condition -> byType.put(JsonNodes.asText(condition.path("type")), condition));
+        ArrayNode merged = MAPPER.createArrayNode();
+        for (JsonNode current : pool.path("status").path("conditions")) {
+            JsonNode replacement = byType.remove(JsonNodes.asText(current.path("type")));
+            merged.add(replacement == null ? current : replacement);
+        }
+        byType.values().forEach(merged::add);
+        return merged;
+    }
+
+    private static void poolCondition(ArrayNode conditions, JsonNode pool, String type, String status, String reason,
+                                      String message, String now) {
+        JsonNode current = EksAutoModeNodes.condition(pool, type);
+        String since = status.equals(JsonNodes.asText(current.path("status"), ""))
+                ? JsonNodes.asText(current.path("lastTransitionTime"), now) : now;
+        // The pool's own generation node, so a status read back compares equal to the one written.
+        JsonNode generation = pool.path("metadata").path("generation");
+        ObjectNode condition = EksAutoModeNodes.addCondition(conditions, type, status, reason, message, since);
+        if (generation.isNumber()) {
+            condition.set("observedGeneration", generation);
         }
     }
 
@@ -1490,7 +1605,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
 
     private JsonNode read(Cluster cluster, String kind) {
         List<String> command = "nodes".equals(kind) || "nodepools".equals(kind) || "nodeclasses".equals(kind)
-                || "nodeclaims".equals(kind) || "csr".equals(kind)
+                || "nodeclaims".equals(kind) || "csr".equals(kind) || "pv".equals(kind)
                 ? List.of("kubectl", "get", kind, "-o", "json") : List.of("kubectl", "get", kind, "-A", "-o", "json");
         return readJson(cluster, command, "get " + kind);
     }

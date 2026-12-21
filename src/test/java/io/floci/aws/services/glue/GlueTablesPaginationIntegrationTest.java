@@ -4,6 +4,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.glue.model.GetTablesResponse;
+import software.amazon.awssdk.services.glue.model.InvalidInputException;
 import software.amazon.awssdk.services.glue.model.Table;
 
 import java.util.List;
@@ -12,6 +13,8 @@ import java.util.function.BiConsumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class GlueTablesPaginationIntegrationTest {
@@ -41,6 +44,47 @@ class GlueTablesPaginationIntegrationTest {
                     .databaseName(database).maxResults(100));
             assertEquals(all, maximum.tableList().stream().map(Table::name).toList());
             assertNull(maximum.nextToken());
+        });
+    }
+
+    @Test
+    void sdkFiltersTablesByExpressionBeforePaginating() {
+        GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_expr_", (client, database) -> {
+            for (String name : List.of("alpha", "beta", "bravo")) {
+                client.createTable(request -> request.databaseName(database)
+                        .tableInput(input -> input.name(name)));
+            }
+
+            GetTablesResponse first = client.getTables(request -> request
+                    .databaseName(database).expression("b.*").maxResults(1));
+            assertEquals(List.of("beta"), first.tableList().stream().map(Table::name).toList());
+            assertNotNull(first.nextToken());
+
+            assertThrows(InvalidInputException.class, () -> client.getTables(request -> request
+                    .databaseName(database).expression("a.*").maxResults(1).nextToken(first.nextToken())));
+
+            GetTablesResponse second = client.getTables(request -> request
+                    .databaseName(database).expression("b.*").maxResults(1).nextToken(first.nextToken()));
+            assertEquals(List.of("bravo"), second.tableList().stream().map(Table::name).toList());
+            assertNull(second.nextToken());
+
+            GetTablesResponse none = client.getTables(request -> request
+                    .databaseName(database).expression("z.*"));
+            assertTrue(none.tableList().isEmpty());
+            assertNull(none.nextToken());
+
+            GetTablesResponse unfiltered = client.getTables(request -> request
+                    .databaseName(database).expression(""));
+            assertEquals(List.of("alpha", "beta", "bravo"),
+                    unfiltered.tableList().stream().map(Table::name).toList());
+        });
+    }
+
+    @Test
+    void sdkRejectsInvalidExpression() {
+        GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_expr_err_", (client, database) -> {
+            assertThrows(InvalidInputException.class, () -> client.getTables(request -> request
+                    .databaseName(database).expression("[unclosed")));
         });
     }
 

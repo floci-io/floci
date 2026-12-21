@@ -1,0 +1,123 @@
+package io.floci.aws.core.common;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ResourcePolicyRequirementsTest {
+
+    private static final String KEY = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+
+    @Test
+    void theVendoredFileRequiresAKmsKeysPolicyAndNoOther() {
+        assertTrue(ResourcePolicyRequirements.requires(KEY));
+        assertTrue(ResourcePolicyRequirements.requires(
+                "arn:aws-cn:kms:cn-north-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"));
+        assertFalse(ResourcePolicyRequirements.requires("arn:aws:kms:us-east-1:123456789012:alias/app"));
+        assertFalse(ResourcePolicyRequirements.requires("arn:aws:s3:::bucket/key"));
+        assertFalse(ResourcePolicyRequirements.requires("*"));
+        assertFalse(ResourcePolicyRequirements.requires(null));
+    }
+
+    @Test
+    void theVendoredFileLetsAKmsKeysGrantsAllowAndItsPolicyNotGiveRetireGrant() {
+        assertTrue(ResourcePolicyRequirements.grantsAllow(KEY));
+        assertFalse(ResourcePolicyRequirements.grantsAllow("arn:aws:kms:us-east-1:123456789012:alias/app"));
+        assertFalse(ResourcePolicyRequirements.grantsAllow("*"));
+        assertTrue(ResourcePolicyRequirements.grantsAllowIn("kms:RetireGrant"));
+        assertFalse(ResourcePolicyRequirements.grantsAllowIn("s3:GetObject"));
+
+        assertFalse(ResourcePolicyRequirements.effectiveIn("kms:RetireGrant", KEY));
+        assertFalse(ResourcePolicyRequirements.effectiveIn("KMS:retiregrant", KEY));
+        assertTrue(ResourcePolicyRequirements.effectiveIn("kms:RevokeGrant", KEY));
+        assertTrue(ResourcePolicyRequirements.effectiveIn("kms:RetireGrant", "*"));
+        assertTrue(ResourcePolicyRequirements.effectiveIn(null, KEY));
+    }
+
+    /**
+     * The services whose pages say their resources take no resource-based policy give none any action, and an
+     * Organizations delegation policy gives only the actions its page lists, so its policy gives no
+     * {@code organizations:AcceptHandshake} and is not effective for it.
+     */
+    @Test
+    void theVendoredFileGivesNoPolicyOfAServiceTakingNoneAndOnlyListedActionsOfADelegationPolicy() {
+        String document = "arn:aws:ssm:us-east-1:111122223333:document/shared";
+        String invitation = "arn:aws:ram:us-east-1:111122223333:resource-share-invitation/1a2b";
+        String snapshot = "arn:aws:redshift:us-east-1:111122223333:snapshot:cluster/snap";
+        String handshake = "arn:aws:organizations::111122223333:handshake/o-a1b2c3d4e5/invite/h-a1b2c3d4e5";
+
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("ssm:CreateAssociation", document));
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("ram:AcceptResourceShareInvitation", invitation));
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("redshift:RestoreFromClusterSnapshot", snapshot));
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("organizations:AcceptHandshake", handshake));
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy("Organizations:declineHandshake", handshake));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy("organizations:DescribeHandshake", handshake));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy("kms:Decrypt", KEY));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy("ecr:DescribeRepositories",
+                "arn:aws:ecr:us-east-1:111122223333:repository/app"));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy("ssm:CreateAssociation", "*"));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy(null, document));
+
+        assertFalse(ResourcePolicyRequirements.effectiveIn("organizations:AcceptHandshake", handshake));
+        assertTrue(ResourcePolicyRequirements.effectiveIn("organizations:DescribeHandshake", handshake));
+    }
+
+    @Test
+    void aServiceTheRequestResourcesTableGivesNoArnFormatOfIsRefused() throws IOException {
+        String format = "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}";
+        Map<String, Map<String, RequestResourceMembers.ArnFormat>> formats = Map.of("kms", Map.of("key",
+                new RequestResourceMembers.ArnFormat(format, RequestResourceMembers.pattern(format), false)));
+        String required = "{\"requirements\":[{\"namespace\":\"kms\",\"resourceType\":\"key\"}],";
+
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                required + "\"unsupported\":[{\"namespace\":\"ssm\"}]}"), formats));
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                required + "\"givenOnly\":[{\"namespace\":\"kms\",\"actions\":[]}]}"), formats));
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                required + "\"givenOnly\":[{\"namespace\":\"kms\",\"actions\":[\"s3:GetObject\"]}]}"), formats));
+        ResourcePolicyRequirements.Table table = ResourcePolicyRequirements.parse(json(
+                required + "\"unsupported\":[{\"namespace\":\"kms\"}],"
+                        + "\"givenOnly\":[{\"namespace\":\"kms\",\"actions\":[\"kms:Decrypt\"]}]}"), formats);
+        assertTrue(ResourcePolicyRequirements.givenByNoPolicy(table, "kms:Decrypt", KEY));
+        assertFalse(ResourcePolicyRequirements.givenByNoPolicy(table, "kms:Decrypt", "*"));
+    }
+
+    @Test
+    void aTypeTheRequestResourcesTableGivesNoArnFormatIsRefused() throws IOException {
+        String format = "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}";
+        Map<String, Map<String, RequestResourceMembers.ArnFormat>> formats = Map.of("kms", Map.of("key",
+                new RequestResourceMembers.ArnFormat(format, RequestResourceMembers.pattern(format), false)));
+
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                "{\"requirements\":[{\"namespace\":\"kms\",\"resourceType\":\"alias\"}]}"), formats));
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                "{\"requirements\":[]}"), formats));
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                "{\"requirements\":[{\"namespace\":\"kms\",\"resourceType\":\"key\"}],"
+                        + "\"grants\":[{\"namespace\":\"kms\",\"resourceType\":\"alias\"}]}"), formats));
+        assertThrows(IllegalStateException.class, () -> ResourcePolicyRequirements.parse(json(
+                "{\"requirements\":[{\"namespace\":\"kms\",\"resourceType\":\"key\"}],"
+                        + "\"notEffective\":[{\"namespace\":\"kms\",\"resourceType\":\"key\"}]}"), formats));
+        ResourcePolicyRequirements.Table table = ResourcePolicyRequirements.parse(json(
+                "{\"requirements\":[{\"namespace\":\"kms\",\"resourceType\":\"key\"}],"
+                        + "\"grants\":[{\"namespace\":\"kms\",\"resourceType\":\"key\"}],"
+                        + "\"notEffective\":[{\"namespace\":\"kms\",\"resourceType\":\"key\","
+                        + "\"action\":\"kms:RetireGrant\"}]}"), formats);
+        assertTrue(table.required().getFirst().names(KEY));
+        assertTrue(table.granted().getFirst().names(KEY));
+        assertTrue(table.notEffective().getFirst().type().names(KEY));
+        assertEquals("kms:retiregrant", table.notEffective().getFirst().action());
+    }
+
+    private static ByteArrayInputStream json(String text) {
+        return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8));
+    }
+}

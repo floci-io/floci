@@ -3,11 +3,12 @@ package io.floci.aws.services.bedrock;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -176,7 +177,7 @@ class BedrockEnforcedGuardrailWalTest {
 
     private WalStorage<String, EnforcedGuardrailConfiguration> open(Path path) {
         WalStorage<String, EnforcedGuardrailConfiguration> raw = new WalStorage<>(path.resolve(SNAPSHOT),
-                path.resolve(LOG), new TypeReference<>() {}, 600000);
+                path.resolve(LOG), new TypeReference<>() {}, 600000, WalDialect.AWS_CBOR);
         raw.load();
         return raw;
     }

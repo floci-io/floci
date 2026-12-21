@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -173,15 +174,10 @@ class IotFleetIndexingConnectivityIntegrationTest {
     }
 
     /** The broker learns of a disconnect on its event loop, a moment after the client returns. */
-    private static Map<String, Object> awaitDisconnected(String thingName) throws InterruptedException {
-        Instant deadline = Instant.now().plus(Duration.ofSeconds(5));
-        Map<String, Object> state = connectivity(null, thingName);
-        while (Boolean.TRUE.equals(state.get("connected")) && Instant.now().isBefore(deadline)) {
-            Thread.sleep(25);
-            state = connectivity(null, thingName);
-        }
-        assertEquals(false, state.get("connected"));
-        return state;
+    private static Map<String, Object> awaitDisconnected(String thingName) {
+        return await("the fleet index to report " + thingName + " disconnected")
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25)).atMost(Duration.ofSeconds(5))
+                .until(() -> connectivity(null, thingName), state -> Boolean.FALSE.equals(state.get("connected")));
     }
 
     private static MqttConnectOptions options(int keepAliveSeconds, boolean cleanSession) {

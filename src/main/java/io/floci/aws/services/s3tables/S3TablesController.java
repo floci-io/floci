@@ -71,6 +71,24 @@ public class S3TablesController {
                 service.getTableBucketEncryption(decode(tableBucketArn), region(headers)))).build();
     }
 
+    @PUT
+    @Path("/buckets/{tableBucketARN}/encryption")
+    public Response putTableBucketEncryption(@Context HttpHeaders headers,
+                                             @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                             Map<String, Object> request) {
+        service.putTableBucketEncryption(decode(tableBucketArn),
+                request == null ? null : request.get("encryptionConfiguration"), region(headers));
+        return Response.ok().build();
+    }
+
+    @DELETE
+    @Path("/buckets/{tableBucketARN}/encryption")
+    public Response deleteTableBucketEncryption(@Context HttpHeaders headers,
+                                                @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
+        service.deleteTableBucketEncryption(decode(tableBucketArn), region(headers));
+        return Response.noContent().build();
+    }
+
     @DELETE
     @Path("/buckets/{tableBucketARN}")
     public Response deleteTableBucket(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
@@ -255,6 +273,14 @@ public class S3TablesController {
         response.put("namespace", List.of(table.getNamespace()));
         response.put("tableARN", table.getArn());
         return Response.ok(response).build();
+    }
+
+    @GET
+    @Path("/tables/{tableBucketARN}/{namespace}/{name}/encryption")
+    public Response getTableEncryption(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                       @PathParam("namespace") String namespace, @PathParam("name") String name) {
+        return Response.ok(Map.of("encryptionConfiguration",
+                service.getTableEncryption(decode(tableBucketArn), namespace, name, region(headers)))).build();
     }
 
     @PUT

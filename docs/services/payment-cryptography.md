@@ -199,7 +199,46 @@
   is not published, so the cryptogram this service reads and writes is its own
   construction. A cryptogram another producer built does not open here, and one this
   service built does not open there. The fields, the variant mapping and the key rules are
-  the ones the service publishes, and those are what it implements.
+  the ones the service publishes, and those are what it implements. The layout is this,
+  and another producer has to match it byte for byte to interoperate:
+
+  ```
+  "HDC2" || IV (8 bytes) || body || tag (32 bytes)
+
+  body = TDES-CBC(PKCS#7(variant-xored key || ANSI X9.24 check value))
+  tag  = HMAC-SHA256(authenticationKey, "HDC2" || algorithm name || variant byte || IV || body)
+
+  encryptionKey     = SHA-256 concat KDF(wrapping key, "floci AS2805 encryption", len(wrapping key))
+  authenticationKey = SHA-256 concat KDF(wrapping key, "floci AS2805 authentication", 32)
+  ```
+
+  The four choices a producer has to make the same are these:
+
+  - **The variant is exclusive-ored into the first byte of the key only**, and the rest of
+    the key is untouched. The variant's name carries its number in decimal, so
+    `TERMINAL_MAJOR_KEY_VARIANT_00` is the byte `0x00`,
+    `DATA_ENCRYPTION_KEY_VARIANT_22` is `0x16`,
+    `MESSAGE_AUTHENTICATION_KEY_VARIANT_24` is `0x18`, and
+    `PIN_ENCRYPTION_KEY_VARIANT_28` is `0x1C`.
+  - **The three check-value bytes are the ANSI X9.24 value of the original key**, the one
+    before the variant is exclusive-ored into it, and they are the raw bytes and not their
+    hexadecimal.
+  - **The algorithm name in the tag is the ASCII spelling of the key's algorithm**, so
+    `TDES_2KEY` or `TDES_3KEY`, and not a name of the producer's own.
+  - **Each derived key is `SHA-256(00000001 || wrappingKey || label)`, the label in ASCII**,
+    and the first bytes of it are taken: the encryption key takes as many as the wrapping key
+    has, and the authentication key takes thirty-two. The counter is the four bytes
+    `00000001`, big-endian.
+
+  The two labels are part of the bytes, so a producer that derives the keys under labels of
+  its own gives a different cryptogram. The vector is fresh for every cryptogram, so two
+  cryptograms of the same key under the same wrapping key are not the same bytes, and the
+  tag is checked before anything is decrypted, so a cryptogram that was altered is refused
+  without the key it claims to carry ever being computed. The cryptogram is written in
+  upper-case hexadecimal, which is the pattern the model asks for. The cipher is Triple
+  DES throughout, so the wrapping key and the carried key are both Triple DES keys, and the
+  encryption key the derivation gives is widened to a Triple DES key before the cipher runs:
+  a two-key Triple DES key is widened to three keys of the same halves.
 - **The block headers a request names:** an export may name the modes of use, the
   exportability, the version and the optional blocks of the TR-31 block it produces, and
   the block carries them. An optional block is written with its length in hexadecimal, and

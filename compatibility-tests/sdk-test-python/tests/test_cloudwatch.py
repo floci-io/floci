@@ -289,3 +289,30 @@ class TestCloudWatchAlarms:
 
         response = cloudwatch_client.describe_alarms(AlarmNames=[alarm_name])
         assert len(response["MetricAlarms"]) == 0
+
+
+class TestCloudWatchMetricStreams:
+    """Test StartMetricStreams and StopMetricStreams name handling."""
+
+    def test_start_stop_skip_unknown_names_and_accept_empty_list(
+        self, cloudwatch_client, unique_name
+    ):
+        """Unknown names are skipped, an empty list is a no-op, a real stream changes state."""
+        name = f"pytest-stream-{unique_name}"
+        cloudwatch_client.put_metric_stream(
+            Name=name,
+            FirehoseArn="arn:aws:firehose:us-east-1:000000000000:deliverystream/metrics",
+            RoleArn="arn:aws:iam::000000000000:role/metric-stream-role",
+            OutputFormat="json",
+        )
+        try:
+            cloudwatch_client.stop_metric_streams(Names=[name, f"missing-{unique_name}"])
+            assert cloudwatch_client.get_metric_stream(Name=name)["State"] == "stopped"
+
+            cloudwatch_client.start_metric_streams(Names=[])
+            assert cloudwatch_client.get_metric_stream(Name=name)["State"] == "stopped"
+
+            cloudwatch_client.start_metric_streams(Names=[f"missing-{unique_name}", name])
+            assert cloudwatch_client.get_metric_stream(Name=name)["State"] == "running"
+        finally:
+            cloudwatch_client.delete_metric_stream(Name=name)

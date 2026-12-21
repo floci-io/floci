@@ -163,6 +163,70 @@ class SsmGetParameterArnIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "us-east-1,aws,arn:aws-cn:",
+            "eu-west-2,aws,arn:aws-cn:",
+            "cn-north-1,aws-cn,arn:aws:",
+            "us-gov-west-1,aws-us-gov,arn:aws:"
+    })
+    void publicParameterArnsResolveOnlyInTheirRequestPartitionAndRegionWithEmptyAccount(
+            String region, String expectedPartition, String wrongPartitionPrefix) {
+        String name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+        String expectedArn = "arn:" + expectedPartition + ":ssm:" + region + "::parameter" + name;
+        String otherRegion = "us-east-1".equals(region) ? "eu-west-2" : "us-east-1";
+
+        try (SsmClient client = client(ACCOUNT, region)) {
+            Parameter byName = client.getParameter(request -> request.name(name)).parameter();
+            assertEquals(expectedArn, byName.arn());
+
+            Parameter byArn = assertDoesNotThrow(() -> client.getParameter(request -> request.name(expectedArn))
+                    .parameter());
+            assertEquals(byName, byArn);
+
+            GetParametersResponse batch = client.getParameters(request -> request.names(expectedArn));
+            assertEquals(List.of(), batch.invalidParameters());
+            assertEquals(List.of(byName), batch.parameters());
+
+            List<String> invalid = List.of(
+                    expectedArn.replace("::parameter", ":" + ACCOUNT + ":parameter"),
+                    expectedArn.replace("::parameter", ":741661400002:parameter"),
+                    expectedArn.replace(":" + region + "::", ":" + otherRegion + "::"),
+                    expectedArn.replace("arn:" + expectedPartition + ":", wrongPartitionPrefix),
+                    expectedArn.replace(":parameter/", ":parameter"),
+                    expectedArn.replace(":parameter/", ":parameter//"));
+            for (String candidate : invalid) {
+                SsmException error = assertThrows(SsmException.class,
+                        () -> client.getParameter(request -> request.name(candidate)));
+                assertEquals("ParameterNotFound", error.awsErrorDetails().errorCode(), candidate);
+            }
+            assertEquals(invalid, client.getParameters(request -> request.names(invalid)).invalidParameters());
+        }
+    }
+
+    @Test
+    void emptyAccountArnDoesNotResolveAPrivateParameter() {
+        List<String> names = new ArrayList<>();
+        try (SsmClient client = client(ACCOUNT, "us-east-1")) {
+            try {
+                String name = "/private-empty-account-" + UUID.randomUUID();
+                client.putParameter(request -> request.name(name).type("String").value("secret-value"));
+                names.add(name);
+                String emptyAccountArn = "arn:aws:ssm:us-east-1::parameter" + name;
+
+                SsmException error = assertThrows(SsmException.class,
+                        () -> client.getParameter(request -> request.name(emptyAccountArn)));
+                assertEquals("ParameterNotFound", error.awsErrorDetails().errorCode());
+
+                GetParametersResponse batch = client.getParameters(request -> request.names(emptyAccountArn));
+                assertEquals(List.of(), batch.parameters());
+                assertEquals(List.of(emptyAccountArn), batch.invalidParameters());
+            } finally {
+                names.forEach(name -> client.deleteParameter(request -> request.name(name)));
+            }
+        }
+    }
+
     private void createVersions(SsmClient client, String name, List<String> names) {
         client.putParameter(request -> request.name(name).type("SecureString").value("v1"));
         names.add(name);

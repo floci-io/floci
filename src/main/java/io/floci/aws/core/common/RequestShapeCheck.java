@@ -3,10 +3,14 @@ package io.floci.aws.core.common;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.UnaryOperator;
 
 /**
  * Walks a request value against a {@link RequestShapeModel} as AWS's JSON deserializers read a body,
@@ -69,12 +73,24 @@ public final class RequestShapeCheck {
      * @param sortedMembers      whether a structure's members and a map's entries are read in name
      *                           order (Java {@code String} order) rather than body order, so that the
      *                           first bad value by name is reported
+     * @param blobText           checks a blob sent as text, throws to refuse it, and returns the text the
+     *                           service reads in its place
      */
     public record Messages(String errorCode, String objectNotExpected, String listNotExpected,
                            ByPosition scalarForStructure, ByPosition scalarForList, ByPosition scalarForMap,
                            String conversion, boolean decimalToken, String invalidBoolean, String blobNotText,
                            Set<String> scalarTypes, Map<String, String> scalarNames,
-                           Map<String, String> conversionByType, boolean sortedMembers) {
+                           Map<String, String> conversionByType, boolean sortedMembers, UnaryOperator<String> blobText) {
+
+        public Messages(String errorCode, String objectNotExpected, String listNotExpected,
+                        ByPosition scalarForStructure, ByPosition scalarForList, ByPosition scalarForMap,
+                        String conversion, boolean decimalToken, String invalidBoolean, String blobNotText,
+                        Set<String> scalarTypes, Map<String, String> scalarNames,
+                        Map<String, String> conversionByType, boolean sortedMembers) {
+            this(errorCode, objectNotExpected, listNotExpected, scalarForStructure, scalarForList, scalarForMap,
+                    conversion, decimalToken, invalidBoolean, blobNotText, scalarTypes, scalarNames, conversionByType,
+                    sortedMembers, UnaryOperator.identity());
+        }
 
         public Messages(String errorCode, String objectNotExpected, String listNotExpected,
                         ByPosition scalarForStructure, ByPosition scalarForList, ByPosition scalarForMap,
@@ -126,6 +142,19 @@ public final class RequestShapeCheck {
             RequestShapeCheck.check(model, input, request, messages);
         }
 
+        /**
+         * Checks {@code request} against the input shape of {@code operation} where the vendored model has the
+         * operation, and passes it where it does not: a handler answers an operation its service does not have itself,
+         * as one it does not support.
+         */
+        public void checkKnown(String operation, JsonNode request) {
+            RequestShapeModel loaded = model();
+            String input = loaded.operations().get(operation);
+            if (input != null) {
+                RequestShapeCheck.check(loaded, input, request, messages);
+            }
+        }
+
         private RequestShapeModel model() {
             RequestShapeModel loaded = model;
             if (loaded == null) {
@@ -141,6 +170,27 @@ public final class RequestShapeCheck {
         }
     }
 
+    /**
+     * The wording of a JSON deserializer whose own has not been measured, which checks a boolean member's scalar alone:
+     * a {@code SerializationException} naming the JSON token it could not convert, as KMS's JSON 1.1 deserializer was
+     * measured to word a number, a list and a structure given for a boolean ("NUMBER_VALUE can not be converted to a
+     * Boolean", {@link JsonBooleanCoercion#fromJson}) and as the REST JSON deserializers of API Gateway and SES v2 were
+     * measured to answer. A structure, list or map of the wrong kind is refused too; any other scalar is left to the
+     * operation. A service using it says so in its documentation as Floci's reading.
+     */
+    public static final Messages UNMEASURED_WORDING = new Messages(
+            "SerializationException",
+            "Start of structure or map found where not expected.",
+            "Start of list found where not expected",
+            ByPosition.same("Expected null"),
+            ByPosition.same("Expected list or null"),
+            ByPosition.same("Expected map or null"),
+            "%s can not be converted to a %s",
+            false,
+            null,
+            null,
+            Set.of("boolean"));
+
     private static final Map<String, String> TARGETS = Map.of("string", "String", "integer", "Integer",
             "long", "Long", "double", "Double", "timestamp", "Date", "boolean", "Boolean", "blob", "Blob");
 
@@ -152,17 +202,20 @@ public final class RequestShapeCheck {
         checkValue(model, model.shapes().get(shapeName), value, true, messages);
     }
 
-    private static void checkValue(RequestShapeModel model, Shape shape, JsonNode value, boolean member,
-                                   Messages messages) {
+    private static JsonNode checkValue(RequestShapeModel model, Shape shape, JsonNode value, boolean member,
+                                       Messages messages) {
         if (value == null || value.isNull()) {
-            return;
+            return value;
         }
         switch (shape.type()) {
             case "structure" -> checkStructure(model, shape, value, member, messages);
             case "list" -> checkList(model, shape, value, member, messages);
             case "map" -> checkMap(model, shape, value, member, messages);
-            default -> checkScalar(shape.type(), value, messages);
+            default -> {
+                return checkScalar(shape.type(), value, messages);
+            }
         }
+        return value;
     }
 
     private static void checkStructure(RequestShapeModel model, Shape shape, JsonNode value, boolean member,
@@ -170,13 +223,13 @@ public final class RequestShapeCheck {
         if (value.isArray()) {
             throw refusal(messages, messages.listNotExpected());
         }
-        if (!value.isObject()) {
+        if (!(value instanceof ObjectNode object)) {
             throw refusal(messages, messages.scalarForStructure().at(member));
         }
-        for (Map.Entry<String, JsonNode> field : fields(value, messages)) {
+        for (Map.Entry<String, JsonNode> field : fields(object, messages)) {
             String memberShape = shape.members().get(field.getKey());
             if (memberShape != null) {
-                checkValue(model, model.shapes().get(memberShape), field.getValue(), true, messages);
+                keep(object, field, checkValue(model, model.shapes().get(memberShape), field.getValue(), true, messages));
             }
         }
     }
@@ -198,10 +251,10 @@ public final class RequestShapeCheck {
         if (value.isObject()) {
             throw refusal(messages, messages.objectNotExpected());
         }
-        if (!value.isArray()) {
+        if (!(value instanceof ArrayNode array)) {
             throw refusal(messages, messages.scalarForList().at(member));
         }
-        checkElements(model, shape, value, messages);
+        checkElements(model, shape, array, messages);
     }
 
     private static void checkMap(RequestShapeModel model, Shape shape, JsonNode value, boolean member,
@@ -209,25 +262,35 @@ public final class RequestShapeCheck {
         if (value.isArray()) {
             throw refusal(messages, messages.listNotExpected());
         }
-        if (!value.isObject()) {
+        if (!(value instanceof ObjectNode object)) {
             throw refusal(messages, messages.scalarForMap().at(member));
         }
         Shape element = model.shapes().get(shape.element());
-        for (Map.Entry<String, JsonNode> entry : fields(value, messages)) {
-            checkValue(model, element, entry.getValue(), false, messages);
+        for (Map.Entry<String, JsonNode> entry : fields(object, messages)) {
+            keep(object, entry, checkValue(model, element, entry.getValue(), false, messages));
         }
     }
 
-    private static void checkElements(RequestShapeModel model, Shape shape, JsonNode value, Messages messages) {
+    private static void keep(ObjectNode object, Map.Entry<String, JsonNode> field, JsonNode read) {
+        if (read != field.getValue()) {
+            object.set(field.getKey(), read);
+        }
+    }
+
+    private static void checkElements(RequestShapeModel model, Shape shape, ArrayNode array, Messages messages) {
         Shape element = model.shapes().get(shape.element());
-        for (JsonNode item : value) {
-            checkValue(model, element, item, false, messages);
+        for (int i = 0; i < array.size(); i++) {
+            JsonNode item = array.get(i);
+            JsonNode read = checkValue(model, element, item, false, messages);
+            if (read != item) {
+                array.set(i, read);
+            }
         }
     }
 
-    private static void checkScalar(String type, JsonNode value, Messages messages) {
+    private static JsonNode checkScalar(String type, JsonNode value, Messages messages) {
         if (!messages.scalarTypes().contains(type)) {
-            return;
+            return value;
         }
         if (value.isObject()) {
             throw refusal(messages, messages.objectNotExpected());
@@ -239,10 +302,13 @@ public final class RequestShapeCheck {
             case "string" -> requireToken(value.isString(), value, type, messages);
             case "integer", "long", "double", "timestamp" -> requireToken(value.isNumber(), value, type, messages);
             case "boolean" -> checkBoolean(value, messages);
-            case "blob" -> checkBlob(value, messages);
+            case "blob" -> {
+                return checkBlob(value, messages);
+            }
             default -> {
             }
         }
+        return value;
     }
 
     private static void checkBoolean(JsonNode value, Messages messages) {
@@ -256,14 +322,17 @@ public final class RequestShapeCheck {
         requireToken(value.isBoolean(), value, "boolean", messages);
     }
 
-    private static void checkBlob(JsonNode value, Messages messages) {
-        if (value.isString() || value.isBinary()) {
-            return;
+    private static JsonNode checkBlob(JsonNode value, Messages messages) {
+        if (value.isString()) {
+            String text = value.stringValue(null);
+            String read = messages.blobText().apply(text);
+            return read.equals(text) ? value : StringNode.valueOf(read);
         }
-        if (messages.blobNotText() != null) {
+        if (!value.isBinary() && messages.blobNotText() != null) {
             throw refusal(messages, messages.blobNotText());
         }
-        requireToken(false, value, "blob", messages);
+        requireToken(value.isBinary(), value, "blob", messages);
+        return value;
     }
 
     private static void requireToken(boolean accepted, JsonNode value, String type, Messages messages) {

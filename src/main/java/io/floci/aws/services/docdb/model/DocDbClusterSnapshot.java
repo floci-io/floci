@@ -3,7 +3,9 @@ package io.floci.aws.services.docdb.model;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -25,6 +27,8 @@ public class DocDbClusterSnapshot {
     private String masterPassword;
     private int port;
     private String vpcId;
+    /** The source cluster's zones; a record persisted before the field reads empty. */
+    private List<String> availabilityZones = new ArrayList<>();
     private boolean storageEncrypted;
     private String kmsKeyId;
     private Instant snapshotCreateTime;
@@ -63,6 +67,11 @@ public class DocDbClusterSnapshot {
 
     public String getVpcId() { return vpcId; }
     public void setVpcId(String v) { this.vpcId = v; }
+
+    public List<String> getAvailabilityZones() { return availabilityZones; }
+    public void setAvailabilityZones(List<String> v) {
+        this.availabilityZones = v != null ? new ArrayList<>(v) : new ArrayList<>();
+    }
 
     public boolean isMetadataOnly() { return metadataOnly; }
     public void setMetadataOnly(boolean v) { this.metadataOnly = v; }

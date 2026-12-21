@@ -19,6 +19,7 @@ public class IotJob {
     private List<String> targets = new ArrayList<>();
     private Instant createdAt;
     private Instant lastUpdatedAt;
+    private String jobTemplateArn;
 
     public String getJobId() { return jobId; }
     public void setJobId(String jobId) { this.jobId = jobId; }
@@ -49,4 +50,7 @@ public class IotJob {
 
     public Instant getLastUpdatedAt() { return lastUpdatedAt; }
     public void setLastUpdatedAt(Instant lastUpdatedAt) { this.lastUpdatedAt = lastUpdatedAt; }
+
+    public String getJobTemplateArn() { return jobTemplateArn; }
+    public void setJobTemplateArn(String jobTemplateArn) { this.jobTemplateArn = jobTemplateArn; }
 }

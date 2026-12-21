@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -28,6 +27,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -62,7 +62,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -124,6 +123,7 @@ class IotServiceTest {
     private final InMemoryStorage<String, IotShadow> shadowEntries = new InMemoryStorage<>();
     private final AccountAwareStorageBackend<IotShadow> shadows =
             new AccountAwareStorageBackend<>(shadowEntries, null, ACCOUNT);
+    private final InMemoryStorage<String, IotPolicy> policyEntries = new InMemoryStorage<>();
     private IotService service;
 
     @BeforeEach
@@ -134,7 +134,7 @@ class IotServiceTest {
         service = new IotService(
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT),
+                new AccountAwareStorageBackend<>(policyEntries, null, ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
                 shadows,
@@ -159,7 +159,7 @@ class IotServiceTest {
                 firehose,
                 logs,
                 inlineMock(FlociCertificateAuthority.class),
-                new IamPolicyEvaluator(mapper));
+                new IamPolicyEvaluator(mapper), null);
     }
 
     /**
@@ -182,6 +182,42 @@ class IotServiceTest {
         service.deleteThingShadow("sensor-legacy", null, REGION);
         assertTrue(shadowEntries.keys().stream().noneMatch(key -> key.contains("sensor-legacy")),
                 shadowEntries.keys().toString());
+    }
+
+    /**
+     * IAM reads the tags IoT keeps on a policy or a topic rule by its ARN, in the ARN's account, for its
+     * {@code aws:ResourceTag} keys: a policy saved before stores kept accounts apart included, read where it sits and
+     * left there, and nothing for another account, a policy IoT does not hold, a thing, which the Service Reference
+     * gives no such key, or an ARN of another service.
+     */
+    @Test
+    void iamReadsTheTagsIotKeepsOnAPolicyOrARuleInPlace() throws Exception {
+        String policy = service.createPolicy("tagged", "{\"Version\":\"2012-10-17\",\"Statement\":[]}", REGION)
+                .getPolicyArn();
+        service.tagResource(policy, Map.of("team", "data"));
+        String rule = service.createTopicRule("tagged_rule", json("{\"sql\":\"SELECT * FROM 'a'\",\"actions\":[]}"),
+                REGION).getRuleArn();
+        service.tagResource(rule, Map.of("team", "web"));
+        String thing = service.createThing("tagged", Map.of(), REGION).getThingArn();
+
+        assertEquals(Map.of("team", "data"), service.storedTags(policy));
+        assertEquals(Map.of("team", "web"), service.storedTags(rule));
+        assertEquals(Map.of(), service.storedTags(thing));
+
+        String stored = policyEntries.keys().stream().filter(key -> key.endsWith(":tagged")).findFirst()
+                .orElseThrow();
+        String bare = stored.substring(stored.indexOf("policy:"));
+        policyEntries.put(bare, policyEntries.get(stored).orElseThrow());
+        policyEntries.delete(stored);
+        Set<String> before = Set.copyOf(policyEntries.keys());
+        assertEquals(Map.of("team", "data"), service.storedTags(policy));
+        assertEquals(before, Set.copyOf(policyEntries.keys()));
+
+        assertEquals(Map.of(), service.storedTags(policy.replace(ACCOUNT, "111111111111")));
+        assertEquals(Map.of(), service.storedTags(policy.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), service.storedTags(rule.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), service.storedTags(policy.replace("policy/tagged", "policy/absent")));
+        assertEquals(Map.of(), service.storedTags("arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":policy/tagged"));
     }
 
     /**
@@ -227,7 +263,7 @@ class IotServiceTest {
     }
 
     private void queueIsMissing() {
-        when(sqs.sendMessage(eq(QUEUE_URL), anyString(), anyInt(), anyString()))
+        when(sqs.sendMessage(eq(QUEUE_URL), anyString(), any(), anyString()))
                 .thenThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist for this wsdl version.", 400));
     }
@@ -257,7 +293,7 @@ class IotServiceTest {
 
         deferred.get(0).run();
 
-        verify(sqs).sendMessage(eq(QUEUE_URL), eq("{\"v\":1}"), eq(0), eq(REGION));
+        verify(sqs).sendMessage(eq(QUEUE_URL), eq("{\"v\":1}"), isNull(), eq(REGION));
         verify(lambda).invoke(eq(REGION), eq(FUNCTION_ARN), any(), eq(InvocationType.Event));
     }
 
@@ -267,7 +303,7 @@ class IotServiceTest {
 
         service.publish(TOPIC, "{\"v\":1}".getBytes(StandardCharsets.UTF_8), false, 0, null, null);
 
-        verify(sqs).sendMessage(eq(QUEUE_URL), eq("{\"v\":1}"), eq(0), eq(REGION));
+        verify(sqs).sendMessage(eq(QUEUE_URL), eq("{\"v\":1}"), isNull(), eq(REGION));
         verify(lambda).invoke(eq(REGION), eq(FUNCTION_ARN), any(), eq(InvocationType.Event));
     }
 
@@ -284,13 +320,13 @@ class IotServiceTest {
         service.handlePublish("$aws/events/presence/connected/x", "{\"clientId\":\"x\"}".getBytes(StandardCharsets.UTF_8),
                 true, REGION, "x", Runnable::run);
 
-        verify(sqs, never()).sendMessage(eq(everything), anyString(), anyInt(), anyString());
-        verify(sqs, never()).sendMessage(eq(anyPresence), anyString(), anyInt(), anyString());
-        verify(sqs).sendMessage(eq(presence), eq("{\"clientId\":\"x\"}"), eq(0), eq(REGION));
+        verify(sqs, never()).sendMessage(eq(everything), anyString(), any(), anyString());
+        verify(sqs, never()).sendMessage(eq(anyPresence), anyString(), any(), anyString());
+        verify(sqs).sendMessage(eq(presence), eq("{\"clientId\":\"x\"}"), isNull(), eq(REGION));
 
         service.handlePublish("a/b", "{\"v\":1}".getBytes(StandardCharsets.UTF_8), true, REGION, null, Runnable::run);
 
-        verify(sqs).sendMessage(eq(everything), eq("{\"v\":1}"), eq(0), eq(REGION));
+        verify(sqs).sendMessage(eq(everything), eq("{\"v\":1}"), isNull(), eq(REGION));
     }
 
     @Test
@@ -1296,7 +1332,7 @@ class IotServiceTest {
                 json("{\"state\":{\"desired\":{\"temp\":21}},\"clientToken\":\"job:inbound\"}"), REGION);
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqs).sendMessage(eq(SHADOW_QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqs).sendMessage(eq(SHADOW_QUEUE_URL), body.capture(), isNull(), eq(REGION));
         JsonNode message = mapper.readTree(body.getValue());
         assertEquals(BUILDING_UPDATE + "/accepted", message.get("topic").asString());
         assertEquals("N/A", message.get("cid").asString());
@@ -1315,7 +1351,7 @@ class IotServiceTest {
         service.updateThingShadow("sensor-13", null, json("{\"state\":{\"desired\":{\"temp\":21}}}"), REGION);
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqs, times(6)).sendMessage(eq(SHADOW_QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqs, times(6)).sendMessage(eq(SHADOW_QUEUE_URL), body.capture(), isNull(), eq(REGION));
         List<String> topics = new ArrayList<>();
         for (String message : body.getAllValues()) {
             topics.add(mapper.readTree(message).get("topic").asString());
@@ -1335,7 +1371,7 @@ class IotServiceTest {
         service.updateThingShadow("sensor-1", null, json(inbound), REGION);
         service.updateThingShadow("sensor-1", "other", json(inbound), REGION);
 
-        verify(sqs, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqs, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -1344,10 +1380,10 @@ class IotServiceTest {
         String update = "{\"state\":{\"desired\":{\"temp\":21}}}";
 
         service.updateThingShadow("sensor-1", "building", json(update), REGION);
-        verify(sqs, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqs, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         service.updateThingShadow("sensor-1", null, json(update), REGION);
-        verify(sqs, times(1)).sendMessage(eq(CLASSIC_QUEUE_URL), anyString(), eq(0), eq(REGION));
+        verify(sqs, times(1)).sendMessage(eq(CLASSIC_QUEUE_URL), anyString(), isNull(), eq(REGION));
     }
 
     @Test
@@ -1356,10 +1392,10 @@ class IotServiceTest {
         String inbound = "{\"state\":{\"desired\":{\"temp\":21}},\"clientToken\":\"job:inbound\"}";
 
         service.updateThingShadow("sensor-1", "building", json(inbound), REGION);
-        verify(sqs, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqs, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         service.updateThingShadow("sensor-1", "building", json(inbound), "eu-west-1");
-        verify(sqs, times(1)).sendMessage(eq(SHADOW_QUEUE_URL), anyString(), eq(0), eq("eu-west-1"));
+        verify(sqs, times(1)).sendMessage(eq(SHADOW_QUEUE_URL), anyString(), isNull(), eq("eu-west-1"));
     }
 
     @Test
@@ -1538,7 +1574,7 @@ class IotServiceTest {
         assertEquals(3, deferred.size(), "one rule evaluation per event");
         deferred.forEach(Runnable::run);
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(sqs).sendMessage(eq(CLASSIC_QUEUE_URL), body.capture(), eq(0), eq(REGION));
+        verify(sqs).sendMessage(eq(CLASSIC_QUEUE_URL), body.capture(), isNull(), eq(REGION));
         assertEquals(json("{\"cid\":\"N/A\",\"topic\":\"$aws/things/sensor-10/shadow/update/accepted\"}"),
                 mapper.readTree(body.getValue()));
     }

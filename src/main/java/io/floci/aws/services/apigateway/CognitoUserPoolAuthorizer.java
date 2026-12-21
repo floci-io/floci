@@ -1,12 +1,14 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.cognito.CognitoService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.HttpHeaders;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -25,6 +27,8 @@ public class CognitoUserPoolAuthorizer {
     }
 
     public record Result(Failure failure, String principalId, Map<String, Object> context) {}
+
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private final ApiGatewayService apiGatewayService;
     private final CognitoService cognitoService;
@@ -61,9 +65,16 @@ public class CognitoUserPoolAuthorizer {
             if (!providerArns.contains(verifiedPoolArn)) {
                 return new Result(Failure.UNAUTHORIZED, null, null);
             }
-            // AWS answers 401, not 403, when the token claims none of the method's scopes, ID tokens included.
+            // Without authorizationScopes API Gateway expects an ID token, so an access token is refused.
+            // With scopes it is the other way round: the access token must carry one of them.
+            // AWS answers 401, not 403, in both cases.
             List<String> requiredScopes = method.getAuthorizationScopes();
-            if (requiredScopes != null && !requiredScopes.isEmpty()) {
+            boolean scoped = requiredScopes != null && !requiredScopes.isEmpty();
+            if (!scoped) {
+                if (!"id".equals(verified.tokenUse())) {
+                    return new Result(Failure.UNAUTHORIZED, null, null);
+                }
+            } else {
                 if (!"access".equals(verified.tokenUse())) {
                     return new Result(Failure.UNAUTHORIZED, null, null);
                 }
@@ -79,10 +90,16 @@ public class CognitoUserPoolAuthorizer {
             String principalId = String.valueOf(verified.claims().getOrDefault("sub", "unknown"));
             Map<String, Object> claims = new LinkedHashMap<>(verified.claims());
             claims.replaceAll((key, value) -> value instanceof List<?> items
-                    ? items.stream().map(String::valueOf).collect(Collectors.joining(",")) : value);
+                    ? items.stream().map(CognitoUserPoolAuthorizer::listItemText).collect(Collectors.joining(","))
+                    : value);
             return new Result(null, principalId, Map.of("claims", claims));
         } catch (AwsException e) {
             return new Result(Failure.UNAUTHORIZED, null, null);
         }
+    }
+
+    /** An object in a list claim, such as an entry of {@code identities}, reaches the integration as JSON text. */
+    private static String listItemText(Object item) {
+        return item instanceof Map<?, ?> ? JSON.writeValueAsString(item) : String.valueOf(item);
     }
 }

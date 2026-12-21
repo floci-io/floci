@@ -2,70 +2,153 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestSigning;
 import io.floci.aws.core.common.VendoredResources;
-import io.floci.aws.core.common.XmlParser;
-import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
-import java.util.function.Supplier;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
- * The request tag condition keys of an S3 Control request, {@code aws:RequestTag/<key>} and
- * {@code aws:TagKeys}, read from the table {@code tools/aws/regen_s3control_tag_condition_keys.py}
- * generates: the actions the Service Reference gives either key, and the request members botocore's
- * {@code s3control} model carries them in. S3 Control's routes are checked as the action of their
- * operation's name, so an action names its operation's members. The table also records
- * {@code s3:ResourceAccount} for S3 and S3 Control authorization, supplied from the resolved owner.
+ * The {@code s3} actions that take an S3 key the S3 user guide equates with a global key, an S3 key AWS's pages say
+ * holds a property of how the request was signed or sent, or {@code s3:ExistingObjectTag/<key>}, read from the table
+ * {@code tools/aws/regen_s3control_tag_condition_keys.py} generates from the Service Reference and the pages'
+ * sentences. S3 and S3 Control authorization supply the first with its global key's value, the second from the
+ * request's signing and connection ({@link #signingKeys}), and the third from the tags of the object version the
+ * request targets, not from a request member. The tags an S3 Control request carries are read as every service's
+ * are, by the tag-on-create table ({@code TagOnCreate}).
  */
 public final class S3ControlTagConditionKeys {
 
-    private static final String REQUEST_TAG = "aws:RequestTag/${TagKey}";
-    private static final String TAG_KEYS = "aws:TagKeys";
-    private static final String REQUEST_TAG_PREFIX = "aws:RequestTag/";
+    /** The existing-object-tag key as the Service Reference spells it. */
+    public static final String EXISTING_OBJECT_TAG = "s3:ExistingObjectTag/<key>";
+
+    /** A signing key holding the value the way the request was signed gives it ({@link SigningKey#values}). */
+    public static final String AUTHENTICATION_METHOD = "authenticationMethod";
+    /** A signing key holding the algorithm the request was signed with, where the table names it as a value. */
+    public static final String SIGNATURE_VERSION = "signatureVersion";
+    /** A signing key holding the age of the request's signature, in {@link SigningKey#unit}. */
+    public static final String SIGNATURE_AGE = "signatureAge";
+    /** A signing key holding the value of the request header {@link SigningKey#header}. */
+    public static final String HEADER = "header";
+    /** A signing key holding the version of the TLS the request was sent over. */
+    public static final String TLS_VERSION = "tlsVersion";
+    private static final Set<String> VALUE_SOURCES =
+            Set.of(AUTHENTICATION_METHOD, SIGNATURE_VERSION, SIGNATURE_AGE, HEADER, TLS_VERSION);
+
+    /**
+     * What gives a signing key its value, as AWS's pages say ({@code signingKeys}).
+     *
+     * @param valueFrom              one of {@link #AUTHENTICATION_METHOD}, {@link #SIGNATURE_VERSION},
+     *                               {@link #SIGNATURE_AGE}, {@link #HEADER} and {@link #TLS_VERSION}
+     * @param values                 the value each way of signing ({@link RequestSigning#METHODS}) gives the key, or
+     *                               the value the request's algorithm gives it for each signature version
+     * @param methods                the ways of signing the key is given for, any when empty
+     * @param header                 the request header the key holds the value of
+     * @param signatureVersions      the algorithm each signature version the key is given for signs with, any version
+     *                               when empty
+     * @param unit                   the unit of a signature's age
+     * @param redactedOnServiceCalls whether a call a service makes for its caller has the key redacted
+     */
+    public record SigningKey(String valueFrom, Map<String, String> values, Set<String> methods, String header,
+                             Map<String, String> signatureVersions, TimeUnit unit, boolean redactedOnServiceCalls) {
+
+        /** Whether the key is given for a request signed as {@code signing} is, by its way and its algorithm. */
+        public boolean givenFor(RequestSigning signing) {
+            return signing != null && (methods.isEmpty() || methods.contains(signing.method()))
+                    && (signatureVersions.isEmpty() || signatureVersions.containsValue(signing.algorithm()));
+        }
+    }
 
     private static final JsonNode TABLE = VendoredResources.read("aws/s3control-tag-condition-keys.json",
             "S3 Control tag condition keys", input -> {
                 JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
-                        || !document.path("members").isObject() || document.path("members").isEmpty()) {
+                        || !document.path("equatedKeys").isObject() || !document.path("signingKeys").isObject()) {
                     throw new IllegalStateException("Malformed S3 Control tag condition key table");
                 }
                 return document;
             });
 
+    private static final Map<String, String> EQUATED_KEYS = readEquatedKeys();
+    private static final Map<String, SigningKey> SIGNING_KEYS = readSigningKeys();
+    private static final Set<String> SIGNING_HEADERS = readSigningHeaders();
+
     private S3ControlTagConditionKeys() {}
 
     /**
-     * The request tag keys {@code action} takes, from the members of the request that carry them:
-     * the tags in {@code body}, read as {@code S3ControlController} reads them, and the tag keys in
-     * {@code query}. Null when the action takes neither key or the request carries no tags.
+     * Each S3 key the S3 user guide equates with a global key, with that key: "You can use either the
+     * aws:ResourceAccount or s3:ResourceAccount condition key".
      */
-    public static Map<String, List<String>> conditions(String action, Supplier<String> body,
-                                                       MultivaluedMap<String, String> query) {
-        JsonNode members = TABLE.path("members").path(action == null ? "" : action);
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
-        if (takes(action, REQUEST_TAG)) {
-            for (JsonNode member : members.path(REQUEST_TAG)) {
-                bodyTags(member, body).forEach((key, value) -> conditions.put(REQUEST_TAG_PREFIX + key, List.of(value)));
+    public static Map<String, String> equatedKeys() {
+        return EQUATED_KEYS;
+    }
+
+    private static Map<String, String> readEquatedKeys() {
+        Map<String, String> keys = new LinkedHashMap<>();
+        TABLE.path("equatedKeys").properties()
+                .forEach(entry -> keys.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return Collections.unmodifiableMap(keys);
+    }
+
+    /**
+     * Each S3 key AWS's pages say holds a property of how the request was signed or sent, with what gives it its
+     * value: "REST-QUERY-STRING is the s3:authType value for query strings"; "s3:signatureAge limits the maximum age
+     * of X-Amz-Date in a signature only for presigned requests".
+     */
+    public static Map<String, SigningKey> signingKeys() {
+        return SIGNING_KEYS;
+    }
+
+    /** The request headers a signing key holds the value of. */
+    public static Set<String> signingHeaders() {
+        return SIGNING_HEADERS;
+    }
+
+    private static Map<String, SigningKey> readSigningKeys() {
+        Map<String, SigningKey> keys = new LinkedHashMap<>();
+        TABLE.path("signingKeys").properties().forEach(entry -> {
+            JsonNode facts = entry.getValue();
+            String valueFrom = JsonNodes.asText(facts.path("valueFrom"));
+            Map<String, String> values = texts(facts.path("values").properties());
+            Set<String> methods = texts(facts.path("methods"));
+            boolean methodValues = AUTHENTICATION_METHOD.equals(valueFrom);
+            if (!VALUE_SOURCES.contains(valueFrom) || !RequestSigning.METHODS.containsAll(methods)
+                    || methodValues && !RequestSigning.METHODS.containsAll(values.keySet())) {
+                throw new IllegalStateException("The S3 Control tag condition key table gives " + entry.getKey()
+                        + " a value source or a way of signing Floci does not read");
             }
-        }
-        if (takes(action, TAG_KEYS)) {
-            List<String> keys = new ArrayList<>();
-            for (JsonNode member : members.path(TAG_KEYS)) {
-                List<String> named = "querystring".equals(JsonNodes.asText(member.path("location")))
-                        ? query.getOrDefault(JsonNodes.asText(member.path("member")), List.of())
-                        : List.copyOf(bodyTags(member, body).keySet());
-                named.stream().filter(key -> !keys.contains(key)).forEach(keys::add);
-            }
-            if (!keys.isEmpty()) {
-                conditions.put(TAG_KEYS, keys);
-            }
-        }
-        return conditions.isEmpty() ? null : conditions;
+            String unit = JsonNodes.asText(facts.path("unit"), null);
+            keys.put(entry.getKey(), new SigningKey(valueFrom, values, methods,
+                    JsonNodes.asText(facts.path("header"), null), texts(facts.path("signatureVersions").properties()),
+                    unit == null ? null : TimeUnit.valueOf(unit.toUpperCase(Locale.ROOT)),
+                    facts.path("redactedOnServiceCalls").asBoolean(false)));
+        });
+        return Collections.unmodifiableMap(keys);
+    }
+
+    private static Set<String> readSigningHeaders() {
+        Set<String> headers = new LinkedHashSet<>();
+        SIGNING_KEYS.values().stream().map(SigningKey::header).filter(Objects::nonNull).forEach(headers::add);
+        return Collections.unmodifiableSet(headers);
+    }
+
+    private static Map<String, String> texts(Set<Map.Entry<String, JsonNode>> properties) {
+        Map<String, String> texts = new LinkedHashMap<>();
+        properties.forEach(property -> texts.put(property.getKey(), JsonNodes.asText(property.getValue())));
+        return Collections.unmodifiableMap(texts);
+    }
+
+    private static Set<String> texts(JsonNode list) {
+        Set<String> texts = new LinkedHashSet<>();
+        list.forEach(value -> texts.add(JsonNodes.asText(value)));
+        return Collections.unmodifiableSet(texts);
     }
 
     /** Whether the Service Reference lists the condition key for this S3 action. */
@@ -76,17 +159,5 @@ public final class S3ControlTagConditionKeys {
             }
         }
         return false;
-    }
-
-    /** The tags a body member holds, by the element its list wraps each tag in. */
-    private static Map<String, String> bodyTags(JsonNode member, Supplier<String> body) {
-        String path = JsonNodes.asText(member.path("member"));
-        int open = path.indexOf('[');
-        if (open < 0 || !member.has("key") || !member.has("value")) {
-            return Map.of();
-        }
-        String element = path.substring(open + 1, path.length() - 1);
-        return XmlParser.extractPairs(body.get(), element.isEmpty() ? "member" : element,
-                JsonNodes.asText(member.path("key")), JsonNodes.asText(member.path("value")));
     }
 }

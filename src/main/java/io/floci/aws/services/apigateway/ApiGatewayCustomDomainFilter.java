@@ -38,7 +38,6 @@ public class ApiGatewayCustomDomainFilter implements ContainerRequestFilter {
     public static final String ROUTED_PROPERTY = ApiGatewayCustomDomainFilter.class.getName() + ".routed";
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayCustomDomainFilter.class);
-    private static final String REGIONAL_SUFFIX = ".regional.local";
 
     private final ApiGatewayService apiGatewayService;
     private final ApiGatewayV2Service apiGatewayV2Service;
@@ -60,16 +59,7 @@ public class ApiGatewayCustomDomainFilter implements ContainerRequestFilter {
             return;
         }
 
-        String hostname = stripPort(host);
-
-        // Try matching by regionalDomainName first, then by bare domain name
-        ApiGatewayService.CustomDomainRoute domain = null;
-        if (hostname.endsWith(REGIONAL_SUFFIX)) {
-            domain = apiGatewayService.findDomainByRegionalHostname(hostname);
-        }
-        if (domain == null) {
-            domain = apiGatewayService.findDomainByName(hostname);
-        }
+        ApiGatewayService.CustomDomainRoute domain = apiGatewayService.findDomainByHost(host);
         if (domain == null) {
             return;
         }
@@ -124,16 +114,5 @@ public class ApiGatewayCustomDomainFilter implements ContainerRequestFilter {
         routeContext.recordRewrittenRequestPath(newUri.getRawPath());
         requestContext.setProperty(ROUTED_PROPERTY, Boolean.TRUE);
         RequestUriRewrite.apply(requestContext, newUri);
-    }
-
-    private static String stripPort(String host) {
-        int colonIndex = host.lastIndexOf(':');
-        if (colonIndex > 0) {
-            String maybePart = host.substring(colonIndex + 1);
-            if (!maybePart.isEmpty() && maybePart.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colonIndex);
-            }
-        }
-        return host;
     }
 }

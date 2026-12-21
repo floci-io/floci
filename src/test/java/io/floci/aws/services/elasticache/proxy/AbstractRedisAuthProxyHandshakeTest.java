@@ -42,6 +42,8 @@ class AbstractRedisAuthProxyHandshakeTest {
 
                     write(backend, "+HELLO\r\n".getBytes(StandardCharsets.US_ASCII));
                     assertEquals("+HELLO\r\n", readLine(client));
+                    // The credentials are checked for the address the client connects from.
+                    assertEquals(client.getLocalAddress().getHostAddress(), proxy.sourceIp);
                 }
             } finally {
                 proxy.stop();
@@ -357,6 +359,7 @@ class AbstractRedisAuthProxyHandshakeTest {
         private final String expectedUsername;
         private final String expectedPassword;
         private final AtomicInteger authenticationAttempts = new AtomicInteger();
+        private volatile String sourceIp;
 
         private TestProxy(String backendHost, int backendPort, int proxyPort,
                           boolean authRequired, String expectedUsername, String expectedPassword,
@@ -383,8 +386,9 @@ class AbstractRedisAuthProxyHandshakeTest {
         }
 
         @Override
-        protected boolean authenticate(String username, String password) {
+        protected boolean authenticate(String username, String password, String sourceIp) {
             authenticationAttempts.incrementAndGet();
+            this.sourceIp = sourceIp;
             return Objects.equals(expectedUsername, username) && expectedPassword.equals(password);
         }
 

@@ -1246,7 +1246,7 @@ class SchedulerScheduleCfnProvisionerTest {
         String logicalId = "S".repeat(logicalIdLength);
         resource.setLogicalId(logicalId);
         resource.setPhysicalId(logicalId + "-01234567");
-        resource.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + logicalId);
+        resource.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", logicalId));
         return resource;
     }
 

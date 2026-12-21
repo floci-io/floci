@@ -1,21 +1,24 @@
 package io.floci.aws.services.sns;
 
+import com.sun.management.ThreadMXBean;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.sns.model.SentSms;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -25,12 +28,17 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -63,6 +71,25 @@ class SnsServiceTest {
             null,
             null
         );
+    }
+
+    @Test
+    void getSentMessages_listsOldestFirstWhateverTheStoreOrder() {
+        InMemoryStorage<String, SentSms> smsStore = new InMemoryStorage<>();
+        SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), smsStore,
+                new RegionResolver(REGION, ACCOUNT), null, null, BASE_URL, new ObjectMapper());
+        Instant base = Instant.parse("2026-12-19T20:31:27Z");
+        int[] sentAtSeconds = {0, 5, 3, 1, 4, 2};
+        for (int i = 0; i < sentAtSeconds.length; i++) {
+            String id = "message-" + sentAtSeconds[i];
+            smsStore.put("sms::" + REGION + "::" + id, new SentSms(id, REGION, "+61400000001",
+                    "message " + sentAtSeconds[i], null, base.plusSeconds(sentAtSeconds[i])));
+        }
+
+        List<String> order = service.getSentMessages().stream().map(SentSms::getMessage).toList();
+
+        assertEquals(List.of("message 0", "message 1", "message 2", "message 3", "message 4", "message 5"), order);
     }
 
     @Test
@@ -238,9 +265,24 @@ class SnsServiceTest {
     }
 
     @Test
-    void deleteTopic_throwsForMissing() {
-        assertThrows(AwsException.class,
+    void deleteTopic_succeedsForMissing() {
+        assertDoesNotThrow(
             () -> snsService.deleteTopic("arn:aws:sns:us-east-1:000000000000:nonexistent", REGION));
+        assertDoesNotThrow(
+            () -> snsService.deleteTopic("arn:aws:sns:us-east-1:000000000000:nonexistent.fifo", REGION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "nonexistent",
+        "arn:::::topic",
+        "arn:bogus:sns:us-east-1:000000000000:topic",
+        "arn:aws:sqs:us-east-1:000000000000:queue"
+    })
+    void deleteTopic_rejectsValueThatIsNotAnSnsArn(String topicArn) {
+        AwsException error = assertThrows(AwsException.class,
+            () -> snsService.deleteTopic(topicArn, REGION));
+        assertEquals("InvalidParameter", error.getErrorCode());
     }
 
     @Test
@@ -542,6 +584,18 @@ class SnsServiceTest {
     }
 
     @Test
+    void listSubscriptionsByTopic_unknownTopic_throwsNotFound() {
+        String missing = "arn:aws:sns:" + REGION + ":000000000000:missing-topic";
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> snsService.listSubscriptionsByTopic(missing, null, REGION));
+
+        assertEquals("NotFound", error.getErrorCode());
+        assertEquals(404, error.getHttpStatus());
+        assertEquals("Topic does not exist.", error.getMessage());
+    }
+
+    @Test
     void publish_withSqsSubscriber_returnsMessageId() {
         Topic topic = snsService.createTopic("my-topic", null, null, REGION);
         snsService.subscribe(topic.getTopicArn(), "sqs",
@@ -567,12 +621,19 @@ class SnsServiceTest {
         assertEquals("Invalid parameter: PhoneNumber Reason: " + phoneNumber + " is not valid to publish to",
                 e.getMessage());
         assertEquals(400, e.getHttpStatus());
+        assertFalse(SnsService.isPublishablePhoneNumber(phoneNumber));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"+447700900123", "+123456789012345"})
     void publish_toE164PhoneNumber_returnsMessageId(String phoneNumber) {
         assertNotNull(snsService.publish(null, null, phoneNumber, "Hello phone!", null, null, REGION));
+        assertTrue(SnsService.isPublishablePhoneNumber(phoneNumber));
+    }
+
+    @Test
+    void isPublishablePhoneNumber_refusesNoNumber() {
+        assertFalse(SnsService.isPublishablePhoneNumber(null));
     }
 
     @Test
@@ -772,6 +833,19 @@ class SnsServiceTest {
         }
     }
 
+    /**
+     * The bytes {@code action} allocates on this thread, which unlike a timing does not depend on the
+     * machine. The test is skipped where the JVM does not count them.
+     */
+    private static long allocatedBy(Runnable action) {
+        ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        assumeTrue(threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled(),
+                "thread allocation tracking is unavailable");
+        long before = threads.getCurrentThreadAllocatedBytes();
+        action.run();
+        return threads.getCurrentThreadAllocatedBytes() - before;
+    }
+
     @Test
     void filterPolicy_messageBody_topLevelStringMatch() {
         Subscription sub = subscriptionWithPolicy("{\"store\":[\"shoes\"]}", "MessageBody");
@@ -816,6 +890,245 @@ class SnsServiceTest {
         assertTrue(snsService.matchesFilterPolicy(sub, body("""
                 {"Records":[{"name":"mybucket","region":"us-east-1"}]}
                 """), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeyNamesANestedPath() {
+        Subscription sub = subscriptionWithPolicy("{\"store.city\":[\"seattle\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"seattle\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"boston\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":\"seattle\"}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store.city\":\"seattle\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_anEmptyKeySegmentIsALevelNamedEmpty() {
+        // Measured against AWS: a leading or inner empty segment names a level "", read nested or flat.
+        Subscription inner = subscriptionWithPolicy("{\"a..b\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(inner, body("{\"a\":{\"\":{\"b\":\"x\"}}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(inner, body("{\"a..b\":\"x\"}"), null));
+        assertFalse(snsService.matchesFilterPolicy(inner, body("{\"a\":{\"b\":\"x\"}}"), null));
+
+        Subscription leading = subscriptionWithPolicy("{\".a\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(leading, body("{\"\":{\"a\":\"x\"}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(leading, body("{\".a\":\"x\"}"), null));
+        assertFalse(snsService.matchesFilterPolicy(leading, body("{\"a\":\"x\"}"), null));
+
+        Subscription twoEmpty = subscriptionWithPolicy("{\"a...b\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(twoEmpty, body("{\"a\":{\"\":{\"\":{\"b\":\"x\"}}}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(twoEmpty, body("{\"a...b\":\"x\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_aLongDottedBodyKeyIsCutOncePerLevel() {
+        // 49,999 characters, under Jackson's 50,000-character name limit, with 24,999 dots. Indexing it
+        // by every dot would copy over a billion characters; cutting it once per level the policy
+        // descends copies about two keys' worth.
+        String key = "a.".repeat(24_999) + "z";
+        Subscription sub = subscriptionWithPolicy("{\"a\":{\"a\":[\"x\"]},\"b\":{\"c\":[\"y\"]}}", "MessageBody");
+        JsonNode message = body("{\"" + key + "\":\"x\"}");
+
+        long allocated = allocatedBy(() -> assertFalse(snsService.matchesFilterPolicy(sub, message, null)));
+
+        assertTrue(allocated < 20_000_000, "the match allocated " + allocated + " bytes");
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeysUnderASegmentNoPolicyReadsAreNotCopied() {
+        // 100 dotted keys of 40,000 characters under segments the policy never reads: copying what
+        // follows their dots would allocate about 4 MB per subscription.
+        StringBuilder json = new StringBuilder("{\"a\":{\"b\":\"x\"}");
+        for (int i = 0; i < 100; i++) {
+            json.append(",\"k").append(i).append('.').append("x".repeat(40_000)).append("\":1");
+        }
+        Subscription sub = subscriptionWithPolicy("{\"a\":{\"b\":[\"x\"]}}", "MessageBody");
+        JsonNode message = body(json.append('}').toString());
+
+        long allocated = allocatedBy(() -> assertTrue(snsService.matchesFilterPolicy(sub, message, null)));
+
+        assertTrue(allocated < 1_000_000, "the match allocated " + allocated + " bytes");
+    }
+
+    @Test
+    void filterPolicy_messageBody_aKeyEndingWithADotReadsTheDottedKeysUnderIt() {
+        Subscription sub = subscriptionWithPolicy("{\"a.\":{\"b\":[\"x\"]}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a..b\":\"x\"}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a.\":{\"c\":\"x\"}}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_aKeyEndingWithADotIsKeptWhole() {
+        // Measured against AWS: "a." matches only a body key spelled "a.".
+        Subscription sub = subscriptionWithPolicy("{\"a.\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a.\":\"x\"}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"\":\"x\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a\":\"x\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeyDescendsThroughAnArray() {
+        Subscription sub = subscriptionWithPolicy(
+                "{\"order\":{\"items\":{\"items.status\":[\"SHIPPED\",\"RETURNED\"]}}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("""
+                {"customerId":"c-1","order":{"items":{"items":[
+                    {"sku":"s-1","status":"PENDING"},
+                    {"sku":"s-2","status":"SHIPPED","quantity":2}]}}}
+                """), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("""
+                {"customerId":"c-1","order":{"items":{"items":[{"sku":"s-1","status":"PENDING"}]}}}
+                """), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("""
+                {"customerId":"c-1","order":{"items":{"items":[]}}}
+                """), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedSiblingsUnderAnArrayMatchOneElement() {
+        String split = """
+                {"Records":[{"name":"mybucket","region":"us-west-2"},
+                            {"name":"other","region":"us-east-1"}]}
+                """;
+        String together = """
+                {"Records":[{"name":"other","region":"us-west-2"},
+                            {"name":"mybucket","region":"us-east-1"}]}
+                """;
+        for (String policy : new String[] {
+                "{\"Records.name\":[\"mybucket\"],\"Records.region\":[\"us-east-1\"]}",
+                "{\"Records\":{\"name\":[\"mybucket\"]},\"Records.region\":[\"us-east-1\"]}"}) {
+            Subscription sub = subscriptionWithPolicy(policy, "MessageBody");
+            assertFalse(snsService.matchesFilterPolicy(sub, body(split), null), policy);
+            assertTrue(snsService.matchesFilterPolicy(sub, body(together), null), policy);
+        }
+    }
+
+    @Test
+    void filterPolicy_messageBody_everyDotOfAKeyNamesALevel() {
+        Subscription sub = subscriptionWithPolicy("{\"a.b.c\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"b\":{\"c\":\"x\"}}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a.b\":{\"c\":\"x\"}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"b.c\":\"x\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"b\":{\"c\":\"y\"}}}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedBodyKeysFillTheNestedPath() {
+        Subscription sub = subscriptionWithPolicy("{\"a.b\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a.b\":\"x\"}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a\":\"scalar\",\"a.b\":\"x\"}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a.b\":\"y\",\"a\":{\"b\":\"x\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a.b\":\"y\",\"a\":{\"b\":\"z\"}}"), null));
+
+        Subscription both = subscriptionWithPolicy("{\"a\":{\"b\":[\"x\"],\"c\":[\"y\"]}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(both, body("{\"a.b\":\"x\",\"a\":{\"c\":\"y\"}}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedBodyKeysBesideAnArray() {
+        JsonNode body = body("{\"a\":[1],\"a.b\":\"x\"}");
+        assertTrue(snsService.matchesFilterPolicy(
+                subscriptionWithPolicy("{\"a.b\":[\"x\"]}", "MessageBody"), body, null));
+        assertTrue(snsService.matchesFilterPolicy(
+                subscriptionWithPolicy("{\"a.b\":[{\"exists\":true}]}", "MessageBody"), body, null));
+        assertTrue(snsService.matchesFilterPolicy(
+                subscriptionWithPolicy("{\"a\":[1]}", "MessageBody"), body, null));
+    }
+
+    /** A dotted key can name a path no JSON body nests to; past that it fails closed instead of recursing. */
+    @Test
+    void filterPolicy_messageBody_aDottedKeyDeeperThanAnyBodyFailsClosed() {
+        String deepest = String.join(".", Collections.nCopies(20_000, "a"));
+        Subscription tooDeep = subscriptionWithPolicy("{\"" + deepest + "\":[\"x\"]}", "MessageBody");
+        assertFalse(snsService.matchesFilterPolicy(tooDeep, body("{\"b\":1}"), null));
+
+        String deep = String.join(".", Collections.nCopies(400, "a"));
+        String nested = "{\"a\":".repeat(400) + "\"x\"" + "}".repeat(400);
+        Subscription reachable = subscriptionWithPolicy("{\"" + deep + "\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(reachable, body(nested), null));
+    }
+
+    /** A dotted body key names a deeper path; it never adds a value to the field it starts with. */
+    @Test
+    void filterPolicy_messageBody_dottedBodyKeyLeavesItsPrefixValueAlone() {
+        Subscription notCancelled = subscriptionWithPolicy(
+                "{\"status\":[{\"anything-but\":[\"CANCELLED\"]}]}", "MessageBody");
+        assertFalse(snsService.matchesFilterPolicy(notCancelled,
+                body("{\"status\":\"CANCELLED\",\"status.reason\":\"fraud\"}"), null));
+
+        Subscription notFive = subscriptionWithPolicy(
+                "{\"n\":[{\"anything-but\":5}]}", "MessageBody");
+        assertFalse(snsService.matchesFilterPolicy(notFive, body("{\"n\":5,\"n.unit\":\"kg\"}"), null));
+
+        Subscription absent = subscriptionWithPolicy("{\"status\":[{\"exists\":false}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(absent, body("{\"status.reason\":\"fraud\"}"), null));
+        Subscription present = subscriptionWithPolicy("{\"status\":[{\"exists\":true}]}", "MessageBody");
+        assertFalse(snsService.matchesFilterPolicy(present, body("{\"status.reason\":\"fraud\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_aDottedKeyAndItsNestedFormBothApply() {
+        Subscription sub = subscriptionWithPolicy(
+                "{\"a.b\":[{\"prefix\":\"x\"}],\"a\":{\"b\":[{\"suffix\":\"z\"}]}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"b\":\"xyz\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"b\":\"xy\"}}"), null));
+    }
+
+    /** Sibling $or groups are evaluated where they stand, not multiplied out into every combination. */
+    @Test
+    void filterPolicy_messageBody_manySiblingOrGroupsStayCheap() {
+        StringBuilder policy = new StringBuilder("{");
+        StringBuilder matching = new StringBuilder("{");
+        for (int i = 0; i < 40; i++) {
+            String comma = i == 0 ? "" : ",";
+            policy.append(comma).append("\"k").append(i)
+                    .append("\":{\"$or\":[{\"x\":[\"1\"]},{\"y\":[\"1\"]}]}");
+            matching.append(comma).append("\"k").append(i).append("\":{\"y\":\"1\"}");
+        }
+        Subscription sub = subscriptionWithPolicy(policy.append("}").toString(), "MessageBody");
+        JsonNode miss = body("{\"k0\":{\"z\":\"1\"}}");
+        JsonNode hit = body(matching.append("}").toString());
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            assertFalse(snsService.matchesFilterPolicy(sub, miss, null));
+            assertTrue(snsService.matchesFilterPolicy(sub, hit, null));
+        });
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeysInsideOr() {
+        Subscription sub = subscriptionWithPolicy(
+                "{\"$or\":[{\"store.city\":[\"seattle\"]},{\"store.zip\":[{\"prefix\":\"981\"}]}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"seattle\"}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"tacoma\",\"zip\":\"98101\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"boston\",\"zip\":\"02101\"}}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_operatorsUnderADottedKey() {
+        Subscription numeric = subscriptionWithPolicy(
+                "{\"order.total\":[{\"numeric\":[\">\",100]}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(numeric, body("{\"order\":{\"total\":150}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(numeric, body("{\"order\":{\"total\":50}}"), null));
+
+        Subscription anythingBut = subscriptionWithPolicy(
+                "{\"order.state\":[{\"anything-but\":[\"CANCELLED\"]}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(anythingBut, body("{\"order\":{\"state\":\"OPEN\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(anythingBut, body("{\"order\":{\"state\":\"CANCELLED\"}}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageAttributes_dottedNameStaysLiteral() {
+        Subscription sub = subscriptionWithPolicy("{\"store.city\":[\"seattle\"]}", null);
+        assertTrue(snsService.matchesFilterPolicy(sub, null, Map.of(
+                "store.city", new MessageAttributeValue("seattle", "String"))));
+        assertFalse(snsService.matchesFilterPolicy(sub, null, Map.of(
+                "store", new MessageAttributeValue("{\"city\":\"seattle\"}", "String"))));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeyExistsFalse() {
+        Subscription sub = subscriptionWithPolicy("{\"store.city\":[{\"exists\":false}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"region\":\"west\"}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"other\":1}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"seattle\"}}"), null));
     }
 
     @Test
@@ -1619,5 +1932,75 @@ class SnsServiceTest {
         // Delivery error is logged and tolerated; publisher receives message ID
         String messageId = service.publish(topic.getTopicArn(), null, "msg", null, REGION);
         assertNotNull(messageId);
+    }
+
+    @Test
+    void listTopics_pagesAtOneHundredAndResumesFromNextToken() {
+        for (int i = 0; i < 101; i++) {
+            snsService.createTopic(String.format("page-topic-%03d", i), null, null, REGION);
+        }
+
+        PaginatedResult<Topic> first = snsService.listTopics(null, REGION);
+        assertEquals(100, first.items().size());
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<Topic> second = snsService.listTopics(first.nextToken(), REGION);
+        assertEquals(1, second.items().size());
+        assertNull(second.nextToken());
+        assertEquals("page-topic-100", second.items().get(0).getName());
+    }
+
+    @Test
+    void listTopics_rejectsAMalformedNextToken() {
+        snsService.createTopic("page-topic", null, null, REGION);
+        AwsException e = assertThrows(AwsException.class, () -> snsService.listTopics("***", REGION));
+        assertEquals("InvalidParameter", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+    }
+
+    @Test
+    void listSubscriptions_rejectsATokenIssuedByAnotherListing() {
+        for (int i = 0; i < 101; i++) {
+            snsService.createTopic(String.format("page-topic-%03d", i), null, null, REGION);
+        }
+        String topicsToken = snsService.listTopics(null, REGION).nextToken();
+        AwsException e = assertThrows(AwsException.class, () -> snsService.listSubscriptions(topicsToken, REGION));
+        assertEquals("InvalidParameter", e.getErrorCode());
+    }
+
+    @Test
+    void listSubscriptions_pagesAtOneHundredAndResumesFromNextToken() {
+        Topic topic = snsService.createTopic("sub-page-topic", null, null, REGION);
+        for (int i = 0; i < 101; i++) {
+            snsService.subscribe(topic.getTopicArn(), "sqs", "http://queue-url/" + i, REGION, Map.of());
+        }
+
+        PaginatedResult<Subscription> first = snsService.listSubscriptions(null, REGION);
+        assertEquals(100, first.items().size());
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<Subscription> second = snsService.listSubscriptions(first.nextToken(), REGION);
+        assertEquals(1, second.items().size());
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void listSubscriptionsByTopic_pagesAtOneHundredAndResumesFromNextToken() {
+        Topic topic = snsService.createTopic("sub-page-topic", null, null, REGION);
+        Topic other = snsService.createTopic("other-topic", null, null, REGION);
+        snsService.subscribe(other.getTopicArn(), "sqs", "http://queue-url/other", REGION, Map.of());
+        for (int i = 0; i < 101; i++) {
+            snsService.subscribe(topic.getTopicArn(), "sqs", "http://queue-url/" + i, REGION, Map.of());
+        }
+
+        PaginatedResult<Subscription> first = snsService.listSubscriptionsByTopic(topic.getTopicArn(), null, REGION);
+        assertEquals(100, first.items().size());
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<Subscription> second =
+                snsService.listSubscriptionsByTopic(topic.getTopicArn(), first.nextToken(), REGION);
+        assertEquals(1, second.items().size());
+        assertNull(second.nextToken());
+        assertEquals(topic.getTopicArn(), second.items().get(0).getTopicArn());
     }
 }

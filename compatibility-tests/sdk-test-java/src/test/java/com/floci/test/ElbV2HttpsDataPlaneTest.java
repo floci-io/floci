@@ -96,9 +96,8 @@ class ElbV2HttpsDataPlaneTest {
         loadBalancerArn = loadBalancer.loadBalancerArn();
         String dnsName = loadBalancer.dnsName();
 
-        certificateArn = acm.requestCertificate(request -> request.domainName(dnsName)).certificateArn();
-        acm.updateCertificateOptions(request -> request.certificateArn(certificateArn)
-                .options(options -> options.export("ENABLED")));
+        certificateArn = acm.requestCertificate(request -> request.domainName(dnsName)
+                .options(options -> options.export("ENABLED"))).certificateArn();
         assertThat(acm.describeCertificate(request -> request.certificateArn(certificateArn))
                 .certificate().options().exportAsString()).isEqualTo("ENABLED");
         String certificatePem = acm.getCertificate(request -> request.certificateArn(certificateArn)).certificate();

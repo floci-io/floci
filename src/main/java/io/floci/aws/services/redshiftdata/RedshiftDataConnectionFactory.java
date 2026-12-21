@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshiftdata;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner;
 import io.floci.aws.services.redshift.proxy.RedshiftInternalAuth;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -66,12 +67,15 @@ class RedshiftDataConnectionFactory {
         // "integer = character varying"; unspecified sends the value untyped and lets the
         // server infer the column's type from context, matching how AWS binds parameters.
         String applicationName = RedshiftInternalAuth.issueDataApiToken();
-        String url = "jdbc:postgresql://" + target.host() + ":" + target.port() + "/" + target.database()
-                + "?sslmode=disable&stringtype=unspecified&ApplicationName=" + applicationName;
+        String url = JdbcConnections.postgresUrl(target.host(), target.port(), target.database(),
+                "sslmode=disable&stringtype=unspecified&ApplicationName=" + applicationName);
         Properties props = new Properties();
         props.setProperty("user", user);
         props.setProperty("password", password);
         props.setProperty("ApplicationName", applicationName);
+        // Below 9.0 the driver sends application_name with a SET after the login instead of in the startup
+        // packet, where the cluster's proxy reads the token that marks the connection as the Data API's own.
+        props.setProperty("assumeMinServerVersion", "9.0");
         props.setProperty("connectTimeout", "5");
         return driver.connect(url, props);
     }

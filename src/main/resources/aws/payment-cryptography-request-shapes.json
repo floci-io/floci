@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_payment_cryptography_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
     "AddKeyReplicationRegions": "AddKeyReplicationRegionsInput",
@@ -98,13 +98,13 @@
       "type": "string",
       "min": 1,
       "max": 128,
-      "pattern": "[^\\[;\\]<>]+"
+      "pattern": "[^\\[;\\]<>\\u0080-\\uFFFF]+"
     },
     "CertificateSubjectTypeCommonNameString": {
       "type": "string",
       "min": 1,
       "max": 64,
-      "pattern": "[^\\[;\\]<>]+"
+      "pattern": "[^\\[;\\]<>\\u0080-\\uFFFF]+"
     },
     "CertificateSubjectTypeCountryString": {
       "type": "string",
@@ -116,25 +116,25 @@
       "type": "string",
       "min": 1,
       "max": 128,
-      "pattern": "[a-zA-Z0-9.!#$%&\u2019*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\\.[a-zA-Z0-9-]+)*"
+      "pattern": "[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\\.[a-zA-Z0-9-]+)*"
     },
     "CertificateSubjectTypeOrganizationString": {
       "type": "string",
       "min": 1,
       "max": 64,
-      "pattern": "[^\\[;\\]<>]+"
+      "pattern": "[^\\[;\\]<>\\u0080-\\uFFFF]+"
     },
     "CertificateSubjectTypeOrganizationUnitString": {
       "type": "string",
       "min": 1,
       "max": 64,
-      "pattern": "[^\\[;\\]<>]+"
+      "pattern": "[^\\[;\\]<>\\u0080-\\uFFFF]+"
     },
     "CertificateSubjectTypeStateOrProvinceString": {
       "type": "string",
       "min": 1,
       "max": 128,
-      "pattern": "[^\\[;\\]<>]+"
+      "pattern": "[^\\[;\\]<>\\u0080-\\uFFFF]+"
     },
     "CertificateType": {
       "type": "string",
@@ -746,7 +746,8 @@
         "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE",
         "TR31_V1_IBM3624_PIN_VERIFICATION_KEY",
         "TR31_V2_VISA_PIN_VERIFICATION_KEY",
-        "TR31_K2_TR34_ASYMMETRIC_KEY"
+        "TR31_K2_TR34_ASYMMETRIC_KEY",
+        "TR31_11_ZKA_MASTER_KEY"
       ]
     },
     "KeyVersion": {
@@ -997,7 +998,7 @@
     "Tr34WrappedKeyBlock": {
       "type": "string",
       "min": 2,
-      "max": 4096,
+      "max": 9984,
       "pattern": "[0-9A-F]+"
     },
     "TrustedCertificatePublicKey": {

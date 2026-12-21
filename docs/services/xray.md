@@ -53,6 +53,9 @@ printf '{"format": "json", "version": 1}\n%s\n' \
 | `DeleteSamplingRule` | Deletes a rule by name or ARN; the `Default` rule cannot be deleted. |
 | `GetSamplingTargets` | Answers the fixed rate and reservoir quota the daemon should sample at. |
 | `PutTelemetryRecords` | Accepts the segment and connection counters the daemon reports. |
+| `TagResource` | Adds or replaces tags on a sampling rule, up to 50 per rule. |
+| `UntagResource` | Removes tags from a sampling rule by key. |
+| `ListTagsForResource` | Lists the tags of a sampling rule. |
 <!-- floci:actions:end -->
 
 `PutTraceSegments` accepts up to 100 documents per call and reports the ones it refuses
@@ -78,10 +81,16 @@ answers each rule's fixed rate with its reservoir size as the quota, renewed eve
 `LastRuleModification` moves when any rule of the Region changes, so a daemon that did not name the
 changed rule still refetches the set.
 
+A sampling rule keeps the `Tags` it was created with, and the tagging operations change them by the
+rule's ARN. IAM reads them for `aws:ResourceTag/<key>` conditions. A key beginning with `aws:` is
+refused, as is a 51st tag. `ListTagsForResource` answers every tag in one page and ignores
+`NextToken`. Groups are not served and the `Default` rule is not stored, so their ARNs answer
+`ResourceNotFoundException`.
+
 ## Not emulated
 
 Floci stores, serves and aggregates traces; it does not analyse them. Insights, trace retrieval
-jobs, indexing rules, groups and tags are not served: their paths are not claimed by this service, so
+jobs, indexing rules and groups are not served: their paths are not claimed by this service, so
 a call to them reaches whatever else claims the path (S3's `/{bucket}` routes) rather than answering
 an AWS-shaped error.
 

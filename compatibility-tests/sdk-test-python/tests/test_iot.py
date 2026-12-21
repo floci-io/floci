@@ -553,11 +553,38 @@ def test_mqtt_persistent_session_receives_qos1_messages_queued_while_offline(uni
             pass
 
 
-def mqtt_connect(client_id, clean_session=True, session_present=False):
+def test_delete_connection_publishes_the_will_unless_prevent_will_message_is_true(iot_data_client, unique_name):
+    client_id = f"{unique_name}-device"
+    topic = f"devices/{unique_name}/status"
+    disconnected = f"$aws/events/presence/disconnected/{client_id}"
+    will = (topic, b"offline")
+
+    with mqtt_connect(f"{unique_name}-watcher") as watcher:
+        mqtt_subscribe(watcher, topic)
+        mqtt_subscribe(watcher, disconnected)
+        with mqtt_connect(client_id, will=will):
+            iot_data_client.delete_connection(clientId=client_id)
+        received = [mqtt_read_publish(watcher) for _ in range(2)]
+        assert will in received
+        assert any(name == disconnected for name, _ in received)
+
+        with mqtt_connect(client_id, will=will):
+            iot_data_client.delete_connection(clientId=client_id, preventWillMessage=True)
+        assert mqtt_read_publish(watcher)[0] == disconnected
+        mqtt_publish(watcher, topic, b"after")
+        assert mqtt_read_publish(watcher) == (topic, b"after")
+
+
+def mqtt_connect(client_id, clean_session=True, session_present=False, will=None):
     client = socket.create_connection(("floci", 1883), timeout=5)
     client.settimeout(5)
     flags = 0x02 if clean_session else 0x00
-    body = mqtt_utf8("MQTT") + bytes([4, flags, 0, 60]) + mqtt_utf8(client_id)
+    payload = mqtt_utf8(client_id)
+    if will is not None:
+        flags |= 0x04
+        topic, message = will
+        payload += mqtt_utf8(topic) + struct.pack("!H", len(message)) + message
+    body = mqtt_utf8("MQTT") + bytes([4, flags, 0, 60]) + payload
     client.sendall(bytes([0x10]) + mqtt_remaining_length(len(body)) + body)
     assert mqtt_read_packet(client) == bytes([0x20, 0x02, 0x01 if session_present else 0x00, 0x00])
     return client

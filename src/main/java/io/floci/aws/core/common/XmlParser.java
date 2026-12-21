@@ -248,6 +248,20 @@ public final class XmlParser {
         public KeyVersion(String key, String versionId) {
             this(key, versionId, null);
         }
+
+        /**
+         * The value of the {@code <Object>} block's element {@code name}, as botocore's model names the members of an
+         * entry ({@code Key}, {@code VersionId}, {@code ETag}); null where the block carries none. An element this
+         * record does not keep is refused.
+         */
+        public String element(String name) {
+            return switch (name) {
+                case "Key" -> key;
+                case "VersionId" -> versionId;
+                case "ETag" -> eTag;
+                default -> throw new IllegalArgumentException("A DeleteObjects entry keeps no " + name + " element");
+            };
+        }
     }
 
     /**

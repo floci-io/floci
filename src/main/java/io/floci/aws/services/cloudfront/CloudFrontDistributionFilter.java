@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudfront;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
 import io.floci.aws.services.cloudfront.model.Distribution;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -36,6 +38,11 @@ import java.net.URI;
 public class CloudFrontDistributionFilter implements ContainerRequestFilter {
 
     public static final String ROUTED_PROPERTY = CloudFrontDistributionFilter.class.getName() + ".routed";
+    /**
+     * The routing-context key holding the distribution this filter resolved for the request, a tenant's copy for a
+     * tenant's domain, so the serving controller does not resolve the host a second time.
+     */
+    public static final String DISTRIBUTION_KEY = CloudFrontDistributionFilter.class.getName() + ".distribution";
     private static final Logger LOG = Logger.getLogger(CloudFrontDistributionFilter.class);
 
     // A @PreMatching filter is wired into the request pipeline at build time, so holding the
@@ -43,10 +50,12 @@ public class CloudFrontDistributionFilter implements ContainerRequestFilter {
     // CloudFrontService is initialized at image run time (it uses SecureRandom). Inject a lazy Instance
     // and resolve the bean per request instead.
     private final Instance<CloudFrontService> service;
+    private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
-    public CloudFrontDistributionFilter(Instance<CloudFrontService> service) {
+    public CloudFrontDistributionFilter(Instance<CloudFrontService> service, CurrentVertxRequest currentVertxRequest) {
         this.service = service;
+        this.currentVertxRequest = currentVertxRequest;
     }
 
     @Override
@@ -92,6 +101,10 @@ public class CloudFrontDistributionFilter implements ContainerRequestFilter {
 
         LOG.debugv("CloudFront distribution routing: {0}{1} -> {2}", host, rawPath, newUri.getPath());
         requestContext.setProperty(ROUTED_PROPERTY, Boolean.TRUE);
+        RoutingContext routingContext = currentVertxRequest.getCurrent();
+        if (routingContext != null) {
+            routingContext.put(DISTRIBUTION_KEY, dist);
+        }
         RequestUriRewrite.apply(requestContext, newUri);
     }
 }

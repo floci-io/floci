@@ -1,7 +1,6 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ses.mime.SesTestSignature;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.CustomVerificationEmailTemplate;
@@ -11,6 +10,7 @@ import io.floci.aws.services.ses.model.MessageAttachment;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.ses.model.SentAttachment;
 import io.floci.aws.services.ses.model.SentEmail;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;

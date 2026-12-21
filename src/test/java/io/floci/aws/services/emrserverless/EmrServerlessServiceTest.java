@@ -3,7 +3,6 @@ package io.floci.aws.services.emrserverless;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.ImageDetail;
 import io.floci.aws.services.emrserverless.model.Application;
@@ -17,6 +16,7 @@ import io.floci.aws.services.emrserverless.model.WorkerTypeSpecification;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -38,12 +38,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -194,7 +196,7 @@ class EmrServerlessServiceTest {
         // Floci does not check the application may pull another account's image, so it reads nothing of it.
         assertNull(service.getApplication(applicationId).getPinnedImages());
         assertNull(service.getApplication(applicationId).getImageConfiguration().getResolvedImageDigest());
-        verifyNoInteractions(ecr);
+        verify(ecr, never()).describeImages(any(), any(), any(), any());
     }
 
     @Test
@@ -277,6 +279,7 @@ class EmrServerlessServiceTest {
     // An ECR answering every image query with error.
     private static EcrService ecrAnswering(AwsException error) {
         EcrService ecr = mock(EcrService.class);
+        when(ecr.ownImageDigest(anyString(), anyString())).thenCallRealMethod();
         when(ecr.describeImages(anyString(), anyList(), anyString(), anyString())).thenThrow(error);
         return ecr;
     }
@@ -284,6 +287,7 @@ class EmrServerlessServiceTest {
     // An ECR holding each repository's tag, given as repository, tag and digest in turn.
     static EcrService ecrHolding(String... images) {
         EcrService ecr = mock(EcrService.class);
+        when(ecr.ownImageDigest(anyString(), anyString())).thenCallRealMethod();
         for (int i = 0; i < images.length; i += 3) {
             ImageDetail detail = new ImageDetail();
             detail.setImageDigest(images[i + 2]);

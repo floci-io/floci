@@ -1,0 +1,26 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_conditions.py",
+    "retrieved": "2026-12-14",
+    "note": "Each S3 key the S3 user guide gives the format of the ARN a policy names it by, with the key's row of the Service Authorization Reference's table of condition keys, the guide's sentence giving the format and its sentence saying the key S3 uses is the one the policy is checked on, the service of the format's prefix as the reference's list gives it, and the resource type whose ARN the format is, its page's table of resource types naming it with its ARN, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "s3:x-amz-server-side-encryption-aws-kms-key-id",
+      "service": "AWS Key Management Service",
+      "namespace": "kms",
+      "type": "key",
+      "arn": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}",
+      "row": "Filters access by AWS KMS customer managed CMK for server-side encryption",
+      "policyFormat": "arn:aws:kms:region:acct-id:key/key-id",
+      "formatSentence": "To specify the KMS key, you must use a key Amazon Resource Name (ARN) that is in the arn:aws:kms:region:acct-id:key/key-id format.",
+      "usedSentence": "Regardless, the AWS KMS key ID that Amazon S3 uses for object encryption must match the AWS KMS key ID in the policy, otherwise Amazon S3 denies the request."
+    }
+  ]
+}

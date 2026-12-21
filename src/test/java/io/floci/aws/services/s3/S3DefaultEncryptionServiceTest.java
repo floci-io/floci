@@ -1,11 +1,11 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
 import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -316,6 +316,25 @@ class S3DefaultEncryptionServiceTest {
         assertNull(s3Service.getObject(BUCKET, "multipart-sse-c.bin").getServerSideEncryption());
     }
 
+    /**
+     * A part's encryption keys, the default its upload took included, are read where S3 reads the KMS key the upload
+     * names: in the account of the upload's initiator and its bucket's Region.
+     */
+    @Test
+    void anUploadsEncryptionKeysAreReadInItsInitiatorsAccountAndItsBucketsRegion() {
+        s3Service.createBucket("regional", "eu-west-1");
+        s3Service.putBucketEncryption("regional", configuration("aws:kms", KMS_KEY));
+        MultipartUpload upload = s3Service.initiateMultipartUpload("regional", "placed.bin",
+                "application/octet-stream", Map.of(), null, new PutObjectOptions());
+
+        assertEquals(Map.of("s3:x-amz-server-side-encryption-aws-kms-key-id", List.of(KMS_KEY),
+                        "000000000000", List.of("eu-west-1")),
+                s3Service.multipartEncryptionConditions("regional", "placed.bin", upload.getUploadId(),
+                        (conditions, account, region) -> Map.of("s3:x-amz-server-side-encryption-aws-kms-key-id",
+                                conditions.get("s3:x-amz-server-side-encryption-aws-kms-key-id"), account,
+                                List.of(region))));
+    }
+
     @Test
     void aMultipartUploadTakesTheDefaultWhenItIsCreated() {
         s3Service.putBucketEncryption(BUCKET, configuration("aws:kms", KMS_KEY));
@@ -599,6 +618,100 @@ class S3DefaultEncryptionServiceTest {
 
         assertEquals("MalformedXML", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
+    }
+
+    @Test
+    void anObjectUsesAnS3BucketKeyAsItsWriteOrItsBucketsDefaultChooses() {
+        // "If you submit a PUT or COPY request for a KMS-encrypted object into a bucket with S3 Bucket Keys enabled,
+        // your object level operation will automatically use S3 Bucket Keys unless you disable the keys in the request
+        // header", and "S3 Bucket Keys aren't supported for dual-layer server-side encryption".
+        assertFalse(put("unkeyed.txt", kms()).isBucketKeyEnabled());
+        assertTrue(put("chosen.txt", kms().withBucketKeyEnabled(true)).isBucketKeyEnabled());
+
+        s3Service.putBucketEncryption(BUCKET, "<ServerSideEncryptionConfiguration xmlns=\"http://s3.amazonaws.com/doc/"
+                + "2006-03-01/\"><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm>"
+                + "<KMSMasterKeyID>" + KMS_KEY + "</KMSMasterKeyID></ApplyServerSideEncryptionByDefault>"
+                + "<BucketKeyEnabled>true</BucketKeyEnabled></Rule></ServerSideEncryptionConfiguration>");
+        assertTrue(put("defaulted.txt", new PutObjectOptions()).isBucketKeyEnabled());
+        assertTrue(put("named.txt", kms()).isBucketKeyEnabled());
+        assertFalse(put("declined.txt", kms().withBucketKeyEnabled(false)).isBucketKeyEnabled());
+        assertFalse(put("dual.txt", new PutObjectOptions().withServerSideEncryption("aws:kms:dsse")
+                .withSseKmsKeyId(KMS_KEY)).isBucketKeyEnabled());
+        assertFalse(put("managed.txt", new PutObjectOptions().withServerSideEncryption("AES256")
+                .withBucketKeyEnabled(true)).isBucketKeyEnabled());
+        assertTrue(s3Service.getObject(BUCKET, "defaulted.txt").isBucketKeyEnabled());
+    }
+
+    @Test
+    void anObjectKeepsTheEncryptionContextItsWriteProvidedOnlyUnderKms() {
+        assertEquals(Map.of("team", "a"), put("kms.txt", kms().withSseKmsEncryptionContext(Map.of("team", "a")))
+                .getSseKmsEncryptionContext());
+        assertEquals(Map.of("team", "a"), s3Service.getObject(BUCKET, "kms.txt").getSseKmsEncryptionContext());
+        assertNull(put("plain.txt", kms()).getSseKmsEncryptionContext());
+        assertNull(put("managed.txt", new PutObjectOptions().withServerSideEncryption("AES256")
+                .withSseKmsEncryptionContext(Map.of("team", "a"))).getSseKmsEncryptionContext());
+    }
+
+    @Test
+    void aCopyKeepsItsSourcesBucketKeyButNotItsEncryptionContext() {
+        // "S3 Bucket Key settings are inherited from the bucket configuration unless the source objects already has an
+        // S3 Bucket Key configured", and "The additional encryption context of the source object won't be copied to
+        // the destination object".
+        s3Service.putObject(SOURCE, "keyed.txt", DATA, "text/plain", null,
+                kms().withBucketKeyEnabled(true).withSseKmsEncryptionContext(Map.of("team", "a")));
+
+        S3Object kept = s3Service.copyObject(SOURCE, "keyed.txt", BUCKET, "kept.txt", null,
+                new CopyObjectOptions().withServerSideEncryption("aws:kms").withSseKmsKeyId(KMS_KEY));
+        assertTrue(kept.isBucketKeyEnabled());
+        assertNull(kept.getSseKmsEncryptionContext());
+
+        S3Object declined = s3Service.copyObject(SOURCE, "keyed.txt", BUCKET, "declined.txt", null,
+                new CopyObjectOptions().withServerSideEncryption("aws:kms").withSseKmsKeyId(KMS_KEY)
+                        .withBucketKeyEnabled(false).withSseKmsEncryptionContext(Map.of("stage", "b")));
+        assertFalse(declined.isBucketKeyEnabled());
+        assertEquals(Map.of("stage", "b"), declined.getSseKmsEncryptionContext());
+    }
+
+    @Test
+    void anUploadKeepsItsBucketKeyAndEncryptionContextForTheObjectItCompletes() {
+        MultipartUpload upload = s3Service.initiateMultipartUpload(BUCKET, "keyed.bin", "application/octet-stream",
+                Map.of(), null, kms().withBucketKeyEnabled(true).withSseKmsEncryptionContext(Map.of("team", "a")));
+        assertTrue(upload.isBucketKeyEnabled());
+        assertEquals(Map.of("team", "a"), upload.getSseKmsEncryptionContext());
+
+        s3Service.uploadPart(BUCKET, "keyed.bin", upload.getUploadId(), 1, DATA);
+        S3Object completed = s3Service.completeMultipartUpload(BUCKET, "keyed.bin", upload.getUploadId(),
+                List.of(1), null, null);
+        assertTrue(completed.isBucketKeyEnabled());
+        assertEquals(Map.of("team", "a"), completed.getSseKmsEncryptionContext());
+    }
+
+    @Test
+    void anEncryptionContextHeaderMustHoldAJsonMapOfStrings() {
+        // The PutObject reference: "a Base64 encoded string of a UTF-8 encoded JSON, which contains the encryption
+        // context as key-value pairs"; S3 refuses anything else with this InvalidArgument.
+        assertEquals(Map.of("team", "a"), S3Service.providedEncryptionContext(base64("{\"team\":\"a\"}")));
+        assertNull(S3Service.providedEncryptionContext(null));
+        for (String malformed : List.of("not-valid-base64-json!!", base64("{\"batch\":7}"), base64("[\"a\"]"),
+                base64("{\"a\":null}"), base64("not json"), base64("{\"team\":\"a\"}{\"batch\":7}"),
+                base64("{\"team\":\"a\"} garbage"))) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> S3Service.providedEncryptionContext(malformed));
+            assertEquals("InvalidArgument", refused.getErrorCode());
+            assertEquals(400, refused.getHttpStatus());
+            assertEquals("The header 'x-amz-server-side-encryption-context' shall be Base64-encoded UTF-8 string"
+                    + " holding JSON which represents a string-string map", refused.getMessage());
+            assertEquals(Map.of("ArgumentName", "x-amz-server-side-encryption-context", "ArgumentValue", malformed),
+                    refused.getExtendedData());
+        }
+    }
+
+    private static PutObjectOptions kms() {
+        return new PutObjectOptions().withServerSideEncryption("aws:kms").withSseKmsKeyId(KMS_KEY);
+    }
+
+    private static String base64(String text) {
+        return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
     }
 
     private S3Object put(String key, PutObjectOptions options) {

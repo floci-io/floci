@@ -201,9 +201,9 @@ class EmrContainersCfnProvisionerTest {
     void aNewNamespaceReplacesTheVirtualClusterAndLeavesTheOldOneForTheCleanup() {
         when(service.createVirtualCluster(any())).thenReturn(MAPPER.createObjectNode().put("id", "vcnew")
                 .put("name", "spark").put("arn", ARN.replace(ID, "vcnew")));
-        StackResource r = provisioned();
 
-        provisioner.provision(r, json(TEMPLATE.replace("\"jobs\"", "\"etl\"")), ctx(ID, PRIOR));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, provisioned(),
+                json(TEMPLATE.replace("\"jobs\"", "\"etl\"")), ctx(ID, PRIOR));
 
         assertEquals("vcnew", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));

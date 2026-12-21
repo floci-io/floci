@@ -7,6 +7,9 @@ import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.ExecuteApiRequestSigner;
+import io.vertx.core.MultiMap;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.net.HostAndPort;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -20,14 +23,20 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.ResteasyRequestFixtures.withRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -85,6 +94,107 @@ class ExecuteApiSigV4AuthorizerTest {
 
         assertTrue(result.authorized(), String.valueOf(result.detail()));
         assertEquals("test", result.identity().accessKey());
+    }
+
+    @Test
+    void theCredentialReportedIsTheOneWhoseSignatureVerified() throws Exception {
+        liveSession("ASIAPRESIGNED", ISSUED_TOKEN);
+        Instant now = Instant.now();
+        String query = ExecuteApiRequestSigner.presignedQueryString(
+                "GET", PATH, HOST, "ASIAPRESIGNED", "session-secret", REGION, now, 900, ISSUED_TOKEN);
+        String unverified = "AWS4-HMAC-SHA256 Credential=test/20261002/" + REGION
+                + "/execute-api/aws4_request, SignedHeaders=host, Signature=x";
+
+        ExecuteApiSigV4Authorizer.Result presigned = authorizer.authorize(
+                "GET", headers(Map.of("Authorization", unverified)), uriInfo(PATH, query), null, null);
+        ExecuteApiSigV4Authorizer.Result headerSigned = authorizer.authorize("GET",
+                headers(ExecuteApiRequestSigner.signedHeaders("GET", PATH, Map.of(), HOST, null, "test", "test",
+                        REGION, now)), uriInfo(PATH, null), null, null);
+
+        String scope = "/" + DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC).format(now) + "/"
+                + REGION + "/execute-api/aws4_request";
+        assertTrue(presigned.authorized(), String.valueOf(presigned.detail()));
+        assertEquals("ASIAPRESIGNED" + scope, presigned.credential());
+        assertTrue(headerSigned.authorized(), String.valueOf(headerSigned.detail()));
+        assertEquals("test" + scope, headerSigned.credential());
+    }
+
+    /**
+     * A WebSocket API's client signs the request it upgrades its connection with, presigned as the guide's examples
+     * do: it is read as it stands, its path the {@code /ws/...} the client signed, and verified as any other request.
+     */
+    @Test
+    void aWebSocketUpgradeIsReadAsItStandsAndVerified() throws Exception {
+        liveSession("ASIAPRESIGNED", ISSUED_TOKEN);
+        String path = "/ws/api1/test";
+        String query = ExecuteApiRequestSigner.presignedQueryString(
+                "GET", path, HOST, "ASIAPRESIGNED", "session-secret", REGION, Instant.now(), 900, ISSUED_TOKEN);
+
+        ExecuteApiSigV4Authorizer.Result signed = authorizer.authorize("GET",
+                ExecuteApiSigV4Authorizer.Request.of(upgrade(path, query, Map.of("Host", HOST), null)), new byte[0]);
+        ExecuteApiSigV4Authorizer.Result moved = authorizer.authorize("GET",
+                ExecuteApiSigV4Authorizer.Request.of(upgrade("/ws/api2/test", query, Map.of("Host", HOST), null)),
+                new byte[0]);
+
+        assertTrue(signed.authorized(), String.valueOf(signed.detail()));
+        assertTrue(signed.credential().startsWith("ASIAPRESIGNED/"), signed.credential());
+        assertEquals(ExecuteApiSigV4Authorizer.Failure.MISMATCH, moved.failure());
+    }
+
+    /**
+     * A session token holding a plus is read as the signature covers it: a plus, whether the client encoded it
+     * ({@code %2B}, as SigV4 encodes it) or sent it as it is, which the canonical query reads as a plus too.
+     */
+    @Test
+    void anUpgradesSessionTokenWithAPlusIsReadAsThePlusTheSignatureCovers() throws Exception {
+        String token = "issued+token/with+plus=";
+        liveSession("ASIAPLUS", token);
+        String path = "/ws/api1/test";
+        String encoded = ExecuteApiRequestSigner.presignedQueryString(
+                "GET", path, HOST, "ASIAPLUS", "session-secret", REGION, Instant.now(), 900, token);
+        String literal = Arrays.stream(encoded.split("&"))
+                .map(pair -> pair.startsWith("X-Amz-Security-Token=") ? pair.replace("%2B", "+") : pair)
+                .collect(Collectors.joining("&"));
+
+        for (String query : List.of(encoded, literal)) {
+            ExecuteApiSigV4Authorizer.Result result = authorizer.authorize("GET",
+                    ExecuteApiSigV4Authorizer.Request.of(upgrade(path, query, Map.of("Host", HOST), null)),
+                    new byte[0]);
+            assertTrue(result.authorized(), query + ": " + result.detail());
+        }
+        assertTrue(literal.contains("X-Amz-Security-Token=issued+token"), literal);
+    }
+
+    /** An HTTP/2 upgrade names its host only as its {@code :authority}, which the client signed as {@code host}. */
+    @Test
+    void anUpgradeWithoutAHostHeaderIsReadWithItsAuthority() throws Exception {
+        String path = "/ws/api1/test";
+        Map<String, String> signed = ExecuteApiRequestSigner.signedHeaders(
+                "GET", path, Map.of(), HOST, null, "test", "test", REGION, Instant.now());
+        Map<String, String> withoutHost = new LinkedHashMap<>(signed);
+        withoutHost.keySet().removeIf("Host"::equalsIgnoreCase);
+
+        ExecuteApiSigV4Authorizer.Result result = authorizer.authorize("GET", ExecuteApiSigV4Authorizer.Request.of(
+                upgrade(path, null, withoutHost, HostAndPort.create("localhost", 4566))), new byte[0]);
+
+        assertTrue(result.authorized(), String.valueOf(result.detail()));
+    }
+
+    @Test
+    void anUnsignedUpgradeIsReportedAsMissing() {
+        ExecuteApiSigV4Authorizer.Result result = authorizer.authorize("GET",
+                ExecuteApiSigV4Authorizer.Request.of(upgrade("/ws/api1/test", null, Map.of("Host", HOST), null)),
+                new byte[0]);
+
+        assertEquals(ExecuteApiSigV4Authorizer.Failure.MISSING, result.failure());
+    }
+
+    @Test
+    void aRejectedRequestReportsNoCredential() {
+        ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
+                "GET", headers(Map.of()), uriInfo(PATH, null), null, null);
+
+        assertNull(result.credential());
     }
 
     @Test
@@ -463,5 +573,18 @@ class ExecuteApiSigV4AuthorizerTest {
         }
         when(uriInfo.getQueryParameters()).thenReturn(queryParameters);
         return uriInfo;
+    }
+
+    /** A WebSocket upgrade request as Vert.x gives it: its raw path and query, and its headers. */
+    private static HttpServerRequest upgrade(String rawPath, String rawQuery, Map<String, String> headerValues,
+                                             HostAndPort authority) {
+        HttpServerRequest request = mock(HttpServerRequest.class);
+        MultiMap headers = MultiMap.caseInsensitiveMultiMap();
+        headerValues.forEach(headers::add);
+        when(request.headers()).thenReturn(headers);
+        when(request.path()).thenReturn(rawPath);
+        when(request.query()).thenReturn(rawQuery);
+        when(request.authority()).thenReturn(authority);
+        return request;
     }
 }

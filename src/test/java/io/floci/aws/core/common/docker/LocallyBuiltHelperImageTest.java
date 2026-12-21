@@ -5,6 +5,7 @@ import com.github.dockerjava.api.command.BuildImageCmd;
 import com.github.dockerjava.api.command.BuildImageResultCallback;
 import com.github.dockerjava.api.command.InfoCmd;
 import com.github.dockerjava.api.command.InspectImageCmd;
+import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Info;
 import io.floci.aws.core.common.Digests;
@@ -19,15 +20,19 @@ import org.mockito.ArgumentCaptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -204,6 +209,53 @@ class LocallyBuiltHelperImageTest {
         verify(build).withPlatform(expected);
     }
 
+    // Catches: a build that waits for its image without a deadline, so one stalled stream holds the build lock, and
+    // every caller that needs the image, for good.
+    @Test
+    void aBuildThatOutlastsItsDeadlineFails() throws Exception {
+        stubMissingImage();
+        BuildImageCmd build = stubBuildReturning("sha256:late");
+        BuildImageResultCallback stalled = mock(BuildImageResultCallback.class);
+        when(stalled.awaitImageId(LocallyBuiltHelperImage.BUILD_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
+                .thenThrow(new DockerClientException("Awaiting image id timeout."));
+        when(build.exec(any())).thenReturn(stalled);
+
+        assertThrows(DockerClientException.class, () -> LocallyBuiltHelperImage.ensureBuilt(dockerClient,
+                containerBuilder, DEFAULT_IMAGE, DEFAULT_IMAGE, DOCKERFILE));
+        verify(stalled, never()).awaitImageId();
+    }
+
+    // Catches: one lock for every helper, so a build that takes minutes (EKS Auto Mode's EBS CSI driver) holds up a
+    // caller whose own helper is already built.
+    @Test
+    void aLongBuildOfOneImageDoesNotHoldUpAnother() throws Exception {
+        String slowImage = "floci/slow-helper:local";
+        when(containerBuilder.resolveImage(slowImage)).thenReturn(slowImage);
+        CountDownLatch building = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        InspectImageCmd slowInspect = mock(InspectImageCmd.class);
+        when(dockerClient.inspectImageCmd(slowImage)).thenReturn(slowInspect);
+        when(slowInspect.exec()).thenAnswer(inv -> {
+            building.countDown();
+            release.await();
+            throw new NotFoundException("no such image");
+        });
+        stubBuildReturning("sha256:slow");
+        stubResolvedImage();
+        CachedImageStubs.image(dockerClient, DEFAULT_IMAGE, "linux", "amd64", recipe());
+        Thread slow = Thread.ofVirtual().start(() -> LocallyBuiltHelperImage.ensureBuilt(dockerClient,
+                containerBuilder, slowImage, slowImage, DOCKERFILE));
+        try {
+            assertTrue(building.await(10, TimeUnit.SECONDS));
+
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> LocallyBuiltHelperImage.ensureBuilt(
+                    dockerClient, containerBuilder, DEFAULT_IMAGE, DEFAULT_IMAGE, DOCKERFILE));
+        } finally {
+            release.countDown();
+            slow.join(Duration.ofSeconds(10));
+        }
+    }
+
     @Test
     void failsWhenTheBuildProducesNoImageId() {
         stubMissingImage();
@@ -251,7 +303,8 @@ class LocallyBuiltHelperImageTest {
         BuildImageCmd buildCmd = mock(BuildImageCmd.class, RETURNS_SELF);
         when(dockerClient.buildImageCmd(any(InputStream.class))).thenReturn(buildCmd);
         BuildImageResultCallback result = mock(BuildImageResultCallback.class);
-        when(result.awaitImageId()).thenReturn(imageId);
+        when(result.awaitImageId(LocallyBuiltHelperImage.BUILD_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
+                .thenReturn(imageId);
         when(buildCmd.exec(any())).thenReturn(result);
         return buildCmd;
     }

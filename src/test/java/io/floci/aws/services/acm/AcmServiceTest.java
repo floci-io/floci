@@ -6,15 +6,17 @@ import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.CertificateType;
 import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.acm.model.ResourceRecord;
 import io.floci.aws.services.acm.model.RevocationReason;
 import io.floci.aws.services.acm.model.ValidationMethod;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,7 @@ import java.security.cert.X509Certificate;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -57,6 +60,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -87,6 +92,56 @@ class AcmServiceTest {
         ca = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("tls"));
         generator = new CertificateGenerator();
         service = newService(0);
+    }
+
+    @Test
+    void aCloudFrontManagedCertificateIsValidatedOverHttpAndManagedByCloudFront() {
+        Certificate issued = service.requestCloudFrontManagedCertificate("shop.example.com",
+                List.of("www.shop.example.com"), "DISABLED", REGION);
+        Certificate pending = newService(3600).requestCloudFrontManagedCertificate("shop.example.com", List.of(),
+                "ENABLED", REGION);
+
+        assertEquals("CLOUDFRONT", issued.getManagedBy());
+        assertEquals(ValidationMethod.HTTP, issued.getValidationMethod());
+        assertEquals(CertificateType.AMAZON_ISSUED, issued.getType());
+        assertEquals(CertificateStatus.ISSUED, issued.getStatus());
+        assertEquals(new CertificateOptions("DISABLED", "DISABLED"), issued.getCertOptions());
+        assertEquals(List.of("shop.example.com", "www.shop.example.com"), issued.getSubjectAlternativeNames());
+        DomainValidation www = issued.getDomainValidationOptions().get(1);
+        assertEquals("www.shop.example.com", www.domainName());
+        assertEquals("HTTP", www.validationMethod());
+        assertEquals("SUCCESS", www.validationStatus());
+        assertNull(www.resourceRecord());
+        String from = www.httpRedirect().redirectFrom();
+        assertTrue(from.matches("http://www\\.shop\\.example\\.com/\\.well-known/pki-validation/[0-9a-f]{32}\\.txt"),
+                from);
+        String to = www.httpRedirect().redirectTo();
+        assertTrue(to.matches("https://validation\\.us-east-1\\.acm-validations\\.aws/[0-9a-f]{12}/.+"), to);
+        assertTrue(to.endsWith(from.substring(from.indexOf("/.well-known/"))), to);
+        assertEquals(CertificateStatus.PENDING_VALIDATION, pending.getStatus());
+        assertEquals("PENDING_VALIDATION", pending.getDomainValidationOptions().getFirst().validationStatus());
+        assertEquals("CLOUDFRONT", pending.getManagedBy());
+    }
+
+    @Test
+    void theExportOptionCannotBeChangedSoACloudFrontManagedKeyStaysUnexportable() {
+        Certificate managed = service.requestCloudFrontManagedCertificate("shop.example.com", List.of(), "ENABLED",
+                REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.updateCertificateOptions(
+                managed.getArn(), new CertificateOptions(null, "ENABLED"), REGION));
+        service.updateCertificateOptions(managed.getArn(), new CertificateOptions("DISABLED", "DISABLED"), REGION);
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("Export option for certificates cannot be updated", refused.getMessage());
+        assertEquals(new CertificateOptions("DISABLED", "DISABLED"),
+                service.describeCertificate(managed.getArn(), REGION).getCertOptions());
+    }
+
+    @Test
+    void httpValidationIsNotRequestableThroughAcm() {
+        assertThrows(IllegalArgumentException.class, () -> ValidationMethod.requestable("HTTP"));
+        assertEquals(ValidationMethod.EMAIL, ValidationMethod.requestable("EMAIL"));
     }
 
     @ParameterizedTest
@@ -222,13 +277,13 @@ class AcmServiceTest {
     @Test
     void anOlderImportNotificationReadsTheNewestCommittedMaterial() throws Exception {
         CertificateGenerator.GeneratedCertificate original = ca.issueServerCertificate(
-                "rotation.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "rotation.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
         Certificate certificate = service.importCertificate(original.certificatePem(), original.privateKeyPem(),
                 ca.caPem(), null, Map.of(), REGION);
         CertificateGenerator.GeneratedCertificate first = ca.issueServerCertificate(
-                "rotation.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "rotation.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
         CertificateGenerator.GeneratedCertificate second = ca.issueServerCertificate(
-                "rotation.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "rotation.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicBoolean pause = new AtomicBoolean(true);
@@ -361,13 +416,206 @@ class AcmServiceTest {
     }
 
     @Test
-    void pendingValidationCertificateAlreadyHoldsItsLeafAndChain() throws Exception {
-        Certificate cert = newService(30).requestCertificate("pending.example.test", List.of(),
+    void pendingValidationCertificateHasSignedNothingUntilItIsIssued() throws Exception {
+        AcmService pending = newService(-1);
+        Certificate cert = pending.requestCertificate("pending.example.test", List.of(),
                 ValidationMethod.EMAIL, null, KeyAlgorithm.RSA_2048, null, null, null, REGION);
 
         assertEquals(CertificateStatus.PENDING_VALIDATION, cert.getStatus());
         assertNull(cert.getIssuedAt());
-        assertChainsToTheCa(cert);
+        assertNull(cert.getSerial());
+        assertNull(cert.getNotBefore());
+        assertNull(cert.getNotAfter());
+        assertNull(cert.getCertificateBody());
+
+        pending.completeValidation(cert.getArn(), REGION);
+
+        Certificate issued = pending.getCertificate(cert.getArn(), REGION);
+        assertEquals(CertificateStatus.ISSUED, issued.getStatus());
+        assertNotNull(issued.getIssuedAt());
+        assertNotNull(issued.getSerial());
+        assertChainsToTheCa(issued);
+    }
+
+    @Test
+    void stillPendingCertificateHasLeftoverSigningMaterialRepairedOnRead() {
+        AcmService pending = newService(-1);
+        Certificate cert = pending.requestCertificate("legacy-pending.example.test", List.of(),
+                ValidationMethod.EMAIL, null, KeyAlgorithm.RSA_2048, null, null, null, REGION);
+        assertEquals(CertificateStatus.PENDING_VALIDATION, cert.getStatus());
+
+        // Simulates a record an earlier release signed immediately regardless of status.
+        cert.setSerial("ab:cd:ef");
+        cert.setNotBefore(Instant.now());
+        cert.setNotAfter(Instant.now().plusSeconds(100));
+
+        Certificate repaired = pending.getCertificate(cert.getArn(), REGION);
+        assertEquals(CertificateStatus.PENDING_VALIDATION, repaired.getStatus());
+        assertNull(repaired.getSerial());
+        assertNull(repaired.getNotBefore());
+        assertNull(repaired.getNotAfter());
+    }
+
+    @Test
+    void aNegativeWaitNeverIssuesAndZeroIssuesAtOnce() {
+        AcmService never = newService(-1);
+        Certificate pending = never.requestCertificate("never.example.test", List.of(), ValidationMethod.DNS,
+                null, KeyAlgorithm.RSA_2048, null, null, null, REGION);
+        pending.setCreatedAt(pending.getCreatedAt().minusSeconds(86_400));
+
+        assertEquals(CertificateStatus.PENDING_VALIDATION, never.getCertificate(pending.getArn(), REGION).getStatus());
+        assertEquals(CertificateStatus.ISSUED, newService(0).requestCertificate("now.example.test", List.of(),
+                ValidationMethod.DNS, null, KeyAlgorithm.RSA_2048, null, null, null, REGION).getStatus());
+    }
+
+    @Test
+    void pendingCertificateRefusesTheOperationsThatNeedAnIssuedOne() {
+        AcmService pending = newService(-1);
+        String arn = pending.requestCertificate("refuse.example.test", List.of(), ValidationMethod.EMAIL, null,
+                KeyAlgorithm.RSA_2048, null, null, null, REGION).getArn();
+
+        AwsException renew = assertThrows(AwsException.class, () -> pending.renewCertificate(arn, REGION));
+        assertEquals("ResourceNotFoundException", renew.getErrorCode());
+        assertEquals("Could not find an issued certificate " + arn, renew.getMessage());
+
+        AwsException ct = assertThrows(AwsException.class,
+                () -> pending.updateCertificateOptions(arn, new CertificateOptions("DISABLED", null), REGION));
+        assertEquals("InvalidStateException", ct.getErrorCode());
+        assertEquals("The selected certificate is not Issued and/or Valid.", ct.getMessage());
+
+        AwsException method = assertThrows(AwsException.class,
+                () -> pending.updateCertificateOptions(arn, new CertificateOptions(null, null), true, REGION));
+        assertEquals("ValidationException", method.getErrorCode());
+        assertEquals("Certificate is not issued", method.getMessage());
+
+        AwsException export = assertThrows(AwsException.class,
+                () -> pending.updateCertificateOptions(arn, new CertificateOptions(null, "ENABLED"), REGION));
+        assertEquals("Export option for certificates cannot be updated", export.getMessage());
+
+        AwsException revoke = assertThrows(AwsException.class,
+                () -> pending.revokeCertificate(arn, RevocationReason.UNSPECIFIED, REGION));
+        assertEquals("Export not allowed for certificate " + arn, revoke.getMessage());
+
+        assertEquals(CertificateStatus.PENDING_VALIDATION, pending.getCertificate(arn, REGION).getStatus());
+        assertEquals("ENABLED", pending.getCertificate(arn, REGION).getCertOptions()
+                .certificateTransparencyLoggingPreference());
+    }
+
+    @Test
+    void exportOfAPendingCertificateIsNotFoundRatherThanACrash() {
+        AcmService pending = newService(-1);
+        String arn = pending.requestCertificate("export.example.test", List.of(), ValidationMethod.DNS, null,
+                KeyAlgorithm.RSA_2048, null, new CertificateOptions("ENABLED", "ENABLED"), null, REGION).getArn();
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> pending.exportCertificate(arn, Base64.getEncoder().encodeToString("passphrase".getBytes()), REGION));
+
+        assertEquals("ResourceNotFoundException", failure.getErrorCode());
+        assertEquals("Could not find an issued certificate " + arn, failure.getMessage());
+    }
+
+    @Test
+    void listingByStatusSeparatesAPendingCertificateFromIssuedOnes() {
+        AcmService pending = newService(-1);
+        String arn = pending.requestCertificate("listed.example.test", List.of(), ValidationMethod.DNS, null,
+                KeyAlgorithm.RSA_2048, null, null, null, REGION).getArn();
+
+        assertTrue(pending.listCertificates(List.of(CertificateStatus.PENDING_VALIDATION), null, REGION, 100, null)
+                .certificates().stream().anyMatch(c -> c.getArn().equals(arn)));
+        assertTrue(pending.listCertificates(List.of(CertificateStatus.ISSUED), null, REGION, 100, null)
+                .certificates().stream().noneMatch(c -> c.getArn().equals(arn)));
+    }
+
+    @Test
+    void getCertificateOnAPendingCertificateIsRequestInProgress() {
+        AcmService pending = newService(-1);
+        String arn = pending.requestCertificate("get-pending.example.test", List.of(), ValidationMethod.DNS, null,
+                KeyAlgorithm.RSA_2048, null, null, null, REGION).getArn();
+        AcmJsonHandler handler = new AcmJsonHandler(pending, new ObjectMapper());
+
+        AwsException failure = assertThrows(AwsException.class, () -> handler.handle("GetCertificate",
+                new ObjectMapper().createObjectNode().put("CertificateArn", arn), REGION));
+
+        assertEquals("RequestInProgressException", failure.getErrorCode());
+        assertEquals("Certificate " + arn + " in account 000000000000 not yet issued", failure.getMessage());
+    }
+
+    @Test
+    void repeatingTheCurrentExportValueOnAPendingCertificateIsNotAnExportChange() {
+        AcmService pending = newService(-1);
+        String arn = pending.requestCertificate("same-export.example.test", List.of(), ValidationMethod.EMAIL, null,
+                KeyAlgorithm.RSA_2048, null, new CertificateOptions("ENABLED", "ENABLED"), null, REGION).getArn();
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> pending.updateCertificateOptions(arn, new CertificateOptions(null, "ENABLED"), REGION));
+
+        assertEquals("InvalidStateException", failure.getErrorCode());
+        assertEquals("The selected certificate is not Issued and/or Valid.", failure.getMessage());
+    }
+
+    @Test
+    void revokingAnImportedCertificateIsNotAPublicCertificate() {
+        CertificateGenerator.GeneratedCertificate generated = generator.generateSelfSignedCertificate(
+                "imported.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        String arn = service.importCertificate(generated.certificatePem(), generated.privateKeyPem(), null, null,
+                null, REGION).getArn();
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.revokeCertificate(arn, RevocationReason.UNSPECIFIED, REGION));
+
+        assertEquals("Certificate " + arn + " is not a public certificate.", failure.getMessage());
+    }
+
+    @Test
+    void subjectAlternativeNamesAreHeldToTheDomainNamePattern() {
+        AwsException failure = assertThrows(AwsException.class, () -> service.requestCertificate("ok.example.test",
+                List.of("a.*.example.test"), ValidationMethod.DNS, null, KeyAlgorithm.RSA_2048, null, null, null, REGION));
+
+        assertEquals("ValidationException", failure.getErrorCode());
+        assertTrue(failure.getMessage().contains("'subjectAlternativeNames' failed to satisfy constraint"));
+    }
+
+    @Test
+    void requestRejectsADomainNameThatBreaksTheModelPattern() {
+        for (String bad : List.of("*.*.example.test", "a.*.example.test", "localhost", "-a.example.test")) {
+            AwsException failure = assertThrows(AwsException.class, () -> service.requestCertificate(bad, List.of(),
+                    ValidationMethod.DNS, null, KeyAlgorithm.RSA_2048, null, null, null, REGION), bad);
+            assertEquals("ValidationException", failure.getErrorCode(), bad);
+            assertTrue(failure.getMessage().startsWith("1 validation error detected: Value of the input at "
+                    + "'domainName' failed to satisfy constraint: Member must satisfy regular expression pattern: "), bad);
+        }
+        assertEquals("*.example.test", service.requestCertificate("*.example.test", List.of(), ValidationMethod.DNS,
+                null, KeyAlgorithm.RSA_2048, null, null, null, REGION).getDomainName());
+    }
+
+    @Test
+    void aCertificateArnIsHeldToTheModelPatternAndAMissingOneIsNotFound() {
+        AwsException malformed = assertThrows(AwsException.class,
+                () -> service.describeCertificate("not-an-acm-arn-0123456789", REGION));
+        assertEquals("ValidationException", malformed.getErrorCode());
+        assertTrue(malformed.getMessage().startsWith("1 validation error detected: Value of the input at "
+                + "'certificateArn' failed to satisfy constraint: Member must satisfy regular expression pattern: arn:"));
+
+        String missing = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000";
+        AwsException notFound = assertThrows(AwsException.class, () -> service.describeCertificate(missing, REGION));
+        assertEquals("ResourceNotFoundException", notFound.getErrorCode());
+        assertEquals("Could not find certificate " + missing + ".", notFound.getMessage());
+        assertEquals(400, notFound.getHttpStatus());
+    }
+
+    @Test
+    void dnsValidationRecordsCarryALabelAndShareOneRecordForAWildcardAndItsApex() {
+        AcmService pending = newService(-1);
+        Certificate cert = pending.requestCertificate("dns.example.test", List.of("*.dns.example.test", "www.dns.example.test"),
+                ValidationMethod.DNS, null, KeyAlgorithm.RSA_2048, null, null, null, REGION);
+
+        Map<String, ResourceRecord> byName = new HashMap<>();
+        cert.getDomainValidationOptions().forEach(v -> byName.put(v.domainName(), v.resourceRecord()));
+        assertEquals(byName.get("dns.example.test"), byName.get("*.dns.example.test"));
+        assertNotEquals(byName.get("dns.example.test"), byName.get("www.dns.example.test"));
+        ResourceRecord record = byName.get("dns.example.test");
+        assertTrue(record.name().matches("_[0-9a-f]{32}\\.dns\\.example\\.test\\."), record.name());
+        assertTrue(record.value().matches("_[0-9a-f]{32}\\.[a-z0-9]+\\.acm-validations\\.aws\\."), record.value());
     }
 
     @Test
@@ -462,7 +710,7 @@ class AcmServiceTest {
     void anImportKeepsTheUploadedChainAndAnImportWithoutOneHasNone() {
         FlociCertificateAuthority otherCa = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("other-ca"));
         CertificateGenerator.GeneratedCertificate leaf = otherCa.issueServerCertificate(
-                "imported.example.test", List.of(), KeyAlgorithm.RSA_2048, null);
+                "imported.example.test", List.of(), TlsKeyAlgorithm.RSA_2048, null);
 
         Certificate withChain = service.importCertificate(leaf.certificatePem(), leaf.privateKeyPem(),
                 otherCa.caPem(), null, null, REGION);

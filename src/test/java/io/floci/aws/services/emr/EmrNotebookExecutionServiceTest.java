@@ -13,8 +13,10 @@ import java.time.Instant;
 import java.util.List;
 
 import static io.floci.aws.services.emr.EmrServiceFixture.ACCOUNT;
+import static io.floci.aws.services.emr.EmrServiceFixture.NOTEBOOK_APPS;
 import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
 import static io.floci.aws.services.emr.EmrServiceFixture.cluster;
+import static io.floci.aws.services.emr.EmrServiceFixture.notebookExecution;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -25,8 +27,6 @@ import static org.mockito.Mockito.when;
 /** Notebook executions through {@link EmrNotebookExecutionService}: their lifecycle and what refuses one. */
 class EmrNotebookExecutionServiceTest {
 
-    private static final String NOTEBOOK_APPS = "[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"},{\"Name\":\"Livy\"},"
-            + "{\"Name\":\"JupyterEnterpriseGateway\"}]";
     private static final Duration RUN = Duration.ofMinutes(10);
 
     private final EmrServiceFixture fixture = new EmrServiceFixture(0, 0, 0);
@@ -38,7 +38,7 @@ class EmrNotebookExecutionServiceTest {
     void anExecutionRunsForTheStepDurationAndFinishesAsAwsReportsIt() {
         String clusterId = notebookCluster("emr-6.15.0", NOTEBOOK_APPS);
 
-        EmrNotebookExecution started = executions.start(request(clusterId));
+        EmrNotebookExecution started = executions.start(notebookExecution(clusterId));
 
         assertTrue(started.getId().matches("ex-[A-Z0-9]{29}"), started.getId());
         assertEquals("arn:aws:elasticmapreduce:us-east-1:000000000000:notebook-execution/" + started.getId(),
@@ -59,7 +59,7 @@ class EmrNotebookExecutionServiceTest {
     @Test
     void aRunningExecutionStopsAndOneThatHasEndedCannotStopAgain() {
         String clusterId = notebookCluster("emr-6.15.0", NOTEBOOK_APPS);
-        String id = executions.start(request(clusterId)).getId();
+        String id = executions.start(notebookExecution(clusterId)).getId();
 
         executions.stop(id);
 
@@ -73,7 +73,7 @@ class EmrNotebookExecutionServiceTest {
     @Test
     void anExecutionFailsAsItsClusterShutsDown() {
         String clusterId = notebookCluster("emr-6.15.0", NOTEBOOK_APPS);
-        String id = executions.start(request(clusterId)).getId();
+        String id = executions.start(notebookExecution(clusterId)).getId();
 
         fixture.service.terminateJobFlows(List.of(clusterId));
 
@@ -91,31 +91,31 @@ class EmrNotebookExecutionServiceTest {
         assertRefused(notebookCluster("emr-6.15.0", "[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"},{\"Name\":\"Livy\"}]"),
                 "has no JupyterEnterpriseGateway");
         // Before 5.32.0, no Jupyter Enterprise Gateway; the AWS runtime for Apache Spark names no Hadoop.
-        executions.start(request(notebookCluster("emr-5.31.0",
+        executions.start(notebookExecution(notebookCluster("emr-5.31.0",
                 "[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"},{\"Name\":\"Livy\"}]")));
-        executions.start(request(notebookCluster("emr-spark-8.0.0",
+        executions.start(notebookExecution(notebookCluster("emr-spark-8.0.0",
                 "[{\"Name\":\"Spark\"},{\"Name\":\"Livy\"},{\"Name\":\"JupyterEnterpriseGateway\"}]")));
 
         EmrServiceFixture starting = new EmrServiceFixture(600, 0, 0);
         EmrNotebookExecutionService early = new EmrNotebookExecutionService(AccountAwareStorageBackend.inMemory(
                 ACCOUNT), starting.service, new RegionResolver(REGION, ACCOUNT), starting.clock, RUN);
         String startingId = starting.service.runJobFlow(clusterSpec("emr-6.15.0", NOTEBOOK_APPS), REGION).getId();
-        AwsException notReady = assertThrows(AwsException.class, () -> early.start(request(startingId)));
+        AwsException notReady = assertThrows(AwsException.class, () -> early.start(notebookExecution(startingId)));
         assertTrue(notReady.getMessage().contains("RUNNING or WAITING"), notReady.getMessage());
         assertEquals("InvalidRequestException", assertThrows(AwsException.class,
-                () -> executions.start(request("j-NOSUCHCLUSTER"))).getErrorCode());
+                () -> executions.start(notebookExecution("j-NOSUCHCLUSTER"))).getErrorCode());
     }
 
     @Test
     void aRequestIsRefusedWithoutItsRequiredMembersOrWithAValueOutsideAnEnum() {
         String clusterId = notebookCluster("emr-6.15.0", NOTEBOOK_APPS);
-        EmrNotebookExecution noRole = request(clusterId);
+        EmrNotebookExecution noRole = notebookExecution(clusterId);
         noRole.setServiceRole(null);
-        EmrNotebookExecution onEks = request(clusterId);
+        EmrNotebookExecution onEks = notebookExecution(clusterId);
         onEks.setEngineType("EMR_ON_EKS");
-        EmrNotebookExecution pdf = request(clusterId);
+        EmrNotebookExecution pdf = notebookExecution(clusterId);
         pdf.setOutputNotebookFormat("PDF");
-        for (EmrNotebookExecution refused : List.of(noRole, onEks, pdf, request(null))) {
+        for (EmrNotebookExecution refused : List.of(noRole, onEks, pdf, notebookExecution(null))) {
             assertEquals("ValidationException", assertThrows(AwsException.class, () -> executions.start(refused))
                     .getErrorCode());
         }
@@ -123,7 +123,7 @@ class EmrNotebookExecutionServiceTest {
 
     @Test
     void aBlankServiceRoleIsRefused() {
-        EmrNotebookExecution blank = request(notebookCluster("emr-6.15.0", NOTEBOOK_APPS));
+        EmrNotebookExecution blank = notebookExecution(notebookCluster("emr-6.15.0", NOTEBOOK_APPS));
         blank.setServiceRole(" ");
 
         assertEquals("InvalidRequestException", assertThrows(AwsException.class, () -> executions.start(blank))
@@ -140,7 +140,7 @@ class EmrNotebookExecutionServiceTest {
         when(failing.findDescribedCluster("j-FAILING")).thenThrow(new IllegalStateException("storage unavailable"));
         EmrNotebookExecutionService service = new EmrNotebookExecutionService(store, failing,
                 new RegionResolver(REGION, ACCOUNT), fixture.clock, RUN);
-        String id = service.start(request("j-FAILING")).getId();
+        String id = service.start(notebookExecution("j-FAILING")).getId();
 
         assertThrows(IllegalStateException.class, () -> service.describe(id));
         // RUNNING from its start, whatever its cluster; not FAILED as if the cluster had gone.
@@ -152,7 +152,7 @@ class EmrNotebookExecutionServiceTest {
     void aMarkerResumesOnlyTheListingItCameFrom() {
         String clusterId = notebookCluster("emr-6.15.0", NOTEBOOK_APPS);
         for (int i = 0; i <= EmrNotebookExecutionService.PAGE_SIZE; i++) {
-            executions.start(request(clusterId));
+            executions.start(notebookExecution(clusterId));
         }
         String marker = executions.list(null, null, null, null, null, null).nextToken();
 
@@ -169,25 +169,25 @@ class EmrNotebookExecutionServiceTest {
     void theAccountRunsAtMostAHundredExecutionsInARegion() {
         String clusterId = notebookCluster("emr-6.15.0", NOTEBOOK_APPS);
         for (int i = 0; i < EmrNotebookExecutionService.MAX_CONCURRENT_EXECUTIONS; i++) {
-            executions.start(request(clusterId));
+            executions.start(notebookExecution(clusterId));
         }
 
-        AwsException full = assertThrows(AwsException.class, () -> executions.start(request(clusterId)));
+        AwsException full = assertThrows(AwsException.class, () -> executions.start(notebookExecution(clusterId)));
         assertTrue(full.getMessage().contains("100 concurrent notebook executions"), full.getMessage());
 
         fixture.clock.advance(RUN);
-        executions.start(request(clusterId));
+        executions.start(notebookExecution(clusterId));
     }
 
     @Test
     void listingGivesTheNewestFirstFilteredWithinItsWindowAPageAtATime() {
         String clusterId = notebookCluster("emr-6.15.0", NOTEBOOK_APPS);
-        String old = executions.start(request(clusterId)).getId();
+        String old = executions.start(notebookExecution(clusterId)).getId();
         fixture.clock.advance(Duration.ofDays(31));
-        EmrNotebookExecution editor = request(clusterId);
+        EmrNotebookExecution editor = notebookExecution(clusterId);
         editor.setEditorId("e-EDITOR");
         String first = executions.start(editor).getId();
-        String second = executions.start(request(clusterId)).getId();
+        String second = executions.start(notebookExecution(clusterId)).getId();
         executions.stop(second);
 
         assertEquals(List.of(second, first), ids(executions.list(null, null, null, null, null, null)));
@@ -200,7 +200,7 @@ class EmrNotebookExecutionServiceTest {
     }
 
     private void assertRefused(String clusterId, String message) {
-        AwsException refused = assertThrows(AwsException.class, () -> executions.start(request(clusterId)));
+        AwsException refused = assertThrows(AwsException.class, () -> executions.start(notebookExecution(clusterId)));
         assertEquals("InvalidRequestException", refused.getErrorCode());
         assertTrue(refused.getMessage().contains(message), refused.getMessage());
     }
@@ -218,14 +218,5 @@ class EmrNotebookExecutionServiceTest {
         cluster.setReleaseLabel(releaseLabel);
         cluster.setApplications(applications);
         return cluster;
-    }
-
-    private static EmrNotebookExecution request(String clusterId) {
-        EmrNotebookExecution request = new EmrNotebookExecution();
-        request.setEngineId(clusterId);
-        request.setServiceRole("EMR_Notebooks_DefaultRole");
-        request.setRelativePath("test.ipynb");
-        request.setName("run");
-        return request;
     }
 }

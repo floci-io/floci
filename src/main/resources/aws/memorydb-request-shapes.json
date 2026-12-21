@@ -1,0 +1,623 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_memorydb_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "BatchUpdateCluster": "BatchUpdateClusterRequest",
+    "CopySnapshot": "CopySnapshotRequest",
+    "CreateACL": "CreateACLRequest",
+    "CreateCluster": "CreateClusterRequest",
+    "CreateMultiRegionCluster": "CreateMultiRegionClusterRequest",
+    "CreateParameterGroup": "CreateParameterGroupRequest",
+    "CreateSnapshot": "CreateSnapshotRequest",
+    "CreateSubnetGroup": "CreateSubnetGroupRequest",
+    "CreateUser": "CreateUserRequest",
+    "DeleteACL": "DeleteACLRequest",
+    "DeleteCluster": "DeleteClusterRequest",
+    "DeleteMultiRegionCluster": "DeleteMultiRegionClusterRequest",
+    "DeleteParameterGroup": "DeleteParameterGroupRequest",
+    "DeleteSnapshot": "DeleteSnapshotRequest",
+    "DeleteSubnetGroup": "DeleteSubnetGroupRequest",
+    "DeleteUser": "DeleteUserRequest",
+    "DescribeACLs": "DescribeACLsRequest",
+    "DescribeClusters": "DescribeClustersRequest",
+    "DescribeEngineVersions": "DescribeEngineVersionsRequest",
+    "DescribeEvents": "DescribeEventsRequest",
+    "DescribeMultiRegionClusters": "DescribeMultiRegionClustersRequest",
+    "DescribeMultiRegionParameterGroups": "DescribeMultiRegionParameterGroupsRequest",
+    "DescribeMultiRegionParameters": "DescribeMultiRegionParametersRequest",
+    "DescribeParameterGroups": "DescribeParameterGroupsRequest",
+    "DescribeParameters": "DescribeParametersRequest",
+    "DescribeReservedNodes": "DescribeReservedNodesRequest",
+    "DescribeReservedNodesOfferings": "DescribeReservedNodesOfferingsRequest",
+    "DescribeServiceUpdates": "DescribeServiceUpdatesRequest",
+    "DescribeSnapshots": "DescribeSnapshotsRequest",
+    "DescribeSubnetGroups": "DescribeSubnetGroupsRequest",
+    "DescribeUsers": "DescribeUsersRequest",
+    "FailoverShard": "FailoverShardRequest",
+    "ListAllowedMultiRegionClusterUpdates": "ListAllowedMultiRegionClusterUpdatesRequest",
+    "ListAllowedNodeTypeUpdates": "ListAllowedNodeTypeUpdatesRequest",
+    "ListTags": "ListTagsRequest",
+    "PurchaseReservedNodesOffering": "PurchaseReservedNodesOfferingRequest",
+    "ResetParameterGroup": "ResetParameterGroupRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest",
+    "UpdateACL": "UpdateACLRequest",
+    "UpdateCluster": "UpdateClusterRequest",
+    "UpdateMultiRegionCluster": "UpdateMultiRegionClusterRequest",
+    "UpdateParameterGroup": "UpdateParameterGroupRequest",
+    "UpdateSubnetGroup": "UpdateSubnetGroupRequest",
+    "UpdateUser": "UpdateUserRequest"
+  },
+  "shapes": {
+    "ACLName": {
+      "type": "string"
+    },
+    "AccessString": {
+      "type": "string"
+    },
+    "AuthenticationMode": {
+      "type": "structure",
+      "members": {
+        "Type": "InputAuthenticationType",
+        "Passwords": "PasswordListInput"
+      }
+    },
+    "BatchUpdateClusterRequest": {
+      "type": "structure",
+      "members": {
+        "ClusterNames": "ClusterNameList",
+        "ServiceUpdate": "ServiceUpdateRequest"
+      }
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "BooleanOptional": {
+      "type": "boolean"
+    },
+    "ClusterNameList": {
+      "type": "list",
+      "member": "String"
+    },
+    "CopySnapshotRequest": {
+      "type": "structure",
+      "members": {
+        "SourceSnapshotName": "String",
+        "TargetSnapshotName": "String",
+        "TargetBucket": "TargetBucket",
+        "KmsKeyId": "KmsKeyId",
+        "Tags": "TagList"
+      }
+    },
+    "CreateACLRequest": {
+      "type": "structure",
+      "members": {
+        "ACLName": "String",
+        "UserNames": "UserNameListInput",
+        "Tags": "TagList"
+      }
+    },
+    "CreateClusterRequest": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "String",
+        "NodeType": "String",
+        "MultiRegionClusterName": "String",
+        "ParameterGroupName": "String",
+        "Description": "String",
+        "NumShards": "IntegerOptional",
+        "NumReplicasPerShard": "IntegerOptional",
+        "SubnetGroupName": "String",
+        "SecurityGroupIds": "SecurityGroupIdsList",
+        "MaintenanceWindow": "String",
+        "Port": "IntegerOptional",
+        "SnsTopicArn": "String",
+        "TLSEnabled": "BooleanOptional",
+        "KmsKeyId": "String",
+        "SnapshotArns": "SnapshotArnsList",
+        "SnapshotName": "String",
+        "SnapshotRetentionLimit": "IntegerOptional",
+        "Tags": "TagList",
+        "SnapshotWindow": "String",
+        "ACLName": "ACLName",
+        "Engine": "String",
+        "EngineVersion": "String",
+        "AutoMinorVersionUpgrade": "BooleanOptional",
+        "DataTiering": "BooleanOptional",
+        "NetworkType": "NetworkType",
+        "IpDiscovery": "IpDiscovery"
+      }
+    },
+    "CreateMultiRegionClusterRequest": {
+      "type": "structure",
+      "members": {
+        "MultiRegionClusterNameSuffix": "String",
+        "Description": "String",
+        "Engine": "String",
+        "EngineVersion": "String",
+        "NodeType": "String",
+        "MultiRegionParameterGroupName": "String",
+        "NumShards": "IntegerOptional",
+        "TLSEnabled": "BooleanOptional",
+        "Tags": "TagList"
+      }
+    },
+    "CreateParameterGroupRequest": {
+      "type": "structure",
+      "members": {
+        "ParameterGroupName": "String",
+        "Family": "String",
+        "Description": "String",
+        "Tags": "TagList"
+      }
+    },
+    "CreateSnapshotRequest": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "String",
+        "SnapshotName": "String",
+        "KmsKeyId": "String",
+        "Tags": "TagList"
+      }
+    },
+    "CreateSubnetGroupRequest": {
+      "type": "structure",
+      "members": {
+        "SubnetGroupName": "String",
+        "Description": "String",
+        "SubnetIds": "SubnetIdentifierList",
+        "Tags": "TagList"
+      }
+    },
+    "CreateUserRequest": {
+      "type": "structure",
+      "members": {
+        "UserName": "UserName",
+        "AuthenticationMode": "AuthenticationMode",
+        "AccessString": "AccessString",
+        "Tags": "TagList"
+      }
+    },
+    "DeleteACLRequest": {
+      "type": "structure",
+      "members": {
+        "ACLName": "String"
+      }
+    },
+    "DeleteClusterRequest": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "String",
+        "MultiRegionClusterName": "String",
+        "FinalSnapshotName": "String"
+      }
+    },
+    "DeleteMultiRegionClusterRequest": {
+      "type": "structure",
+      "members": {
+        "MultiRegionClusterName": "String"
+      }
+    },
+    "DeleteParameterGroupRequest": {
+      "type": "structure",
+      "members": {
+        "ParameterGroupName": "String"
+      }
+    },
+    "DeleteSnapshotRequest": {
+      "type": "structure",
+      "members": {
+        "SnapshotName": "String"
+      }
+    },
+    "DeleteSubnetGroupRequest": {
+      "type": "structure",
+      "members": {
+        "SubnetGroupName": "String"
+      }
+    },
+    "DeleteUserRequest": {
+      "type": "structure",
+      "members": {
+        "UserName": "UserName"
+      }
+    },
+    "DescribeACLsRequest": {
+      "type": "structure",
+      "members": {
+        "ACLName": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "DescribeClustersRequest": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String",
+        "ShowShardDetails": "BooleanOptional"
+      }
+    },
+    "DescribeEngineVersionsRequest": {
+      "type": "structure",
+      "members": {
+        "Engine": "String",
+        "EngineVersion": "String",
+        "ParameterGroupFamily": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String",
+        "DefaultOnly": "Boolean"
+      }
+    },
+    "DescribeEventsRequest": {
+      "type": "structure",
+      "members": {
+        "SourceName": "String",
+        "SourceType": "SourceType",
+        "StartTime": "TStamp",
+        "EndTime": "TStamp",
+        "Duration": "IntegerOptional",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "DescribeMultiRegionClustersRequest": {
+      "type": "structure",
+      "members": {
+        "MultiRegionClusterName": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String",
+        "ShowClusterDetails": "BooleanOptional"
+      }
+    },
+    "DescribeMultiRegionParameterGroupsRequest": {
+      "type": "structure",
+      "members": {
+        "MultiRegionParameterGroupName": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "DescribeMultiRegionParametersRequest": {
+      "type": "structure",
+      "members": {
+        "MultiRegionParameterGroupName": "String",
+        "Source": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "DescribeParameterGroupsRequest": {
+      "type": "structure",
+      "members": {
+        "ParameterGroupName": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "DescribeParametersRequest": {
+      "type": "structure",
+      "members": {
+        "ParameterGroupName": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "DescribeReservedNodesOfferingsRequest": {
+      "type": "structure",
+      "members": {
+        "ReservedNodesOfferingId": "String",
+        "NodeType": "String",
+        "Duration": "String",
+        "OfferingType": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "DescribeReservedNodesRequest": {
+      "type": "structure",
+      "members": {
+        "ReservationId": "String",
+        "ReservedNodesOfferingId": "String",
+        "NodeType": "String",
+        "Duration": "String",
+        "OfferingType": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "DescribeServiceUpdatesRequest": {
+      "type": "structure",
+      "members": {
+        "ServiceUpdateName": "String",
+        "ClusterNames": "ClusterNameList",
+        "Status": "ServiceUpdateStatusList",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "DescribeSnapshotsRequest": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "String",
+        "SnapshotName": "String",
+        "Source": "String",
+        "NextToken": "String",
+        "MaxResults": "IntegerOptional",
+        "ShowDetail": "BooleanOptional"
+      }
+    },
+    "DescribeSubnetGroupsRequest": {
+      "type": "structure",
+      "members": {
+        "SubnetGroupName": "String",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "DescribeUsersRequest": {
+      "type": "structure",
+      "members": {
+        "UserName": "UserName",
+        "Filters": "FilterList",
+        "MaxResults": "IntegerOptional",
+        "NextToken": "String"
+      }
+    },
+    "FailoverShardRequest": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "String",
+        "ShardName": "String"
+      }
+    },
+    "Filter": {
+      "type": "structure",
+      "members": {
+        "Name": "FilterName",
+        "Values": "FilterValueList"
+      }
+    },
+    "FilterList": {
+      "type": "list",
+      "member": "Filter"
+    },
+    "FilterName": {
+      "type": "string"
+    },
+    "FilterValue": {
+      "type": "string"
+    },
+    "FilterValueList": {
+      "type": "list",
+      "member": "FilterValue"
+    },
+    "InputAuthenticationType": {
+      "type": "string"
+    },
+    "Integer": {
+      "type": "integer"
+    },
+    "IntegerOptional": {
+      "type": "integer"
+    },
+    "IpDiscovery": {
+      "type": "string"
+    },
+    "KeyList": {
+      "type": "list",
+      "member": "String"
+    },
+    "KmsKeyId": {
+      "type": "string"
+    },
+    "ListAllowedMultiRegionClusterUpdatesRequest": {
+      "type": "structure",
+      "members": {
+        "MultiRegionClusterName": "String"
+      }
+    },
+    "ListAllowedNodeTypeUpdatesRequest": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "String"
+      }
+    },
+    "ListTagsRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "String"
+      }
+    },
+    "NetworkType": {
+      "type": "string"
+    },
+    "ParameterNameList": {
+      "type": "list",
+      "member": "String"
+    },
+    "ParameterNameValue": {
+      "type": "structure",
+      "members": {
+        "ParameterName": "String",
+        "ParameterValue": "String"
+      }
+    },
+    "ParameterNameValueList": {
+      "type": "list",
+      "member": "ParameterNameValue"
+    },
+    "PasswordListInput": {
+      "type": "list",
+      "member": "String"
+    },
+    "PurchaseReservedNodesOfferingRequest": {
+      "type": "structure",
+      "members": {
+        "ReservedNodesOfferingId": "String",
+        "ReservationId": "String",
+        "NodeCount": "IntegerOptional",
+        "Tags": "TagList"
+      }
+    },
+    "ReplicaConfigurationRequest": {
+      "type": "structure",
+      "members": {
+        "ReplicaCount": "Integer"
+      }
+    },
+    "ResetParameterGroupRequest": {
+      "type": "structure",
+      "members": {
+        "ParameterGroupName": "String",
+        "AllParameters": "Boolean",
+        "ParameterNames": "ParameterNameList"
+      }
+    },
+    "SecurityGroupIdsList": {
+      "type": "list",
+      "member": "String"
+    },
+    "ServiceUpdateRequest": {
+      "type": "structure",
+      "members": {
+        "ServiceUpdateNameToApply": "String"
+      }
+    },
+    "ServiceUpdateStatus": {
+      "type": "string"
+    },
+    "ServiceUpdateStatusList": {
+      "type": "list",
+      "member": "ServiceUpdateStatus"
+    },
+    "ShardConfigurationRequest": {
+      "type": "structure",
+      "members": {
+        "ShardCount": "Integer"
+      }
+    },
+    "SnapshotArnsList": {
+      "type": "list",
+      "member": "String"
+    },
+    "SourceType": {
+      "type": "string"
+    },
+    "String": {
+      "type": "string"
+    },
+    "SubnetIdentifierList": {
+      "type": "list",
+      "member": "String"
+    },
+    "TStamp": {
+      "type": "timestamp"
+    },
+    "Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      }
+    },
+    "TagList": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "String",
+        "Tags": "TagList"
+      }
+    },
+    "TargetBucket": {
+      "type": "string"
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "String",
+        "TagKeys": "KeyList"
+      }
+    },
+    "UpdateACLRequest": {
+      "type": "structure",
+      "members": {
+        "ACLName": "String",
+        "UserNamesToAdd": "UserNameListInput",
+        "UserNamesToRemove": "UserNameListInput"
+      }
+    },
+    "UpdateClusterRequest": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "String",
+        "Description": "String",
+        "SecurityGroupIds": "SecurityGroupIdsList",
+        "MaintenanceWindow": "String",
+        "SnsTopicArn": "String",
+        "SnsTopicStatus": "String",
+        "ParameterGroupName": "String",
+        "SnapshotWindow": "String",
+        "SnapshotRetentionLimit": "IntegerOptional",
+        "NodeType": "String",
+        "Engine": "String",
+        "EngineVersion": "String",
+        "ReplicaConfiguration": "ReplicaConfigurationRequest",
+        "ShardConfiguration": "ShardConfigurationRequest",
+        "ACLName": "ACLName",
+        "IpDiscovery": "IpDiscovery"
+      }
+    },
+    "UpdateMultiRegionClusterRequest": {
+      "type": "structure",
+      "members": {
+        "MultiRegionClusterName": "String",
+        "NodeType": "String",
+        "Description": "String",
+        "EngineVersion": "String",
+        "ShardConfiguration": "ShardConfigurationRequest",
+        "MultiRegionParameterGroupName": "String",
+        "UpdateStrategy": "UpdateStrategy"
+      }
+    },
+    "UpdateParameterGroupRequest": {
+      "type": "structure",
+      "members": {
+        "ParameterGroupName": "String",
+        "ParameterNameValues": "ParameterNameValueList"
+      }
+    },
+    "UpdateStrategy": {
+      "type": "string"
+    },
+    "UpdateSubnetGroupRequest": {
+      "type": "structure",
+      "members": {
+        "SubnetGroupName": "String",
+        "Description": "String",
+        "SubnetIds": "SubnetIdentifierList"
+      }
+    },
+    "UpdateUserRequest": {
+      "type": "structure",
+      "members": {
+        "UserName": "UserName",
+        "AuthenticationMode": "AuthenticationMode",
+        "AccessString": "AccessString"
+      }
+    },
+    "UserName": {
+      "type": "string"
+    },
+    "UserNameListInput": {
+      "type": "list",
+      "member": "UserName"
+    }
+  }
+}

@@ -16,6 +16,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
@@ -25,6 +26,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -898,12 +900,13 @@ class KinesisIntegrationTest {
     }
 
     private String atTimestampPutAndGetSequence(String stream, String data) {
-        given()
+        return given()
             .header("X-Amz-Target", "Kinesis_20131202.PutRecord")
             .contentType(KINESIS_CONTENT_TYPE)
             .body("{\"StreamName\": \"" + stream + "\", \"Data\": \"" + data + "\", \"PartitionKey\": \"pk\"}")
-        .when().post("/").then().statusCode(200);
-        return "ok";
+        .when().post("/").then().statusCode(200)
+            .body("SequenceNumber", not(emptyOrNullString()))
+            .extract().jsonPath().getString("SequenceNumber");
     }
 
     private String atTimestampIterator(String stream, String shardId, double timestampSec) {
@@ -919,21 +922,24 @@ class KinesisIntegrationTest {
 
     @Test
     @Order(50)
-    void atTimestampReturnsRecordsAtAndAfter() throws InterruptedException {
+    void atTimestampReturnsRecordsAtAndAfter() {
         String stream = "at-timestamp-basic";
         String shardId = atTimestampCreateStream(stream);
+        String data = "cmVjMA==";
 
-        long[] tsMillis = new long[5];
-        for (int i = 0; i < 5; i++) {
-            tsMillis[i] = System.currentTimeMillis();
-            atTimestampPutAndGetSequence(stream, "cmVjMA=="); // "rec0" base64
-            Thread.sleep(100);
+        atTimestampPutAndGetSequence(stream, data);
+        atTimestampPutAndGetSequence(stream, data);
+        long cutoffMillis = System.currentTimeMillis() + 1;
+        await("first millisecond after the earlier writes")
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(5))
+                .until(() -> System.currentTimeMillis() >= cutoffMillis);
+
+        List<String> expectedSequences = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            expectedSequences.add(atTimestampPutAndGetSequence(stream, data));
         }
 
-        // tsMillis[i] is captured just before rec[i], so rec[i].arrival >= tsMillis[i]
-        // and rec[i-1].arrival < tsMillis[i]. AT_TIMESTAMP at tsMillis[2] returns rec 2,3,4.
-        double targetSec = tsMillis[2] / 1000.0;
-        String iterator = atTimestampIterator(stream, shardId, targetSec);
+        String iterator = atTimestampIterator(stream, shardId, cutoffMillis / 1000.0);
 
         given()
             .header("X-Amz-Target", "Kinesis_20131202.GetRecords")
@@ -941,7 +947,7 @@ class KinesisIntegrationTest {
             .body("{\"ShardIterator\": \"" + iterator + "\"}")
         .when().post("/")
         .then().statusCode(200)
-            .body("Records.size()", equalTo(3));
+            .body("Records.SequenceNumber", equalTo(expectedSequences));
     }
 
     @Test

@@ -21,6 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -179,6 +180,51 @@ class SsmIntegrationTest {
             .body("Parameters.size()", equalTo(2));
     }
 
+    /**
+     * Recursive is read as IAM reads {@code ssm:Recursive}: {@code "TRUE"} is true, and a number, which IAM gives no
+     * key, is refused before the path is walked.
+     */
+    @Test
+    void getParametersByPathReadsRecursiveAsIamReadsIt() {
+        given()
+            .header("X-Amz-Target", "AmazonSSM.PutParameter")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("""
+                { "Name": "/recursive-read/nested/leaf", "Value": "v", "Type": "String" }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        try {
+            recursiveByPath("\"TRUE\"").statusCode(200).body("Parameters.size()", equalTo(1));
+            recursiveByPath("\"false\"").statusCode(200).body("Parameters.size()", equalTo(0));
+            recursiveByPath("1").statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
+        } finally {
+            given()
+                .header("X-Amz-Target", "AmazonSSM.DeleteParameter")
+                .contentType(SSM_CONTENT_TYPE)
+                .body("{ \"Name\": \"/recursive-read/nested/leaf\" }")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+        }
+    }
+
+    private static ValidatableResponse recursiveByPath(String recursive) {
+        return given()
+            .header("X-Amz-Target", "AmazonSSM.GetParametersByPath")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"Path\": \"/recursive-read\", \"Recursive\": " + recursive + " }")
+        .when()
+            .post("/")
+        .then();
+    }
+
     @Test
     @Order(7)
     void getParameters() {
@@ -311,6 +357,65 @@ class SsmIntegrationTest {
     }
 
     @Test
+    @Order(23)
+    void updateServiceSettingByArn() {
+        String arn = given()
+            .header("X-Amz-Target", "AmazonSSM.GetServiceSetting")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("""
+                { "SettingId": "/ssm/parameter-store/high-throughput-enabled" }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().path("ServiceSetting.ARN");
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.UpdateServiceSetting")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"SettingId\": \"" + arn + "\", \"SettingValue\": \"true\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.GetServiceSetting")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"SettingId\": \"" + arn + "\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ServiceSetting.SettingId", equalTo("/ssm/parameter-store/high-throughput-enabled"))
+            .body("ServiceSetting.ARN", equalTo(arn))
+            .body("ServiceSetting.SettingValue", equalTo("true"))
+            .body("ServiceSetting.Status", equalTo("Customized"));
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.ResetServiceSetting")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"SettingId\": \"" + arn + "\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ServiceSetting.SettingValue", equalTo("false"))
+            .body("ServiceSetting.Status", equalTo("Default"));
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.GetServiceSetting")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"SettingId\": \"" + arn.replace("high-throughput-enabled", "does-not-exist") + "\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("$", equalTo(Map.of("__type", "ServiceSettingNotFound")));
+    }
+
+    @Test
     @Order(13)
     void resetServiceSetting() {
         given()
@@ -340,7 +445,7 @@ class SsmIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ServiceSettingNotFound"));
+            .body("$", equalTo(Map.of("__type", "ServiceSettingNotFound")));
     }
 
     // ── SettingValue (botocore: ServiceSettingValue, required, min 1 / max 4096) ──
@@ -625,6 +730,24 @@ class SsmIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("UnsupportedOperation"));
+    }
+
+    /**
+     * An operation SSM's model has and Floci does not serve is answered as unsupported whatever its body holds, before
+     * the body is checked against the model: CreateMaintenanceWindow with a number for a boolean.
+     */
+    @Test
+    void anOperationNotServedIsUnsupportedWhateverItsBodyHolds() {
+        given()
+            .header("X-Amz-Target", "AmazonSSM.CreateMaintenanceWindow")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{\"AllowUnassociatedTargets\": 1}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("UnsupportedOperation"))
+            .body("message", equalTo("Operation CreateMaintenanceWindow is not supported."));
     }
 
     @Test
@@ -1168,7 +1291,7 @@ class SsmIntegrationTest {
     }
 
     @Test
-    void modifyDocumentPermission_nonListAccountIdsToAddReturnsValidationException() {
+    void modifyDocumentPermission_nonListAccountIdsToAddIsRefusedBeforeItIsRead() {
         createSharableDocument("Non-List-Account-Ids-Document");
 
         given()
@@ -1185,7 +1308,9 @@ class SsmIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            // The body check refuses a scalar where the model gives a list, before the handler reads it.
+            .body("__type", equalTo("SerializationException"))
+            .body("message", equalTo("Expected list or null"));
 
         // Nothing may have been shared — the scalar must not be silently treated as empty.
         given()

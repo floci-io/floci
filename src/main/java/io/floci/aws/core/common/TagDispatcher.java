@@ -87,6 +87,7 @@ public class TagDispatcher {
             JsonNode node = handler.strictTagValidation()
                     ? objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(effectiveBody)
                     : objectMapper.readTree(effectiveBody);
+            handler.checkTagRequest(arn, node);
             Map<String, String> tags = parseTags(handler, node);
             handler.tagResource(region, arn, tags);
             return successResponse;
@@ -129,7 +130,7 @@ public class TagDispatcher {
         return root;
     }
 
-    private Map<String, String> parseTags(TagHandler handler, JsonNode node) {
+    public static Map<String, String> parseTags(TagHandler handler, JsonNode node) {
         Map<String, String> tags = new HashMap<>();
         String key = handler.tagsBodyKey();
         if (handler.strictTagValidation() && !node.isObject()) {

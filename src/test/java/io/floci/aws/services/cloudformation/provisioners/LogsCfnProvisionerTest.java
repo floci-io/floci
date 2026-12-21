@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -19,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -73,14 +75,24 @@ class LogsCfnProvisionerTest {
 
     private StackResource provision(String json, String priorPhysicalId, Map<String, String> attrs,
                                     String priorJson) {
+        StackResource r = resource(priorPhysicalId, attrs);
+        provisioner.provision(r, props(json), new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK,
+                priorPhysicalId, event -> { }, priorJson == null ? null : props(priorJson)));
+        return r;
+    }
+
+    /** An update through the dispatcher, which records the replacement. */
+    private StackResource provisionUpdate(String json, String id, Map<String, String> attrs, String priorJson) {
+        return ProvisionContexts.provisionUpdate(provisioner, resource(id, attrs), props(json),
+                new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, id, event -> { }, props(priorJson)));
+    }
+
+    private StackResource resource(String physicalId, Map<String, String> attrs) {
         StackResource r = new StackResource();
         r.setLogicalId("LogGroup");
         r.setResourceType("AWS::Logs::LogGroup");
-        r.setPhysicalId(priorPhysicalId);
+        r.setPhysicalId(physicalId);
         r.setAttributes(new HashMap<>(attrs));
-        provisioner.provision(r, props(json),
-                new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, priorPhysicalId,
-                        event -> { }, priorJson == null ? null : props(priorJson)));
         return r;
     }
 
@@ -90,7 +102,7 @@ class LogsCfnProvisionerTest {
                 {"LogGroupName": "/aws/app"}
                 """, null, Map.of());
 
-        verify(logs).createLogGroup(eq("/aws/app"), isNull(), anyMap(), eq(REGION));
+        verify(logs).createLogGroup(eq("/aws/app"), isNull(), anyMap(), eq(false), isNull(), isNull(), eq(REGION));
         assertEquals("/aws/app", r.getPhysicalId(), "Ref is the log group name");
         assertEquals("arn:aws:logs:us-east-1:000000000000:log-group:/aws/app:*",
                 r.getAttributes().get("Arn"));
@@ -112,7 +124,7 @@ class LogsCfnProvisionerTest {
                  "Tags": [{"Key": "env", "Value": "dev"}]}
                 """, null, Map.of());
 
-        verify(logs).createLogGroup(eq("g"), eq(14), tags.capture(), eq(REGION));
+        verify(logs).createLogGroup(eq("g"), eq(14), tags.capture(), eq(false), isNull(), isNull(), eq(REGION));
         assertEquals(Map.of("env", "dev"), tags.getValue());
     }
 
@@ -123,7 +135,27 @@ class LogsCfnProvisionerTest {
                 {"LogGroupName": "g", "RetentionInDays": "forever"}
                 """, null, Map.of());
 
-        verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(REGION));
+        verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(false), isNull(), isNull(), eq(REGION));
+    }
+
+    @Test
+    void theDeclaredLogGroupClassReachesTheService() {
+        provision("""
+                {"LogGroupName": "g", "LogGroupClass": "INFREQUENT_ACCESS"}
+                """, null, Map.of());
+
+        verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(false), isNull(), eq("INFREQUENT_ACCESS"),
+                eq(REGION));
+    }
+
+    @Test
+    void aBlankLogGroupClassIsRejected() {
+        AwsException e = assertThrows(AwsException.class, () -> provision("""
+                {"LogGroupName": "g", "LogGroupClass": ""}
+                """, null, Map.of()));
+
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
     }
 
     @Test
@@ -135,7 +167,7 @@ class LogsCfnProvisionerTest {
                 {"LogGroupName": "g", "RetentionInDays": "7"}
                 """, "g", Map.of("FlociLogGroupNameMode", "explicit"));
 
-        verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyString());
+        verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
         verify(logs).putRetentionPolicy("g", 7, REGION);
         // A tag dropped from the template is removed from the live group, not just left behind.
         verify(logs).untagLogGroup("g", List.of("stale"), REGION);
@@ -158,14 +190,14 @@ class LogsCfnProvisionerTest {
     void aRenameCreatesTheNewGroupAndLeavesTheOldForTheEngineToDelete() {
         when(logs.logGroupExists("old", REGION)).thenReturn(true);
 
-        StackResource r = provision("""
+        StackResource r = provisionUpdate("""
                 {"LogGroupName": "new"}
                 """, "old", Map.of(), """
                 {"LogGroupName": "old"}
                 """);
 
         assertEquals("new", r.getPhysicalId());
-        verify(logs).createLogGroup(eq("new"), isNull(), anyMap(), eq(REGION));
+        verify(logs).createLogGroup(eq("new"), isNull(), anyMap(), eq(false), isNull(), isNull(), eq(REGION));
         verify(logs, never()).deleteLogGroup("old", REGION);
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals("old", provisioner.updateCleanupPhysicalId(r));
@@ -176,7 +208,7 @@ class LogsCfnProvisionerTest {
     void aFailedRenameLeavesTheOriginalAndThrows() {
         when(logs.logGroupExists("old", REGION)).thenReturn(true);
         doThrow(new RuntimeException("name taken"))
-                .when(logs).createLogGroup(eq("new"), any(), anyMap(), anyString());
+                .when(logs).createLogGroup(eq("new"), any(), anyMap(), anyBoolean(), any(), any(), anyString());
 
         assertThrows(RuntimeException.class, () -> provision("""
                 {"LogGroupName": "new"}
@@ -192,7 +224,7 @@ class LogsCfnProvisionerTest {
     void removingAnExplicitNameReplacesTheGroup() {
         when(logs.logGroupExists("chosen", REGION)).thenReturn(true);
 
-        StackResource r = provision("{}", "chosen", Map.of(), """
+        StackResource r = provisionUpdate("{}", "chosen", Map.of(), """
                 {"LogGroupName": "chosen"}
                 """);
 
@@ -210,7 +242,7 @@ class LogsCfnProvisionerTest {
         StackResource r = provision("{}", generated, Map.of("FlociLogGroupNameMode", "generated"));
 
         assertEquals(generated, r.getPhysicalId());
-        verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyString());
+        verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
     }
 
     @Test

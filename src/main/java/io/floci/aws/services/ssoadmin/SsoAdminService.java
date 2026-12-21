@@ -8,12 +8,10 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.identitystore.IdentityStoreService;
@@ -40,6 +38,8 @@ import io.floci.aws.services.ssoadmin.model.RegionMetadata;
 import io.floci.aws.services.ssoadmin.model.SsoApplication;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
+import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -399,6 +399,28 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             ensureBootstrapInstance(callerAccountId, defaultRegion);
         }
         return instances.get(callerAccountId).map(List::of).orElseGet(List::of);
+    }
+
+    /**
+     * The ARN of the identity store belonging to {@code instanceArn} in {@code accountId}, or empty
+     * when that account holds no matching IAM Identity Center instance.
+     */
+    public synchronized Optional<String> resolveIdentityStoreArn(String accountId, String instanceArn) {
+        if (accountId == null || accountId.isBlank() || instanceArn == null || instanceArn.isBlank()) {
+            return Optional.empty();
+        }
+        return listInstances(accountId).stream()
+                .filter(instance -> instanceArn.equals(instance.instanceArn()))
+                .map(instance -> identityStoreArn(instance, accountId))
+                .findFirst();
+    }
+
+    private static String identityStoreArn(SsoInstance instance, String accountId) {
+        String ownerAccountId = instance.ownerAccountId() == null ? accountId : instance.ownerAccountId();
+        String partition = AwsArnUtils.partitionOrDefault(
+                instance.instanceArn(), AwsRegions.partitionFor(instance.primaryRegion()));
+        return AwsArnUtils.Arn.global(partition, "identitystore", ownerAccountId,
+                "identitystore/" + instance.identityStoreId()).toString();
     }
 
     public List<RegionMetadata> listRegionsForInstance(SsoInstance instance) {
@@ -1526,8 +1548,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         String ownerAccountId = instance.ownerAccountId() == null ? callerAccountId : instance.ownerAccountId();
         String applicationArn = globalArn("sso", region, ownerAccountId,
                 "application/" + instanceId + "/apl-" + shortId());
-        String identityStoreArn = globalArn("identitystore", region, ownerAccountId,
-                "identitystore/" + instance.identityStoreId());
+        String identityStoreArn = identityStoreArn(instance, callerAccountId);
         SsoApplication application = new SsoApplication(ownerAccountId, applicationArn, providerArn,
                 System.currentTimeMillis(), region, description, identityStoreArn, instanceArn, name,
                 portalOptions, status, tags);
@@ -2044,6 +2065,24 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /**
+     * The application {@code arn} names, as GetApplication's handler finds it for the caller, read in place in the
+     * caller's account: the application as created, with its last update where one was made. Empty for any other ARN
+     * or an application the caller's account does not hold.
+     */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        if (arn == null || !APPLICATION_ARN.matcher(arn).matches()) {
+            return Optional.empty();
+        }
+        String caller = applications instanceof AccountAwareStorageBackend<SsoApplication> aware
+                ? aware.accountId() : null;
+        return AccountAwareStorageBackend.readInAccount(applications, caller, arn)
+                .map(created -> AccountAwareStorageBackend.readInAccount(applicationUpdateOverrides, caller, arn)
+                        .orElse(created))
+                .<Object>map(application -> application);
     }
 
     /**

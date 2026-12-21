@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.glue.GlueCustomEntityFixtures.json;
 import static io.floci.aws.services.glue.GlueCustomEntityFixtures.named;
@@ -133,11 +134,24 @@ class GlueCustomEntityPersistenceTest {
             } finally {
                 Files.delete(blocked);
             }
-            // Read the disk state before the original service flushes on shutdown.
-            try (Stores reloaded = open("persistent")) {
+            // Read the disk state before the original service flushes on shutdown. The original still owns the
+            // data directory, so the reload opens a copy of its files in a directory of its own.
+            try (Stores reloaded = open(Map.of("floci.storage.mode", "persistent"), copyOfTheDataFiles())) {
                 assertPriorState(reloaded, deleting);
             }
         }
+    }
+
+    /** The store files in the data directory as they are on disk now, copied to a directory no factory owns. */
+    private Path copyOfTheDataFiles() throws IOException {
+        Path copy = Files.createDirectory(directory.resolve("on-disk"));
+        try (Stream<Path> files = Files.list(directory)) {
+            for (Path file : files.filter(Files::isRegularFile)
+                    .filter(file -> file.getFileName().toString().endsWith(".json")).toList()) {
+                Files.copy(file, copy.resolve(file.getFileName()));
+            }
+        }
+        return copy;
     }
 
     private static void assertPriorState(Stores stores, boolean deleting) {
@@ -161,9 +175,13 @@ class GlueCustomEntityPersistenceTest {
     }
 
     private Stores open(Map<String, String> storageModes) {
+        return open(storageModes, directory);
+    }
+
+    private Stores open(Map<String, String> storageModes, Path dataDirectory) {
         Map<String, String> settings = new HashMap<>(storageModes);
         settings.put("floci.default-account-id", ACCOUNT);
-        settings.put("floci.storage.persistent-path", directory.toString());
+        settings.put("floci.storage.persistent-path", dataDirectory.toString());
         EmulatorConfig config = new SmallRyeConfigBuilder()
                 .withSources(new PropertiesConfigSource(settings, "storage test", 300))
                 .withMapping(EmulatorConfig.class)

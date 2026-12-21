@@ -19,12 +19,14 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -115,6 +117,22 @@ class RpcV2CborEnforcementIntegrationTest {
                 .extract().asByteArray();
 
         assertEquals("MissingAuthenticationTokenException", CBOR_MAPPER.readTree(body).path("__type").asString());
+    }
+
+    /**
+     * An operation AWS serves without credentials reaches its service unsigned over RPC v2 as well: the path names
+     * Cognito's InitiateAuth by its service's target prefix, as the endpoint dispatches it, and its signed
+     * AdminInitiateAuth is still refused.
+     */
+    @Test
+    void anUnsignedRpcV2CallToAnOperationAwsServesWithoutCredentialsIsNotRefused() {
+        byte[] served = rpcV2(given(), "AWSCognitoIdentityProviderService", "InitiateAuth", "{}")
+                .extract().asByteArray();
+        assertFalse(new String(served, StandardCharsets.ISO_8859_1).contains("MissingAuthenticationToken"));
+        byte[] refused = rpcV2(given(), "AWSCognitoIdentityProviderService", "AdminInitiateAuth", "{}")
+                .statusCode(403)
+                .extract().asByteArray();
+        assertTrue(new String(refused, StandardCharsets.ISO_8859_1).contains("MissingAuthenticationToken"));
     }
 
     @Test

@@ -1,9 +1,11 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -35,6 +37,7 @@ class LambdaTaskAuthorizerTest {
     private static final String SFN_ACCOUNT = "111122223333";
     private static final String FUNCTION_ACCOUNT = "444455556666";
     private static final String ROLE = "arn:aws:iam::" + SFN_ACCOUNT + ":role/service-role/sfn-exec";
+    private static final String ROLE_ID = "AROAEXAMPLESFNEXEC";
     /** The role's session as the Step Functions Developer Guide writes it in an access denied message. */
     private static final String SESSION = "arn:aws:sts::" + SFN_ACCOUNT + ":assumed-role/sfn-exec";
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:" + FUNCTION_ACCOUNT + ":function:worker";
@@ -91,7 +94,8 @@ class LambdaTaskAuthorizerTest {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
-                iamService, evaluator, providers, scpProvider);
+                iamService, evaluator, providers, scpProvider, new ResourceArnBuilder(),
+                mock(IamConditionContextResolver.class));
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
                 providers, access);
     }
@@ -375,15 +379,41 @@ class LambdaTaskAuthorizerTest {
     }
 
     @Test
-    void theTrustPolicyCannotMatchTheSessionsOwnIdOnThisPath() {
+    void theTrustPolicyMatchesTheSessionByItsRolesId() {
         roleWithPolicies(ASSUME_ANY_ROLE);
         taskRole(TASK_ROLE, """
                 {"Version":"2012-10-17","Statement":[{
                   "Effect":"Allow","Principal":{"AWS":"%s"},"Action":"sts:AssumeRole",
-                  "Condition":{"StringLike":{"aws:userid":"*"}}}]}""".formatted(ROLE));
+                  "Condition":{"StringLike":{"aws:userid":"%s:*"}}}]}""".formatted(ROLE, ROLE_ID));
 
-        // Step Functions mints the session without a name, and a session's aws:userid is
-        // role-id:session-name, so the key is absent and a condition on it matches nothing.
+        // The session's aws:userid is role-id:session-name, the same one a call the execution role
+        // makes on a resource carries.
+        assertEquals(Optional.empty(), authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
+    }
+
+    @Test
+    void aDenyInTheRolesPolicyMatchesTheSessionsKeysToo() {
+        roleWithPolicies(ASSUME_ANY_ROLE, """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Deny","Action":"sts:AssumeRole","Resource":"*",
+                  "Condition":{"StringLike":{"aws:userid":"%s:*"}}}]}""".formatted(ROLE_ID));
+        taskRole(TASK_ROLE, """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":{"AWS":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(ROLE));
+
+        // The role's own policies read the same request context as the trust policy, session keys included.
+        assertEquals(assumeDenied(TASK_ROLE, "with an explicit deny in an identity-based policy"),
+                authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
+    }
+
+    @Test
+    void theTrustPolicyCannotMatchAnotherRolesSessions() {
+        roleWithPolicies(ASSUME_ANY_ROLE);
+        taskRole(TASK_ROLE, """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":{"AWS":"%s"},"Action":"sts:AssumeRole",
+                  "Condition":{"StringLike":{"aws:userid":"AROAOTHERROLE:*"}}}]}""".formatted(ROLE));
+
         assertEquals(assumeDenied(TASK_ROLE, "because no role trust policy allows the sts:AssumeRole action"),
                 authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
     }
@@ -664,6 +694,7 @@ class LambdaTaskAuthorizerTest {
     private void role(CallerContext context) {
         IamRole role = new IamRole();
         role.setArn(ROLE);
+        role.setRoleId(ROLE_ID);
         when(iamService.findRole(SFN_ACCOUNT, "sfn-exec")).thenReturn(Optional.of(role));
         when(iamService.resolvePrincipalContext(anyString())).thenReturn(context);
     }

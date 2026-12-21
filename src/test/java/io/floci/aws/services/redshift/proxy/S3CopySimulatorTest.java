@@ -35,6 +35,7 @@ import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.services.redshift.proxy.ClientResponseAssertions.assertNoMoreClientBytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -221,7 +222,7 @@ class S3CopySimulatorTest {
     void copyWithKnownKeysReadsS3AsThoseKeys() {
         IamService iamService = mock(IamService.class);
         when(iamService.findSecretKey("ASIAEXAMPLE", "tok")).thenReturn(Optional.of("secret"));
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iamService.resolveCallerContext("ASIAEXAMPLE")).thenReturn(CallerContext.of(List.of(
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}")));
         when(s3.objectExists("bucket", "data.csv")).thenReturn(true);
@@ -237,7 +238,7 @@ class S3CopySimulatorTest {
     @Test
     void copyWithAnUnknownOrExpiredKeyFailsInsteadOfReadingAnonymously() {
         IamService iamService = mock(IamService.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iamService.findSecretKey("ASIAEXAMPLE", "tok")).thenReturn(Optional.empty());
 
         S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
@@ -253,7 +254,7 @@ class S3CopySimulatorTest {
     @Test
     void copyWithAWrongSecretFails() {
         IamService iamService = mock(IamService.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(iamService.findSecretKey("ASIAEXAMPLE", "tok")).thenReturn(Optional.of("another-secret"));
 
         S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
@@ -268,7 +269,7 @@ class S3CopySimulatorTest {
         IamService iamService = mock(IamService.class);
         when(iamService.findSecretKey("ASIAEXAMPLE", "tok")).thenReturn(Optional.of("secret"));
         when(iamService.resolveCallerContext("ASIAEXAMPLE")).thenReturn(CallerContext.of(List.of()));
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
 
         S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
                 () -> S3CopySimulator.prepareCopy(keyCopy(), s3, iamService));
@@ -286,7 +287,7 @@ class S3CopySimulatorTest {
     private IamService knownKey() {
         IamService iamService = mock(IamService.class);
         when(iamService.findSecretKey("ASIAEXAMPLE", "tok")).thenReturn(Optional.of("secret"));
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(s3.objectExists("bucket", "data.csv")).thenReturn(true);
         return iamService;
     }
@@ -370,7 +371,7 @@ class S3CopySimulatorTest {
     @Test
     void copyIgnoresPlaceholderKeysWhenS3AuthorizationIsOff() {
         IamService iamService = mock(IamService.class);
-        when(s3.isAuthEnforced()).thenReturn(false);
+        when(s3.checksAccess()).thenReturn(false);
         when(s3.objectExists("bucket", "data.csv")).thenReturn(true);
 
         S3CopySimulator.CopyInput input = S3CopySimulator.prepareCopy(keyCopy(), s3, iamService);
@@ -429,12 +430,6 @@ class S3CopySimulatorTest {
                 backendFailure.compareAndSet(null, t);
             }
         });
-    }
-
-    private void assertNoMoreClientBytes() throws IOException {
-        // The simulator has returned. Half-closing its output puts EOF after any buffered response bytes.
-        simClient.shutdownOutput();
-        assertEquals(-1, testClient.getInputStream().read(), "unexpected data after ReadyForQuery");
     }
 
     private void joinBackend(Thread t) throws InterruptedException {
@@ -1018,7 +1013,7 @@ class S3CopySimulatorTest {
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
         assertEquals('Z', in.nextMessage().type());
-        assertNoMoreClientBytes();
+        assertNoMoreClientBytes(simClient, testClient);
     }
 
     @Test
@@ -1135,7 +1130,7 @@ class S3CopySimulatorTest {
             PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
             assertEquals('E', in.nextMessage().type());
             assertEquals('Z', in.nextMessage().type());
-            assertNoMoreClientBytes();
+            assertNoMoreClientBytes(simClient, testClient);
         } finally {
             S3CopySimulator.UNLOAD_TARGET_FILE_BYTES = saved;
         }
@@ -1339,7 +1334,7 @@ class S3CopySimulatorTest {
     @Test
     void unloadWithAccessKeysEnforcesKeySessionWhenAuthIsOn() throws Exception {
         IamService iam = mock(IamService.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(s3.bucketPartition("b")).thenReturn("aws");
         when(iam.findAccountForAccessKeyId("AKIATEST")).thenReturn(Optional.of("111122223333"));
         when(iam.findSecretKey("AKIATEST", "tok")).thenReturn(Optional.of("secret"));
@@ -1370,7 +1365,7 @@ class S3CopySimulatorTest {
     @Test
     void unloadEmptyPrefixCheckScopesListBucketToPrefix() throws Exception {
         IamService iam = mock(IamService.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         IamRole role = heldRole(ROLE_ARN);
         when(role.getAssumeRolePolicyDocument()).thenReturn(
                 "{\"Statement\":[{\"Effect\":\"Allow\","
@@ -1399,7 +1394,7 @@ class S3CopySimulatorTest {
     @Test
     void unloadCleanPathScopesListBucketToPrefix() throws Exception {
         IamService iam = mock(IamService.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         IamRole role = heldRole(ROLE_ARN);
         when(role.getAssumeRolePolicyDocument()).thenReturn(
                 "{\"Statement\":[{\"Effect\":\"Allow\","
@@ -1735,7 +1730,7 @@ class S3CopySimulatorTest {
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
         assertEquals('Z', in.nextMessage().type());
-        assertNoMoreClientBytes();
+        assertNoMoreClientBytes(simClient, testClient);
     }
 
     @Test
@@ -1830,20 +1825,16 @@ class S3CopySimulatorTest {
 
         simBackend.setSoTimeout(100);
 
-        Thread backend = backendThread(() -> {
-            new PostgresWireDecoder(testBackend.getInputStream()).nextMessage();
-            try {
-                Thread.sleep(300);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        });
-
+        // Keep the peer connected without sending a CopyInResponse.
         boolean handled = S3CopySimulator.runCopyFrom(simClient, simBackend, spec, s3, null, 'I');
-        joinBackend(backend);
         assertTrue(handled);
 
         assertTrue(simBackend.isClosed(), "simBackend must be closed upon timeout");
+
+        PostgresWireDecoder.FrontendMessage query = nextFromSimulatorToBackend();
+        assertNotNull(query, "the backend must receive the COPY query before the timeout");
+        assertEquals('Q', query.type());
+        assertTrue(query.getSql().contains("FROM STDIN"));
 
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());

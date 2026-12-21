@@ -6,12 +6,12 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ecr.model.ImageMetadata;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -75,7 +75,7 @@ class EcrLifecycleSweepTest {
         when(registryManager.internalRepoName(anyString(), anyString(), anyString()))
                 .thenAnswer(inv -> inv.getArgument(0) + "/" + inv.getArgument(1) + "/" + inv.getArgument(2));
         when(registryManager.isStarted()).thenReturn(true);
-        when(registryManager.httpClient()).thenReturn(new RegistryHttpClient("http://127.0.0.1:" + registry.port()));
+        when(registryManager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.port()));
         when(registryManager.heldManifestDigests(anyString())).thenAnswer(inv -> registry.digests(inv.getArgument(0)));
         config = Mockito.mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
         when(config.services().ecr().enabled()).thenReturn(true);

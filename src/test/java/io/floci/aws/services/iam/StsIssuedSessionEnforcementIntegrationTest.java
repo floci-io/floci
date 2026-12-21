@@ -105,6 +105,30 @@ class StsIssuedSessionEnforcementIntegrationTest {
                         equalTo("arn:aws:iam::" + ACCOUNT + ":user/token-reader-" + suffix));
     }
 
+    /**
+     * The operations botocore documents as needing no permission run under a policy denying them: GetCallerIdentity's
+     * "If an administrator attaches a policy to your identity that explicitly denies access to the
+     * sts:GetCallerIdentity action, you can still perform this operation", and GetSessionToken's "You cannot use
+     * policies to control authentication operations." An action no such sentence is written of stays denied.
+     */
+    @Test
+    void anOperationNeedingNoPermissionRunsUnderAnExplicitDeny() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        S3RequestSigner denied = userWithPolicy("denied-" + suffix, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"sts:*","Resource":"*"},
+                  {"Effect":"Deny","Action":["sts:GetCallerIdentity","sts:GetSessionToken",
+                    "sts:GetFederationToken"],"Resource":"*"}]}""");
+
+        given().filter(denied).formParam("Action", "GetCallerIdentity").when().post("/")
+                .then().statusCode(200)
+                .body("GetCallerIdentityResponse.GetCallerIdentityResult.Arn",
+                        equalTo("arn:aws:iam::" + ACCOUNT + ":user/denied-" + suffix));
+        sessionToken(denied);
+        given().filter(denied).formParam("Action", "GetFederationToken").formParam("Name", "Eve" + suffix)
+                .when().post("/").then().statusCode(403);
+    }
+
     @Test
     void bothKindsOfSessionStayWithinTheUsersPermissionsBoundary() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
@@ -189,6 +213,33 @@ class StsIssuedSessionEnforcementIntegrationTest {
 
         given().when().get("/" + bucket + "/o.txt").then().statusCode(200);
         readObject(session, bucket, 403);
+    }
+
+    @Test
+    void theSessionsOfARenamedUserGoOnActingAsIt() {
+        // A rename keeps the user's unique ID (IAM User Guide, "Renaming an IAM user"), and its access keys go on
+        // working under the new name, so its sessions do too, even once another user takes the old name.
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = bucketWithObject("sts-renamed-" + suffix);
+        String userName = "renamed-" + suffix;
+        S3RequestSigner user = userWithPolicy(userName, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:GetObject","sts:GetFederationToken"],"Resource":"*"}]}""");
+        S3RequestSigner session = sessionToken(user);
+        S3RequestSigner federated = federate(user, "Fed" + suffix, ALL_S3);
+        readObject(session, bucket, 200);
+        readObject(federated, bucket, 200);
+
+        iam("UpdateUser", "UserName", userName, "NewUserName", userName + "-new");
+        iam("CreateUser", "UserName", userName);
+
+        readObject(user, bucket, 200);
+        readObject(session, bucket, 200);
+        readObject(federated, bucket, 200);
+        given().filter(session).formParam("Action", "GetCallerIdentity").when().post("/")
+                .then().statusCode(200)
+                .body("GetCallerIdentityResponse.GetCallerIdentityResult.Arn",
+                        equalTo("arn:aws:iam::" + ACCOUNT + ":user/" + userName + "-new"));
     }
 
     @Test

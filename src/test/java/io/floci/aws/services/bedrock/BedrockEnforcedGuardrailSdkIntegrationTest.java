@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
 
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.createGuardrail;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -230,8 +231,7 @@ class BedrockEnforcedGuardrailSdkIntegrationTest {
     }
 
     private static CreateGuardrailResponse create(BedrockClient client) {
-        CreateGuardrailResponse created = client.createGuardrail(r -> r.name("enforced-sdk-" + UUID.randomUUID())
-                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked"));
+        CreateGuardrailResponse created = createGuardrail(client);
         client.createGuardrailVersion(r -> r.guardrailIdentifier(created.guardrailId()));
         return created;
     }

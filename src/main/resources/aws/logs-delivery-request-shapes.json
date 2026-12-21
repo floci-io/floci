@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_logs_delivery_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
     "PutDeliverySource": "PutDeliverySourceRequest",
@@ -19,9 +19,28 @@
     "DescribeDeliveries": "DescribeDeliveriesRequest",
     "PutQueryDefinition": "PutQueryDefinitionRequest",
     "DescribeQueryDefinitions": "DescribeQueryDefinitionsRequest",
-    "DeleteQueryDefinition": "DeleteQueryDefinitionRequest"
+    "DeleteQueryDefinition": "DeleteQueryDefinitionRequest",
+    "StartQuery": "StartQueryRequest",
+    "GetLogEvents": "GetLogEventsRequest",
+    "FilterLogEvents": "FilterLogEventsRequest",
+    "DescribeLogGroups": "DescribeLogGroupsRequest",
+    "DescribeLogStreams": "DescribeLogStreamsRequest",
+    "DescribeDestinations": "DescribeDestinationsRequest",
+    "DescribeMetricFilters": "DescribeMetricFiltersRequest"
   },
   "shapes": {
+    "AccountId": {
+      "type": "string",
+      "min": 12,
+      "max": 12,
+      "pattern": "^\\d{12}$"
+    },
+    "AccountIds": {
+      "type": "list",
+      "min": 0,
+      "max": 20,
+      "member": "AccountId"
+    },
     "Arn": {
       "type": "string"
     },
@@ -153,6 +172,9 @@
       "min": 1,
       "max": 256
     },
+    "Descending": {
+      "type": "boolean"
+    },
     "DescribeDeliveriesRequest": {
       "type": "structure",
       "members": {
@@ -177,10 +199,60 @@
         "resourceArns": "FilterResourceArns"
       }
     },
+    "DescribeDestinationsRequest": {
+      "type": "structure",
+      "members": {
+        "DestinationNamePrefix": "DestinationName",
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit"
+      }
+    },
     "DescribeLimit": {
       "type": "integer",
       "min": 1,
       "max": 50
+    },
+    "DescribeLogGroupsLogGroupIdentifiers": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "LogGroupIdentifier"
+    },
+    "DescribeLogGroupsRequest": {
+      "type": "structure",
+      "members": {
+        "accountIdentifiers": "AccountIds",
+        "logGroupNamePrefix": "LogGroupName",
+        "logGroupNamePattern": "LogGroupNamePattern",
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit",
+        "includeLinkedAccounts": "IncludeLinkedAccounts",
+        "logGroupClass": "LogGroupClass",
+        "logGroupIdentifiers": "DescribeLogGroupsLogGroupIdentifiers"
+      }
+    },
+    "DescribeLogStreamsRequest": {
+      "type": "structure",
+      "members": {
+        "logGroupName": "LogGroupName",
+        "logGroupIdentifier": "LogGroupIdentifier",
+        "logStreamNamePrefix": "LogStreamName",
+        "orderBy": "OrderBy",
+        "descending": "Descending",
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit"
+      }
+    },
+    "DescribeMetricFiltersRequest": {
+      "type": "structure",
+      "members": {
+        "logGroupName": "LogGroupName",
+        "filterNamePrefix": "FilterName",
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit",
+        "metricName": "MetricName",
+        "metricNamespace": "MetricNamespace"
+      }
     },
     "DescribeQueryDefinitionsRequest": {
       "type": "structure",
@@ -191,6 +263,22 @@
         "nextToken": "NextToken"
       }
     },
+    "DestinationName": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "[^:*]*"
+    },
+    "EventsLimit": {
+      "type": "integer",
+      "min": 1,
+      "max": 10000
+    },
+    "EventsLimitStartQuery": {
+      "type": "integer",
+      "min": 1,
+      "max": 100000
+    },
     "FieldDelimiter": {
       "type": "string",
       "min": 0,
@@ -200,6 +288,34 @@
       "type": "string",
       "min": 1,
       "max": 64
+    },
+    "FilterLogEventsRequest": {
+      "type": "structure",
+      "members": {
+        "logGroupName": "LogGroupName",
+        "logGroupIdentifier": "LogGroupIdentifier",
+        "logStreamNames": "InputLogStreamNames",
+        "logStreamNamePrefix": "LogStreamName",
+        "startTime": "Timestamp",
+        "endTime": "Timestamp",
+        "filterPattern": "FilterPattern",
+        "nextToken": "NextToken",
+        "limit": "EventsLimit",
+        "startFromHead": "StartFromHead",
+        "interleaved": "Interleaved",
+        "unmask": "Unmask"
+      }
+    },
+    "FilterName": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "[^:*]*"
+    },
+    "FilterPattern": {
+      "type": "string",
+      "min": 0,
+      "max": 1024
     },
     "FilterResourceArns": {
       "type": "list",
@@ -234,15 +350,75 @@
         "name": "DeliverySourceName"
       }
     },
+    "GetLogEventsRequest": {
+      "type": "structure",
+      "required": [
+        "logStreamName"
+      ],
+      "members": {
+        "logGroupName": "LogGroupName",
+        "logGroupIdentifier": "LogGroupIdentifier",
+        "logStreamName": "LogStreamName",
+        "startTime": "Timestamp",
+        "endTime": "Timestamp",
+        "nextToken": "NextToken",
+        "limit": "EventsLimit",
+        "startFromHead": "StartFromHead",
+        "unmask": "Unmask"
+      }
+    },
+    "IncludeLinkedAccounts": {
+      "type": "boolean"
+    },
+    "InputLogStreamNames": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "LogStreamName"
+    },
+    "Interleaved": {
+      "type": "boolean"
+    },
+    "LogGroupClass": {
+      "type": "string",
+      "enum": [
+        "STANDARD",
+        "INFREQUENT_ACCESS",
+        "DELIVERY",
+        "ESSENTIALS"
+      ]
+    },
+    "LogGroupIdentifier": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "[\\w#+=/:,.@-]*"
+    },
+    "LogGroupIdentifiers": {
+      "type": "list",
+      "member": "LogGroupIdentifier"
+    },
     "LogGroupName": {
       "type": "string",
       "min": 1,
       "max": 512,
       "pattern": "[\\.\\-_/#A-Za-z0-9]+"
     },
+    "LogGroupNamePattern": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "[\\.\\-_/#A-Za-z0-9]*"
+    },
     "LogGroupNames": {
       "type": "list",
       "member": "LogGroupName"
+    },
+    "LogStreamName": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "[^:*]*"
     },
     "LogType": {
       "type": "string",
@@ -250,9 +426,26 @@
       "max": 255,
       "pattern": "[\\w]*"
     },
+    "MetricName": {
+      "type": "string",
+      "max": 255,
+      "pattern": "[^:*$]*"
+    },
+    "MetricNamespace": {
+      "type": "string",
+      "max": 255,
+      "pattern": "[^:*$]*"
+    },
     "NextToken": {
       "type": "string",
       "min": 1
+    },
+    "OrderBy": {
+      "type": "string",
+      "enum": [
+        "LogStreamName",
+        "LastEventTime"
+      ]
     },
     "OutputFormat": {
       "type": "string",
@@ -367,6 +560,11 @@
       "max": 128,
       "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*"
     },
+    "QueryString": {
+      "type": "string",
+      "min": 0,
+      "max": 10000
+    },
     "RecordFields": {
       "type": "list",
       "min": 0,
@@ -378,6 +576,27 @@
       "members": {
         "suffixPath": "DeliverySuffixPath",
         "enableHiveCompatiblePath": "Boolean"
+      }
+    },
+    "StartFromHead": {
+      "type": "boolean"
+    },
+    "StartQueryRequest": {
+      "type": "structure",
+      "required": [
+        "startTime",
+        "endTime",
+        "queryString"
+      ],
+      "members": {
+        "queryLanguage": "QueryLanguage",
+        "logGroupName": "LogGroupName",
+        "logGroupNames": "LogGroupNames",
+        "logGroupIdentifiers": "LogGroupIdentifiers",
+        "startTime": "Timestamp",
+        "endTime": "Timestamp",
+        "queryString": "QueryString",
+        "limit": "EventsLimitStartQuery"
       }
     },
     "TagKey": {
@@ -397,6 +616,13 @@
       "max": 50,
       "key": "TagKey",
       "value": "TagValue"
+    },
+    "Timestamp": {
+      "type": "long",
+      "min": 0
+    },
+    "Unmask": {
+      "type": "boolean"
     },
     "UpdateDeliveryConfigurationRequest": {
       "type": "structure",
