@@ -30,6 +30,7 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
@@ -1245,17 +1246,29 @@ class S3ServiceTest {
     @NullAndEmptySource
     @ValueSource(strings = {" "})
     void notificationUsesDefaultRegionAndPartitionForLegacyBucket(String storedRegion) throws IOException {
+        JsonNode event = notificationForBucketRegion("us-gov-west-1", storedRegion);
+        assertEquals("arn:aws-us-gov:s3:::legacy-bucket", event.path("s3").path("bucket").path("arn").asString());
+        assertEquals("us-gov-west-1", event.path("awsRegion").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"cn-north-1,aws-cn", "us-gov-west-1,aws-us-gov"})
+    void notificationKeepsDeploymentPartitionForLocalRegion(String defaultRegion, String partition) throws IOException {
+        JsonNode event = notificationForBucketRegion(defaultRegion, "local-west-9");
+        assertEquals("arn:" + partition + ":s3:::legacy-bucket", event.path("s3").path("bucket").path("arn").asString());
+        assertEquals("local-west-9", event.path("awsRegion").asString());
+    }
+
+    private JsonNode notificationForBucketRegion(String defaultRegion, String storedRegion) throws IOException {
         RecordingLambdaInvoker invoker = new RecordingLambdaInvoker();
         S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), tempDir,
-                true, invoker, new RegionResolver("us-gov-west-1", "000000000000"));
+                true, invoker, new RegionResolver(defaultRegion, "000000000000"));
         service.createBucket("legacy-bucket", storedRegion);
         service.putBucketNotificationConfiguration("legacy-bucket", lambdaNotificationConfig("", ""), true);
 
         service.putObject("legacy-bucket", "key", new byte[0], "text/plain", null);
 
-        JsonNode event = onlyRecordedS3Event(invoker);
-        assertEquals("arn:aws-us-gov:s3:::legacy-bucket", event.path("s3").path("bucket").path("arn").asString());
-        assertEquals("us-gov-west-1", event.path("awsRegion").asString());
+        return onlyRecordedS3Event(invoker);
     }
 
     @Test

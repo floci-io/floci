@@ -6730,7 +6730,7 @@ public class S3Service implements Resettable, ResourceProvider {
 
         List<NotificationDestination> destinations = notificationDestinations(config);
         if (!skipDestinationValidation) {
-            String bucketArn = S3ResourceArns.bucket(AwsRegions.partitionFor(listedBucketRegion(bucket)), bucketName);
+            String bucketArn = notificationBucketArn(bucketName, listedBucketRegion(bucket));
             String owner = ownerId();
             List<DestinationFailure> failures = new ArrayList<>();
             for (NotificationDestination destination : destinations) {
@@ -8707,6 +8707,12 @@ public class S3Service implements Resettable, ResourceProvider {
                 .build();
     }
 
+    private String notificationBucketArn(String bucketName, String region) {
+        String partition = regionResolver != null
+                ? regionResolver.partitionForRegion(region) : AwsRegions.partitionFor(region);
+        return S3ResourceArns.bucket(partition, bucketName);
+    }
+
     private boolean mayDeliverNotification(String namespace, String destinationArn, String bucketArn, String owner) {
         if (!enforceIam) {
             return true;
@@ -8746,7 +8752,7 @@ public class S3Service implements Resettable, ResourceProvider {
         String region = listedBucketRegion(bucket);
         String eventTime = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
         String requestId = UUID.randomUUID().toString();
-        String bucketArn = S3ResourceArns.bucket(AwsRegions.partitionFor(region), bucketName);
+        String bucketArn = notificationBucketArn(bucketName, region);
         ObjectNode event = buildS3Event(bucketName, key, eventName, obj, region, bucketArn, ownedBucket.account(),
                 bucket.isVersioningEnabled(), sequencer, eventTime, requestId);
 
