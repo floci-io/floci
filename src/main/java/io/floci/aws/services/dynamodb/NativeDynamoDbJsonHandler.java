@@ -87,6 +87,7 @@ public class NativeDynamoDbJsonHandler {
             List.of("OLD_IMAGE", "KEYS_ONLY", "NEW_AND_OLD_IMAGES", "NEW_IMAGE");
     private static final List<String> ATTRIBUTE_TYPES = List.of("B", "N", "S");
     private static final List<String> PROJECTION_TYPES = List.of("ALL", "INCLUDE", "KEYS_ONLY");
+    private static final List<String> TABLE_CLASSES = List.of("STANDARD", "STANDARD_INFREQUENT_ACCESS");
 
     private final DynamoDbService dynamoDbService;
     private final NativeDynamoDbTableService tableService;
@@ -237,7 +238,11 @@ public class NativeDynamoDbJsonHandler {
         JsonNode policyDocument = policy == null ? null : dynamoDbService.resourcePolicyDocument(policy,
                 new DynamoDbResourcePolicies.Target(tableName, null), region);
         Map<String, String> tags = DynamoDbTags.requireCreateTableTags(request.path("Tags"));
+        requireKnownTableClass(request);
         throwValidationErrors(createTableViolations(request));
+        NativeDynamoDbTableService.requireNoThroughputOnDemand(textOrNull(request, "BillingMode"),
+                !request.path("ProvisionedThroughput").isMissingNode());
+        requireSupportedSseSpecification(request);
         TableDefinition table = createTableFromSpec(request, tableName, "", region,
                 dynamoDbService.apiCreateStatus(), policyDocument, tags);
 
@@ -380,7 +385,7 @@ public class NativeDynamoDbJsonHandler {
         Boolean deletionProtection = deletionProtectionNode.isMissingNode()
                 ? null : JsonNodes.asBoolean(deletionProtectionNode, false);
 
-        String tableClass = request.has("TableClass") ? JsonNodes.asText(request.get("TableClass")) : null;
+        String tableClass = textOrNull(request, "TableClass");
 
         JsonNode streamSpec = request.path("StreamSpecification");
         Boolean streamEnabled = streamSpec.isMissingNode() || streamSpec.isNull()
@@ -2187,6 +2192,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleUpdateTable(JsonNode request, String region) {
         String tableName = JsonNodes.asText(request.path("TableName"));
+        requireKnownTableClass(request);
         throwValidationErrors(updateTableViolations(request));
         JsonNode replicaUpdates = request.path("ReplicaUpdates");
         List<String> addRegions = new ArrayList<>();
@@ -2225,6 +2231,7 @@ public class NativeDynamoDbJsonHandler {
             throw new AwsException("ValidationException",
                     "ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST", 400);
         }
+        requireSupportedSseSpecification(request);
 
         List<GlobalSecondaryIndex> gsiCreates = new ArrayList<>();
         List<String> gsiDeletes = new ArrayList<>();
@@ -2858,14 +2865,41 @@ public class NativeDynamoDbJsonHandler {
         return violations;
     }
 
+    private static void requireKnownTableClass(JsonNode request) {
+        String tableClass = textOrNull(request, "TableClass");
+        if (tableClass != null && !TABLE_CLASSES.contains(tableClass)) {
+            throw new AwsException("ValidationException", "Invalid table-class parameter provided. Please try again "
+                    + "with a valid table-class value: [" + String.join(", ", TABLE_CLASSES) + "].", 400);
+        }
+    }
+
+    private static void requireSupportedSseSpecification(JsonNode request) {
+        JsonNode sse = request.path("SSESpecification");
+        boolean keyGiven = sse.hasNonNull("KMSMasterKeyId");
+        if (sse.hasNonNull("Enabled") && !JsonNodes.asBoolean(sse.get("Enabled"), false)) {
+            if (sse.hasNonNull("SSEType")) {
+                throw invalidParameterValues("SSEType can not be specified if Enabled is false");
+            }
+            if (keyGiven) {
+                throw invalidParameterValues("KMSMasterKeyId can not be specified if Enabled is false");
+            }
+        } else if ("AES256".equals(textOrNull(sse, "SSEType"))) {
+            throw invalidParameterValues(keyGiven
+                    ? "KMSMasterKeyId is only supported for KMS encryption type"
+                    : "SSEType AES256 is not supported");
+        }
+    }
+
+    private static AwsException invalidParameterValues(String problem) {
+        return new AwsException("ValidationException", "One or more parameter values were invalid: " + problem, 400);
+    }
+
     // DynamoDB lists the members in this order, whatever order the request gives them, and reports the first 10.
     private static List<String> createTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
         addIndexViolations(request.path("GlobalSecondaryIndexes"), "globalSecondaryIndexes", true, violations);
         addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
-        JsonNode sse = request.path("SSESpecification");
-        violations.addAll(NativeDynamoDbTableService.sseSpecificationViolations(textOrNull(sse, "SSEType"),
-                textOrNull(sse, "KMSMasterKeyId")));
+        violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
         addKeySchemaViolations(request.path("KeySchema"), "keySchema", violations);
         violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
@@ -2882,8 +2916,14 @@ public class NativeDynamoDbJsonHandler {
         if (request.path("BillingMode").isString()) {
             addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         }
+        violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
         return violations;
+    }
+
+    private static List<String> sseSpecificationViolations(JsonNode sse) {
+        return NativeDynamoDbTableService.sseSpecificationViolations(textOrNull(sse, "SSEType"),
+                textOrNull(sse, "KMSMasterKeyId"));
     }
 
     private static void addStreamSpecificationViolations(JsonNode stream, List<String> violations) {
