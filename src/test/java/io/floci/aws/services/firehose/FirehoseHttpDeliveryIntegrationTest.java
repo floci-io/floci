@@ -8,10 +8,12 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.ExtraCaConfigs;
 import io.floci.aws.testing.LocalHttpsServer;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
@@ -28,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.zip.GZIPInputStream;
 
@@ -85,6 +88,63 @@ class FirehoseHttpDeliveryIntegrationTest {
         }
     }
 
+    @Test
+    @Timeout(60)
+    void failedAutomaticFlushCannotRestoreRecordsIntoARecreatedStream(@TempDir Path dir) throws Exception {
+        FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(dir.resolve("ca"));
+        HttpsServer receiver = LocalHttpsServer.issuedBy(ca);
+        CompletableFuture<Void> received = new CompletableFuture<>();
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        receiver.createContext("/", exchange -> {
+            if (received.isDone()) {
+                receive(exchange, false);
+                return;
+            }
+            try (exchange) {
+                requests.add(new Request(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
+                        exchange.getRequestHeaders(), JSON.readTree(exchange.getRequestBody())));
+                received.complete(null);
+                release.join();
+                exchange.sendResponseHeaders(500, -1);
+            }
+        });
+        receiver.start();
+        try (FirehoseHttpDelivery delivery = new FirehoseHttpDelivery(
+                ExtraCaConfigs.config(false, Optional.of(ca.certificatePath().toString())));
+             FirehoseClient client = AwsTestClients.create(FirehoseClient.builder(), "000000000000", Region.US_EAST_1)) {
+            QuarkusMock.installMockForType(delivery, FirehoseHttpDelivery.class);
+            String name = "recreate-" + UUID.randomUUID();
+            String url = LocalHttpsServer.hookUrl(receiver);
+            create(client, name, url, false);
+            try {
+                Record half = Record.builder().data(SdkBytes.fromByteArray(new byte[512 * 1024])).build();
+                List<String> warnings = LogCapture.warnings(LogCapture.capture(FirehoseService.class, () ->
+                        client.putRecordBatch(r -> r.deliveryStreamName(name).records(half, half))));
+                assertTrue(warnings.isEmpty(), "PutRecordBatch must return before the receiver answers");
+                received.get();
+            } finally {
+                client.deleteDeliveryStream(r -> r.deliveryStreamName(name));
+            }
+            create(client, name, url, false);
+            try {
+                Record fresh = Record.builder().data(SdkBytes.fromUtf8String("new")).build();
+                client.putRecordBatch(r -> r.deliveryStreamName(name).records(fresh, fresh));
+                release.complete(null);
+                service.flush("000000000000", "us-east-1", name);
+                assertEquals(2, requests.size());
+                assertEquals(2, requests.getLast().body().path("records").size());
+                assertNotEquals(requests.getFirst().body().path("requestId"), requests.getLast().body().path("requestId"));
+                assertEquals(JSON.readTree("[{\"data\":\"bmV3\"},{\"data\":\"bmV3\"}]"),
+                        requests.getLast().body().path("records"));
+            } finally {
+                client.deleteDeliveryStream(r -> r.deliveryStreamName(name));
+            }
+        } finally {
+            release.complete(null);
+            receiver.stop(0);
+        }
+    }
+
     private void receive(HttpExchange exchange, boolean reject) throws IOException {
         try (exchange) {
             InputStream input = exchange.getRequestBody();
@@ -120,13 +180,7 @@ class FirehoseHttpDeliveryIntegrationTest {
              FirehoseClient client = AwsTestClients.create(FirehoseClient.builder(), "000000000000", Region.US_EAST_1)) {
             String name = "push-" + UUID.randomUUID();
             String url = LocalHttpsServer.hookUrl(receiver) + SUFFIX;
-            String arn = client.createDeliveryStream(r -> r.deliveryStreamName(name)
-                    .httpEndpointDestinationConfiguration(d -> d
-                            .endpointConfiguration(e -> e.url(url).accessKey("receiver-token"))
-                            .requestConfiguration(c -> c.contentEncoding(reject ? "GZIP" : "NONE")
-                                    .commonAttributes(a -> a.attributeName("stage").attributeValue("qa雪")))
-                            .s3Configuration(s -> s.bucketARN("arn:aws:s3:::delivery-backup")
-                                    .roleARN("arn:aws:iam::000000000000:role/delivery")))).deliveryStreamARN();
+            String arn = create(client, name, url, reject);
             try {
                 client.putRecordBatch(r -> r.deliveryStreamName(name).records(
                         Record.builder().data(SdkBytes.fromByteArray(new byte[]{0, -1})).build(),
@@ -134,8 +188,19 @@ class FirehoseHttpDeliveryIntegrationTest {
                 service.flush("000000000000", "us-east-1", name);
                 assertTrue(requests.isEmpty(), "The default client must reject the private CA");
                 QuarkusMock.installMockForType(delivery, FirehoseHttpDelivery.class);
-                for (int i = 0; i < flushes; i++) {
-                    service.flush("000000000000", "us-east-1", name);
+                List<String> messages = LogCapture.formattedFromThisThread(FirehoseService.class, () -> {
+                    for (int i = 0; i < flushes; i++) {
+                        service.flush("000000000000", "us-east-1", name);
+                    }
+                });
+                if (reject) {
+                    assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 307")));
+                    assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 202")));
+                    assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 200 (mismatched request ID)")));
+                    assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 200 (invalid timestamp)")));
+                    assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 200 (invalid response headers)")));
+                    assertFalse(messages.stream().anyMatch(line -> line.contains("receiver-token")
+                            || line.contains(SUFFIX) || line.contains("wrong-id")));
                 }
                 return arn;
             } finally {
@@ -144,5 +209,16 @@ class FirehoseHttpDeliveryIntegrationTest {
         } finally {
             receiver.stop(0);
         }
+    }
+
+    private static String create(FirehoseClient client, String name, String url, boolean reject) {
+        return client.createDeliveryStream(r -> r.deliveryStreamName(name)
+                .httpEndpointDestinationConfiguration(d -> d
+                        .bufferingHints(h -> h.sizeInMBs(1).intervalInSeconds(60))
+                        .endpointConfiguration(e -> e.url(url).accessKey("receiver-token"))
+                        .requestConfiguration(c -> c.contentEncoding(reject ? "GZIP" : "NONE")
+                                .commonAttributes(a -> a.attributeName("stage").attributeValue("qa雪")))
+                        .s3Configuration(s -> s.bucketARN("arn:aws:s3:::delivery-backup")
+                                .roleARN("arn:aws:iam::000000000000:role/delivery")))).deliveryStreamARN();
     }
 }

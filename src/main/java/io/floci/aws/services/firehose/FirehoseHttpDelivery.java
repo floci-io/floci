@@ -72,26 +72,39 @@ class FirehoseHttpDelivery implements AutoCloseable {
 
     void deliver(HttpEndpointDestination destination, String arn, List<byte[]> records, Instant now,
                  String id) throws IOException {
+        String context = "Firehose request " + id;
+        String failure;
         try {
             HttpPost post = request(destination, arn, records, now, id);
-            // A socket timeout alone lets a slow response hold the shared flusher indefinitely.
+            // A socket timeout alone lets a slow response hold the stream indefinitely.
             ScheduledFuture<?> deadline = ForkJoinPool.commonPool().schedule(post::cancel, 3, TimeUnit.MINUTES);
             try (ClassicHttpResponse response = client.executeOpen(null, post, null)) {
                 if (response.getCode() == 413) {
+                    post.cancel();
                     LOG.warnv("Firehose endpoint rejected oversized request {0} for {1} permanently", id, arn);
                     return;
                 }
-                if (acknowledged(response, id)) {
-                    return;
+                context += " received HTTP " + response.getCode();
+                try {
+                    failure = acknowledgementFailure(response, id);
+                } catch (IOException | RuntimeException e) {
+                    post.cancel();
+                    throw e;
+                }
+                if (failure != null) {
+                    // Closing a rejected response can otherwise drain an unbounded body.
+                    post.cancel();
                 }
             } finally {
                 deadline.cancel(false);
             }
         } catch (IOException | RuntimeException e) {
             // The URL, headers and response may contain credentials.
-            throw new IOException("Firehose request " + id + " failed (" + e.getClass().getSimpleName() + ")", e);
+            throw new IOException(context + " (" + e.getClass().getSimpleName() + ")", e);
         }
-        throw new IOException("HTTP endpoint did not acknowledge Firehose request " + id);
+        if (failure != null) {
+            throw new IOException(context + " (" + failure + ")");
+        }
     }
 
     private static HttpPost request(HttpEndpointDestination destination, String arn, List<byte[]> records,
@@ -138,17 +151,23 @@ class FirehoseHttpDelivery implements AutoCloseable {
         return post;
     }
 
-    private static boolean acknowledged(ClassicHttpResponse response, String id) throws IOException {
-        if (response.getCode() != 200 || response.containsHeader("Content-Encoding")
+    private static String acknowledgementFailure(ClassicHttpResponse response, String id) throws IOException {
+        if (response.getCode() != 200) {
+            return "unexpected status";
+        }
+        if (response.containsHeader("Content-Encoding")
                 || !response.containsHeader("Content-Length") || response.getEntity() == null
                 || response.getEntity().getContentLength() > MAX_RESPONSE_BYTES
                 || response.getEntity().getContentLength() <= 0
                 || !ContentType.APPLICATION_JSON.isSameMimeType(ContentType.parse(response.getEntity().getContentType()))) {
-            return false;
+            return "invalid response headers";
         }
         JsonNode answer = JSON.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                 .readTree(response.getEntity().getContent().readNBytes(MAX_RESPONSE_BYTES + 1));
-        return id.equals(answer.path("requestId").asString()) && answer.path("timestamp").isIntegralNumber();
+        if (!id.equals(answer.path("requestId").asString())) {
+            return "mismatched request ID";
+        }
+        return answer.path("timestamp").isIntegralNumber() ? null : "invalid timestamp";
     }
 
     @Override

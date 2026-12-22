@@ -145,7 +145,8 @@ Known deviations from AWS: timestamps are evaluated at flush time instead of the
 `HttpEndpointDestinationUpdate`. `DescribeDeliveryStream` returns `HttpEndpointDestinationDescription`, which
 never includes `AccessKey`. An update replaces the members it names and keeps the rest.
 
-Each flush sends one HTTPS POST to the configured path and query. The
+Each flush sends one HTTPS POST to the configured path and query. Automatic delivery runs
+separately for each HTTP stream so a slow receiver does not delay other streams. The
 [AWS request format](https://docs.aws.amazon.com/firehose/latest/dev/httpdeliveryrequestresponse.html)
 keeps each record separate and encodes its bytes in Base64. Floci sends the stream ARN, request ID,
 protocol version, and any configured access key and common attributes in headers. Set
