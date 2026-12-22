@@ -55,6 +55,19 @@ class AthenaColumnNamesSidecarIntegrationTest {
         assertResult(List.of("_col0"), List.of("2"), "SELECT * FROM (SELECT count(*) FROM " + table + ")");
         assertResult(List.of("_col0"), List.of("2026-01-02"), "SELECT CAST('2026-01-02' AS date)");
         assertResult(List.of("_col0"), List.of("1"), "SELECT 1 UNION ALL SELECT 2 ORDER BY 1 LIMIT 1");
+        assertResult(List.of("_col0"), List.of("1"), "SELECT row_number() OVER w WINDOW w AS ()");
+    }
+
+    @Test
+    void theColumnsOfAQueryAthenaNamesFromOutsideKeepTheirRowsOrder() {
+        String table = "(VALUES (1, 'a'), (3, 'c'), (2, 'b')) AS t (_col0, name)";
+
+        assertResult(List.of("_col0", "_col1"), List.of("1", "1"),
+                "WITH c AS (SELECT 1) SELECT a.*, b.* FROM c a CROSS JOIN c b");
+        assertResult(List.of("_col0"), List.of("-3"), "SELECT -_col0 FROM " + table + " ORDER BY _col0 DESC");
+        assertResult(List.of("_col0", "name", "_col2"), List.of("3", "c", "C"),
+                "SELECT *, upper(name) FROM " + table + " ORDER BY t._col0 DESC -- newest first");
+        assertResult(List.of("_col0"), List.of("_col0"), "SELECT '_col0'");
     }
 
     private void assertResult(List<String> names, List<String> firstRow, String sql) {

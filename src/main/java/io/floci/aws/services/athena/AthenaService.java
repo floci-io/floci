@@ -1557,17 +1557,13 @@ public class AthenaService {
     private String withColumnNames(String query, String setupDdl, String accountId) {
         AthenaColumnNames.Named named = AthenaColumnNames.name(query);
         String duckQuery = TrinoSqlCompatibility.translate(named.sql());
-        if (!named.placeholders()) {
+        if (named.placeholder() == null) {
             return duckQuery;
         }
-        try {
-            return AthenaColumnNames.resolve(duckQuery, duckClient.query("DESCRIBE " + duckQuery, setupDdl, accountId)
-                    .stream().map(column -> String.valueOf(column.get("column_name"))).toList());
-        } catch (RuntimeException e) {
-            // A query the engine refuses fails when it runs, with the engine's own message.
-            LOG.debugv(e, "Could not describe the columns of {0}; leaving the unnamed ones to the engine", query);
-            return TrinoSqlCompatibility.translate(query);
-        }
+        List<String> columns = duckClient.query("DESCRIBE " + duckQuery, setupDdl, accountId).stream()
+                .map(column -> String.valueOf(column.get("column_name")))
+                .toList();
+        return AthenaColumnNames.renamed(TrinoSqlCompatibility.translate(query), columns, named.placeholder());
     }
 
     /**

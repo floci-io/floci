@@ -5,8 +5,6 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AthenaColumnNamesTest {
 
@@ -18,6 +16,8 @@ class AthenaColumnNamesTest {
         assertNamed("SELECT DISTINCT a + b AS \"_col0\" -- total\n FROM t", "SELECT DISTINCT a + b -- total\n FROM t");
         assertNamed("SELECT 1 AS \"_col0\"", "SELECT 1");
         assertNamed("SELECT 'x' AS \"_col0\" LIMIT 1", "SELECT 'x' LIMIT 1");
+        assertNamed("SELECT row_number() OVER w AS \"_col0\" WINDOW w AS ()",
+                "SELECT row_number() OVER w WINDOW w AS ()");
     }
 
     @Test
@@ -58,34 +58,39 @@ class AthenaColumnNamesTest {
     }
 
     @Test
-    void columnsAroundAStarAreNamedOnceTheEngineHasDescribedThem() {
-        AthenaColumnNames.Named named = AthenaColumnNames.name("SELECT t.*, upper(a) FROM t");
+    void theColumnsOfAQueryWithAStarAreNamedFromOutsideOnceDescribed() {
+        AthenaColumnNames.Named named = AthenaColumnNames.name("SELECT t.*, upper(a) FROM t -- all");
 
-        assertTrue(named.placeholders());
-        assertEquals("SELECT t.*, upper(a) AS \"_col2\" FROM t",
-                AthenaColumnNames.resolve(named.sql(), List.of("a", "b", "floci_unnamed_0")));
-        assertFalse(AthenaColumnNames.name("SELECT *, upper(a) AS u FROM t").placeholders());
+        assertEquals("SELECT t.*, upper(a) AS \"floci_unnamed_0\" FROM t -- all", named.sql());
+        assertEquals("SELECT #1 AS \"a\", #2 AS \"b\"\"c\", #3 AS \"_col2\" "
+                        + "FROM (SELECT t.*, upper(a) FROM t -- all\n)",
+                AthenaColumnNames.renamed("SELECT t.*, upper(a) FROM t -- all",
+                        List.of("a", "b\"c", "floci_unnamed_0"), named.placeholder()));
+        assertNamed("SELECT *, upper(a) AS u FROM t", "SELECT *, upper(a) AS u FROM t");
     }
 
     @Test
-    void anUnnamedColumnOfASubqueryIsNamedByItsPlaceInTheStar() {
-        AthenaColumnNames.Named named = AthenaColumnNames.name("SELECT * FROM a CROSS JOIN (SELECT count(*) FROM b)");
-
-        assertTrue(named.placeholders());
-        assertEquals("SELECT * FROM a CROSS JOIN (SELECT count(*) AS \"_col1\" FROM b)",
-                AthenaColumnNames.resolve(named.sql(), List.of("id", "floci_unnamed_0")));
+    void anUnnamedColumnOfASubqueryIsMarkedForTheStarThatPassesItOn() {
+        assertEquals("SELECT * FROM a CROSS JOIN (SELECT count(*) AS \"floci_unnamed_0\" FROM b)",
+                AthenaColumnNames.name("SELECT * FROM a CROSS JOIN (SELECT count(*) FROM b)").sql());
     }
 
     /** An alias {@code _col0} would be what {@code ORDER BY _col0} sorts by, not the table's column. */
     @Test
-    void aNameTheQueryUsesItselfIsNotGivenToAnotherColumn() {
-        assertNamed("SELECT -_col0 FROM t ORDER BY _col0", "SELECT -_col0 FROM t ORDER BY _col0");
-        AthenaColumnNames.Named named = AthenaColumnNames.name("SELECT *, -_col1 FROM t ORDER BY _col1");
-        assertEquals("SELECT *, -_col1 FROM t ORDER BY _col1",
-                AthenaColumnNames.resolve(named.sql(), List.of("a", "floci_unnamed_0")));
+    void aQueryUsingTheNameItselfGetsNoAliasOfThatName() {
+        assertEquals("SELECT -_col0 AS \"floci_unnamed_0\" FROM t ORDER BY _col0",
+                AthenaColumnNames.name("SELECT -_col0 FROM t ORDER BY _col0").sql());
+    }
+
+    @Test
+    void aPlaceholderIsNoNameTheQueryHolds() {
+        AthenaColumnNames.Named named = AthenaColumnNames.name("SELECT *, 1 FROM (SELECT 2 AS Floci_Unnamed_0)");
+
+        assertEquals("floci_unnamed__", named.placeholder());
+        assertEquals("SELECT *, 1 AS \"floci_unnamed__0\" FROM (SELECT 2 AS Floci_Unnamed_0)", named.sql());
     }
 
     private static void assertNamed(String expected, String sql) {
-        assertEquals(new AthenaColumnNames.Named(expected, false), AthenaColumnNames.name(sql));
+        assertEquals(new AthenaColumnNames.Named(expected, null), AthenaColumnNames.name(sql));
     }
 }

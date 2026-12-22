@@ -3,18 +3,21 @@ package io.floci.aws.services.athena;
 import io.floci.aws.services.athena.TrinoSqlCompatibility.Span;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.IntFunction;
 
 /**
  * Names the result columns a query leaves without one as Athena does: {@code _col} and the column's position among all
  * of the query's columns, from zero. DuckDB names them after their expression ({@code count_star()}).
  *
- * <p>An item of the select list has a name when it has an alias or is a column, qualified or not. The position of an
- * item after a {@code *} depends on what the {@code *} stands for, and a {@code *} can also pass on an unnamed column
- * of a subquery, so those items get a placeholder, which {@link #resolve} replaces once the engine has described the
- * query's columns.
+ * <p>An item of the select list has a name when it has an alias or is a column, qualified or not. Where its position
+ * is known, an unnamed one gets its name as an alias. The position of an item after a {@code *} depends on what the
+ * {@code *} stands for, a {@code *} can pass on an unnamed column of a subquery, more than once, and a query can use
+ * the name itself for a table's column, which an alias would hide from its {@code ORDER BY}. The unnamed columns of such
+ * a query get a placeholder, only for the engine to describe, and {@link #renamed} names the columns from outside it.
  */
 final class AthenaColumnNames {
 
@@ -39,10 +42,10 @@ final class AthenaColumnNames {
     }
 
     /**
-     * A query whose unnamed columns are named, or stand under a placeholder until {@link #resolve} when
-     * {@code placeholders} is true.
+     * A query with its unnamed columns named, when {@code placeholder} is null, or else to describe: its unnamed
+     * columns are those whose name starts with {@code placeholder}.
      */
-    record Named(String sql, boolean placeholders) {
+    record Named(String sql, String placeholder) {
     }
 
     private record SelectList(List<Span> unnamed, List<Integer> positions, boolean star) {
@@ -53,54 +56,56 @@ final class AthenaColumnNames {
         List<Span> tokens = TrinoSqlCompatibility.tokens(sql, sql.length());
         int outer = outerSelect(sql, tokens);
         if (outer < 0) {
-            return new Named(sql, false);
+            return new Named(sql, null);
         }
         SelectList list = selectList(sql, tokens, outer);
-        List<Span> unnamed = list.unnamed();
-        if (list.star()) {
-            unnamed = new ArrayList<>();
-            for (int i = 0; i < tokens.size(); i++) {
-                if (isWord(sql, tokens, i, "SELECT")) {
-                    unnamed.addAll(selectList(sql, tokens, i).unnamed());
-                }
-            }
-            unnamed.sort((a, b) -> Integer.compare(a.end(), b.end()));
+        if (!list.star() && list.positions().stream().noneMatch(position -> sql.toLowerCase(Locale.ROOT)
+                .contains(PREFIX + position))) {
+            return new Named(aliased(sql, list.unnamed(), i -> PREFIX + list.positions().get(i)), null);
         }
+        List<Span> unnamed = new ArrayList<>();
+        for (int i = 0; i < tokens.size(); i++) {
+            if (isWord(sql, tokens, i, "SELECT")) {
+                unnamed.addAll(selectList(sql, tokens, i).unnamed());
+            }
+        }
+        if (unnamed.isEmpty()) {
+            return new Named(sql, null);
+        }
+        unnamed.sort(Comparator.comparingInt(Span::end));
+        String placeholder = PLACEHOLDER;
+        while (sql.toLowerCase(Locale.ROOT).contains(placeholder)) {
+            placeholder += "_";
+        }
+        String prefix = placeholder;
+        return new Named(aliased(sql, unnamed, i -> prefix + i), prefix);
+    }
+
+    /** {@code sql} with each of {@code items}, in order, given the alias {@code name} has for its index. */
+    private static String aliased(String sql, List<Span> items, IntFunction<String> name) {
         StringBuilder out = new StringBuilder(sql.length());
         int from = 0;
-        for (int i = 0; i < unnamed.size(); i++) {
-            String name = list.star() ? PLACEHOLDER + i : PREFIX + list.positions().get(i);
-            if (mentions(sql, name)) {
-                continue;
-            }
-            int end = unnamed.get(i).end();
-            out.append(sql, from, end).append(alias(name));
+        for (int i = 0; i < items.size(); i++) {
+            int end = items.get(i).end();
+            out.append(sql, from, end).append(" AS \"").append(name.apply(i)).append('"');
             from = end;
         }
-        return new Named(out.append(sql, from, sql.length()).toString(), list.star() && from > 0);
-    }
-
-    /** {@code sql}, a query with placeholders, with each named by its position in {@code columns}, the query's own. */
-    static String resolve(String sql, List<String> columns) {
-        String resolved = sql;
-        for (int i = 0; i < columns.size(); i++) {
-            if (columns.get(i).startsWith(PLACEHOLDER)) {
-                resolved = resolved.replace(alias(columns.get(i)), mentions(sql, PREFIX + i) ? "" : alias(PREFIX + i));
-            }
-        }
-        return resolved;
-    }
-
-    private static String alias(String name) {
-        return " AS \"" + name + '"';
+        return out.append(sql, from, sql.length()).toString();
     }
 
     /**
-     * Whether the query names a column {@code name} itself, a table's. An alias of that name would take its place in an
-     * {@code ORDER BY}, so the column is left as it is.
+     * {@code query}, in DuckDB's syntax, with its columns named {@code columns}, as described for its {@link Named},
+     * and each unnamed one by its position. DuckDB keeps the order of a subquery's rows.
      */
-    private static boolean mentions(String sql, String name) {
-        return sql.toLowerCase(Locale.ROOT).contains(name);
+    static String renamed(String query, List<String> columns, String placeholder) {
+        StringBuilder out = new StringBuilder("SELECT ");
+        for (int i = 0; i < columns.size(); i++) {
+            String column = columns.get(i).startsWith(placeholder) ? PREFIX + i : columns.get(i);
+            out.append(i == 0 ? "" : ", ").append('#').append(i + 1).append(" AS ")
+                    .append(GlueViewDdlBuilder.quote(column));
+        }
+        // A line break ends a comment on the query's last line.
+        return out.append(" FROM (").append(query).append("\n)").toString();
     }
 
     /** Index of the {@code SELECT} whose list names the query's columns, the first of a set operation; -1 for none. */
@@ -166,6 +171,9 @@ final class AthenaColumnNames {
         }
         if ("FROM".equals(word)) {
             return !isWord(sql, tokens, i - 1, "DISTINCT");
+        }
+        if ("WINDOW".equals(word)) {
+            return isWord(sql, tokens, i + 2, "AS");
         }
         return LIST_END.contains(word) || COUNTED_LIST_END.contains(word) && i + 1 < tokens.size()
                 && (Character.isDigit(first(sql, tokens, i + 1))
