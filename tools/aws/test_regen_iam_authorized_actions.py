@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import copy
 import json
+import shlex
+import subprocess
+import sys
 
 import pytest
 
@@ -582,6 +585,22 @@ def test_a_malformed_record_makes_generation_write_nothing(tmp_path):
     output = tmp_path / "iam-authorized-actions.json"
     assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", no_routes(tmp_path)]) == 2
     assert not output.exists()
+
+
+def test_make_reports_invalid_source_without_claiming_an_outage_or_drift(tmp_path):
+    sources = saved_sources(tmp_path, [MALFORMED])
+    python = tmp_path / "python"
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@" --source-dir {shlex.quote(str(sources))}\n')
+    python.chmod(0o700)
+    result = subprocess.run(
+        ["make", "--no-print-directory", "iam-authorized-actions-verify", f"PYTHON={python}"],
+        cwd=r.REPO_ROOT, text=True, capture_output=True,
+    )
+    assert result.returncode != 0
+    assert "sqs:ChangeMessageVisibilityBatch: 'AuthorizedActions' is not a list" in result.stderr
+    output = result.stdout + result.stderr
+    assert "could not reach" not in output
+    assert "iam-authorized-actions-sync" not in output
 
 
 def test_verify_reports_a_malformed_record_as_an_unreadable_reference(tmp_path):

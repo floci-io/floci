@@ -6040,7 +6040,7 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError) as e:
             # The gate could not run, which CI has to tell apart from having found something
             # invented. ValueError covers a malformed or truncated response as well.
-            print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
+            print(f"error: could not read or validate an IAM authorized actions source: {e}", file=sys.stderr)
             return 2
         untrue, added = verify_against(vendored, upstream)
         named = vendored_sections(documents, page, models, query, upstream, s3_api_permissions)
