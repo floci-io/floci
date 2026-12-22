@@ -1197,6 +1197,183 @@ def service_grants(documents: list[dict], source: dict | None) -> dict[str, dict
             for service, namespaces in sorted(found.items())}
 
 
+def _granted_actions(by_name: dict[str, dict], actions: list[str], where: str) -> list[str] | None:
+    """`actions` as the reference spells them, in their order, a wildcard standing for every action of its namespace
+    it matches in the reference's order; none when the reference gives no document of a namespace they name. An action
+    the reference does not list fails the generation, `where` naming the page that gives it."""
+    spelled: list[str] = []
+    for action in actions:
+        namespace, name = action.split(":", 1)
+        document = by_name.get(namespace.lower())
+        if document is None:
+            return None
+        matched = [entry["Name"] for entry in document.get("Actions") or []
+                   if fnmatch.fnmatchcase(entry.get("Name", "").lower(), name.lower())]
+        if not matched:
+            raise ValueError(f"{where} allows {action}, which the reference does not list")
+        spelled.extend(f"{namespace.lower()}:{each}" for each in matched
+                       if f"{namespace.lower()}:{each}" not in spelled)
+    return spelled
+
+
+def _every_statement_allows(statements: list[list[str]]) -> list[str]:
+    """The actions every one of `statements` allows, in the order of the first: a guide giving several statements a
+    resource's policy may hold for the same call publishes each as enough, so the call needs no more than what they all
+    allow."""
+    return [action for action in statements[0] if all(action in statement for statement in statements[1:])]
+
+
+def _grants_by_namespace(by_name: dict[str, dict], grants: list[dict]) -> dict[str, list[list[str]]]:
+    """The actions of each statement of `grants`, spelled as the reference lists them, by the namespace they name."""
+    found: dict[str, list[list[str]]] = {}
+    for grant in grants:
+        spelled = _granted_actions(by_name, grant["actions"], grant["page"])
+        for namespace in dict.fromkeys(action.split(":", 1)[0] for action in spelled or []):
+            found.setdefault(namespace, []).append([action for action in spelled
+                                                    if action.startswith(namespace + ":")])
+    return found
+
+
+def service_shape_grants(documents: list[dict], source: dict | None,
+                         models: dict[str, dict] | None = None) -> dict[str, dict[str, dict[str, list[str]]]]:
+    """The actions a resource's policy must allow a service for what one of its own requests' structures names, by the
+    service, the botocore shape and the namespace of the resource: what every statement allowing the service on a page
+    the shape's documentation links allows in that namespace (`_every_statement_allows`). botocore's S3Action, a
+    receipt rule's write to an S3 bucket, links "Giving permissions to Amazon SES for email receiving", whose bucket
+    statement allows ses.amazonaws.com s3:PutObject and whose key statements allow it kms:GenerateDataKey* (with
+    kms:Decrypt for a bucket encrypting at rest) and kms:GenerateDataKey and kms:Decrypt: S3Action needs s3:PutObject
+    and kms:GenerateDataKey. The shapes read are those of the clients the reference lists the service's operations for
+    (`models` gives each client's botocore model, read from botocore unless given); a page is matched by its address,
+    an anchor aside."""
+    if not source:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    by_page: dict[str, dict[str, list[dict]]] = {}
+    for grant in source["grants"]:
+        by_page.setdefault(grant["service"], {}).setdefault(grant["page"], []).append(grant)
+    found: dict[str, dict[str, dict[str, list[str]]]] = {}
+    for service, pages in sorted(by_page.items()):
+        document = by_name.get(service)
+        if document is None:
+            continue
+        clients = sorted({client for operation in document.get("Operations") or []
+                          for client in _sdk_clients(service, operation)})
+        if models is None:
+            data, _ = resolve_botocore_data(None)
+            client_models = {client: load_model(latest_model_dir(data, client)) for client in clients
+                             if (data / client).is_dir() and latest_version(data / client) is not None}
+        else:
+            client_models = {client: models[client] for client in clients if client in models}
+        for client in clients:
+            for shape, definition in sorted((client_models.get(client) or {}).get("shapes", {}).items()):
+                linked = {link.split("#", 1)[0] for link in re.findall(r'href="([^"]+)"',
+                                                                         definition.get("documentation") or "")}
+                grants = [grant for page in sorted(linked & set(pages)) for grant in pages[page]]
+                for namespace, statements in sorted(_grants_by_namespace(by_name, grants).items()):
+                    needed = found.setdefault(service, {}).setdefault(shape, {})
+                    needed[namespace] = _every_statement_allows(
+                        ([needed[namespace]] if namespace in needed else []) + statements)
+    # Statements that allow nothing in common give the shape no need in that namespace.
+    kept = {service: {shape: {namespace: actions for namespace, actions in namespaces.items() if actions}
+                      for shape, namespaces in shapes.items() if any(namespaces.values())}
+            for service, shapes in found.items()}
+    return {service: shapes for service, shapes in kept.items() if shapes}
+
+
+def topic_key_grants(documents: list[dict], source: dict | None) -> dict[str, list[str]]:
+    """The actions the key encrypting an SNS topic must allow a service publishing to it, by the service: what the SNS
+    developer guide's statement for AWS services publishing to an encrypted topic allows, and what the statements of
+    the page its table links for the service ("for exact details in each case") allow the service in the namespace of
+    that statement's actions as well (`_every_statement_allows`), in the order of the service's own. SES's page allows kms:GenerateDataKey and
+    kms:Decrypt, SNS's kms:GenerateDataKey* and kms:Decrypt: SES needs kms:GenerateDataKey and kms:Decrypt, the
+    actions SES names when it refuses a topic whose key does not allow them."""
+    topic_keys = (source or {}).get("topicKeys")
+    if not topic_keys:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    generic = _granted_actions(by_name, topic_keys["actions"], topic_keys["page"])
+    if generic is None:
+        return {}
+    namespaces = sorted({action.split(":", 1)[0] for action in generic})
+    found: dict[str, list[str]] = {}
+    for listed in topic_keys["sources"]:
+        for service in listed["principals"]:
+            own = [grant for grant in source["grants"] if grant["service"] == service
+                   and grant["page"] == listed["page"]]
+            by_namespace = _grants_by_namespace(by_name, own)
+            statements = [actions for namespace in namespaces for actions in by_namespace.get(namespace, [])]
+            needed = _every_statement_allows(statements + [generic])
+            if needed:
+                found[service] = needed
+    return dict(sorted(found.items()))
+
+
+def _source_type(by_name: dict[str, dict], arns: list[str]) -> tuple[str, list[str]] | None:
+    """The one resource type of the reference whose ARN formats describe every one of `arns`, with those formats;
+    none when they name no namespace the reference has, or fit several types or none."""
+    fits = []
+    for arn in arns:
+        document = by_name.get(arn.split(":")[2]) if arn.count(":") >= 5 else None
+        fits.append({(document["Name"], each.get("Name")) for each in (document or {}).get("Resources") or []
+                     if any(_fits(arn, arn_format) for arn_format in each.get("ARNFormats") or [])})
+    fitting = set.intersection(*fits) if fits else set()
+    if len(fitting) != 1:
+        return None
+    namespace, kind = fitting.pop()
+    return kind, next(each.get("ARNFormats") for each in by_name[namespace].get("Resources") or []
+                      if each.get("Name") == kind)
+
+
+def service_role_grants(documents: list[dict], source: dict | None) -> dict[str, dict[str, dict]]:
+    """The actions a role a service assumes needs on a resource, by the service, by what the service assumes the
+    role for and by the namespace of the resource, each with the resource type of the reference and its ARN formats:
+    what every statement of the roles' policies the service's guide gives (`rolePolicies`) allows on resources of that
+    type (`_every_statement_allows`). What the service assumes a role for is the type of the `aws:SourceArn` the
+    role's trust names, which a guide gives each role it documents: the SES developer guide's Amazon Data Firehose
+    destination role, trusted for a configuration set, may firehose:PutRecordBatch on its delivery stream; its receipt
+    rule S3 action role is trusted for a receipt rule, Mail Manager's rule action roles for a Mail Manager rule set.
+    A role whose trust names no source, or one of several types or none, gives none. A statement's type is the one,
+    among those the reference gives its actions, every resource it names fits; one naming none, or fitting several or
+    none, gives none."""
+    if not source:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    typed: dict[str, dict[str, dict[str, dict[str, list[list[str]]]]]] = {}
+    sources: dict[str, list[str]] = {}
+    for policy in source.get("rolePolicies") or []:
+        found = _source_type(by_name, policy.get("sources") or [])
+        if found is None:
+            continue
+        sources[found[0]] = found[1]
+        for namespace, statements in _grants_by_namespace(by_name, [policy]).items():
+            resources = by_name[namespace].get("Resources") or []
+            for actions in statements:
+                given = {resource.get("Name") for action in actions
+                         for resource in (_action_and_types(by_name, action)[0] or {}).get("Resources") or []}
+                fits = [{each.get("Name") for each in resources if each.get("Name") in given
+                         and any(_fits(arn, arn_format) for arn_format in each.get("ARNFormats") or [])}
+                        for arn in policy["resources"]]
+                fitting = set.intersection(*fits) if fits else set()
+                if len(fitting) == 1:
+                    typed.setdefault(policy["service"], {}).setdefault(found[0], {}).setdefault(
+                        namespace, {}).setdefault(fitting.pop(), []).append(actions)
+    found_grants: dict[str, dict[str, dict]] = {}
+    for service, by_source in sorted(typed.items()):
+        for source_type, namespaces in sorted(by_source.items()):
+            # Statements that allow nothing in common give the role no need on that type.
+            grants = {namespace: kinds for namespace, kinds in (
+                (namespace, [{"type": kind, "arnFormats": next(each.get("ARNFormats") for each in
+                                                               by_name[namespace].get("Resources") or []
+                                                               if each.get("Name") == kind),
+                              "actions": _every_statement_allows(statements)}
+                             for kind, statements in sorted(kinds.items()) if _every_statement_allows(statements)])
+                for namespace, kinds in sorted(namespaces.items())) if kinds}
+            if grants:
+                found_grants.setdefault(service, {})[source_type] = {"arnFormats": sources[source_type],
+                                                                     "grants": grants}
+    return found_grants
+
+
 def load_response_permissions(source: Path = RESPONSE_PERMISSIONS) -> dict | None:
     """The vendored API reference's response elements returned only with a permission, none when the file is
     missing."""
@@ -4631,6 +4808,9 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         **({"postObject": post} if post else {}),
         **({"postObjectFields": post_fields} if post_fields else {}),
         "serviceGrants": service_grants(documents, load_service_principal_grants()),
+        "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
+        "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
+        "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
                                                               load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
@@ -4891,6 +5071,42 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                            for namespace, actions in namespaces.items()):
             problems.append(f"serviceGrants {service} is not the actions a resource's policy allows the service, by "
                             f"the resource's namespace")
+    for service, shapes in (document.get("serviceShapeGrants") or {}).items():
+        if not NAMESPACE_RE.match(service) or not isinstance(shapes, dict) \
+                or not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", shape) and isinstance(namespaces, dict) and namespaces
+                           and all(NAMESPACE_RE.match(namespace) and isinstance(actions, list) and actions
+                                   and all(ACTION_RE.match(str(action)) and str(action).startswith(namespace + ":")
+                                           for action in actions)
+                                   for namespace, actions in namespaces.items())
+                           for shape, namespaces in shapes.items()):
+            problems.append(f"serviceShapeGrants {service} is not the actions a resource's policy allows the service "
+                            f"for what a botocore shape names, by the resource's namespace")
+    for service, actions in (document.get("topicKeyGrants") or {}).items():
+        if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", service) or not isinstance(actions, list) or not actions \
+                or not all(ACTION_RE.match(str(action)) for action in actions) \
+                or len({str(action).split(":", 1)[0] for action in actions}) != 1:
+            problems.append(f"topicKeyGrants {service} is not the actions, of one namespace, a topic's key allows a "
+                            f"service publishing to it")
+    def _role_grants(namespaces) -> bool:
+        return isinstance(namespaces, dict) and bool(namespaces) and all(
+            NAMESPACE_RE.match(namespace) and isinstance(kinds, list) and kinds
+            and all(isinstance(kind, dict) and set(kind) == {"type", "arnFormats", "actions"}
+                    and _arn_formats(kind["arnFormats"]) and isinstance(kind["actions"], list) and kind["actions"]
+                    and all(ACTION_RE.match(str(action)) and str(action).startswith(namespace + ":")
+                            for action in kind["actions"])
+                    for kind in kinds)
+            for namespace, kinds in namespaces.items())
+
+    def _arn_formats(formats) -> bool:
+        return isinstance(formats, list) and bool(formats) and all(str(arn).startswith("arn:") for arn in formats)
+
+    for service, by_source in (document.get("serviceRoleGrants") or {}).items():
+        if not NAMESPACE_RE.match(service) or not isinstance(by_source, dict) or not by_source \
+                or not all(isinstance(role, dict) and set(role) == {"arnFormats", "grants"}
+                           and _arn_formats(role["arnFormats"]) and _role_grants(role["grants"])
+                           for role in by_source.values()):
+            problems.append(f"serviceRoleGrants {service} is not the actions a role the service assumes needs, by what "
+                            f"it assumes the role for, the namespace and resource type")
     post = document.get("postObject")
     if post is not None and (not isinstance(post, list) or not post
                              or not all(ACTION_RE.match(str(action)) for action in post)):
@@ -5782,6 +5998,9 @@ def main(argv: list[str] | None = None) -> int:
                     **({"postObject": post} if post else {}),
                     **({"postObjectFields": post_fields} if post_fields else {}),
                     "serviceGrants": service_grants(documents, load_service_principal_grants()),
+                    "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
+                    "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
+                    "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(
                         documents, load_elbv2_access_log_delivery(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(

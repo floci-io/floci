@@ -157,6 +157,15 @@ public final class RequestResources {
     }
 
     /**
+     * Whether {@code arn} is one an ARN format of the Service Reference describes
+     * ({@code arn:${Partition}:firehose:${Region}:${Account}:deliverystream/${DeliveryStreamName}}), its partition one
+     * nonempty field, its Region and account each one field, and every other variable a nonempty value.
+     */
+    public static boolean describes(String format, String arn) {
+        return arn != null && RequestResourceMembers.pattern(format).matcher(arn).matches();
+    }
+
+    /**
      * The ARN formats AWS publishes for the resource types an operation acts on, as
      * {@code <namespace>:<Operation>}, with the variables the published formats carry
      * ({@code arn:${Partition}:ssm:${Region}:${Account}:parameter/${FullName}}), each once and in the order the

@@ -6,10 +6,13 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.ses.SesRecipientEvent.Cause;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.EventBridgeDestination;
 import io.floci.aws.services.ses.model.EventDestination;
+import io.floci.aws.services.ses.model.KinesisFirehoseDestination;
 import io.floci.aws.services.ses.model.SnsDestination;
 import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +27,7 @@ import tools.jackson.databind.node.ArrayNode;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -61,19 +65,26 @@ class SesEventPublisherTest {
     private static final String CONFIGURATION_SET_ARN =
             "arn:aws:ses:us-east-1:" + ACCOUNT + ":configuration-set/cs-test";
     private static final String DOMAIN_ARN = "arn:aws:ses:us-east-1:" + ACCOUNT + ":identity/example.com";
+    private static final String KEY_ARN =
+            "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String STREAM_ARN = "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/ses-events";
+    private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/ses-firehose";
 
     @Mock private SnsService snsService;
     @Mock private FirehoseService firehoseService;
     @Mock private EventBridgeService eventBridgeService;
     @Mock private CloudWatchMetricsService cloudWatchMetricsService;
     @Mock private ServiceCallAuthorizer serviceCallAuthorizer;
+    @Mock private KmsService kmsService;
+    @Mock private ServiceRoleAuthorizer serviceRoleAuthorizer;
 
     private SesEventPublisher publisher;
 
     @BeforeEach
     void setUp() {
         publisher = new SesEventPublisher(snsService, firehoseService, eventBridgeService,
-                cloudWatchMetricsService, serviceCallAuthorizer, MAPPER);
+                cloudWatchMetricsService,
+                new SesServiceAccess(snsService, kmsService, serviceCallAuthorizer, serviceRoleAuthorizer), MAPPER);
     }
 
     @Test
@@ -94,6 +105,52 @@ class SesEventPublisherTest {
         publishSendEvent(configurationSetWithSnsDestination(TOPIC_ARN));
 
         verify(snsService, never()).publish(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anSnsEventDestinationWhoseTopicKeyRefusesSesGetsNothing() {
+        when(serviceCallAuthorizer.authorize("ses", "sns:Publish", TOPIC_ARN, CONFIGURATION_SET_ARN, ACCOUNT))
+                .thenReturn(Decision.ALLOW);
+        when(snsService.findTopicKey(TOPIC_ARN)).thenReturn(Optional.of("alias/ses-events"));
+        when(kmsService.findKeyArnOfAccount("alias/ses-events", ACCOUNT, "us-east-1")).thenReturn(Optional.of(KEY_ARN));
+        when(serviceCallAuthorizer.authorize("ses", "kms:GenerateDataKey", KEY_ARN, CONFIGURATION_SET_ARN, ACCOUNT))
+                .thenReturn(Decision.DENY);
+
+        publishSendEvent(configurationSetWithSnsDestination(TOPIC_ARN));
+
+        verify(snsService, never()).publish(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aFirehoseEventDestinationWhoseRoleSesCannotAssumeGetsNothing() {
+        when(serviceRoleAuthorizer.refusal(ROLE_ARN, ACCOUNT, "ses.amazonaws.com", CONFIGURATION_SET_ARN, List.of()))
+                .thenReturn(Optional.of("The role does not trust ses.amazonaws.com."));
+
+        publishSendEvent(configurationSetWithFirehoseDestination());
+
+        verify(firehoseService, never()).putRecord(any(), any(), any(), any());
+    }
+
+    @Test
+    void aFirehoseEventDestinationWhoseRoleMayNotPutRecordsGetsNothing() {
+        when(serviceRoleAuthorizer.refusal(ROLE_ARN, ACCOUNT, "ses.amazonaws.com", CONFIGURATION_SET_ARN, List.of()))
+                .thenReturn(Optional.empty());
+        when(serviceRoleAuthorizer.refusal(ROLE_ARN, ACCOUNT, "ses.amazonaws.com", CONFIGURATION_SET_ARN,
+                List.of(new ServiceRoleAuthorizer.Permission("firehose:PutRecordBatch", STREAM_ARN))))
+                .thenReturn(Optional.of("The role is not authorized."));
+
+        publishSendEvent(configurationSetWithFirehoseDestination());
+
+        verify(firehoseService, never()).putRecord(any(), any(), any(), any());
+    }
+
+    @Test
+    void aFirehoseEventDestinationWhoseRoleSesMayUseGetsTheEvent() {
+        when(serviceRoleAuthorizer.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        publishSendEvent(configurationSetWithFirehoseDestination());
+
+        verify(firehoseService).putRecord(eq(ACCOUNT), eq("us-east-1"), eq("ses-events"), any());
     }
 
     @Test
@@ -233,6 +290,20 @@ class SesEventPublisherTest {
         ed.setEnabled(true);
         ed.setMatchingEventTypes(List.of("SEND"));
         ed.setSnsDestination(snsDestination);
+        ConfigurationSet cs = new ConfigurationSet("cs-test");
+        cs.setEventDestinations(List.of(ed));
+        return cs;
+    }
+
+    private ConfigurationSet configurationSetWithFirehoseDestination() {
+        KinesisFirehoseDestination firehose = new KinesisFirehoseDestination();
+        firehose.setIamRoleArn(ROLE_ARN);
+        firehose.setDeliveryStreamArn(STREAM_ARN);
+        EventDestination ed = new EventDestination();
+        ed.setName("ed-firehose");
+        ed.setEnabled(true);
+        ed.setMatchingEventTypes(List.of("SEND"));
+        ed.setKinesisFirehoseDestination(firehose);
         ConfigurationSet cs = new ConfigurationSet("cs-test");
         cs.setEventDestinations(List.of(ed));
         return cs;

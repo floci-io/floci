@@ -2809,6 +2809,20 @@ public class KmsService implements ResourceProvider {
     }
 
     /**
+     * Whether the key {@code keyArn} names is the AWS managed key of {@code service}: one AWS manages that the alias the
+     * KMS developer guide reserves for the service's key ({@code alias/aws/<service>}) names in the key's account and
+     * Region.
+     */
+    public boolean isAwsManagedKeyOf(String keyArn, String service) {
+        if (!isAwsManagedKey(keyArn)) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        String alias = "alias/" + KmsRequestShapes.managedKeyPolicy().aliasPrefix() + service;
+        return findKeyArnOfAccount(alias, arn.accountId(), arn.region()).filter(keyArn::equals).isPresent();
+    }
+
+    /**
      * Whether the key {@code keyArn} names, read in the account and Region of the ARN, is one KMS uses for a
      * cryptographic request: enabled, neither disabled nor pending deletion, which KMS refuses one with.
      */

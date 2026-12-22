@@ -503,6 +503,50 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * What a receipt rule's actions need a resource's policy to allow SES, as the page botocore's documentation of
+     * each action links gives it, the actions every statement of the page on that namespace has.
+     */
+    @Test
+    void theFileGivesWhatAShapeOfARequestNeedsAResourcePolicyToAllowTheService() {
+        assertEquals(List.of("s3:PutObject"), IamAuthorizedActions.grantedFor("ses", "S3Action", "s3"));
+        assertEquals(List.of("kms:GenerateDataKey"), IamAuthorizedActions.grantedFor("ses", "S3Action", "kms"));
+        assertEquals(List.of("lambda:InvokeFunction"), IamAuthorizedActions.grantedFor("ses", "LambdaAction", "lambda"));
+        assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedFor("ses", "SNSAction", "sns"));
+        assertEquals(List.of(), IamAuthorizedActions.grantedFor("ses", "S3Action", "sqs"));
+        assertEquals(List.of(), IamAuthorizedActions.grantedFor("ses", "BounceAction", "s3"));
+    }
+
+    /** What the key of an encrypted topic must allow SES, as the SES page the SNS guide's table links gives it. */
+    @Test
+    void theFileGivesWhatTheKeyOfAnEncryptedTopicMustAllowAPublishingService() {
+        assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"), IamAuthorizedActions.topicKeyGrantedTo("ses"));
+        assertEquals(List.of(), IamAuthorizedActions.topicKeyGrantedTo("sqs"));
+    }
+
+    /**
+     * What a role SES assumes needs on a resource, by what its trust names SES assuming it for and the resource's type,
+     * as the SES guide gives the role's policy.
+     */
+    @Test
+    void theFileGivesWhatARoleAServiceAssumesForASourceNeedsOnAResourceOfEachType() {
+        String set = "arn:aws:ses:us-east-1:111122223333:configuration-set/events";
+        String stream = "arn:aws:firehose:us-east-1:111122223333:deliverystream/ses-events";
+        assertEquals(List.of("firehose:PutRecordBatch"), IamAuthorizedActions.roleGrantedOn("ses", set, stream));
+        // Mail Manager's rule action roles are trusted for a rule set, not a configuration set: theirs stay theirs.
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantedOn("ses", set, "arn:aws:s3:::inbox"));
+        assertEquals(List.of("s3:ListBucket"), IamAuthorizedActions.roleGrantedOn("ses",
+                "arn:aws:ses:us-east-1:111122223333:mailmanager-rule-set/rs-1", "arn:aws:s3:::inbox"));
+        // The bucket's format describes an object's ARN too, so it is of no one type the guide gives the role.
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantedOn("ses",
+                "arn:aws:ses:us-east-1:111122223333:mailmanager-rule-set/rs-1", "arn:aws:s3:::inbox/mail/1"));
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantedOn("ses", set,
+                "arn:aws:firehose:us-east-1:111122223333:deliverystream/"));
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantedOn("ses",
+                "arn:aws:ses:us-east-1:111122223333:identity/a@example.com", stream));
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantedOn("ses", "not-an-arn", stream));
+    }
+
+    /**
      * The action the S3 API reference says tells a read of a missing object apart: "If you have the s3:ListBucket
      * permission on the bucket, Amazon S3 returns an HTTP status code 404 Not Found error."
      */
