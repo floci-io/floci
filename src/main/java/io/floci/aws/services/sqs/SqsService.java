@@ -2210,6 +2210,11 @@ public class SqsService implements Resettable, ResourceProvider {
         return matching;
     }
 
+    /** The message move task {@code taskHandle} names, as it stands; empty for no such task. */
+    public Optional<MoveTask> moveTask(String taskHandle) {
+        return taskHandle == null ? Optional.empty() : Optional.ofNullable(moveTasksByHandle.get(taskHandle));
+    }
+
     public long cancelMessageMoveTask(String taskHandle, String region) {
         if (taskHandle == null) {
             throw new AwsException("InvalidParameterValue", "TaskHandle is required.", 400);

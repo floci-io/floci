@@ -2068,6 +2068,24 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     }
 
     /**
+     * The application {@code arn} names, as GetApplication's handler finds it for the caller, read in place in the
+     * caller's account: the application as created, with its last update where one was made. Empty for any other ARN
+     * or an application the caller's account does not hold.
+     */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        if (arn == null || !APPLICATION_ARN.matcher(arn).matches()) {
+            return Optional.empty();
+        }
+        String caller = applications instanceof AccountAwareStorageBackend<SsoApplication> aware
+                ? aware.accountId() : null;
+        return AccountAwareStorageBackend.readInAccount(applications, caller, arn)
+                .map(created -> AccountAwareStorageBackend.readInAccount(applicationUpdateOverrides, caller, arn)
+                        .orElse(created))
+                .<Object>map(application -> application);
+    }
+
+    /**
      * The tags held on the instance, permission set, application or trusted token issuer {@code arn} names, as
      * ListTagsForResource reads them: the tags a tagging call left on it, else the resource's own; read in place where
      * the handlers find these resources, by their whole ARN. Empty for an ARN naming nothing stored.

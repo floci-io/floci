@@ -46,6 +46,11 @@ public class ClientVpcs {
         return origin(sources, currentRequestAddress().orElse(null)).agreed();
     }
 
+    /** The VPC of the client at {@code clientAddress}, when one source alone claims it. */
+    public Optional<ClientVpc> of(String clientAddress) {
+        return origin(sources, clientAddress).agreed();
+    }
+
     /** The address the current API request came from ({@link RequestSourceAddress}), empty off a request. */
     public Optional<String> currentRequestAddress() {
         return Optional.ofNullable(RequestSourceAddress.ofCurrent(currentRequest));

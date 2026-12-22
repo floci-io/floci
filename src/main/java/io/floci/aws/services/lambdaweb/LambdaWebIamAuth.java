@@ -3,6 +3,8 @@ package io.floci.aws.services.lambdaweb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -238,7 +240,8 @@ public class LambdaWebIamAuth {
     private static Map<String, List<String>> resourceContext(WebFunctionTarget target) {
         Map<String, List<String>> context = new HashMap<>();
         context.put("lambda:Resource/WebFunctionAuthType", List.of(target.endpoint().authType));
-        target.function().tags.forEach((key, value) -> context.put("aws:ResourceTag/" + key, List.of(value)));
+        String resourceTag = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG);
+        target.function().tags.forEach((key, value) -> context.put(resourceTag + key, List.of(value)));
         return context;
     }
 

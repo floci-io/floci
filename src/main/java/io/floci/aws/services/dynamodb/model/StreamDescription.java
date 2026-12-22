@@ -18,6 +18,7 @@ public class StreamDescription {
     private Instant creationDateTime;
     private String startingSequenceNumber;
     private List<KeySchemaElement> keySchema = List.of();
+    private StreamResourcePolicy resourcePolicy;
 
     public StreamDescription() {}
 
@@ -41,6 +42,9 @@ public class StreamDescription {
 
     public List<KeySchemaElement> getKeySchema() { return keySchema; }
     public void setKeySchema(List<KeySchemaElement> keySchema) { this.keySchema = keySchema; }
+
+    public StreamResourcePolicy getResourcePolicy() { return resourcePolicy; }
+    public void setResourcePolicy(StreamResourcePolicy resourcePolicy) { this.resourcePolicy = resourcePolicy; }
 
     public String getStartingSequenceNumber() { return startingSequenceNumber; }
     public void setStartingSequenceNumber(String startingSequenceNumber) {

@@ -181,9 +181,14 @@ public final class ElastiCacheBackendAcl {
         while ((value = in.read()) != -1 && value != '\r' && response.length() < 4096) {
             response.append((char) value);
         }
-        if (value != '\r' || in.read() != '\n' || !"+OK".contentEquals(response)) {
-            // Never include server responses, access strings or credentials in this error.
-            throw new IOException("Could not establish the backend cache user's permissions");
+        boolean complete = value == '\r' && in.read() == '\n';
+        if (complete && "+OK".contentEquals(response)) {
+            return;
         }
+        // Server errors can echo the command arguments, including credentials.
+        if (complete && "ACL".equals(arguments.getFirst()) && response.toString().startsWith("-ERR unknown command ")) {
+            throw new IOException("Backend ACL command unavailable. Use an ACL-enabled Valkey or Redis 6+ image.");
+        }
+        throw new IOException("Could not establish the backend cache user's permissions");
     }
 }

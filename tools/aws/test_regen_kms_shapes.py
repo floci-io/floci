@@ -179,6 +179,38 @@ def test_the_model_gives_each_string_member_its_length():
     assert document["lengths"]["EnableKey"] == {"KeyId": {"min": 1, "max": 2048}}
 
 
+def test_a_string_member_of_a_structure_the_input_carries_is_named_by_its_path():
+    model = deepcopy(MODEL)
+    model["shapes"]["ListAliasesRequest"]["members"]["Credential"] = {"shape": "CredentialType"}
+    model["shapes"]["CredentialType"] = {"type": "structure", "members": {
+        "AccessKeyId": {"shape": "AccessKeyIdType"}, "Limit": {"shape": "LimitType"}}}
+    model["shapes"]["AccessKeyIdType"] = {"type": "string", "min": 20, "max": 30, "pattern": "^[A-Z2-7]+$"}
+    document: dict = {}
+    k.lengths(model, document)
+    k.patterns(model, document)
+    assert document["lengths"]["ListAliases"]["Credential.AccessKeyId"] == {"min": 20, "max": 30}
+    assert document["patterns"] == {"ListAliases": {"Credential.AccessKeyId": "^[A-Z2-7]+$"}}
+
+
+def test_the_model_gives_each_enum_string_member_its_values():
+    model = deepcopy(MODEL)
+    model["shapes"]["ListAliasesRequest"]["members"]["Connectivity"] = {"shape": "ConnectivityType"}
+    model["shapes"]["ConnectivityType"] = {"type": "string", "enum": ["PUBLIC_ENDPOINT", "VPC_ENDPOINT_SERVICE"]}
+    document: dict = {}
+    k.enums(model, document)
+    assert document["enums"] == {"ListAliases": {"Connectivity": ["PUBLIC_ENDPOINT", "VPC_ENDPOINT_SERVICE"]}}
+
+
+def test_a_string_member_the_model_marks_sensitive_is_listed_by_its_path():
+    model = deepcopy(MODEL)
+    model["shapes"]["ListAliasesRequest"]["members"]["Credential"] = {"shape": "CredentialType"}
+    model["shapes"]["CredentialType"] = {"type": "structure", "members": {"Secret": {"shape": "SecretType"}}}
+    model["shapes"]["SecretType"] = {"type": "string", "min": 43, "sensitive": True}
+    document: dict = {}
+    k.sensitive(model, document)
+    assert document["sensitive"] == {"ListAliases": ["Credential.Secret"]}
+
+
 def test_a_vendored_window_inside_the_members_range_is_kept_with_its_default():
     assert windows([WINDOW])["parameterWindows"] == {
         "ScheduleKeyDeletion": {"PendingWindowInDays": {"min": 7, "max": 30, "default": 30}}}
@@ -194,3 +226,96 @@ def test_a_window_outside_the_members_range_or_a_default_outside_the_window_is_r
         windows([{**WINDOW, "max": 400}])
     with pytest.raises(ValueError, match="defaults to 31, outside what it takes"):
         windows([{**WINDOW, "default": 31}])
+
+
+ALIAS_QUOTA = {"name": "Aliases per KMS key", "value": 50, "appliesTo": "Customer created aliases", "adjustable": True,
+               "operations": ["CreateAlias", "UpdateAlias"]}
+QUOTA_MODEL = {"operations": {
+    "CreateAlias": {"errors": [{"shape": "AlreadyExistsException"}, {"shape": "LimitExceededException"}]},
+    "UpdateAlias": {"errors": [{"shape": "NotFoundException"}, {"shape": "LimitExceededException"}]},
+    "CreateGrant": {"errors": [{"shape": "LimitExceededException"}]}}}
+
+
+def quotas(entries: list[dict], model: dict = QUOTA_MODEL) -> dict:
+    document: dict = {}
+    k.resource_quotas(model, document, entries)
+    return document["resourceQuotas"]
+
+
+def test_each_operation_a_quota_is_met_by_takes_it_and_a_quota_met_by_none_is_left_out():
+    grants = {"name": "Grants per KMS key", "value": 50000, "appliesTo": "Customer managed keys", "adjustable": True,
+              "operations": []}
+    aliases = {"name": "Aliases per KMS key", "value": 50, "appliesTo": "Customer created aliases"}
+    assert quotas([ALIAS_QUOTA, grants]) == {"CreateAlias": aliases, "UpdateAlias": aliases}
+
+
+def test_an_operation_answering_no_limit_error_or_meeting_two_quotas_is_refused():
+    with pytest.raises(ValueError, match="gives no DeleteAlias answering LimitExceededException"):
+        quotas([{**ALIAS_QUOTA, "operations": ["DeleteAlias"]}])
+    refusing = deepcopy(QUOTA_MODEL)
+    refusing["operations"]["UpdateAlias"]["errors"] = [{"shape": "NotFoundException"}]
+    with pytest.raises(ValueError, match="gives no UpdateAlias answering LimitExceededException"):
+        quotas([ALIAS_QUOTA], refusing)
+    with pytest.raises(ValueError, match="says CreateAlias meets the quotas 'Aliases per KMS key' and 'Other'"):
+        quotas([ALIAS_QUOTA, {**ALIAS_QUOTA, "name": "Other", "operations": ["CreateAlias"]}])
+
+
+MANAGED = {"keys": [{"key": "kms:CallerAccount", "callerAccount": True, "row": "x"},
+                    {"key": "kms:EncryptionContextKeys", "row": "y"}],
+           "managedKeys": {
+               "service": "Amazon EBS",
+               "statement": {"Sid": "Allow access through EBS", "Effect": "Allow", "Principal": {"AWS": "*"},
+                             "Condition": {"StringEquals": {"kms:CallerAccount": "111122223333",
+                                                            "kms:ViaService": "ec2.us-west-2.amazonaws.com"}},
+                             "Action": ["kms:Decrypt"], "Resource": "*"},
+               "viaServiceSentence": "All AWS managed keys use a kms:ViaService condition key in their key policy "
+                                     "document. This condition allows the KMS key to be used only for requests that "
+                                     "come from the service that created the KMS key.",
+               "viaServices": [{"service": "Amazon Elastic Block Store (Amazon EBS)",
+                                "viaService": "ec2.AWS_region.amazonaws.com (EBS only)"},
+                               {"service": "Amazon OpenSearch Service",
+                                "viaService": "es.AWS_region.amazonaws.com, aoss.AWS_region.amazonaws.com"},
+                               {"service": "AWS Systems Manager", "viaService": "ssm.AWS_region.amazonaws.com"}],
+               "aliasFormat": "aws/service-name"}}
+
+
+def managed_key_policy(vendored: dict = MANAGED) -> dict:
+    document: dict = {}
+    k.managed_key_policy(document, vendored)
+    return document["managedKeyPolicy"]
+
+
+def test_an_aws_managed_key_s_statement_names_its_caller_s_account_and_its_service_s_via_service_name():
+    assert managed_key_policy() == {
+        "statement": {"Effect": "Allow", "Principal": {"AWS": "*"},
+                      "Condition": {"StringEquals": {"kms:CallerAccount": "${Account}",
+                                                     "kms:ViaService": "${ViaService}"}},
+                      "Action": ["kms:Decrypt"], "Resource": "*"},
+        "aliasPrefix": "aws/",
+        # A ViaService name the table gives one service alone ("(EBS only)") is that service's.
+        "viaServices": {"aoss": "aoss", "ebs": "ec2", "es": "es", "ssm": "ssm"}}
+    # The vendored file is left as it was.
+    assert MANAGED["managedKeys"]["statement"]["Sid"] == "Allow access through EBS"
+
+
+def test_a_statement_or_a_guide_naming_no_caller_s_account_or_no_via_service_name_of_its_table_is_refused():
+    changed = deepcopy(MANAGED)
+    changed["managedKeys"]["viaServiceSentence"] = "AWS managed keys use a condition key."
+    with pytest.raises(ValueError, match="names no key every AWS managed key's policy uses"):
+        managed_key_policy(changed)
+    changed = deepcopy(MANAGED)
+    changed["keys"][0]["callerAccount"] = False
+    with pytest.raises(ValueError, match="holds no one caller's account"):
+        managed_key_policy(changed)
+    changed = deepcopy(MANAGED)
+    del changed["managedKeys"]["statement"]["Condition"]["StringEquals"]["kms:ViaService"]
+    with pytest.raises(ValueError, match="holds no one caller's account and no kms:ViaService"):
+        managed_key_policy(changed)
+    changed = deepcopy(MANAGED)
+    changed["managedKeys"]["statement"]["Condition"]["StringEquals"]["kms:ViaService"] = "rds.us-west-2.amazonaws.com"
+    with pytest.raises(ValueError, match="no ViaService name of the guide's table"):
+        managed_key_policy(changed)
+    changed = deepcopy(MANAGED)
+    changed["managedKeys"]["aliasFormat"] = "service-name"
+    with pytest.raises(ValueError, match="holds no prefix before the service's name"):
+        managed_key_policy(changed)

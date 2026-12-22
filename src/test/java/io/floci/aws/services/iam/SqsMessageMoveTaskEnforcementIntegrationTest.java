@@ -30,6 +30,8 @@ import static org.hamcrest.Matchers.notNullValue;
  * aws/aws-emulator-evaluation-suite), refuses a caller granted sqs:StartMessageMoveTask alone on the dead-letter queue,
  * naming sqs:ReceiveMessage on it, and lets the same call through once the five are granted, sqs:SendMessage on the
  * destination queue alone. The grants name each queue's ARN, so an allowed call is one checked on those queues.
+ * Cancelling needs the same actions of the dead-letter queue, which CancelMessageMoveTask's request names only by the
+ * task's handle: the queue is the task's {@code SourceArn}, as ListMessageMoveTasks describes the task.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -101,6 +103,60 @@ class SqsMessageMoveTaskEnforcementIntegrationTest {
         sqs(reading, "ListMessageMoveTasks", """
                 {"SourceArn": "%s"}""".formatted(queues.deadLetter()))
                 .statusCode(200);
+    }
+
+    @Test
+    void cancellingATaskAloneOnItsDeadLetterQueueIsRefusedOnItsReceiveMessage() {
+        Queues queues = queues();
+        String handle = startedTask(queues);
+        String caller = userWithPolicy(allow("sqs:CancelMessageMoveTask", queues.deadLetter()));
+
+        cancel(caller, handle)
+                .statusCode(400)
+                .body(containsString("not authorized to perform: sqs:ReceiveMessage"));
+    }
+
+    @Test
+    void theGuidesGrantOnTheTasksDeadLetterQueueCancelsIt() {
+        Queues queues = queues();
+        String handle = startedTask(queues);
+        String caller = userWithPolicy(redriveGrant(queues.deadLetter()));
+
+        cancel(caller, handle).statusCode(200);
+    }
+
+    @Test
+    void theGrantOnAnotherQueueDoesNotCancelTheTask() {
+        Queues queues = queues();
+        String handle = startedTask(queues);
+        String caller = userWithPolicy(redriveGrant(queues.destination()));
+
+        cancel(caller, handle)
+                .statusCode(400)
+                .body(containsString("not authorized to perform: sqs:CancelMessageMoveTask"));
+    }
+
+    @Test
+    void aHandleNamingNoTaskIsRefusedToACallerWithoutTheActionBeforeTheTaskIsLookedUp() {
+        String caller = userWithPolicy(allow("sqs:ListQueues", "*"));
+
+        cancel(caller, "bm8tc3VjaC10YXNr")
+                .statusCode(400)
+                .body(containsString("not authorized to perform: sqs:CancelMessageMoveTask"));
+    }
+
+    private String startedTask(Queues queues) {
+        return startMessageMoveTask(ACCOUNT_ID, queues).statusCode(200).extract().path("TaskHandle");
+    }
+
+    private static String redriveGrant(String queue) {
+        return allow("sqs:CancelMessageMoveTask", queue) + "," + allow("sqs:ReceiveMessage", queue) + ","
+                + allow("sqs:DeleteMessage", queue) + "," + allow("sqs:GetQueueAttributes", queue);
+    }
+
+    private static ValidatableResponse cancel(String accessKeyId, String handle) {
+        return sqs(accessKeyId, "CancelMessageMoveTask", """
+                {"TaskHandle": "%s"}""".formatted(handle));
     }
 
     /** A dead-letter queue, a queue whose redrive policy targets it, and a destination queue, by their ARNs. */

@@ -287,7 +287,7 @@ floci:
 
 The `server` field must match the registry hostname as it appears in the image URI (e.g. `myregistry.example.com` for `myregistry.example.com/repo:tag`). The comparison ignores case.
 
-Images without a registry in their reference, such as `ubuntu:22.04` or `floci/floci-ui:0.11.0`, live on Docker Hub. Use `docker.io` as the `server` for them:
+Images without a registry in their reference, such as `ubuntu:22.04` or `floci/floci-ui:0.12.0`, live on Docker Hub. Use `docker.io` as the `server` for them:
 
 ```yaml
 floci:
@@ -401,7 +401,7 @@ A container backing an emulated AWS resource also carries labels tying it back t
 | `io.floci.account` | the resolved account id | The AWS account the resource belongs to |
 | `io.floci.region` | the resolved region | The AWS region the resource belongs to |
 
-This makes `docker ps --filter label=io.floci.resource-id=orders-db-primary` resolve a specific emulated resource to its backing container directly, without inferring it from names or creation order. Applied to RDS, DocDB, ElastiCache (Redis/Valkey and Memcached), MemoryDB, Neptune, MSK, OpenSearch, ECS, EKS, AmazonMQ, MWAA, Kinesis Data Analytics (Flink), Batch, CodeBuild, Lambda, and EC2. ECR's backing registry container carries every label except `io.floci.resource-id`, since it is a shared singleton with no single resource identifier. The EventBridge Pipes Kafka bridge carries only `io.floci` and `io.floci.service=pipes`, since one bridge serves every pipe reading the same cluster. The Docker networks backing EC2 VPCs carry `io.floci`, `io.floci.service=ec2`, `io.floci.resource-id` (the VPC id) and `io.floci.region`.
+This makes `docker ps --filter label=io.floci.resource-id=orders-db-primary` resolve a specific emulated resource to its backing container directly, without inferring it from names or creation order. Applied to RDS, DocDB, ElastiCache (Redis/Valkey and Memcached), MemoryDB, Neptune, MSK, OpenSearch, ECS, EKS, AmazonMQ, MWAA, Kinesis Data Analytics (Flink), Batch, CodeBuild, Lambda, and EC2. ECR's backing registry container carries every label except `io.floci.resource-id`, since it is a shared singleton with no single resource identifier. The EventBridge Pipes Kafka bridge carries only `io.floci` and `io.floci.service=pipes`, since one bridge serves every pipe reading the same cluster. Managed Service for Prometheus's Cortex container carries only `io.floci` and `io.floci.service=aps`, since one container serves every workspace. The Docker networks backing EC2 VPCs carry `io.floci`, `io.floci.service=ec2`, `io.floci.resource-id` (the VPC id) and `io.floci.region`.
 
 The same key set is used by Floci's GCP, Azure and OCI emulators, each with its own scope keys in place of `io.floci.account` and `io.floci.region` (see the [floci-gcp](https://floci.io/floci-gcp/), [floci-az](https://floci.io/floci-az/) and [floci-oci](https://floci.io/floci-oci/) documentation).
 

@@ -330,6 +330,27 @@ def test_a_declared_denial_botocore_gives_no_status_takes_smithys_client_error_d
     assert doc["models"]["signin"]["accessDeniedStatus"] == 400
 
 
+@pytest.mark.parametrize("code, shape, expected", [
+    ("AccessDenied", {"exception": True, "error": {"code": "AccessDenied", "httpStatusCode": 403}}, 403),
+    ("AuthorizationError", {"exception": True, "error": {"code": "AuthorizationError", "httpStatusCode": 403}}, 403),
+    ("AccessDeniedException", {"exception": True, "fault": True, "error": {}}, 500),
+])
+def test_the_access_denied_error_is_read_with_its_code_and_status(code, shape, expected):
+    service = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
+    service["operations"]["GetThing"]["errors"] = [{"shape": code}]
+    service["shapes"] = {code: shape}
+    assert r.access_denied_error(service) == {"code": code, "status": expected}
+
+
+def test_a_model_declaring_two_access_denied_errors_is_refused():
+    service = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
+    service["operations"]["GetThing"]["errors"] = [{"shape": "First"}, {"shape": "Second"}]
+    service["shapes"] = {"First": {"exception": True, "error": {"code": "AccessDenied"}},
+                         "Second": {"exception": True, "error": {"code": "AccessDeniedException"}}}
+    with pytest.raises(SystemExit, match="several access denied errors"):
+        r.access_denied_error(service)
+
+
 def test_a_non_denial_error_does_not_supply_the_denial_status():
     service = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
     service["operations"]["GetThing"]["errors"] = [{"shape": "ValidationException"}]
@@ -856,6 +877,40 @@ def test_a_routed_endpoint_whose_page_names_a_project_header_locates_it_on_every
         "GetAnthropicSessionThread": {"method": "GET", "requestUri": "/anthropic/v1/sessions/{id}/threads/{thread_id}",
                                       "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "id": "{id}",
                                                   "thread_id": "{thread_id}"}}}
+
+
+def managed_agents_tags(*paths: str) -> dict:
+    return {
+        "_source": {"page": MANAGED_AGENTS_PAGE},
+        "endpoint": {"endpointPrefix": "bedrock", "path": "/anthropic/v1"},
+        "project": {"header": "anthropic-workspace-id", "default": {"id": "default"}},
+        "authorized": {"routes": []},
+        "tags": {"rows": [{"name": "Tag an agent or session", "action": "bedrock:TagResource",
+                           "routes": [{"method": "POST", "path": path} for path in paths]}]},
+    }
+
+
+def test_a_routed_tag_row_is_one_operation_whose_routes_each_locate_their_label_as_a_member_of_their_own():
+    routed = r.build_routed(managed_agents_tags("/anthropic/v1/agents/{id}/tags", "/anthropic/v1/sessions/{id}/tags"),
+                            bedrock_models(), Path("/elsewhere/bedrock-managed-agents-routes.json"))
+
+    # The first route is the operation's, the other its alternative; each locates {id} by its collection, so the
+    # resources of a request tell an agent's from a session's.
+    assert routed["operations"] == {"TagResource": {
+        "method": "POST", "requestUri": "/anthropic/v1/agents/{id}/tags",
+        "located": {"agents_id": "{id}", "anthropic_workspace_id": "^anthropic-workspace-id"},
+        "alternatives": [{"requestUri": "/anthropic/v1/sessions/{id}/tags",
+                          "located": {"anthropic_workspace_id": "^anthropic-workspace-id", "sessions_id": "{id}"}}]}}
+
+
+@pytest.mark.parametrize(("paths", "message"), [
+    # A label of one of several routes after another label, and two routes locating a label alike.
+    (("/anthropic/v1/agents/{id}/tags", "/anthropic/v1/sessions/{session}/{id}/tags"), "follows no literal segment"),
+    (("/anthropic/v1/agents/{id}/tags", "/anthropic/v1/agents/{id}/labels"), "locate a label alike"),
+])
+def test_a_routed_tag_row_whose_routes_cannot_be_told_apart_is_refused(paths, message):
+    with pytest.raises(SystemExit, match=message):
+        r.build_routed(managed_agents_tags(*paths), bedrock_models(), Path("/elsewhere/routes.json"))
 
 
 @pytest.mark.parametrize(("source", "models", "message"), [

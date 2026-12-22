@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * ListResolverEndpoints and ListResolverRuleAssociations model {@code Filters}, {@code MaxResults}
+ * ListResolverEndpoints, ListResolverRules and ListResolverRuleAssociations model {@code Filters}, {@code MaxResults}
  * and {@code NextToken} as their sibling listings do, so a filter narrows the records to those
  * matching every one of them, and a page size ends the list with a token.
  */
@@ -30,6 +30,7 @@ class Route53ResolverListingIntegrationTest {
     private static final String REGION = "eu-central-1";
     private static final String ENDPOINTS = "ResolverEndpoints";
     private static final String ASSOCIATIONS = "ResolverRuleAssociations";
+    private static final String RULES = "ResolverRules";
     private static final String AUTH_HEADER = "AWS4-HMAC-SHA256 Credential=AKID/20260101/" + REGION
             + "/route53resolver/aws4_request";
 
@@ -86,22 +87,9 @@ class Route53ResolverListingIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         List<String> created = List.of(createEndpoint("page-a-" + suffix, "INBOUND", 2),
                 createEndpoint("page-b-" + suffix, "INBOUND", 2), createEndpoint("page-c-" + suffix, "INBOUND", 2));
-        String[] threeNames = {"page-a-" + suffix, "page-b-" + suffix, "page-c-" + suffix};
         try {
-            JsonPath firstPage = page("ListResolverEndpoints", maxResults(2), filter("Name", threeNames));
-            List<String> first = firstPage.getList(ENDPOINTS + ".Id", String.class);
-            assertEquals(2, first.size(), "MaxResults did not end the page: " + first);
-            String token = firstPage.getString("NextToken");
-            assertTrue(token != null && !token.isBlank(), "a second page was there, but no token named it");
-
-            JsonPath secondPage = page("ListResolverEndpoints", nextToken(token), filter("Name", threeNames));
-            List<String> rest = secondPage.getList(ENDPOINTS + ".Id", String.class);
-            assertEquals(1, rest.size(), "the last page did not hold the record left over: " + rest);
-            assertNull(secondPage.getString("NextToken"), "the last page still asked to be continued");
-
-            Set<String> seen = new HashSet<>(first);
-            seen.addAll(rest);
-            assertEquals(Set.copyOf(created), seen, "the pages did not cover the three endpoints");
+            assertPagesTwoThenOne("ListResolverEndpoints", ENDPOINTS, created,
+                    filter("Name", "page-a-" + suffix, "page-b-" + suffix, "page-c-" + suffix));
         } finally {
             created.forEach(Route53ResolverListingIntegrationTest::deleteEndpoint);
         }
@@ -115,15 +103,26 @@ class Route53ResolverListingIntegrationTest {
             raw("ListResolverEndpoints", "{\"Filters\":" + filters + "}").statusCode(400)
                     .body("__type", equalTo("InvalidParameterException"));
         }
-        for (String maxResults : new String[] {"0", "101", "1.5", "true", "\"1\""}) {
-            raw("ListResolverEndpoints", "{\"MaxResults\":" + maxResults + "}").statusCode(400)
-                    .body("__type", equalTo("InvalidParameterException"))
-                    .body("message", equalTo("MaxResults must be an integer between 1 and 100"));
+        assertRefusesMalformedPageKnobs("ListResolverEndpoints");
+    }
+
+    @Test
+    void listResolverRulesPagesWithMaxResultsAndNextToken() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        List<String> created = List.of(createRule("rule-a-" + suffix, "a-" + suffix + ".example.com"),
+                createRule("rule-b-" + suffix, "b-" + suffix + ".example.com"),
+                createRule("rule-c-" + suffix, "c-" + suffix + ".example.com"));
+        try {
+            assertPagesTwoThenOne("ListResolverRules", RULES, created,
+                    filter("Name", "rule-a-" + suffix, "rule-b-" + suffix, "rule-c-" + suffix));
+        } finally {
+            created.forEach(Route53ResolverListingIntegrationTest::deleteRule);
         }
-        raw("ListResolverEndpoints", "{\"NextToken\":\"no-such-token\"}").statusCode(400)
-                .body("__type", equalTo("InvalidNextTokenException"))
-                // AWS names the token it could not read and says its version is invalid.
-                .body("message", equalTo("[RSLVR-00302] Invalid next token: \"no-such-token\", invalid version."));
+    }
+
+    @Test
+    void listResolverRulesRefusesMalformedPageKnobs() {
+        assertRefusesMalformedPageKnobs("ListResolverRules");
     }
 
     @Test
@@ -207,6 +206,36 @@ class Route53ResolverListingIntegrationTest {
             deleteRule(rule);
             endpoints.forEach(Route53ResolverListingIntegrationTest::deleteEndpoint);
         }
+    }
+
+    /** Three records under {@code byName}: a first page of two with a token, a last page of one, and every record once. */
+    private static void assertPagesTwoThenOne(String action, String member, List<String> created, String byName) {
+        JsonPath firstPage = page(action, maxResults(2), byName);
+        List<String> first = firstPage.getList(member + ".Id", String.class);
+        assertEquals(2, first.size(), "MaxResults did not end the page: " + first);
+        String token = firstPage.getString("NextToken");
+        assertTrue(token != null && !token.isBlank(), "a second page was there, but no token named it");
+
+        JsonPath secondPage = page(action, nextToken(token), byName);
+        List<String> rest = secondPage.getList(member + ".Id", String.class);
+        assertEquals(1, rest.size(), "the last page did not hold the record left over: " + rest);
+        assertNull(secondPage.getString("NextToken"), "the last page still asked to be continued");
+
+        Set<String> seen = new HashSet<>(first);
+        seen.addAll(rest);
+        assertEquals(Set.copyOf(created), seen, "the pages did not cover the three records");
+    }
+
+    private static void assertRefusesMalformedPageKnobs(String action) {
+        for (String maxResults : new String[] {"0", "101", "1.5", "true", "\"1\""}) {
+            raw(action, "{\"MaxResults\":" + maxResults + "}").statusCode(400)
+                    .body("__type", equalTo("InvalidParameterException"))
+                    .body("message", equalTo("MaxResults must be an integer between 1 and 100"));
+        }
+        raw(action, "{\"NextToken\":\"no-such-token\"}").statusCode(400)
+                .body("__type", equalTo("InvalidNextTokenException"))
+                // AWS names the token it could not read and says its version is invalid.
+                .body("message", equalTo("[RSLVR-00302] Invalid next token: \"no-such-token\", invalid version."));
     }
 
     private static String createEndpoint(String name, String direction, int ipCount) {

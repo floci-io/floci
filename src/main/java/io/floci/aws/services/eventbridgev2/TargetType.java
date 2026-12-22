@@ -3,6 +3,7 @@ package io.floci.aws.services.eventbridgev2;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 
@@ -10,9 +11,9 @@ import java.util.Arrays;
 import java.util.Optional;
 
 enum TargetType {
-    QUEUE("sqs", "SqsParameters", 10, 10, SqsService.AWS_MAXIMUM_MESSAGE_SIZE * 95L / 100, "sqs:SendMessageBatch"),
-    TOPIC("sns", "SnsParameters", 10, 10, SnsService.DEFAULT_MAX_MESSAGE_SIZE * 95L / 100, "sns:PublishBatch"),
-    FUNCTION("lambda", "LambdaParameters", 100, 10, Long.MAX_VALUE, "lambda:Invoke"),
+    QUEUE("sqs", "SqsParameters", 10, 10, SqsService.AWS_MAXIMUM_MESSAGE_SIZE * 95L / 100, null),
+    TOPIC("sns", "SnsParameters", 10, 10, SnsService.DEFAULT_MAX_MESSAGE_SIZE * 95L / 100, null),
+    FUNCTION("lambda", "LambdaParameters", 100, 10, Long.MAX_VALUE, null),
     BUS("events", "EventBusV2Parameters", 100, 100, RawEvents.MAX_TOTAL_BYTES * 95L / 100, "events:PutRawEvents"),
     CLASSIC_BUS("events", null, 10, 10, Long.MAX_VALUE, "events:PutEvents"),
     UNIVERSAL("events", "UniversalTargetParameters", 500, 500, Long.MAX_VALUE, null);
@@ -25,7 +26,7 @@ enum TargetType {
     private final int maxBatchSizeLimit;
     private final int defaultMaxBatchSize;
     private final long maxBatchBytes;
-    /** The call a delivery makes to the target, as {@code <namespace>:<Operation>}. */
+    /** The call a delivery makes to the target, as {@code <namespace>:<Operation>}, where the guide names none. */
     private final String operation;
 
     TargetType(String service, String parametersBlock, int maxBatchSizeLimit, int defaultMaxBatchSize,
@@ -38,11 +39,17 @@ enum TargetType {
         this.operation = operation;
     }
 
+    /**
+     * The call a delivery makes to the target, as {@code <namespace>:<Operation>}: the one the EventBridge user guide's
+     * page on the target names, by the service its ARN names ({@link IamAuthorizedActions#subscriberDelivery}), else
+     * the one given here.
+     */
     String operation() {
-        if (operation == null) {
-            throw new IllegalStateException(this + " has no single operation");
+        if (operation != null) {
+            return operation;
         }
-        return operation;
+        return IamAuthorizedActions.subscriberDelivery().call(service)
+                .orElseThrow(() -> new IllegalStateException(this + " has no single operation"));
     }
 
     String parametersBlock() {

@@ -727,9 +727,10 @@ For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyC
   policies are the IAM filter's to check when IAM enforcement is on. A snapshot carrying a `KmsKeyId`, which in
   Floci is a copy made into another Region under a snapshot copy grant, also needs `kms:Decrypt` on that key under
   IAM enforcement, from the key policy and the caller's own policies, with `kms:ViaService` as
-  `redshift.<region>.amazonaws.com`, unless the grant was made without a key, whose copies use the AWS managed
-  `alias/aws/redshift` and need nothing from KMS. KMS grants are not evaluated, and a snapshot copied to another
-  Region is shared only through the Region it was taken in.
+  `redshift.<region>.amazonaws.com`. A grant made without a key copies under the AWS managed `alias/aws/redshift`,
+  whose key policy lets every principal of the account use it through Redshift, so the caller needs no
+  `kms:Decrypt` of its own unless its policies explicitly deny it. KMS grants are not evaluated, and a snapshot
+  copied to another Region is shared only through the Region it was taken in.
 - `AWS::Redshift::ClusterSecurityGroup` is accepted as metadata: Floci does not emulate the legacy EC2-Classic security group model.
 
 ## Configuration

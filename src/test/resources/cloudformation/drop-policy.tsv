@@ -136,6 +136,7 @@ AWS::EC2::EIP	Tags	clear	only the keys the stack wrote
 AWS::EC2::EgressOnlyInternetGateway	Tags	clear	only the keys the stack wrote
 AWS::EC2::EgressOnlyInternetGateway	VpcId	create-only	a drop is refused
 AWS::EC2::Instance	AvailabilityZone	create-only	a drop differs from the declared value, so the instance is replaced
+AWS::EC2::Instance	BlockDeviceMappings	keep:read only when an instance launches
 AWS::EC2::Instance	IamInstanceProfile	clear	the profile is disassociated, unless a launch template still supplies one, which takes its place
 AWS::EC2::Instance	ImageId	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different image, which replaces it
 AWS::EC2::Instance	InstanceType	default:t3.micro	when no launch template supplies a type
@@ -166,6 +167,7 @@ AWS::EC2::PrefixList	Tags	clear	only the keys the stack wrote
 AWS::EC2::RouteTable	Tags	clear	only the keys the stack wrote
 AWS::EC2::RouteTable	VpcId	create-only	a drop is refused
 AWS::EC2::Subnet	AvailabilityZone	create-only	a drop is read as no preference and the subnet is kept
+AWS::EC2::Subnet	AvailabilityZoneId	create-only	a drop is read as no preference and the subnet is kept
 AWS::EC2::Subnet	CidrBlock	create-only	a drop never matches the stored block, so the subnet is replaced
 AWS::EC2::Subnet	MapPublicIpOnLaunch	default:false
 AWS::EC2::Subnet	Tags	clear	only the keys the stack wrote

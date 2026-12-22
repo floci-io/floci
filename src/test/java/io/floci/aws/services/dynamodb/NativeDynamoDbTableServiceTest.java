@@ -107,7 +107,7 @@ class NativeDynamoDbTableServiceTest {
         return new CreateTableRequest(TABLE,
                 new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                 new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
-                throughput, List.of(), List.of(), List.of(), Map.of(), settings, null);
+                throughput, List.of(), List.of(), List.of(), Map.of(), settings, null, null);
     }
 
     private static CreateTableRequest createRequestWithGsi(TableSettings settings) {
@@ -118,7 +118,7 @@ class NativeDynamoDbTableServiceTest {
         return new CreateTableRequest(TABLE,
                 new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                 new ArrayList<>(List.of(new AttributeDefinition("id", "S"), new AttributeDefinition("category", "S"))),
-                new Throughput(5L, 5L), new ArrayList<>(List.of(gsi)), List.of(), List.of(), Map.of(), settings, null);
+                new Throughput(5L, 5L), new ArrayList<>(List.of(gsi)), List.of(), List.of(), Map.of(), settings, null, null);
     }
 
     private static UpdateTableRequest updateRequest(List<GsiThroughputUpdate> gsiUpdates,
@@ -191,7 +191,7 @@ class NativeDynamoDbTableServiceTest {
         CreateTableRequest request = new CreateTableRequest(TABLE,
                 new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                 new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
-                null, List.of(), List.of(), List.of(), tags, settings, null);
+                null, List.of(), List.of(), List.of(), tags, settings, null, null);
 
         TableDefinition created = tableService.createTable(request, "ACTIVE", REGION);
 

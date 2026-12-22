@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -23,11 +24,18 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ecr.EcrClient;
+import software.amazon.awssdk.services.ecr.model.ImageTagAlreadyExistsException;
+import software.amazon.awssdk.services.ecr.model.ImageTagMutability;
+import software.amazon.awssdk.services.ecr.model.ImageTagMutabilityExclusionFilter;
+import software.amazon.awssdk.services.ecr.model.Repository;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -38,6 +46,7 @@ import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -273,6 +282,83 @@ class EcrImagePushApiDockerIntegrationTest {
                 .body("failures[0].failureCode", equalTo("ImageNotFound"));
     }
 
+    private String configOnlyManifest() {
+        return """
+                {
+                  "schemaVersion": 2,
+                  "mediaType": "%s",
+                  "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "size": %d, "digest": "%s"},
+                  "layers": []
+                }""".formatted(DOCKER_MANIFEST, config.length, configDigest);
+    }
+
+    @Test
+    @Order(0)
+    void tagExclusionsApplyToSdkAndRegistryWrites() throws Exception {
+        String name = repo + "-exclusions";
+        ImageTagMutabilityExclusionFilter filter = ImageTagMutabilityExclusionFilter.builder()
+                .filterType("WILDCARD").filter("dev.*").build();
+        try (EcrClient client = AwsTestClients.create(EcrClient.builder(), "test", Region.US_EAST_1)) {
+            Repository createdRepo = client.createRepository(r -> r.repositoryName(name)
+                    .imageTagMutability(ImageTagMutability.IMMUTABLE_WITH_EXCLUSION)
+                    .imageTagMutabilityExclusionFilters(filter)).repository();
+            try {
+                String upload = initiate(name);
+                part(name, upload, 0, config).statusCode(200);
+                complete(name, upload, configDigest).statusCode(200);
+                String first = configOnlyManifest();
+                checkTagWrites(client, name, first, "devX1", false);
+                checkTagWrites(client, name, first, "dev.1", true);
+                assertEquals(List.of(filter), createdRepo.imageTagMutabilityExclusionFilters());
+                assertTagSettings(client, name, ImageTagMutability.IMMUTABLE_WITH_EXCLUSION, List.of(filter));
+
+                ImageTagMutabilityExclusionFilter release = filter.toBuilder().filter("release").build();
+                assertEquals(List.of(release), client.putImageTagMutability(r -> r.repositoryName(name)
+                        .imageTagMutability(ImageTagMutability.MUTABLE_WITH_EXCLUSION)
+                        .imageTagMutabilityExclusionFilters(release)).imageTagMutabilityExclusionFilters());
+                assertTagSettings(client, name, ImageTagMutability.MUTABLE_WITH_EXCLUSION, List.of(release));
+                checkTagWrites(client, name, first, "release", false);
+                checkTagWrites(client, name, first, "release-candidate", true);
+
+                client.putImageTagMutability(r -> r.repositoryName(name).imageTagMutability(ImageTagMutability.MUTABLE));
+                assertTagSettings(client, name, ImageTagMutability.MUTABLE, List.of());
+                checkTagWrites(client, name, first, "latest", true);
+                client.putImageTagMutability(r -> r.repositoryName(name).imageTagMutability(ImageTagMutability.IMMUTABLE));
+                assertTagSettings(client, name, ImageTagMutability.IMMUTABLE, List.of());
+                checkTagWrites(client, name, first, "dev.2", false);
+            } finally {
+                client.deleteRepository(r -> r.repositoryName(name).force(true));
+            }
+        }
+    }
+
+    private static void assertTagSettings(EcrClient client, String name, ImageTagMutability mode,
+                                          List<ImageTagMutabilityExclusionFilter> filters) {
+        Repository repository = client.describeRepositories(r -> r.repositoryNames(name)).repositories().getFirst();
+        assertEquals(mode, repository.imageTagMutability());
+        assertEquals(filters, repository.imageTagMutabilityExclusionFilters());
+    }
+
+    private void checkTagWrites(EcrClient client, String name, String first, String tag, boolean mutable) throws Exception {
+        String second = first.replace("[]", "[ ]");
+        client.putImage(r -> r.repositoryName(name).imageTag(tag).imageManifest(first));
+        if (mutable) {
+            client.putImage(r -> r.repositoryName(name).imageTag(tag).imageManifest(second));
+        } else {
+            assertThrows(ImageTagAlreadyExistsException.class,
+                    () -> client.putImage(r -> r.repositoryName(name).imageTag(tag).imageManifest(second)));
+        }
+        String host = "000000000000.dkr.ecr.us-east-1.localhost";
+        String path = "/v2/" + name + "/manifests/" + tag;
+        assertEquals(mutable ? second : first, registryGet(host, path, DOCKER_MANIFEST).body().toString());
+        Fetched pushed = registryRequest(host, path, HttpMethod.PUT, null, mutable ? first : second);
+        assertEquals(mutable ? 201 : 400, pushed.statusCode());
+        if (!mutable) {
+            assertTrue(pushed.body().toString().contains("TAG_INVALID"), pushed.body().toString());
+        }
+        assertEquals(first, registryGet(host, path, DOCKER_MANIFEST).body().toString());
+    }
+
     @Test
     @Order(9)
     void anImmutableTagIsWrittenOnce() {
@@ -320,13 +406,7 @@ class EcrImagePushApiDockerIntegrationTest {
         String upload = initiate(untaggedRepo);
         part(untaggedRepo, upload, 0, config).statusCode(200);
         complete(untaggedRepo, upload, configDigest).statusCode(200);
-        String bare = """
-                {
-                  "schemaVersion": 2,
-                  "mediaType": "%s",
-                  "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "size": %d, "digest": "%s"},
-                  "layers": []
-                }""".formatted(DOCKER_MANIFEST, config.length, configDigest);
+        String bare = configOnlyManifest();
         String bareDigest = "sha256:" + Digests.sha256Hex(bare.getBytes(StandardCharsets.UTF_8));
         call("PutImage", "{\"repositoryName\":\"" + untaggedRepo + "\",\"imageManifest\":" + Json.encode(bare) + "}")
                 .statusCode(200).body("image.imageId.imageDigest", equalTo(bareDigest));
@@ -351,13 +431,7 @@ class EcrImagePushApiDockerIntegrationTest {
             String upload = initiate(OTHER_ACCOUNT, otherRepo);
             part(OTHER_ACCOUNT, otherRepo, upload, 0, config).statusCode(200);
             complete(OTHER_ACCOUNT, otherRepo, upload, configDigest).statusCode(200);
-            String first = """
-                    {
-                      "schemaVersion": 2,
-                      "mediaType": "%s",
-                      "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "size": %d, "digest": "%s"},
-                      "layers": []
-                    }""".formatted(DOCKER_MANIFEST, config.length, configDigest);
+            String first = configOnlyManifest();
             String host = OTHER_ACCOUNT + ".dkr.ecr.us-east-1.localhost";
             String path = "/v2/" + otherRepo + "/manifests/v1";
 

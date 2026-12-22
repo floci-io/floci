@@ -142,6 +142,19 @@ public final class RequestShapeCheck {
             RequestShapeCheck.check(model, input, request, messages);
         }
 
+        /**
+         * Checks {@code request} against the input shape of {@code operation} where the vendored model has the
+         * operation, and passes it where it does not: a handler answers an operation its service does not have itself,
+         * as one it does not support.
+         */
+        public void checkKnown(String operation, JsonNode request) {
+            RequestShapeModel loaded = model();
+            String input = loaded.operations().get(operation);
+            if (input != null) {
+                RequestShapeCheck.check(loaded, input, request, messages);
+            }
+        }
+
         private RequestShapeModel model() {
             RequestShapeModel loaded = model;
             if (loaded == null) {
@@ -156,6 +169,27 @@ public final class RequestShapeCheck {
             return loaded;
         }
     }
+
+    /**
+     * The wording of a JSON deserializer whose own has not been measured, which checks a boolean member's scalar alone:
+     * a {@code SerializationException} naming the JSON token it could not convert, as KMS's JSON 1.1 deserializer was
+     * measured to word a number, a list and a structure given for a boolean ("NUMBER_VALUE can not be converted to a
+     * Boolean", {@link JsonBooleanCoercion#fromJson}) and as the REST JSON deserializers of API Gateway and SES v2 were
+     * measured to answer. A structure, list or map of the wrong kind is refused too; any other scalar is left to the
+     * operation. A service using it says so in its documentation as Floci's reading.
+     */
+    public static final Messages UNMEASURED_WORDING = new Messages(
+            "SerializationException",
+            "Start of structure or map found where not expected.",
+            "Start of list found where not expected",
+            ByPosition.same("Expected null"),
+            ByPosition.same("Expected list or null"),
+            ByPosition.same("Expected map or null"),
+            "%s can not be converted to a %s",
+            false,
+            null,
+            null,
+            Set.of("boolean"));
 
     private static final Map<String, String> TARGETS = Map.of("string", "String", "integer", "Integer",
             "long", "Long", "double", "Double", "timestamp", "Date", "boolean", "Boolean", "blob", "Blob");

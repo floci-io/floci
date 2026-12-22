@@ -13,6 +13,7 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.VendoredPatterns;
 import io.floci.aws.services.kms.model.KmsAlias;
+import io.floci.aws.services.kms.model.KmsCustomKeyStore;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
@@ -26,9 +27,13 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.*;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 
@@ -38,12 +43,15 @@ public class KmsJsonHandler {
     private final KmsService service;
     private final ObjectMapper objectMapper;
     private final RegionResolver regionResolver;
+    private final KmsCustomKeyStoreService customKeyStores;
 
     @Inject
-    public KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver) {
+    public KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
+                          KmsCustomKeyStoreService customKeyStores) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.regionResolver = regionResolver;
+        this.customKeyStores = customKeyStores;
     }
 
     /**
@@ -114,6 +122,12 @@ public class KmsJsonHandler {
             case "GetParametersForImport" -> handleGetParametersForImport(request, region);
             case "ImportKeyMaterial" -> handleImportKeyMaterial(request, region);
             case "DeleteImportedKeyMaterial" -> handleDeleteImportedKeyMaterial(request, region);
+            case "CreateCustomKeyStore" -> handleCreateCustomKeyStore(request, region);
+            case "UpdateCustomKeyStore" -> handleUpdateCustomKeyStore(request, region);
+            case "ConnectCustomKeyStore" -> handleConnectCustomKeyStore(request, region);
+            case "DisconnectCustomKeyStore" -> handleDisconnectCustomKeyStore(request, region);
+            case "DeleteCustomKeyStore" -> handleDeleteCustomKeyStore(request, region);
+            case "DescribeCustomKeyStores" -> handleDescribeCustomKeyStores(request, region);
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                     .build();
@@ -184,7 +198,7 @@ public class KmsJsonHandler {
         response.set("ReplicaKeyMetadata", addKeyMetadata(replica));
         response.put("ReplicaPolicy", replica.getPolicy());
         ArrayNode replicaTags = response.putArray("ReplicaTags");
-        addTags(replicaTags, replica);
+        addTags(replicaTags, replica.getTags().entrySet());
         return Response.ok(response).build();
     }
 
@@ -657,14 +671,24 @@ public class KmsJsonHandler {
      * The string {@code member} of {@code operation}'s request, null where it has none and the model does not require
      * it, refused as KMS refuses it: a JSON value other than a string with SerializationException, and with
      * ValidationException one the model requires and the request lacks, or one outside the length or the pattern the
-     * model gives the member, each violation listed.
+     * model gives the member, or outside its enum, each violation listed. A member of a structure the request carries
+     * is named by its path, such as {@code XksProxyAuthenticationCredential.AccessKeyId}, and a member the model marks
+     * sensitive is refused without its value.
      */
     private static String stringMember(String operation, String member, JsonNode request) {
-        String name = Character.toLowerCase(member.charAt(0)) + member.substring(1);
-        JsonNode node = request.path(member);
+        List<String> names = new ArrayList<>();
+        JsonNode node = request;
+        for (String segment : member.split("\\.")) {
+            names.add(Character.toLowerCase(segment.charAt(0)) + segment.substring(1));
+            node = node.path(segment);
+        }
+        String name = String.join(".", names);
+        SmithyValidationErrors.Violations form = KmsRequestShapes.sensitive(operation, member)
+                ? SmithyValidationErrors.Violations.WITHOUT_VALUES
+                : SmithyValidationErrors.Violations.QUOTED;
         if (node.isMissingNode() || node.isNull()) {
             if (KmsRequestShapes.requires(operation, member)) {
-                throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(name));
+                throw SmithyValidationErrors.validationException(form.notNull(name));
             }
             return null;
         }
@@ -673,23 +697,115 @@ public class KmsJsonHandler {
                     400);
         }
         String value = node.stringValue(null);
-        String violation = "Value '" + value + "' at '" + name + "' failed to satisfy constraint: Member must ";
-        KmsRequestShapes.Range length = KmsRequestShapes.length(operation, member);
-        String pattern = KmsRequestShapes.pattern(operation, member);
         List<String> violations = new ArrayList<>();
-        if (value.length() < length.min()) {
-            violations.add(violation + "have length greater than or equal to " + length.min());
+        int characters = value.codePointCount(0, value.length());
+        Optional<KmsRequestShapes.Range> length = KmsRequestShapes.lengthIfModeled(operation, member);
+        if (length.isPresent() && characters < length.get().min()) {
+            violations.add(form.constraint(name, value,
+                    "Member must have length greater than or equal to " + length.get().min()));
         }
-        if (value.length() > length.max()) {
-            violations.add(violation + "have length less than or equal to " + length.max());
+        if (length.isPresent() && characters > length.get().max()) {
+            violations.add(form.constraint(name, value,
+                    "Member must have length less than or equal to " + length.get().max()));
         }
-        if (!VendoredPatterns.compile(pattern).matcher(value).matches()) {
-            violations.add(violation + "satisfy regular expression pattern: " + pattern);
+        Optional<String> pattern = KmsRequestShapes.patternIfModeled(operation, member);
+        if (pattern.isPresent() && !VendoredPatterns.compile(pattern.get()).matcher(value).matches()) {
+            violations.add(form.constraint(name, value,
+                    "Member must satisfy regular expression pattern: " + pattern.get()));
+        }
+        List<String> allowed = KmsRequestShapes.enumValues(operation, member);
+        if (!allowed.isEmpty() && !allowed.contains(value)) {
+            violations.add(form.constraint(name, value, "Member must satisfy enum value set: " + allowed));
         }
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }
         return value;
+    }
+
+    private Response handleCreateCustomKeyStore(JsonNode request, String region) {
+        String operation = "CreateCustomKeyStore";
+        String id = customKeyStores.create(new KmsCustomKeyStoreService.CreateRequest(
+                stringMember(operation, "CustomKeyStoreName", request),
+                stringMember(operation, "CustomKeyStoreType", request),
+                stringMember(operation, "XksProxyConnectivity", request),
+                stringMember(operation, "XksProxyUriEndpoint", request),
+                stringMember(operation, "XksProxyUriPath", request),
+                xksCredential(operation, request)), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("CustomKeyStoreId", id);
+        return Response.ok(response).build();
+    }
+
+    private Response handleUpdateCustomKeyStore(JsonNode request, String region) {
+        String operation = "UpdateCustomKeyStore";
+        customKeyStores.update(new KmsCustomKeyStoreService.UpdateRequest(
+                stringMember(operation, "CustomKeyStoreId", request),
+                stringMember(operation, "NewCustomKeyStoreName", request),
+                stringMember(operation, "XksProxyConnectivity", request),
+                stringMember(operation, "XksProxyUriEndpoint", request),
+                stringMember(operation, "XksProxyUriPath", request),
+                xksCredential(operation, request)), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    /** The proxy credential of {@code operation}'s request, null where it gives none, each member checked. */
+    private static XksProxyClient.Credential xksCredential(String operation, JsonNode request) {
+        JsonNode credential = request.path("XksProxyAuthenticationCredential");
+        if (credential.isMissingNode() || credential.isNull()) {
+            return null;
+        }
+        if (!credential.isObject()) {
+            throw new AwsException("SerializationException", credential.isArray()
+                    ? "Start of list found where not expected" : jsonToken(credential) + " can not be converted to a "
+                    + "structure", 400);
+        }
+        return new XksProxyClient.Credential(
+                stringMember(operation, "XksProxyAuthenticationCredential.AccessKeyId", request),
+                stringMember(operation, "XksProxyAuthenticationCredential.RawSecretAccessKey", request));
+    }
+
+    private Response handleConnectCustomKeyStore(JsonNode request, String region) {
+        customKeyStores.connect(stringMember("ConnectCustomKeyStore", "CustomKeyStoreId", request), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDisconnectCustomKeyStore(JsonNode request, String region) {
+        customKeyStores.disconnect(stringMember("DisconnectCustomKeyStore", "CustomKeyStoreId", request), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDeleteCustomKeyStore(JsonNode request, String region) {
+        customKeyStores.delete(stringMember("DeleteCustomKeyStore", "CustomKeyStoreId", request), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDescribeCustomKeyStores(JsonNode request, String region) {
+        String operation = "DescribeCustomKeyStores";
+        KmsService.Page<KmsCustomKeyStore> page = customKeyStores.describe(
+                stringMember(operation, "CustomKeyStoreId", request),
+                stringMember(operation, "CustomKeyStoreName", request), region, marker(request),
+                limit(operation, request));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode array = response.putArray("CustomKeyStores");
+        for (KmsCustomKeyStore store : page.items()) {
+            ObjectNode entry = array.addObject();
+            entry.put("CustomKeyStoreId", store.customKeyStoreId());
+            entry.put("CustomKeyStoreName", store.customKeyStoreName());
+            entry.put("ConnectionState", store.connectionState());
+            if (store.connectionErrorCode() != null) {
+                entry.put("ConnectionErrorCode", store.connectionErrorCode());
+            }
+            entry.put("CreationDate", store.creationDate());
+            entry.put("CustomKeyStoreType", store.customKeyStoreType());
+            ObjectNode proxy = entry.putObject("XksProxyConfiguration");
+            proxy.put("Connectivity", store.connectivity());
+            proxy.put("AccessKeyId", store.accessKeyId());
+            proxy.put("UriEndpoint", store.uriEndpoint());
+            proxy.put("UriPath", store.uriPath());
+        }
+        putTruncation(response, page);
+        return Response.ok(response).build();
     }
 
     private Response handleListAliases(JsonNode request, String region) {
@@ -771,15 +887,11 @@ public class KmsJsonHandler {
 
     private Response handleListResourceTags(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
-        KmsKey key = service.describeKey(keyId, region);
+        KmsService.Page<Map.Entry<String, String>> page = service.listResourceTags(
+                keyId, region, marker(request), limit("ListResourceTags", request));
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode array = response.putArray("Tags");
-        key.getTags().forEach((k, v) -> {
-            ObjectNode tag = array.addObject();
-            tag.put("TagKey", k);
-            tag.put("TagValue", v);
-        });
-        response.put("Truncated", false);
+        addTags(response.putArray("Tags"), page.items());
+        putTruncation(response, page);
         return Response.ok(response).build();
     }
 
@@ -876,19 +988,24 @@ public class KmsJsonHandler {
 
     private Response handleGetKeyRotationStatus(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
-        boolean enabled = service.getKeyRotationStatus(keyId, region);
+        KmsService.KeyRotationStatus status = service.getKeyRotationStatus(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("KeyRotationEnabled", enabled);
+        response.put("KeyId", status.keyArn());
+        response.put("KeyRotationEnabled", status.enabled());
+        if (status.enabled()) {
+            response.put("RotationPeriodInDays", status.rotationPeriodInDays());
+            response.put("NextRotationDate", status.nextRotationDate() / 1000.0);
+        }
         return Response.ok(response).build();
     }
 
     private Response handleEnableKeyRotation(JsonNode request, String region) {
-        JsonNode rotationPeriod = request.path("RotationPeriodInDays");
-        if (rotationPeriod.isNumber()) {
+        Integer rotationPeriodInDays = integer(request, "RotationPeriodInDays");
+        if (rotationPeriodInDays != null) {
             KmsRequestShapes.Range range = KmsRequestShapes.range("EnableKeyRotation", "RotationPeriodInDays");
-            validateRange("rotationPeriodInDays", JsonNodes.asInt(rotationPeriod, 0), range.min(), range.max());
+            validateRange("rotationPeriodInDays", rotationPeriodInDays, range.min(), range.max());
         }
-        service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), region);
+        service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), rotationPeriodInDays, region);
         return Response.ok().build();
     }
 
@@ -1152,12 +1269,12 @@ public class KmsJsonHandler {
         return configuration;
     }
 
-    private static void addTags(ArrayNode array, KmsKey key) {
-        key.getTags().forEach((keyName, value) -> {
+    private static void addTags(ArrayNode array, Iterable<Map.Entry<String, String>> tags) {
+        for (Map.Entry<String, String> entry : tags) {
             ObjectNode tag = array.addObject();
-            tag.put("TagKey", keyName);
-            tag.put("TagValue", value);
-        });
+            tag.put("TagKey", entry.getKey());
+            tag.put("TagValue", entry.getValue());
+        }
     }
 
     private ObjectNode errorResponse(String code, String message) {

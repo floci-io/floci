@@ -347,6 +347,31 @@ class ResourceGroupsTaggingServiceTest {
     }
 
     @Test
+    void getTagValuesRejectsAMissingKey() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        service.tagResources(List.of(INSTANCE_ARN), Map.of("sk", "sv"), REGION);
+
+        AwsException e = assertThrows(AwsException.class, () -> service.getTagValues(null, null, 0, REGION));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("1 validation error detected: Value null at 'key' failed to satisfy constraint: "
+                + "Member must not be null", e.getMessage());
+    }
+
+    @Test
+    void getTagValuesTakesAKeyOfUpTo128Characters() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        String longest = "k".repeat(128);
+        service.tagResources(List.of(INSTANCE_ARN), Map.of(longest, "lv"), REGION);
+
+        assertEquals(List.of("lv"), arns(service.getTagValues(longest, null, 0, REGION).items()));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.getTagValues(longest + "k", null, 0, REGION));
+        assertEquals("ValidationException", e.getErrorCode());
+    }
+
+    @Test
     void paginationSpansStoreAndProviderEntries() {
         ResourceGroupsTaggingService service = service(List.of(
                 provider(resource(QUEUE_ARN, "sqs:queue", Map.of("k", "v")))), List.of());
@@ -871,5 +896,28 @@ class ResourceGroupsTaggingServiceTest {
             regions.add(region);
             untagged.put(arn, List.copyOf(tagKeys));
         }
+    }
+
+    @Test
+    void moveResourceTagsMovesTheMappingAndHoldsTheLockTagWritesTake() throws Exception {
+        ResourceGroupsTaggingService service = new ResourceGroupsTaggingService(null);
+        service.tagResources(List.of("arn:old"), Map.of("a", "1"), "us-east-1");
+        service.tagResources(List.of("arn:new"), Map.of("b", "2"), "us-east-1");
+
+        Thread mover = new Thread(() -> service.moveResourceTags("arn:old", "arn:new", "us-east-1"));
+        synchronized (service) {
+            mover.start();
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (mover.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            // A write that holds the monitor finishes before the move reads, so it cannot be lost.
+            assertEquals(Thread.State.BLOCKED, mover.getState());
+            service.tagResources(List.of("arn:old"), Map.of("late", "3"), "us-east-1");
+        }
+        mover.join(5_000);
+
+        assertEquals(Map.of("b", "2", "a", "1", "late", "3"), service.getTagsForResource("us-east-1", "arn:new"));
+        assertEquals(Map.of(), service.getTagsForResource("us-east-1", "arn:old"));
     }
 }

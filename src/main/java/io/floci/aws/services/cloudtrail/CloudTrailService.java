@@ -7,6 +7,8 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -61,7 +63,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     /** What a trail's ARN resource starts with, its name following. */
     private static final String TRAIL_RESOURCE = "trail/";
     /** The global key a session's source identity is carried as ({@link IamService.CallerArns#carriedKeys}). */
-    private static final String SOURCE_IDENTITY_KEY = "aws:SourceIdentity";
+    private static final String SOURCE_IDENTITY_KEY = IamGlobalConditionKeys.key(ValueSource.SOURCE_IDENTITY);
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
     static final long MAX_PENDING_BYTES_PER_TRAIL = 4L * 1024L * 1024L;
 

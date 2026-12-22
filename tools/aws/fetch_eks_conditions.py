@@ -49,6 +49,8 @@ MEMBER_RE = re.compile(r"^[a-z][A-Za-z0-9]*$")
 # `username` of the access entry requests.
 PHRASES = {"access entry type": "type", "Kubernetes username": "username"}
 KEY_RE = re.compile(r"^eks:[A-Za-z]+$")
+# The separators of a list of names in a key's row: "Available during A, B, and C operations".
+SEPARATOR_RE = re.compile(r",? and |, ")
 
 
 def text(fragment: str) -> str:

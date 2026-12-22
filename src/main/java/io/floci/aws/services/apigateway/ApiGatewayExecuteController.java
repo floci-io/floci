@@ -24,6 +24,7 @@ import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.services.apigateway.ApiGatewayService.StageWithResponseCache;
@@ -65,8 +66,22 @@ import io.floci.aws.services.sqs.SqsQueryHandler;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
-import jakarta.ws.rs.core.*;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.OPTIONS;
+import jakarta.ws.rs.PATCH;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -277,8 +292,85 @@ public class ApiGatewayExecuteController {
         return apiGatewayV2Service.hasWebSocketApi(apiId);
     }
 
-    private String decodeConnectionId(String rawConnectionId) {
-        return URLDecoder.decode(rawConnectionId, StandardCharsets.UTF_8);
+    /**
+     * The connection a call to the {@code @connections} API names: its path after {@code @connections/}, as the path
+     * parameter holds it, unescaped once from the wire. The IAM check names that same id, so a call is checked on the
+     * connection it acts on; unescaping it again would act on another than the one checked.
+     */
+    private static String connectionId(String proxy) {
+        return proxy.substring(CONNECTIONS_PREFIX.length());
+    }
+
+    /**
+     * The answer to a call to a WebSocket API's {@code @connections} API that is refused, or null when it may run.
+     * A call through the default execute-api endpoint of an API that disabled it is answered as the endpoint's host
+     * answers it ({@link ApiGatewayExecuteApiHostFilter}), {@code 404}, whatever IAM would say: the developer guide
+     * disables it "To ensure that clients can access your API only by using a custom domain name", so a call through
+     * a custom domain mapped to the API goes on. The developer guide says "These requests use IAM authorization, so
+     * you must sign them with Signature Version 4 (SigV4)": with IAM enforcement on, the request's signature is
+     * verified as an {@code AWS_IAM} route's, and the signing caller's own policies must allow the action the generated
+     * tables give that API on the call's ARN, in the API's account and Region. A refused call is answered {@code 403}
+     * {@code ForbiddenException}, as the API Gateway Management API models it. Nothing is checked with IAM enforcement
+     * off.
+     */
+    private Response connectionsRefusal(String httpMethod, String apiId, String stageName, String proxy,
+                                        HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+        if (routeContext.mappedDomain() == null && apiGatewayV2Service.webSocketApiEndpointDisabled(apiId)) {
+            return executeApiEndpointDisabled();
+        }
+        if (resourcePolicy == null || !resourcePolicy.enforces()) {
+            return null;
+        }
+        ExecuteApiSigV4Authorizer.Result signed =
+                sigV4Authorizer.authorize(httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
+        if (!signed.authorized()) {
+            LOG.debugv("@connections call to API {0} refused: {1} ({2})", apiId, signed.failure(), signed.detail());
+            return connectionsForbidden();
+        }
+        ApiGatewayV2Service.ApiOwner owner = apiGatewayV2Service.findApiOwner(apiId).orElse(null);
+        if (owner == null) {
+            return connectionsForbidden();
+        }
+        String refusal = resourcePolicy.connectionsRefusal(regionResolver.partitionForRegion(owner.region()),
+                owner.region(), owner.accountId(), apiId, stageName, httpMethod, proxy,
+                AccountResolver.SIGV4_SCHEME + " Credential=" + signed.credential());
+        if (refusal != null) {
+            LOG.debugv("@connections call to API {0} refused: {1}", apiId, refusal);
+            return connectionsForbidden();
+        }
+        return null;
+    }
+
+    /** The answer to a call through the default execute-api endpoint of an API that disabled it. */
+    private Response executeApiEndpointDisabled() {
+        return Response.status(Response.Status.NOT_FOUND)
+                .entity(jsonMessage("Not Found"))
+                .type(MediaType.APPLICATION_JSON).build();
+    }
+
+    private static Response connectionsForbidden() {
+        return Response.status(403)
+                .entity(new AwsErrorResponse("ForbiddenException", "Forbidden"))
+                .type(MediaType.APPLICATION_JSON)
+                .build();
+    }
+
+    /**
+     * Whether the connection is one of the API and stage the call names: a client connects to a stage of an API, and
+     * the developer guide builds a connection's callback URL from that API's domain and that stage. Another API's or
+     * another stage's connection is answered as an unknown one, {@code 410} {@code GoneException}, so a caller allowed
+     * on one API or stage cannot manage another's connections through it.
+     */
+    private boolean connectionOf(String apiId, String stageName, String connectionId) {
+        ConnectionInfo info = webSocketConnectionManager.getConnectionInfo(connectionId);
+        return info != null && apiId.equals(info.getApiId()) && stageName.equals(info.getStageName());
+    }
+
+    private static Response connectionGone() {
+        return Response.status(410)
+                .entity(new AwsErrorResponse("GoneException", "GoneException"))
+                .type(MediaType.APPLICATION_JSON)
+                .build();
     }
 
     /** Maximum payload size for @connections POST (128 KB, matching AWS limit). */
@@ -295,20 +387,14 @@ public class ApiGatewayExecuteController {
             webSocketConnectionManager.sendMessage(connectionId, new String(body, StandardCharsets.UTF_8));
             return Response.ok().build();
         } catch (IllegalStateException e) {
-            return Response.status(410)
-                    .entity(new AwsErrorResponse("GoneException", "GoneException"))
-                    .type(MediaType.APPLICATION_JSON)
-                    .build();
+            return connectionGone();
         }
     }
 
     private Response handleGetConnectionInfo(String connectionId) {
         ConnectionInfo info = webSocketConnectionManager.getConnectionInfo(connectionId);
         if (info == null) {
-            return Response.status(410)
-                    .entity(new AwsErrorResponse("GoneException", "GoneException"))
-                    .type(MediaType.APPLICATION_JSON)
-                    .build();
+            return connectionGone();
         }
         String connectedAt = Instant.ofEpochMilli(info.getConnectedAt()).toString();
         String lastActiveAt = Instant.ofEpochMilli(info.getLastActiveAt()).toString();
@@ -325,10 +411,7 @@ public class ApiGatewayExecuteController {
             webSocketConnectionManager.closeConnection(connectionId);
             return Response.noContent().build();
         } catch (IllegalStateException e) {
-            return Response.status(410)
-                    .entity(new AwsErrorResponse("GoneException", "GoneException"))
-                    .type(MediaType.APPLICATION_JSON)
-                    .build();
+            return connectionGone();
         }
     }
 
@@ -340,8 +423,13 @@ public class ApiGatewayExecuteController {
                               @PathParam("stageName") String stageName,
                               @PathParam("proxy") String proxy) {
         if (isWebSocketConnectionRequest(apiId, proxy)) {
-            String connectionId = decodeConnectionId(proxy.substring(CONNECTIONS_PREFIX.length()));
-            return handleGetConnectionInfo(connectionId);
+            Response refused = connectionsRefusal("GET", apiId, stageName, proxy, headers, uriInfo, null);
+            if (refused != null) {
+                return refused;
+            }
+            String connectionId = connectionId(proxy);
+            return connectionOf(apiId, stageName, connectionId) ? handleGetConnectionInfo(connectionId)
+                    : connectionGone();
         }
         return dispatch("GET", apiId, stageName, proxy, headers, uriInfo, null);
     }
@@ -355,8 +443,13 @@ public class ApiGatewayExecuteController {
                                @PathParam("proxy") String proxy,
                                byte[] body) {
         if (isWebSocketConnectionRequest(apiId, proxy)) {
-            String connectionId = decodeConnectionId(proxy.substring(CONNECTIONS_PREFIX.length()));
-            return handlePostToConnection(connectionId, body);
+            Response refused = connectionsRefusal("POST", apiId, stageName, proxy, headers, uriInfo, body);
+            if (refused != null) {
+                return refused;
+            }
+            String connectionId = connectionId(proxy);
+            return connectionOf(apiId, stageName, connectionId) ? handlePostToConnection(connectionId, body)
+                    : connectionGone();
         }
         return dispatch("POST", apiId, stageName, proxy, headers, uriInfo, body);
     }
@@ -381,8 +474,13 @@ public class ApiGatewayExecuteController {
                                  @PathParam("proxy") String proxy,
                                  byte[] body) {
         if (isWebSocketConnectionRequest(apiId, proxy)) {
-            String connectionId = decodeConnectionId(proxy.substring(CONNECTIONS_PREFIX.length()));
-            return handleDeleteConnection(connectionId);
+            Response refused = connectionsRefusal("DELETE", apiId, stageName, proxy, headers, uriInfo, body);
+            if (refused != null) {
+                return refused;
+            }
+            String connectionId = connectionId(proxy);
+            return connectionOf(apiId, stageName, connectionId) ? handleDeleteConnection(connectionId)
+                    : connectionGone();
         }
         return dispatch("DELETE", apiId, stageName, proxy, headers, uriInfo, body);
     }
@@ -580,7 +678,8 @@ public class ApiGatewayExecuteController {
         }
 
         // 2. Request validation
-        Response validationResponse = validateRequest(scope, region, apiId, method, headers, uriInfo, body);
+        Response validationResponse = validateRequest(scope, region, apiId, method, headers, uriInfo, body,
+                matched.getPath(), path);
         if (validationResponse != null) return validationResponse;
 
         Integration integration = method.getMethodIntegration();
@@ -638,10 +737,12 @@ public class ApiGatewayExecuteController {
     }
 
     /**
-     * The message the REST API's resource policy refuses this call with, or null when it may run. The policy is
-     * asked about a method that authenticated its caller by signature, and about one that authenticates nobody,
-     * whose caller is anonymous even when the request is signed; a method behind a Lambda or Cognito authorizer is
-     * left to that authorizer. The method's ARN names the verb of the request, also on an {@code ANY} method.
+     * The message this call is refused with, or null when it may run: by the REST API's resource policy, and on a
+     * method that authenticated its caller by signature by the caller's own policies as well, which alone decide for
+     * an API without a resource policy. The policy is asked about a method that authenticated its caller by
+     * signature, and about one that authenticates nobody, whose caller is anonymous even when the request is signed;
+     * a method behind a Lambda or Cognito authorizer is left to that authorizer. The method's ARN names the verb of
+     * the request, also on an {@code ANY} method.
      * {@code verifiedCredential} is the credential the signature check of an {@code AWS_IAM} method verified, the
      * only caller the policy is asked about: the request is not read for one again.
      */
@@ -848,7 +949,7 @@ public class ApiGatewayExecuteController {
             String source = mappings == null ? null : mappings.get(param);
             List<String> values;
             if (source == null) {
-                String value = cacheKeyParameterValue(param, scope.headers(), scope.uriInfo(), resource.getPath(), path);
+                String value = methodRequestValue(param, scope.headers(), scope.uriInfo(), resource.getPath(), path);
                 values = value == null ? null : List.of(value);
             } else {
                 values = resolveRequestParameter(source, scope, gatewayRequestPathParams(scope),
@@ -898,8 +999,12 @@ public class ApiGatewayExecuteController {
         return segment.replace("~", "~0").replace("/", "~1");
     }
 
-    private String cacheKeyParameterValue(String param, HttpHeaders headers, UriInfo uriInfo,
-                                          String resourcePath, String path) {
+    /**
+     * The value a request gives the method request parameter {@code param} ({@code method.request.querystring.*},
+     * {@code .header.*} or {@code .path.*}), as a cache key and the request validator read it, or null.
+     */
+    private String methodRequestValue(String param, HttpHeaders headers, UriInfo uriInfo,
+                                      String resourcePath, String path) {
         if (param.startsWith("method.request.querystring.")) {
             return ResteasyRequests.queryParameters(uriInfo)
                     .getFirst(param.substring("method.request.querystring.".length()));
@@ -1329,8 +1434,36 @@ public class ApiGatewayExecuteController {
         return null;
     }
 
+    /**
+     * The names of the required request parameters a request lacks, in the order the method lists them, which AWS
+     * answers in one message (measured, us-east-1). A query parameter that is absent or empty ({@code ?q},
+     * {@code ?q=}) is missing, though one of a single space is not; a header that is absent, empty or only
+     * whitespace is missing; and so is a path variable the request leaves empty or the resource does not have.
+     */
+    private List<String> missingRequiredParameters(Map<String, Boolean> parameters, HttpHeaders headers,
+                                                   UriInfo uriInfo, String resourcePath, String requestPath) {
+        List<String> missing = new ArrayList<>();
+        if (parameters == null) {
+            return missing;
+        }
+        for (Map.Entry<String, Boolean> entry : parameters.entrySet()) {
+            String key = entry.getKey();
+            String location = ApiGatewayService.REQUEST_PARAMETER_PREFIXES.stream()
+                    .filter(key::startsWith).findFirst().orElse(null);
+            if (!Boolean.TRUE.equals(entry.getValue()) || location == null) {
+                continue;
+            }
+            String value = methodRequestValue(key, headers, uriInfo, resourcePath, requestPath);
+            if (value == null || ("method.request.header.".equals(location) ? value.isBlank() : value.isEmpty())) {
+                missing.add(key.substring(location.length()));
+            }
+        }
+        return missing;
+    }
+
     private Response validateRequest(GatewayResponseScope scope, String region, String apiId, MethodConfig method,
-                                      HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+                                      HttpHeaders headers, UriInfo uriInfo, byte[] body, String resourcePath,
+                                      String requestPath) {
         String validatorId = method.getRequestValidatorId();
         if (validatorId == null) return null;
 
@@ -1343,27 +1476,11 @@ public class ApiGatewayExecuteController {
 
         // Validate request parameters
         if (validator.isValidateRequestParameters()) {
-            Map<String, Boolean> requiredParams = method.getRequestParameters();
-            if (requiredParams != null) {
-                MultivaluedMap<String, String> queryParams = ResteasyRequests.queryParameters(uriInfo);
-                for (Map.Entry<String, Boolean> entry : requiredParams.entrySet()) {
-                    if (!Boolean.TRUE.equals(entry.getValue())) continue;
-                    String paramKey = entry.getKey();
-                    // Format: method.request.querystring.name or method.request.header.name
-                    if (paramKey.startsWith("method.request.querystring.")) {
-                        String name = paramKey.substring("method.request.querystring.".length());
-                        if (!queryParams.containsKey(name) || queryParams.getFirst(name) == null) {
-                            return gatewayResponse(scope, GatewayResponseType.BAD_REQUEST_PARAMETERS, 400,
-                                    "Missing required request parameter in QUERY_STRING: '" + name + "'");
-                        }
-                    } else if (paramKey.startsWith("method.request.header.")) {
-                        String name = paramKey.substring("method.request.header.".length());
-                        if (headers.getHeaderString(name) == null) {
-                            return gatewayResponse(scope, GatewayResponseType.BAD_REQUEST_PARAMETERS, 400,
-                                    "Missing required request parameter in HEADER: '" + name + "'");
-                        }
-                    }
-                }
+            List<String> missing = missingRequiredParameters(method.getRequestParameters(), headers, uriInfo,
+                    resourcePath, requestPath);
+            if (!missing.isEmpty()) {
+                return gatewayResponse(scope, GatewayResponseType.BAD_REQUEST_PARAMETERS, 400,
+                        "Missing required request parameters: [" + String.join(", ", missing) + "]");
             }
         }
 
@@ -1610,7 +1727,7 @@ public class ApiGatewayExecuteController {
      * dispatch to refuse.
      */
     private Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> serviceCallRefusal(
-            GatewayResponseScope scope, Integration integration, String service, String action, JsonNode request,
+            GatewayResponseScope scope, Integration integration, String service, String action, SentRequest request,
             String region, String stageName, String httpMethod, String requestPath,
             ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
         if (integrationAuthorizer == null || action == null || action.isBlank()) {
@@ -2172,13 +2289,14 @@ public class ApiGatewayExecuteController {
                             return Collections.singletonList(queueName);
                         });
                     }
-                    requestJson = AwsServiceRouter.queryRequestMembers(formParams);
+                    requestJson = null;
                 } else {
                     requestJson = objectMapper.readTree(transformedBody);
                 }
                 Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> refusal = serviceCallRefusal(scope,
                         integration, target.service(), query ? formParams.getFirst("Action") : target.action(),
-                        requestJson, region, stageName, httpMethod, path, iamIdentity);
+                        query ? SentRequest.form(formParams) : SentRequest.json(requestJson), region, stageName,
+                        httpMethod, path, iamIdentity);
                 if (refusal.isPresent() && refusal.get().roleNotAssumable()) {
                     return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                             "Internal server error");
@@ -3053,9 +3171,7 @@ public class ApiGatewayExecuteController {
         try {
             api = apiGatewayV2Service.getApi(region, apiId);
             if (api.isDisableExecuteApiEndpoint()) {
-                return Response.status(Response.Status.NOT_FOUND)
-                        .entity(jsonMessage("Not Found"))
-                        .type(MediaType.APPLICATION_JSON).build();
+                return executeApiEndpointDisabled();
             }
         } catch (AwsException e) {
             LOG.debugv(e, "HTTP API lookup failed before execute-api dispatch: apiId={0}, region={1}",
@@ -3097,6 +3213,15 @@ public class ApiGatewayExecuteController {
                     sigV4Authorizer.authorize(httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
             if (!iamResult.authorized()) {
                 return httpApiIamRejection(iamResult);
+            }
+            // "API Gateway invokes your API route only if the client has execute-api permission for the route":
+            // the verified caller's own policies are asked, an HTTP API holding no resource policy.
+            String refusal = resourcePolicy == null ? null : resourcePolicy.routeRefusal(
+                    buildMethodArn(region, apiId, stageName, httpMethod, path),
+                    AccountResolver.SIGV4_SCHEME + " Credential=" + iamResult.credential());
+            if (refusal != null) {
+                LOG.debugv("execute-api AWS_IAM refused an HTTP API request: {0}", refusal);
+                return httpApiForbidden();
             }
             iamIdentity = iamResult.identity();
         }
@@ -3685,6 +3810,11 @@ public class ApiGatewayExecuteController {
     private Response httpApiIamRejection(ExecuteApiSigV4Authorizer.Result result) {
         LOG.debugv("execute-api AWS_IAM rejected an HTTP API request: {0} ({1})",
                 result.failure(), result.detail());
+        return httpApiForbidden();
+    }
+
+    /** An HTTP API's answer to a call IAM authorization refuses, whatever the reason. */
+    private Response httpApiForbidden() {
         return Response.status(403)
                 .entity(jsonMessage("Forbidden"))
                 .type(MediaType.APPLICATION_JSON).build();

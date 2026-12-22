@@ -18,6 +18,7 @@ import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.kinesis.KinesisService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -73,7 +74,8 @@ public class NativeDynamoDbTableService {
                               List<GlobalSecondaryIndex> globalSecondaryIndexes,
                               List<LocalSecondaryIndex> localSecondaryIndexes,
                               List<DynamoDbService.VectorIndexCreate> vectorIndexes,
-                              Map<String, String> tags, TableSettings settings, WarmThroughput warmThroughput) {}
+                              Map<String, String> tags, TableSettings settings, WarmThroughput warmThroughput,
+                              JsonNode resourcePolicy) {}
 
     record UpdateTableRequest(String tableName, Throughput provisionedThroughput,
                               List<AttributeDefinition> attributeDefinitions,
@@ -174,6 +176,10 @@ public class NativeDynamoDbTableService {
 
             dynamoDbService.putCreationTags(table, request.tags(), region);
 
+            if (request.resourcePolicy() != null) {
+                dynamoDbService.attachCreationPolicy(table, request.resourcePolicy(), region);
+            }
+
             if (Boolean.TRUE.equals(settings.streamEnabled())) {
                 enableStream(table, settings.streamViewType(), region);
             }
@@ -182,7 +188,7 @@ public class NativeDynamoDbTableService {
                 table.setSseEnabled(true);
                 table.setSseType(sseType);
                 if (SSE_TYPE_KMS.equals(sseType)) {
-                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), region));
+                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), table.getTableArn()));
                 }
             }
 
@@ -239,8 +245,8 @@ public class NativeDynamoDbTableService {
                 sseEnabled, sseType, kmsMasterKeyId);
         dynamoDbService.requireRestoreTarget(targetTableName, region);
         return createTable(new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
-                new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null),
-                "CREATING", region);
+                new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null,
+                null), "CREATING", region);
     }
 
     private static List<GlobalSecondaryIndex> restoredGlobalSecondaryIndexes(TableDefinition source,
@@ -423,7 +429,7 @@ public class NativeDynamoDbTableService {
                 null, null, null, null);
         return createTable(new CreateTableRequest(tableName, keySchema, attributeDefinitions,
                 throughput(throughput.capacity()), globalSecondaryIndexes, localSecondaryIndexes, List.of(),
-                Map.of(), settings, warm(throughput.warm())), "ACTIVE", region);
+                Map.of(), settings, warm(throughput.warm()), null), "ACTIVE", region);
     }
 
     /** The one UpdateTable a template's declared throughput asks for, with the checks of the API. */
@@ -441,8 +447,18 @@ public class NativeDynamoDbTableService {
     public TableDefinition enableServerSideEncryption(String tableName, String sseType, String kmsMasterKeyId,
                                                       String region) {
         requireValidSseSpecification(sseType, kmsMasterKeyId);
-        TableSettings settings = new TableSettings(null, null, null, null, null, null, true, sseType,
-                kmsMasterKeyId);
+        return updateSettings(tableName, new TableSettings(null, null, null, null, null, null, true, sseType,
+                kmsMasterKeyId), region);
+    }
+
+    /** The UpdateTable that turns deletion protection on or off. */
+    public TableDefinition setDeletionProtection(String tableName, boolean enabled, String region) {
+        return updateSettings(tableName, new TableSettings(null, enabled, null, null, null, null, null, null, null),
+                region);
+    }
+
+    /** An UpdateTable that carries only {@code settings}. */
+    private TableDefinition updateSettings(String tableName, TableSettings settings, String region) {
         return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
                 List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false), region);
     }
@@ -555,7 +571,7 @@ public class NativeDynamoDbTableService {
             if (settings.streamEnabled()) {
                 enableStream(table, settings.streamViewType(), region);
             } else {
-                streamService.disableStream(table.getTableArn());
+                table.setStreamDisabledAt(streamService.disableStream(table.getTableArn()));
                 table.setStreamEnabled(false);
             }
         }
@@ -565,7 +581,7 @@ public class NativeDynamoDbTableService {
                 table.setSseEnabled(true);
                 table.setSseType(sseType);
                 if (SSE_TYPE_KMS.equals(sseType)) {
-                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), region));
+                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), table.getTableArn()));
                 } else {
                     table.setKmsMasterKeyArn(null);
                 }
@@ -720,8 +736,9 @@ public class NativeDynamoDbTableService {
     }
 
     /** The AWS managed key a table reports when SSE is KMS and no customer key was given. */
-    static String defaultKmsMasterKeyArn(String region) {
-        return AwsArnUtils.Arn.of("kms", region, DEFAULT_ACCOUNT_ID,
+    static String defaultKmsMasterKeyArn(String tableArn) {
+        AwsArnUtils.Arn table = AwsArnUtils.parse(tableArn);
+        return new AwsArnUtils.Arn(table.partition(), "kms", table.region(), DEFAULT_ACCOUNT_ID,
                 "key/aws-managed-dynamodb").toString();
     }
 
@@ -868,8 +885,8 @@ public class NativeDynamoDbTableService {
         }
     }
 
-    private static String kmsMasterKeyArn(String kmsMasterKeyId, String region) {
-        return kmsMasterKeyId != null ? kmsMasterKeyId : defaultKmsMasterKeyArn(region);
+    private static String kmsMasterKeyArn(String kmsMasterKeyId, String tableArn) {
+        return kmsMasterKeyId != null ? kmsMasterKeyId : defaultKmsMasterKeyArn(tableArn);
     }
 
     /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */

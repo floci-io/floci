@@ -322,6 +322,15 @@ class DmsLifecycleIntegrationTest {
 
         describeTask("lc-task").body("ReplicationTasks[0].Status", equalTo("running"));
 
+        String reload = "{\"ReplicationTaskArn\":\"" + task + "\",\"ReloadOption\":\"data-reload\","
+                + "\"TablesToReload\":[{\"SchemaName\":\"app\",\"TableName\":\"orders\"}]}";
+        dms("ReloadTables")
+                .body(reload)
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("ReplicationTaskArn", equalTo(task));
+
         dms("DeleteReplicationTask")
                 .body("{\"ReplicationTaskArn\":\"" + task + "\"}")
         .when().post("/")
@@ -337,6 +346,13 @@ class DmsLifecycleIntegrationTest {
         describeTask("lc-task")
                 .body("ReplicationTasks[0].Status", equalTo("stopped"))
                 .body("ReplicationTasks[0].StopReason", equalTo("Stop Reason NORMAL"));
+
+        dms("ReloadTables")
+                .body(reload)
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidResourceStateFault"));
 
         // No worker moves data between these endpoints, so the task has no table statistics.
         dms("DescribeTableStatistics")
@@ -548,6 +564,244 @@ class DmsLifecycleIntegrationTest {
         delete("DeleteEndpoint", "EndpointArn", source);
     }
 
+    /**
+     * The order the Terraform provider drives {@code aws_dms_replication_config} in with
+     * {@code start_replication = true}: create, read the replication, start with
+     * {@code resume-processing} (its choice for any status but {@code ready}), wait for
+     * {@code running}; on destroy stop, wait for {@code stopped}, delete, wait for the replication
+     * describe to fault {@code ResourceNotFoundFault}.
+     */
+    @Test
+    void replicationConfigLifecycleAcrossStartAndStop() {
+        String source = createEndpoint("lc-rc-src", "source", "");
+        String target = createEndpoint("lc-rc-tgt", "target", "");
+
+        String config = null;
+        try {
+            config = dms("CreateReplicationConfig")
+                    .body("{\"ReplicationConfigIdentifier\":\"lc-rc\",\"SourceEndpointArn\":\"" + source + "\","
+                            + "\"TargetEndpointArn\":\"" + target + "\",\"ReplicationType\":\"cdc\","
+                            + "\"ComputeConfig\":{\"ReplicationSubnetGroupId\":\"default\",\"MaxCapacityUnits\":4},"
+                            + "\"TableMappings\":" + jsonString(mappings("%"))
+                            + ",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .when().post("/")
+            .then()
+                    .statusCode(200)
+                    .body("ReplicationConfig.ReplicationConfigArn",
+                            matchesPattern("arn:[^:]+:dms:us-east-1:" + ACCOUNT_ID + ":replication-config:[A-Z2-7]{26}"))
+                    .extract().path("ReplicationConfig.ReplicationConfigArn");
+
+            describe("DescribeReplicationConfigs", "replication-config-arn", config)
+                    .body("ReplicationConfigs", hasSize(1))
+                    .body("ReplicationConfigs[0].ReplicationConfigIdentifier", equalTo("lc-rc"))
+                    .body("ReplicationConfigs[0].SourceEndpointArn", equalTo(source))
+                    .body("ReplicationConfigs[0].TargetEndpointArn", equalTo(target))
+                    .body("ReplicationConfigs[0].ReplicationType", equalTo("cdc"))
+                    .body("ReplicationConfigs[0].ComputeConfig.MaxCapacityUnits", equalTo(4))
+                    .body("ReplicationConfigs[0].TableMappings", equalTo(mappings("%")))
+                    .body("ReplicationConfigs[0].ReplicationConfigCreateTime", notNullValue())
+                    .body("ReplicationConfigs[0]", not(hasKey("Replication")))
+                    .body("ReplicationConfigs[0]", not(hasKey("Status")));
+            describe("DescribeReplications", "replication-config-arn", config)
+                    .body("Replications", hasSize(1))
+                    .body("Replications[0].ReplicationConfigArn", equalTo(config))
+                    .body("Replications[0].ReplicationConfigIdentifier", equalTo("lc-rc"))
+                    .body("Replications[0].Status", equalTo("created"));
+
+            dms("ListTagsForResource")
+                    .body("{\"ResourceArn\":\"" + config + "\"}")
+            .when().post("/")
+            .then()
+                    .statusCode(200)
+                    .body("TagList[0].Key", equalTo("k"));
+
+            dms("ModifyReplicationConfig")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ReplicationType\":\"full-load-and-cdc\","
+                            + "\"TableMappings\":" + jsonString(mappings("app")) + "}")
+            .when().post("/")
+            .then().statusCode(200);
+            describe("DescribeReplicationConfigs", "replication-config-id", "lc-rc")
+                    .body("ReplicationConfigs[0].ReplicationType", equalTo("full-load-and-cdc"))
+                    .body("ReplicationConfigs[0].TableMappings", equalTo(mappings("app")));
+
+            dms("StartReplication")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"StartReplicationType\":\"resume-processing\"}")
+            .when().post("/")
+            .then().statusCode(200);
+            describe("DescribeReplications", "replication-config-arn", config)
+                    .body("Replications[0].Status", equalTo("running"))
+                    .body("Replications[0].ProvisionData.ProvisionState", equalTo("provisioned"));
+
+            for (String action : new String[] {"DeleteReplicationConfig", "ModifyReplicationConfig"}) {
+                dms(action)
+                        .body("{\"ReplicationConfigArn\":\"" + config + "\"}")
+                .when().post("/")
+                .then()
+                        .statusCode(400)
+                        .body("__type", equalTo("InvalidResourceStateFault"));
+            }
+            dms("DeleteEndpoint")
+                    .body("{\"EndpointArn\":\"" + source + "\"}")
+            .when().post("/")
+            .then()
+                    .statusCode(400)
+                    .body("__type", equalTo("InvalidResourceStateFault"));
+
+            dms("StopReplication")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\"}")
+            .when().post("/")
+            .then().statusCode(200);
+            describe("DescribeReplications", "replication-config-arn", config)
+                    .body("Replications[0].Status", equalTo("stopped"));
+            dms("StopReplication")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\"}")
+            .when().post("/")
+            .then()
+                    .statusCode(400)
+                    .body("__type", equalTo("InvalidResourceStateFault"));
+
+            dms("DeleteReplicationConfig")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\"}")
+            .when().post("/")
+            .then()
+                    .statusCode(200)
+                    .body("ReplicationConfig.ReplicationConfigArn", equalTo(config));
+            for (String action : new String[] {"DescribeReplications", "DescribeReplicationConfigs"}) {
+                dms(action)
+                        .body("{\"Filters\":[{\"Name\":\"replication-config-arn\",\"Values\":[\"" + config + "\"]}]}")
+                .when().post("/")
+                .then()
+                        .statusCode(400)
+                        .body("__type", equalTo("ResourceNotFoundFault"));
+            }
+
+        } finally {
+            discard(config, source, target);
+        }
+    }
+
+    @Test
+    void replicationConfigRejectsDuplicatesAndUnknownEndpoints() {
+        String source = createEndpoint("lc-rc2-src", "source", "");
+        String target = createEndpoint("lc-rc2-tgt", "target", "");
+        String body = "{\"ReplicationConfigIdentifier\":\"lc-rc2\",\"SourceEndpointArn\":\"SOURCE_ARN\","
+                + "\"TargetEndpointArn\":\"" + target + "\",\"ReplicationType\":\"full-load\","
+                + "\"ComputeConfig\":{\"ReplicationSubnetGroupId\":\"default\",\"MaxCapacityUnits\":4},"
+                + "\"TableMappings\":" + jsonString(mappings("%")) + "}";
+
+        dms("CreateReplicationConfig")
+                .body(body.replace("SOURCE_ARN", source.replaceAll("[A-Z2-7]{26}$", "AAAAAAAAAAAAAAAAAAAAAAAAAA")))
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundFault"));
+        String config = dms("CreateReplicationConfig")
+                .body(body.replace("SOURCE_ARN", source))
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .extract().path("ReplicationConfig.ReplicationConfigArn");
+        dms("CreateReplicationConfig")
+                .body(body.replace("SOURCE_ARN", source))
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("ResourceAlreadyExistsFault"));
+
+        delete("DeleteReplicationConfig", "ReplicationConfigArn", config);
+        delete("DeleteEndpoint", "EndpointArn", source);
+        delete("DeleteEndpoint", "EndpointArn", target);
+    }
+
+    @Test
+    void modifyingOneComputeMemberKeepsTheSavedOnes() {
+        String source = createEndpoint("lc-rc3-src", "source", "");
+        String target = createEndpoint("lc-rc3-tgt", "target", "");
+        String config = null;
+        try {
+            config = dms("CreateReplicationConfig")
+                    .body("{\"ReplicationConfigIdentifier\":\"lc-rc3\",\"SourceEndpointArn\":\"" + source + "\","
+                            + "\"TargetEndpointArn\":\"" + target + "\",\"ReplicationType\":\"full-load\","
+                            + "\"ComputeConfig\":{\"ReplicationSubnetGroupId\":\"default\",\"MaxCapacityUnits\":4},"
+                            + "\"TableMappings\":" + jsonString(mappings("%")) + "}")
+            .when().post("/")
+            .then().statusCode(200)
+                    .extract().path("ReplicationConfig.ReplicationConfigArn");
+            dms("ModifyReplicationConfig")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ComputeConfig\":{\"MaxCapacityUnits\":4,\"MultiAZ\":true}}")
+            .when().post("/")
+            .then().statusCode(200);
+            describe("DescribeReplicationConfigs", "replication-config-arn", config)
+                    .body("ReplicationConfigs[0].ComputeConfig.MaxCapacityUnits", equalTo(4))
+                    .body("ReplicationConfigs[0].ComputeConfig.ReplicationSubnetGroupId", equalTo("default"))
+                    .body("ReplicationConfigs[0].ComputeConfig.MultiAZ", equalTo(true));
+            dms("ModifyReplicationConfig")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ComputeConfig\":{\"MaxCapacityUnits\":4,\"MinCapacityUnits\":8}}")
+            .when().post("/")
+            .then().statusCode(400).body("__type", equalTo("InvalidParameterValueException"));
+            dms("ModifyReplicationConfig")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ComputeConfig\":{\"MultiAZ\":false}}")
+            .when().post("/")
+            .then().statusCode(400).body("__type", equalTo("InvalidParameterValueException"));
+            dms("ModifyReplicationConfig")
+                    .body("{\"ReplicationConfigArn\":\"" + config + "\",\"ComputeConfig\":[]}")
+            .when().post("/")
+            .then().statusCode(400).body("__type", equalTo("SerializationException"));
+        } finally {
+            discard(config, source, target);
+        }
+    }
+
+    @Test
+    void createReplicationConfigRejectsAComputeConfigThatIsNotAStructure() {
+        String source = createEndpoint("lc-rc4-src", "source", "");
+        String target = createEndpoint("lc-rc4-tgt", "target", "");
+        try {
+            for (String compute : new String[] {"[]", "\"x\""}) {
+                dms("CreateReplicationConfig")
+                        .body("{\"ReplicationConfigIdentifier\":\"lc-rc4\",\"SourceEndpointArn\":\"" + source
+                                + "\",\"TargetEndpointArn\":\"" + target + "\",\"ReplicationType\":\"full-load\","
+                                + "\"ComputeConfig\":" + compute + ",\"TableMappings\":"
+                                + jsonString(mappings("%")) + "}")
+                .when().post("/")
+                .then().statusCode(400).body("__type", equalTo("SerializationException"));
+            }
+        } finally {
+            discard(null, source, target);
+        }
+    }
+
+    @Test
+    void replicationSubnetGroupUsedByAReplicationConfigCannotBeDeleted() {
+        dms("CreateReplicationSubnetGroup")
+                .body("{\"ReplicationSubnetGroupIdentifier\":\"lc-rc5-subnets\","
+                        + "\"ReplicationSubnetGroupDescription\":\"lifecycle\","
+                        + "\"SubnetIds\":[\"" + SUBNET_A + "\",\"" + SUBNET_B + "\"]}")
+        .when().post("/")
+        .then().statusCode(200);
+        String source = createEndpoint("lc-rc5-src", "source", "");
+        String target = createEndpoint("lc-rc5-tgt", "target", "");
+        String config = null;
+        try {
+            config = dms("CreateReplicationConfig")
+                    .body("{\"ReplicationConfigIdentifier\":\"lc-rc5\",\"SourceEndpointArn\":\"" + source + "\","
+                            + "\"TargetEndpointArn\":\"" + target + "\",\"ReplicationType\":\"full-load\","
+                            + "\"ComputeConfig\":{\"ReplicationSubnetGroupId\":\"lc-rc5-subnets\","
+                            + "\"MaxCapacityUnits\":4},\"TableMappings\":" + jsonString(mappings("%")) + "}")
+            .when().post("/")
+            .then().statusCode(200)
+                    .extract().path("ReplicationConfig.ReplicationConfigArn");
+            dms("DeleteReplicationSubnetGroup")
+                    .body("{\"ReplicationSubnetGroupIdentifier\":\"lc-rc5-subnets\"}")
+            .when().post("/")
+            .then().statusCode(400).body("__type", equalTo("InvalidResourceStateFault"));
+        } finally {
+            discard(config, source, target);
+            dms("DeleteReplicationSubnetGroup")
+                    .body("{\"ReplicationSubnetGroupIdentifier\":\"lc-rc5-subnets\"}").when().post("/");
+        }
+    }
+
     @Test
     void certificateLifecycleIsReadableThroughDescribe() {
         String arn = dms("ImportCertificate")
@@ -657,6 +911,18 @@ class DmsLifecycleIntegrationTest {
 
     private static String jsonString(String value) {
         return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
+    }
+
+    /** Best-effort teardown, so a failed assertion cannot leave fixed identifiers behind for a later run. */
+    private static void discard(String config, String... endpoints) {
+        if (config != null) {
+            for (String action : new String[] {"StopReplication", "DeleteReplicationConfig"}) {
+                dms(action).body("{\"ReplicationConfigArn\":\"" + config + "\"}").when().post("/");
+            }
+        }
+        for (String endpoint : endpoints) {
+            dms("DeleteEndpoint").body("{\"EndpointArn\":\"" + endpoint + "\"}").when().post("/");
+        }
     }
 
     private static String createEndpoint(String identifier, String type, String extraMembers) {

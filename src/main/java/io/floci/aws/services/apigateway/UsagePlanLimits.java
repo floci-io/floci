@@ -581,15 +581,16 @@ public final class UsagePlanLimits {
     /**
      * UpdateUsagePlan's input-model violations, one per op outside the model's enum, each at its
      * 1-based index, as API Gateway lists them before its own op check. A missing or null op is not
-     * one; {@link #requirePatchOp} refuses it.
+     * one; {@link #requirePatchOp} refuses it. {@code inputName} is the operation's input shape, such as
+     * {@code updateUsagePlanInput}.
      */
-    public static List<String> opViolations(JsonNode patchOperations) {
+    public static List<String> opViolations(JsonNode patchOperations, String inputName) {
         List<String> violations = new ArrayList<>();
         for (int i = 0; i < patchOperations.size(); i++) {
             JsonNode op = patchOperations.get(i).path("op");
             if (op.isString() && !OP_ENUM.contains(op.stringValue(null))) {
                 violations.add(SmithyValidationErrors.notInEnum(op.stringValue(null),
-                        "updateUsagePlanInput.patchOperations." + (i + 1) + ".member.op", OP_ENUM));
+                        inputName + ".patchOperations." + (i + 1) + ".member.op", OP_ENUM));
             }
         }
         return violations;

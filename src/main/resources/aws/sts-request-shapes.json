@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sts_shapes.py",
-    "botocore": "botocore 1.44.22 (installed package)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
     "GetAccessKeyInfo": "GetAccessKeyInfoRequest",
@@ -379,6 +379,20 @@
         "GetScopedCredentials",
         "GetWebIdentityToken"
       ]
+    }
+  },
+  "sessionNamespaces": {
+    "iam": "iam",
+    "sts": "sts"
+  },
+  "mfaMembers": {
+    "sts:AssumeRole": {
+      "device": "SerialNumber",
+      "code": "TokenCode"
+    },
+    "sts:GetSessionToken": {
+      "device": "SerialNumber",
+      "code": "TokenCode"
     }
   }
 }

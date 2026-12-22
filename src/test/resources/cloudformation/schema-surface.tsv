@@ -70,7 +70,7 @@ AWS::CloudWatch::ResourceMetricsConfiguration	CreatedAt,UpdatedAt	MetricSelectio
 AWS::CodeBuild::Project	Arn	Artifacts,AutoRetryLimit,BadgeEnabled,BuildBatchConfig,Cache,ConcurrentBuildLimit,Description,EncryptionKey,Environment,FileSystemLocations,LogsConfig,Name,QueuedTimeoutInMinutes,ResourceAccessRole,SecondaryArtifacts,SecondarySourceVersions,SecondarySources,ServiceRole,Source,SourceVersion,Tags,TimeoutInMinutes,Triggers,Visibility,VpcConfig
 AWS::CodeDeploy::Application		ApplicationName,ComputePlatform,Tags
 AWS::CodeDeploy::DeploymentConfig		ComputePlatform,DeploymentConfigName,MinimumHealthyHosts,TrafficRoutingConfig,ZonalConfig
-AWS::CodeDeploy::DeploymentGroup		AlarmConfiguration,ApplicationName,AutoRollbackConfiguration,AutoScalingGroups,BlueGreenDeploymentConfiguration,Deployment,DeploymentConfigName,DeploymentGroupName,DeploymentStyle,ECSServices,Ec2DeploymentOptions,Ec2TagFilters,Ec2TagSet,LoadBalancerInfo,OnPremisesInstanceTagFilters,OnPremisesTagSet,OutdatedInstancesStrategy,ServiceRoleArn,Tags,TerminationHookEnabled,TriggerConfigurations
+AWS::CodeDeploy::DeploymentGroup		AlarmConfiguration,ApplicationName,AutoRollbackConfiguration,AutoScalingGroups,BlueGreenDeploymentConfiguration,Deployment,DeploymentConfigName,DeploymentGroupName,DeploymentQueue,DeploymentStyle,ECSServices,Ec2DeploymentOptions,Ec2TagFilters,Ec2TagSet,LoadBalancerInfo,OnPremisesInstanceTagFilters,OnPremisesTagSet,OutdatedInstancesStrategy,ServiceRoleArn,Tags,TerminationHookEnabled,TriggerConfigurations
 AWS::CodePipeline::CustomActionType	Id	Category,ConfigurationProperties,InputArtifactDetails,OutputArtifactDetails,Provider,Settings,Tags,Version
 AWS::CodePipeline::Pipeline	Arn,Version	ArtifactStore,ArtifactStores,DisableInboundStageTransitions,ExecutionMode,Name,PipelineType,RestartExecutionOnUpdate,RoleArn,Stages,Tags,Triggers,Variables
 AWS::CodePipeline::Webhook	Id,Url	Authentication,AuthenticationConfiguration,Filters,Name,RegisterWithThirdParty,Tags,TargetAction,TargetPipeline,TargetPipelineVersion
@@ -173,6 +173,7 @@ AWS::Lambda::LayerVersion	LayerVersionArn	CompatibleArchitectures,CompatibleRunt
 AWS::Lambda::MicrovmImage	CreatedAt,ImageArn,LatestActiveImageVersion,LatestFailedImageVersion,State,UpdatedAt	AdditionalOsCapabilities,BaseImageArn,BaseImageVersion,BuildRoleArn,CodeArtifact,CpuConfigurations,Description,EgressNetworkConnectors,EnvironmentVariables,Hooks,KmsKeyIdentifier,Logging,Name,Resources,Tags
 AWS::Lambda::NetworkConnector	Arn,LatestVersion,LatestVersionArn,State	Configuration,Name,OperatorRole,Tags
 AWS::Lambda::Permission	Id	Action,EventSourceToken,FunctionName,FunctionUrlAuthType,InvokedViaFunctionUrl,Principal,PrincipalOrgID,SourceAccount,SourceArn
+AWS::Lambda::ResourcePolicy		PolicyDocument,ResourceArn
 AWS::Lambda::Url	FunctionArn,FunctionUrl	AuthType,Cors,InvokeMode,Qualifier,TargetFunctionArn
 AWS::Lambda::Version	FunctionArn,Version	CodeSha256,Description,FunctionName,FunctionScalingConfig,ProvisionedConcurrencyConfig,RuntimePolicy
 AWS::Lambda::WebFunction	CreatedAt,FunctionArn,State,StateReason,UpdatedAt	FunctionName,Tags
@@ -230,6 +231,7 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	Arn,HostedZoneId,Id	Description,Name,
 AWS::ServiceDiscovery::PublicDnsNamespace	Arn,HostedZoneId,Id	Description,Name,Properties,Tags
 AWS::ServiceDiscovery::Service	Arn,Id	Description,DnsConfig,HealthCheckConfig,HealthCheckCustomConfig,Name,NamespaceId,ServiceAttributes,Tags,Type
 AWS::Signer::SigningProfile	Arn,ProfileName,ProfileVersion,ProfileVersionArn	PlatformId,SignatureValidityPeriod,Tags
+AWS::StepFunctions::Activity	Arn	EncryptionConfiguration,Name,Tags
 AWS::StepFunctions::StateMachine	Arn,Name,StateMachineRevisionId	Definition,DefinitionS3Location,DefinitionString,DefinitionSubstitutions,EncryptionConfiguration,LoggingConfiguration,RoleArn,StateMachineName,StateMachineType,Tags,TracingConfiguration
 AWS::Transfer::Server	Arn,As2ServiceManagedEgressIpAddresses,ServerId,State	Certificate,CreateWithHostKey,Domain,EndpointDetails,EndpointType,IdentityProviderDetails,IdentityProviderType,IpAddressType,LoggingRole,PostAuthenticationLoginBanner,PreAuthenticationLoginBanner,ProtocolDetails,Protocols,S3StorageOptions,SecurityPolicyName,StructuredLogDestinations,Tags,WorkflowDetails
 AWS::Transfer::User	Arn	HomeDirectory,HomeDirectoryMappings,HomeDirectoryType,Policy,PosixProfile,Role,ServerId,SshPublicKeys,Tags,UserName

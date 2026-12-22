@@ -450,8 +450,11 @@ Floci-side rules:
   suffix, and never default an image to `:latest` (`ImageCacheService` never re-pulls a cached tag).
 - The consuming service owns two config knobs, `<name>-image` (an exact version) and `<name>-url`
   (skip container management), and a `<Name>SidecarManager` plus `<Name>SidecarClient` pair.
-  `CedarSidecarManager` is the reference: it reads the contract JSON from `/health` and fails fast
-  on a contract-major mismatch.
+  The manager extends `FlociSidecarManager` (`core.common.docker`), giving only its `Sidecar` (name,
+  port, the two variables) and reading its two knobs; the shared class starts the container, reads
+  the contract JSON from `/health` and fails fast on a contract-major mismatch. The client posts
+  through `FlociSidecarManager.post` and maps the answer onto the service's errors.
+  `CedarSidecarManager` is the smallest example.
 - The sidecar releases before the Floci PR that needs it, as a final or an `X.Y.Z-rc.N` tag; the
   Floci PR pins that tag. A PR that needs an unreleased sidecar cannot pass CI.
 - Tests: the client's wire contract is covered by a JDK `HttpServer` fake; one Docker-gated

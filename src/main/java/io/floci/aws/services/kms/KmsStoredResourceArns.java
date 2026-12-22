@@ -53,12 +53,6 @@ public class KmsStoredResourceArns implements StoredResourceArns {
         return kms.isEnabledKey(arn);
     }
 
-    /** Whether the key is one AWS manages, whose policy lets every principal of its account use it through a service. */
-    @Override
-    public boolean grantsItsAccountThroughServices(String arn) {
-        return kms.isAwsManagedKey(arn);
-    }
-
     /**
      * The key the caller's alias an {@code AliasName} names points at, the key the grant a {@code GrantId} names is
      * on, or the key the {@code CiphertextBlob} was encrypted under, which KMS reads out of the blob's metadata; none

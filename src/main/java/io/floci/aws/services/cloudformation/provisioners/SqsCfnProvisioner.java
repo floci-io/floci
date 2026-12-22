@@ -33,6 +33,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(SqsCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String QUEUE_POLICY = "AWS::SQS::QueuePolicy";
     private static final String POLICY_QUEUES_ATTR = "__FlociQueuePolicyQueues";
     private static final List<String> MISSING_QUEUE_CODES =
             List.of("AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");
@@ -319,9 +320,18 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionQueuePolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
-        List<String> queues = ctx.resolveStringList(props, "Queues").stream()
-                .filter(q -> !q.isBlank())
-                .toList();
+        CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(ctx.engine());
+        JsonNode queueList = types.readProperty(QUEUE_POLICY, props, "Queues");
+        types.finish();
+        List<String> queues = new ArrayList<>();
+        if (queueList != null) {
+            for (JsonNode queue : queueList) {
+                String queueUrl = JsonNodes.asText(queue);
+                if (!queueUrl.isBlank()) {
+                    queues.add(queueUrl);
+                }
+            }
+        }
         if (queues.isEmpty()) {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires at least one queue URL in Queues.", 400);
@@ -330,7 +340,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
         }
-        String policy = ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
+        String policy = ctx.engine().resolveJsonAttributeStrict(props.path("PolicyDocument"));
         if (policy == null || policy.isBlank()) {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);

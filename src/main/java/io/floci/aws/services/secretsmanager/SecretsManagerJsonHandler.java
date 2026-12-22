@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -24,10 +26,22 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.StreamSupport;
 
 @ApplicationScoped
 public class SecretsManagerJsonHandler {
+
+    /**
+     * Secrets Manager's request bodies, from the vendored {@code aws/secretsmanager-request-shapes.json}, generated
+     * from botocore's Secrets Manager model by {@code tools/aws/regen_secretsmanager_shapes.py}. Secrets Manager's own
+     * wording for a boolean has not been measured, so a body is answered with {@link
+     * RequestShapeCheck#UNMEASURED_WORDING}: only a boolean member's scalar is checked, and a structure, list or map of
+     * the wrong kind is refused too.
+     */
+    private static final RequestShapeCheck.Operations SHAPES = new RequestShapeCheck.Operations(
+            "aws/secretsmanager-request-shapes.json", "Secrets Manager request shapes",
+            RequestShapeCheck.UNMEASURED_WORDING);
 
     private static final int MAX_FILTERS = 10;
     private static final int MAX_BATCH_SECRET_IDS = 20;
@@ -71,34 +85,40 @@ public class SecretsManagerJsonHandler {
      *                      resource
      */
     public Response handle(String action, JsonNode request, String region, String authorization) {
-        Response response = switch (action) {
-            case "CreateSecret" -> handleCreateSecret(request, region);
-            case "GetSecretValue" -> handleGetSecretValue(request, region);
-            case "PutSecretValue" -> handlePutSecretValue(request, region);
-            case "UpdateSecret" -> handleUpdateSecret(request, region);
-            case "DescribeSecret" -> handleDescribeSecret(request, region);
-            case "ListSecrets" -> handleListSecrets(request, region);
-            case "DeleteSecret" -> handleDeleteSecret(request, region);
-            case "RestoreSecret" -> handleRestoreSecret(request, region);
-            case "RotateSecret" -> handleRotateSecret(request, region, authorization);
-            case "CancelRotateSecret" -> handleCancelRotateSecret(request, region);
-            case "TagResource" -> handleTagResource(request, region);
-            case "UntagResource" -> handleUntagResource(request, region);
-            case "ListSecretVersionIds" -> handleListSecretVersionIds(request, region);
-            case "GetResourcePolicy" -> handleGetResourcePolicy(request, region);
-            case "GetRandomPassword" -> handleGetRandomPassword(request, region);
-            case "BatchGetSecretValue" -> handleBatchGetSecretValue(request, region, authorization);
-            case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
-            case "PutResourcePolicy" -> handlePutResourcePolicy(request, region);
-            case "UpdateSecretVersionStage" -> handleUpdateSecretVersionStage(request, region);
-            case "ValidateResourcePolicy" -> handleValidateResourcePolicy(request, region);
-            case "ReplicateSecretToRegions" -> handleReplicateSecretToRegions(request, region);
-            case "RemoveRegionsFromReplication" -> handleRemoveRegionsFromReplication(request, region);
-            case "StopReplicationToReplica" -> handleStopReplicationToReplica(request, region);
-            default -> Response.status(400)
+        Supplier<Response> served = switch (action) {
+            case "CreateSecret" -> () -> handleCreateSecret(request, region);
+            case "GetSecretValue" -> () -> handleGetSecretValue(request, region);
+            case "PutSecretValue" -> () -> handlePutSecretValue(request, region);
+            case "UpdateSecret" -> () -> handleUpdateSecret(request, region);
+            case "DescribeSecret" -> () -> handleDescribeSecret(request, region);
+            case "ListSecrets" -> () -> handleListSecrets(request, region);
+            case "DeleteSecret" -> () -> handleDeleteSecret(request, region);
+            case "RestoreSecret" -> () -> handleRestoreSecret(request, region);
+            case "RotateSecret" -> () -> handleRotateSecret(request, region, authorization);
+            case "CancelRotateSecret" -> () -> handleCancelRotateSecret(request, region);
+            case "TagResource" -> () -> handleTagResource(request, region);
+            case "UntagResource" -> () -> handleUntagResource(request, region);
+            case "ListSecretVersionIds" -> () -> handleListSecretVersionIds(request, region);
+            case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
+            case "GetRandomPassword" -> () -> handleGetRandomPassword(request, region);
+            case "BatchGetSecretValue" -> () -> handleBatchGetSecretValue(request, region, authorization);
+            case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
+            case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
+            case "UpdateSecretVersionStage" -> () -> handleUpdateSecretVersionStage(request, region);
+            case "ValidateResourcePolicy" -> () -> handleValidateResourcePolicy(request, region);
+            case "ReplicateSecretToRegions" -> () -> handleReplicateSecretToRegions(request, region);
+            case "RemoveRegionsFromReplication" -> () -> handleRemoveRegionsFromReplication(request, region);
+            case "StopReplicationToReplica" -> () -> handleStopReplicationToReplica(request, region);
+            default -> null;
+        };
+        if (served == null) {
+            return Response.status(400)
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                     .build();
-        };
+        }
+        // A number for a boolean, which IAM gives no condition key, is refused before anything reads it.
+        SHAPES.checkKnown(action, request);
+        Response response = served.get();
         if (response.getStatus() == 200 && ("PutSecretValue".equals(action) || "UpdateSecret".equals(action))) {
             eventPublisher.secretWritten(action, request, (JsonNode) response.getEntity(), region, authorization);
         }
@@ -259,7 +279,7 @@ public class SecretsManagerJsonHandler {
         List<SecretsManagerService.ReplicaRegion> replicaRegions = parseReplicaRegions(request);
         if (!replicaRegions.isEmpty()) {
             secret = service.replicateSecretToRegions(secret.getArn(), replicaRegions,
-                    JsonNodes.asBoolean(request.path("ForceOverwriteReplicaSecret"), false), region);
+                    JsonBooleanCoercion.checked(request.path("ForceOverwriteReplicaSecret")), region);
         }
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -562,7 +582,7 @@ public class SecretsManagerJsonHandler {
                     .build();
         }
 
-        boolean includePlannedDeletion = JsonNodes.asBoolean(request.path("IncludePlannedDeletion"), false);
+        boolean includePlannedDeletion = JsonBooleanCoercion.checked(request.path("IncludePlannedDeletion"));
         List<Secret> secrets = new ArrayList<>(service.listSecrets(region, filters, includePlannedDeletion));
 
         // AWS lists secrets by CreatedDate when SortBy is absent. Whatever the key, name breaks
@@ -662,7 +682,7 @@ public class SecretsManagerJsonHandler {
 
     private Response handleDeleteSecret(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        boolean forceDelete = JsonNodes.asBoolean(request.path("ForceDeleteWithoutRecovery"), false);
+        boolean forceDelete = JsonBooleanCoercion.checked(request.path("ForceDeleteWithoutRecovery"));
         Integer recoveryWindowInDays = request.hasNonNull("RecoveryWindowInDays")
                 ? JsonNodes.asInt(request.path("RecoveryWindowInDays"), 0) : null;
 
@@ -695,7 +715,7 @@ public class SecretsManagerJsonHandler {
                           
         boolean rotateImmediately = true;
         if (request.has("RotateImmediately")) {
-            rotateImmediately = JsonNodes.asBoolean(request.path("RotateImmediately"), false);
+            rotateImmediately = JsonBooleanCoercion.checked(request.path("RotateImmediately"));
         }
 
         Secret.RotationRules rotationRules = null;
@@ -746,20 +766,30 @@ public class SecretsManagerJsonHandler {
     }
 
     /**
-     * RotateSecret also needs {@code lambda:InvokeFunction} on the rotation function (Secrets Manager
-     * API Reference, RotateSecret, "Required permissions"). The filter has already authorized
-     * {@code secretsmanager:RotateSecret}; this authorizes the invoke for the same caller. The filter
-     * reports a denial as S3's {@code AccessDenied}, so it is raised here the way Secrets Manager
-     * reports one: {@code AccessDeniedException} with HTTP 400 (API Reference, "Common Errors").
+     * The actions RotateSecret needs beside its own on the rotation function, as botocore documents them
+     * ({@link IamAuthorizedActions#neededOn}: "You also need lambda:InvokeFunction permissions on the rotation
+     * function"), checked on the function the rotation invokes, the one the request names or the one the secret
+     * already holds. The filter has already authorized the operation's own action; this authorizes the rest for the
+     * same caller. The filter reports a denial as S3's {@code AccessDenied}, so it is raised here the way Secrets
+     * Manager reports one: {@code AccessDeniedException} with HTTP 400 (API Reference, "Common Errors").
      */
     private void authorizeRotationInvoke(String authorization, String functionArn) {
-        try {
-            iamEnforcementFilter.authorizeAdditionalResource(authorization, "lambda:InvokeFunction", functionArn);
-        } catch (AwsException e) {
-            if (!"AccessDenied".equals(e.getErrorCode())) {
-                throw e;
+        List<String> actions = IamAuthorizedActions.neededOn("secretsmanager", "RotateSecret", "RotationLambdaARN");
+        if (actions.isEmpty()) {
+            // The rotation invokes the function whatever the table says, so a table giving it no action was generated
+            // without botocore's sentence: refuse rather than let a rotation go unchecked.
+            throw new IllegalStateException("The authorized-actions table gives no action RotateSecret needs on the "
+                    + "rotation function");
+        }
+        for (String action : actions) {
+            try {
+                iamEnforcementFilter.authorizeAdditionalResource(authorization, action, functionArn);
+            } catch (AwsException e) {
+                if (!"AccessDenied".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                throw new AwsException("AccessDeniedException", e.getMessage(), 400);
             }
-            throw new AwsException("AccessDeniedException", e.getMessage(), 400);
         }
     }
 
@@ -812,7 +842,7 @@ public class SecretsManagerJsonHandler {
     private Response handleListSecretVersionIds(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         // A version with no staging labels is deprecated and AWS hides it unless asked.
-        boolean includeDeprecated = JsonNodes.asBoolean(request.path("IncludeDeprecated"), false);
+        boolean includeDeprecated = JsonBooleanCoercion.checked(request.path("IncludeDeprecated"));
 
         int maxResults = 100;
         if (request.hasNonNull("MaxResults")) {
@@ -936,7 +966,7 @@ public class SecretsManagerJsonHandler {
 
         // BlockPublicPolicy refuses a policy that hands the secret to everyone. AWS leaves it off
         // by default, so an unguarded call still accepts a wildcard principal.
-        if (JsonNodes.asBoolean(request.path("BlockPublicPolicy"), false)
+        if (JsonBooleanCoercion.checked(request.path("BlockPublicPolicy"))
                 && !ResourcePolicyValidator.validate(parsedPolicy).isEmpty()) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("PublicPolicyException",
@@ -1012,7 +1042,7 @@ public class SecretsManagerJsonHandler {
 
     private Response handleReplicateSecretToRegions(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
-        boolean force = JsonNodes.asBoolean(request.path("ForceOverwriteReplicaSecret"), false);
+        boolean force = JsonBooleanCoercion.checked(request.path("ForceOverwriteReplicaSecret"));
         Secret primary = service.replicateSecretToRegions(
                 secretId, parseReplicaRegions(request), force, region);
 

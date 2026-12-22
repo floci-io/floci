@@ -131,6 +131,64 @@ class DynamoDbStreamHistoryTest {
                 () -> streams.handle("GetShardIterator", iteratorRequest(second, shardIds(first).getFirst()), REGION));
     }
 
+    @Test
+    void aBadIteratorRequestOnAnUnknownStreamAnswersTheRequestError() {
+        String unknown = "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/Missing/stream/2026-01-01T00:00:00.000";
+        ObjectNode bad = iteratorRequest(unknown, "shardId-00000000000000000000-00000000").put("Timestamp", 1.0);
+
+        AwsException refused = assertThrows(AwsException.class, () -> streams.handle("GetShardIterator", bad, REGION));
+        assertEquals("One or more parameter values were invalid: Timestamp should not be passed for this iterator "
+                + "type", refused.getMessage());
+
+        ObjectNode good = iteratorRequest(unknown, "shardId-00000000000000000000-00000000");
+        assertNotFound("Requested resource not found: Stream does not exist",
+                () -> streams.handle("GetShardIterator", good, REGION));
+    }
+
+    @Test
+    void aSequenceNumberWithTrimHorizonIsRefusedOnlyOnceTheStreamIsFound() {
+        String stream = createTableWithStream("Orders", "KEYS_ONLY");
+        String shard = shardIds(stream).getFirst();
+        String unknown = "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/Missing/stream/2026-01-01T00:00:00.000";
+
+        assertNotFound("Requested resource not found: Stream does not exist", () -> streams.handle(
+                "GetShardIterator", iteratorRequest(unknown, shard).put("SequenceNumber", "000000000000000000001"),
+                REGION));
+        AwsException refused = assertThrows(AwsException.class, () -> streams.handle("GetShardIterator",
+                iteratorRequest(stream, shard).put("SequenceNumber", "000000000000000000001"), REGION));
+        assertEquals("One or more parameter values were invalid: SequenceNumber should not be passed for this "
+                + "iterator type", refused.getMessage());
+    }
+
+    @Test
+    void aTimestampIsRoundedToTheMillisecondAndMayBePastTheRangeOfADouble() {
+        String stream = createTableWithStream("Orders", "KEYS_ONLY");
+        String shard = shardIds(stream).getFirst();
+
+        assertTimestampRefused(stream, shard, "0.0004",
+                "Valid timestamp must be provided when the iterator type is AT_TIMESTAMP");
+        for (String far : List.of("1e400", "9".repeat(400))) {
+            assertTimestampRefused(stream, shard, far,
+                    "Timestamp parameter cannot be greater than the current timestamp");
+            assertTimestampRefused(stream, shard, "-" + far,
+                    "Valid timestamp must be provided when the iterator type is AT_TIMESTAMP");
+        }
+        JsonNode taken = call(streams.handle("GetShardIterator", atTimestamp(stream, shard, "0.0005"), REGION));
+        assertTrue(taken.has("ShardIterator"));
+    }
+
+    private ObjectNode atTimestamp(String streamArn, String shardId, String timestamp) {
+        ObjectNode request = iteratorRequest(streamArn, shardId).put("ShardIteratorType", "AT_TIMESTAMP");
+        request.set("Timestamp", mapper.readTree(timestamp));
+        return request;
+    }
+
+    private void assertTimestampRefused(String streamArn, String shardId, String timestamp, String detail) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> streams.handle("GetShardIterator", atTimestamp(streamArn, shardId, timestamp), REGION));
+        assertEquals("One or more parameter values were invalid: " + detail, refused.getMessage());
+    }
+
     private String createTableWithStream(String name, String viewType) {
         service.createTable(name, List.of(new KeySchemaElement("pk", "HASH")),
                 List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);

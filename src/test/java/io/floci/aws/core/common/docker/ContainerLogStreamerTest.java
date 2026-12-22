@@ -52,6 +52,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ContainerLogStreamerTest {
@@ -222,6 +223,45 @@ class ContainerLogStreamerTest {
             assertInstanceOf(PolledLogHandle.class, handles.getFirst());
             assertTrue(records.stream().anyMatch(record -> record.getLevel().intValue() >= Level.WARNING.intValue()), records.toString());
             handles.getFirst().close();
+        } finally {
+            listener.close();
+        }
+    }
+
+    // Catches: an observed service container read through a follow stream, which ends for good when Docker drops the
+    // connection, or its lines forwarded to CloudWatch Logs as an attach's are.
+    @Test
+    void anObservedServiceContainerIsReadOnATimerAndItsLinesGoOnlyToTheObserver() throws IOException {
+        GelfLogListener listener = new GelfLogListener(mock(DockerClient.class), false, "127.0.0.1");
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = streamerWith(dockerWithLogTag("container-1", "token-a", "tcp://127.0.0.1:1"),
+                logSink, listener);
+
+        Closeable handle = streamer.observePolled("container-1", line -> { });
+
+        assertInstanceOf(PolledLogHandle.class, handle);
+        handle.close();
+        verifyNoInteractions(logSink);
+    }
+
+    // Catches: a service container pushing its log in the log-driver mode observed by a timer that reads nothing.
+    @Test
+    void anObservedContainerPushingItsLogHasItsLinesObserved() throws IOException {
+        GelfLogListener listener = new GelfLogListener(mock(DockerClient.class), true, "127.0.0.1");
+        try {
+            String address = listener.logConfigFor("token-a", Map.of()).getConfig().get("gelf-address");
+            ContainerLogSink logSink = mock(ContainerLogSink.class);
+            ContainerLogStreamer streamer = streamerWith(
+                    dockerWithLogTag("container-1", "token-a", address), logSink, listener);
+            List<String> observed = new ArrayList<>();
+
+            Closeable handle = streamer.observePolled("container-1", observed::add);
+            listener.readMessages(new ByteArrayInputStream(
+                    utf8("{\"short_message\":\"ready\",\"level\":6,\"_tag\":\"token-a\"}\0")));
+
+            assertFalse(handle instanceof PolledLogHandle, "the log is pushed, not read on a timer");
+            assertEquals(List.of("ready"), observed);
+            verifyNoInteractions(logSink);
         } finally {
             listener.close();
         }

@@ -1,0 +1,27 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/privatelink-interface-endpoints.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_equated_condition_keys.py",
+    "retrieved": "2026-12-21",
+    "note": "Each S3 key the S3 user guide names beside a global key as either of two a policy can use for the same thing, with the global key and the sentences saying so, copied as they stand."
+  },
+  "keys": [
+    {
+      "key": "s3:ResourceAccount",
+      "equals": "aws:ResourceAccount",
+      "sentences": [
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html",
+          "sentence": "You can use either the aws:ResourceAccount or s3:ResourceAccount condition key to write IAM or virtual private cloud (VPC) endpoint policies that restrict user, role, or application access to the Amazon S3 buckets that are owned by a specific AWS account ID."
+        },
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/privatelink-interface-endpoints.html",
+          "sentence": "To specify the AWS account ID of the resource being accessed, you can use either the aws:ResourceAccount or the s3:ResourceAccount key in your IAM policy."
+        }
+      ]
+    }
+  ]
+}

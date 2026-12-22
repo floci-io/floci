@@ -1,0 +1,1309 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_backup_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "AssociateBackupVaultMpaApprovalTeam": "AssociateBackupVaultMpaApprovalTeamInput",
+    "CancelLegalHold": "CancelLegalHoldInput",
+    "CreateBackupAccessPoint": "CreateBackupAccessPointRequest",
+    "CreateBackupPlan": "CreateBackupPlanInput",
+    "CreateBackupSelection": "CreateBackupSelectionInput",
+    "CreateBackupVault": "CreateBackupVaultInput",
+    "CreateFramework": "CreateFrameworkInput",
+    "CreateLegalHold": "CreateLegalHoldInput",
+    "CreateLocalBackupVault": "CreateLocalBackupVaultInput",
+    "CreateLogicallyAirGappedBackupVault": "CreateLogicallyAirGappedBackupVaultInput",
+    "CreateReportPlan": "CreateReportPlanInput",
+    "CreateRestoreAccessBackupVault": "CreateRestoreAccessBackupVaultInput",
+    "CreateRestoreTestingPlan": "CreateRestoreTestingPlanInput",
+    "CreateRestoreTestingSelection": "CreateRestoreTestingSelectionInput",
+    "CreateTieringConfiguration": "CreateTieringConfigurationInput",
+    "DeleteBackupAccessPoint": "DeleteBackupAccessPointInput",
+    "DeleteBackupPlan": "DeleteBackupPlanInput",
+    "DeleteBackupSelection": "DeleteBackupSelectionInput",
+    "DeleteBackupVault": "DeleteBackupVaultInput",
+    "DeleteBackupVaultAccessPolicy": "DeleteBackupVaultAccessPolicyInput",
+    "DeleteBackupVaultLockConfiguration": "DeleteBackupVaultLockConfigurationInput",
+    "DeleteBackupVaultNotifications": "DeleteBackupVaultNotificationsInput",
+    "DeleteFramework": "DeleteFrameworkInput",
+    "DeleteRecoveryPoint": "DeleteRecoveryPointInput",
+    "DeleteReportPlan": "DeleteReportPlanInput",
+    "DeleteRestoreTestingPlan": "DeleteRestoreTestingPlanInput",
+    "DeleteRestoreTestingSelection": "DeleteRestoreTestingSelectionInput",
+    "DeleteTieringConfiguration": "DeleteTieringConfigurationInput",
+    "DescribeBackupAccessPoint": "DescribeBackupAccessPointInput",
+    "DescribeBackupJob": "DescribeBackupJobInput",
+    "DescribeBackupVault": "DescribeBackupVaultInput",
+    "DescribeCopyJob": "DescribeCopyJobInput",
+    "DescribeFramework": "DescribeFrameworkInput",
+    "DescribeGlobalSettings": "DescribeGlobalSettingsInput",
+    "DescribeProtectedResource": "DescribeProtectedResourceInput",
+    "DescribeRecoveryPoint": "DescribeRecoveryPointInput",
+    "DescribeRegionSettings": "DescribeRegionSettingsInput",
+    "DescribeReportJob": "DescribeReportJobInput",
+    "DescribeReportPlan": "DescribeReportPlanInput",
+    "DescribeRestoreJob": "DescribeRestoreJobInput",
+    "DescribeScanJob": "DescribeScanJobInput",
+    "DisassociateBackupVaultMpaApprovalTeam": "DisassociateBackupVaultMpaApprovalTeamInput",
+    "DisassociateRecoveryPoint": "DisassociateRecoveryPointInput",
+    "DisassociateRecoveryPointFromParent": "DisassociateRecoveryPointFromParentInput",
+    "ExportBackupPlanTemplate": "ExportBackupPlanTemplateInput",
+    "GetBackupPlan": "GetBackupPlanInput",
+    "GetBackupPlanFromJSON": "GetBackupPlanFromJSONInput",
+    "GetBackupPlanFromTemplate": "GetBackupPlanFromTemplateInput",
+    "GetBackupSelection": "GetBackupSelectionInput",
+    "GetBackupVaultAccessPolicy": "GetBackupVaultAccessPolicyInput",
+    "GetBackupVaultNotifications": "GetBackupVaultNotificationsInput",
+    "GetLegalHold": "GetLegalHoldInput",
+    "GetPITRMalwareScanResults": "GetPITRMalwareScanResultsInput",
+    "GetRecoveryPointIndexDetails": "GetRecoveryPointIndexDetailsInput",
+    "GetRecoveryPointRestoreMetadata": "GetRecoveryPointRestoreMetadataInput",
+    "GetRestoreJobMetadata": "GetRestoreJobMetadataInput",
+    "GetRestoreTestingInferredMetadata": "GetRestoreTestingInferredMetadataInput",
+    "GetRestoreTestingPlan": "GetRestoreTestingPlanInput",
+    "GetRestoreTestingSelection": "GetRestoreTestingSelectionInput",
+    "GetTieringConfiguration": "GetTieringConfigurationInput",
+    "ListBackupAccessPoints": "ListBackupAccessPointsRequest",
+    "ListBackupAccessPointsByRecoveryPoint": "ListBackupAccessPointsByRecoveryPointRequest",
+    "ListBackupAccessPointsByResource": "ListBackupAccessPointsByResourceRequest",
+    "ListBackupJobSummaries": "ListBackupJobSummariesInput",
+    "ListBackupJobs": "ListBackupJobsInput",
+    "ListBackupPlanTemplates": "ListBackupPlanTemplatesInput",
+    "ListBackupPlanVersions": "ListBackupPlanVersionsInput",
+    "ListBackupPlans": "ListBackupPlansInput",
+    "ListBackupSelections": "ListBackupSelectionsInput",
+    "ListBackupVaults": "ListBackupVaultsInput",
+    "ListCopyJobSummaries": "ListCopyJobSummariesInput",
+    "ListCopyJobs": "ListCopyJobsInput",
+    "ListFrameworks": "ListFrameworksInput",
+    "ListIndexedRecoveryPoints": "ListIndexedRecoveryPointsInput",
+    "ListLegalHolds": "ListLegalHoldsInput",
+    "ListProtectedResources": "ListProtectedResourcesInput",
+    "ListProtectedResourcesByBackupVault": "ListProtectedResourcesByBackupVaultInput",
+    "ListRecoveryPointsByBackupVault": "ListRecoveryPointsByBackupVaultInput",
+    "ListRecoveryPointsByLegalHold": "ListRecoveryPointsByLegalHoldInput",
+    "ListRecoveryPointsByResource": "ListRecoveryPointsByResourceInput",
+    "ListReportJobs": "ListReportJobsInput",
+    "ListReportPlans": "ListReportPlansInput",
+    "ListRestoreAccessBackupVaults": "ListRestoreAccessBackupVaultsInput",
+    "ListRestoreJobSummaries": "ListRestoreJobSummariesInput",
+    "ListRestoreJobs": "ListRestoreJobsInput",
+    "ListRestoreJobsByProtectedResource": "ListRestoreJobsByProtectedResourceInput",
+    "ListRestoreTestingPlans": "ListRestoreTestingPlansInput",
+    "ListRestoreTestingSelections": "ListRestoreTestingSelectionsInput",
+    "ListScanJobSummaries": "ListScanJobSummariesInput",
+    "ListScanJobs": "ListScanJobsInput",
+    "ListTags": "ListTagsInput",
+    "ListTieringConfigurations": "ListTieringConfigurationsInput",
+    "PutBackupVaultAccessPolicy": "PutBackupVaultAccessPolicyInput",
+    "PutBackupVaultLockConfiguration": "PutBackupVaultLockConfigurationInput",
+    "PutBackupVaultNotifications": "PutBackupVaultNotificationsInput",
+    "PutRestoreValidationResult": "PutRestoreValidationResultInput",
+    "RevokeRestoreAccessBackupVault": "RevokeRestoreAccessBackupVaultInput",
+    "StartBackupJob": "StartBackupJobInput",
+    "StartCopyJob": "StartCopyJobInput",
+    "StartReportJob": "StartReportJobInput",
+    "StartRestoreJob": "StartRestoreJobInput",
+    "StartScanJob": "StartScanJobInput",
+    "StopBackupJob": "StopBackupJobInput",
+    "TagResource": "TagResourceInput",
+    "UntagResource": "UntagResourceInput",
+    "UpdateBackupPlan": "UpdateBackupPlanInput",
+    "UpdateFramework": "UpdateFrameworkInput",
+    "UpdateGlobalSettings": "UpdateGlobalSettingsInput",
+    "UpdateRecoveryPointIndexSettings": "UpdateRecoveryPointIndexSettingsInput",
+    "UpdateRecoveryPointLifecycle": "UpdateRecoveryPointLifecycleInput",
+    "UpdateRegionSettings": "UpdateRegionSettingsInput",
+    "UpdateReportPlan": "UpdateReportPlanInput",
+    "UpdateRestoreTestingPlan": "UpdateRestoreTestingPlanInput",
+    "UpdateRestoreTestingSelection": "UpdateRestoreTestingSelectionInput",
+    "UpdateTieringConfiguration": "UpdateTieringConfigurationInput"
+  },
+  "shapes": {
+    "ARN": {
+      "type": "string"
+    },
+    "AccessPointMetadataMap": {
+      "type": "map",
+      "value": "AccessPointMetadataMapValueString"
+    },
+    "AccessPointMetadataMapValueString": {
+      "type": "string"
+    },
+    "AccessPointName": {
+      "type": "string"
+    },
+    "AccessPointPolicy": {
+      "type": "string"
+    },
+    "AccountId": {
+      "type": "string"
+    },
+    "AdvancedBackupSetting": {
+      "type": "structure",
+      "members": {
+        "ResourceType": "ResourceType",
+        "BackupOptions": "BackupOptions"
+      }
+    },
+    "AdvancedBackupSettings": {
+      "type": "list",
+      "member": "AdvancedBackupSetting"
+    },
+    "AssociateBackupVaultMpaApprovalTeamInput": {
+      "type": "structure",
+      "members": {
+        "MpaApprovalTeamArn": "ARN",
+        "RequesterComment": "RequesterComment"
+      }
+    },
+    "BackupOptionValue": {
+      "type": "string"
+    },
+    "BackupOptions": {
+      "type": "map",
+      "value": "BackupOptionValue"
+    },
+    "BackupPlanInput": {
+      "type": "structure",
+      "members": {
+        "BackupPlanName": "BackupPlanName",
+        "Rules": "BackupRulesInput",
+        "AdvancedBackupSettings": "AdvancedBackupSettings",
+        "ScanSettings": "ScanSettings"
+      }
+    },
+    "BackupPlanName": {
+      "type": "string"
+    },
+    "BackupRuleInput": {
+      "type": "structure",
+      "members": {
+        "RuleName": "BackupRuleName",
+        "TargetBackupVaultName": "BackupVaultName",
+        "TargetLogicallyAirGappedBackupVaultArn": "ARN",
+        "ScheduleExpression": "CronExpression",
+        "StartWindowMinutes": "WindowMinutes",
+        "CompletionWindowMinutes": "WindowMinutes",
+        "Lifecycle": "Lifecycle",
+        "RecoveryPointTags": "Tags",
+        "CopyActions": "CopyActions",
+        "EnableContinuousBackup": "Boolean",
+        "ScheduleExpressionTimezone": "Timezone",
+        "IndexActions": "IndexActions",
+        "ScanActions": "ScanActions",
+        "LocalBackupConfiguration": "LocalBackupConfiguration"
+      }
+    },
+    "BackupRuleName": {
+      "type": "string"
+    },
+    "BackupRulesInput": {
+      "type": "list",
+      "member": "BackupRuleInput"
+    },
+    "BackupSelection": {
+      "type": "structure",
+      "members": {
+        "SelectionName": "BackupSelectionName",
+        "IamRoleArn": "IAMRoleArn",
+        "Resources": "ResourceArns",
+        "ListOfTags": "ListOfTags",
+        "NotResources": "ResourceArns",
+        "Conditions": "Conditions"
+      }
+    },
+    "BackupSelectionName": {
+      "type": "string"
+    },
+    "BackupVaultEvent": {
+      "type": "string"
+    },
+    "BackupVaultEvents": {
+      "type": "list",
+      "member": "BackupVaultEvent"
+    },
+    "BackupVaultName": {
+      "type": "string"
+    },
+    "BackupVaultNameOrWildcard": {
+      "type": "string"
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CancelLegalHoldInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ComplianceResourceIdList": {
+      "type": "list",
+      "member": "string"
+    },
+    "Condition": {
+      "type": "structure",
+      "members": {
+        "ConditionType": "ConditionType",
+        "ConditionKey": "ConditionKey",
+        "ConditionValue": "ConditionValue"
+      }
+    },
+    "ConditionKey": {
+      "type": "string"
+    },
+    "ConditionParameter": {
+      "type": "structure",
+      "members": {
+        "ConditionKey": "ConditionKey",
+        "ConditionValue": "ConditionValue"
+      }
+    },
+    "ConditionParameters": {
+      "type": "list",
+      "member": "ConditionParameter"
+    },
+    "ConditionType": {
+      "type": "string"
+    },
+    "ConditionValue": {
+      "type": "string"
+    },
+    "Conditions": {
+      "type": "structure",
+      "members": {
+        "StringEquals": "ConditionParameters",
+        "StringNotEquals": "ConditionParameters",
+        "StringLike": "ConditionParameters",
+        "StringNotLike": "ConditionParameters"
+      }
+    },
+    "ControlInputParameter": {
+      "type": "structure",
+      "members": {
+        "ParameterName": "ParameterName",
+        "ParameterValue": "ParameterValue"
+      }
+    },
+    "ControlInputParameters": {
+      "type": "list",
+      "member": "ControlInputParameter"
+    },
+    "ControlName": {
+      "type": "string"
+    },
+    "ControlScope": {
+      "type": "structure",
+      "members": {
+        "ComplianceResourceIds": "ComplianceResourceIdList",
+        "ComplianceResourceTypes": "ResourceTypeList",
+        "Tags": "stringMap"
+      }
+    },
+    "CopyAction": {
+      "type": "structure",
+      "members": {
+        "Lifecycle": "Lifecycle",
+        "DestinationBackupVaultArn": "ARN"
+      }
+    },
+    "CopyActions": {
+      "type": "list",
+      "member": "CopyAction"
+    },
+    "CreateBackupAccessPointRequest": {
+      "type": "structure",
+      "members": {
+        "AccessPointMetadata": "AccessPointMetadataMap",
+        "AccessPointPolicy": "AccessPointPolicy",
+        "Name": "AccessPointName",
+        "RecoveryPointArn": "RecoveryPointArn",
+        "Tags": "TagMap"
+      }
+    },
+    "CreateBackupPlanInput": {
+      "type": "structure",
+      "members": {
+        "BackupPlan": "BackupPlanInput",
+        "BackupPlanTags": "Tags",
+        "CreatorRequestId": "string"
+      }
+    },
+    "CreateBackupSelectionInput": {
+      "type": "structure",
+      "members": {
+        "BackupSelection": "BackupSelection",
+        "CreatorRequestId": "string"
+      }
+    },
+    "CreateBackupVaultInput": {
+      "type": "structure",
+      "members": {
+        "BackupVaultTags": "Tags",
+        "EncryptionKeyArn": "ARN",
+        "CreatorRequestId": "string"
+      }
+    },
+    "CreateFrameworkInput": {
+      "type": "structure",
+      "members": {
+        "FrameworkName": "FrameworkName",
+        "FrameworkDescription": "FrameworkDescription",
+        "FrameworkControls": "FrameworkControls",
+        "IdempotencyToken": "string",
+        "FrameworkTags": "stringMap"
+      }
+    },
+    "CreateLegalHoldInput": {
+      "type": "structure",
+      "members": {
+        "Title": "string",
+        "Description": "string",
+        "IdempotencyToken": "string",
+        "RecoveryPointSelection": "RecoveryPointSelection",
+        "Tags": "Tags"
+      }
+    },
+    "CreateLocalBackupVaultInput": {
+      "type": "structure",
+      "members": {
+        "ApplianceArn": "string",
+        "BackupVaultTags": "Tags",
+        "EncryptionKeyArn": "ARN",
+        "CreatorRequestId": "string"
+      }
+    },
+    "CreateLogicallyAirGappedBackupVaultInput": {
+      "type": "structure",
+      "members": {
+        "BackupVaultTags": "Tags",
+        "CreatorRequestId": "string",
+        "MinRetentionDays": "Long",
+        "MaxRetentionDays": "Long",
+        "EncryptionKeyArn": "ARN"
+      }
+    },
+    "CreateReportPlanInput": {
+      "type": "structure",
+      "members": {
+        "ReportPlanName": "ReportPlanName",
+        "ReportPlanDescription": "ReportPlanDescription",
+        "ReportDeliveryChannel": "ReportDeliveryChannel",
+        "ReportSetting": "ReportSetting",
+        "ReportPlanTags": "stringMap",
+        "IdempotencyToken": "string"
+      }
+    },
+    "CreateRestoreAccessBackupVaultInput": {
+      "type": "structure",
+      "members": {
+        "SourceBackupVaultArn": "ARN",
+        "BackupVaultName": "BackupVaultName",
+        "BackupVaultTags": "Tags",
+        "CreatorRequestId": "string",
+        "RequesterComment": "RequesterComment"
+      }
+    },
+    "CreateRestoreTestingPlanInput": {
+      "type": "structure",
+      "members": {
+        "CreatorRequestId": "String",
+        "RestoreTestingPlan": "RestoreTestingPlanForCreate",
+        "Tags": "SensitiveStringMap"
+      }
+    },
+    "CreateRestoreTestingSelectionInput": {
+      "type": "structure",
+      "members": {
+        "CreatorRequestId": "String",
+        "RestoreTestingSelection": "RestoreTestingSelectionForCreate"
+      }
+    },
+    "CreateTieringConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "TieringConfiguration": "TieringConfigurationInputForCreate",
+        "TieringConfigurationTags": "Tags",
+        "CreatorRequestId": "CreatorRequestId"
+      }
+    },
+    "CreatorRequestId": {
+      "type": "string"
+    },
+    "CronExpression": {
+      "type": "string"
+    },
+    "DateRange": {
+      "type": "structure",
+      "members": {
+        "FromDate": "timestamp",
+        "ToDate": "timestamp"
+      }
+    },
+    "DeleteBackupAccessPointInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteBackupPlanInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteBackupSelectionInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteBackupVaultAccessPolicyInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteBackupVaultInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteBackupVaultLockConfigurationInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteBackupVaultNotificationsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteFrameworkInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteRecoveryPointInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteReportPlanInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteRestoreTestingPlanInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteRestoreTestingSelectionInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DeleteTieringConfigurationInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeBackupAccessPointInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeBackupJobInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeBackupVaultInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeCopyJobInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeFrameworkInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeGlobalSettingsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeProtectedResourceInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeRecoveryPointInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeRegionSettingsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeReportJobInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeReportPlanInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeRestoreJobInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DescribeScanJobInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DisassociateBackupVaultMpaApprovalTeamInput": {
+      "type": "structure",
+      "members": {
+        "RequesterComment": "RequesterComment"
+      }
+    },
+    "DisassociateRecoveryPointFromParentInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "DisassociateRecoveryPointInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ExportBackupPlanTemplateInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "FormatList": {
+      "type": "list",
+      "member": "string"
+    },
+    "FrameworkControl": {
+      "type": "structure",
+      "members": {
+        "ControlName": "ControlName",
+        "ControlInputParameters": "ControlInputParameters",
+        "ControlScope": "ControlScope"
+      }
+    },
+    "FrameworkControls": {
+      "type": "list",
+      "member": "FrameworkControl"
+    },
+    "FrameworkDescription": {
+      "type": "string"
+    },
+    "FrameworkName": {
+      "type": "string"
+    },
+    "GetBackupPlanFromJSONInput": {
+      "type": "structure",
+      "members": {
+        "BackupPlanTemplateJson": "string"
+      }
+    },
+    "GetBackupPlanFromTemplateInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetBackupPlanInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetBackupSelectionInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetBackupVaultAccessPolicyInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetBackupVaultNotificationsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetLegalHoldInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetPITRMalwareScanResultsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetRecoveryPointIndexDetailsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetRecoveryPointRestoreMetadataInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetRestoreJobMetadataInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetRestoreTestingInferredMetadataInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetRestoreTestingPlanInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetRestoreTestingSelectionInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetTieringConfigurationInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "GlobalSettings": {
+      "type": "map",
+      "value": "GlobalSettingsValue"
+    },
+    "GlobalSettingsValue": {
+      "type": "string"
+    },
+    "IAMPolicy": {
+      "type": "string"
+    },
+    "IAMRoleArn": {
+      "type": "string"
+    },
+    "Index": {
+      "type": "string"
+    },
+    "IndexAction": {
+      "type": "structure",
+      "members": {
+        "ResourceTypes": "ResourceTypes"
+      }
+    },
+    "IndexActions": {
+      "type": "list",
+      "member": "IndexAction"
+    },
+    "IsEnabled": {
+      "type": "boolean"
+    },
+    "KeyValue": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      }
+    },
+    "KeyValueList": {
+      "type": "list",
+      "member": "KeyValue"
+    },
+    "Lifecycle": {
+      "type": "structure",
+      "members": {
+        "MoveToColdStorageAfterDays": "Long",
+        "DeleteAfterDays": "Long",
+        "OptInToArchiveForSupportedResources": "Boolean",
+        "DeleteAfterEvent": "LifecycleDeleteAfterEvent"
+      }
+    },
+    "LifecycleDeleteAfterEvent": {
+      "type": "string"
+    },
+    "ListBackupAccessPointsByRecoveryPointRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListBackupAccessPointsByResourceRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListBackupAccessPointsRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListBackupJobSummariesInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListBackupJobsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListBackupPlanTemplatesInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListBackupPlanVersionsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListBackupPlansInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListBackupSelectionsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListBackupVaultsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListCopyJobSummariesInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListCopyJobsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListFrameworksInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListIndexedRecoveryPointsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListLegalHoldsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListOfTags": {
+      "type": "list",
+      "member": "Condition"
+    },
+    "ListProtectedResourcesByBackupVaultInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListProtectedResourcesInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListRecoveryPointsByBackupVaultInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListRecoveryPointsByLegalHoldInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListRecoveryPointsByResourceInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListReportJobsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListReportPlansInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListRestoreAccessBackupVaultsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListRestoreJobSummariesInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListRestoreJobsByProtectedResourceInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListRestoreJobsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListRestoreTestingPlansInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListRestoreTestingSelectionsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListScanJobSummariesInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListScanJobsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListTagsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListTieringConfigurationsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "LocalBackupConfiguration": {
+      "type": "structure",
+      "members": {
+        "BackupToLocalVaultOnly": "Boolean",
+        "DeleteAfterDays": "Long",
+        "DeleteAfterNextBackup": "Boolean"
+      }
+    },
+    "Long": {
+      "type": "long"
+    },
+    "MalwareScanner": {
+      "type": "string"
+    },
+    "Metadata": {
+      "type": "map",
+      "value": "MetadataValue"
+    },
+    "MetadataValue": {
+      "type": "string"
+    },
+    "ParameterName": {
+      "type": "string"
+    },
+    "ParameterValue": {
+      "type": "string"
+    },
+    "ProtectedResourceConditions": {
+      "type": "structure",
+      "members": {
+        "StringEquals": "KeyValueList",
+        "StringNotEquals": "KeyValueList"
+      }
+    },
+    "PutBackupVaultAccessPolicyInput": {
+      "type": "structure",
+      "members": {
+        "Policy": "IAMPolicy"
+      }
+    },
+    "PutBackupVaultLockConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "MinRetentionDays": "Long",
+        "MaxRetentionDays": "Long",
+        "ChangeableForDays": "Long"
+      }
+    },
+    "PutBackupVaultNotificationsInput": {
+      "type": "structure",
+      "members": {
+        "SNSTopicArn": "ARN",
+        "BackupVaultEvents": "BackupVaultEvents",
+        "ReportsInS3": "ReportsInS3Configuration"
+      }
+    },
+    "PutRestoreValidationResultInput": {
+      "type": "structure",
+      "members": {
+        "ValidationStatus": "RestoreValidationStatus",
+        "ValidationStatusMessage": "string"
+      }
+    },
+    "RecoveryPointArn": {
+      "type": "string"
+    },
+    "RecoveryPointSelection": {
+      "type": "structure",
+      "members": {
+        "VaultNames": "VaultNames",
+        "ResourceIdentifiers": "ResourceIdentifiers",
+        "DateRange": "DateRange"
+      }
+    },
+    "ReportDeliveryChannel": {
+      "type": "structure",
+      "members": {
+        "S3BucketName": "string",
+        "S3KeyPrefix": "string",
+        "Formats": "FormatList"
+      }
+    },
+    "ReportPlanDescription": {
+      "type": "string"
+    },
+    "ReportPlanName": {
+      "type": "string"
+    },
+    "ReportSetting": {
+      "type": "structure",
+      "members": {
+        "ReportTemplate": "string",
+        "FrameworkArns": "stringList",
+        "NumberOfFrameworks": "integer",
+        "Accounts": "stringList",
+        "OrganizationUnits": "stringList",
+        "Regions": "stringList"
+      }
+    },
+    "ReportsInS3Configuration": {
+      "type": "structure",
+      "members": {
+        "BucketName": "S3BucketName",
+        "KeyPrefix": "S3KeyPrefix",
+        "ExpectedBucketOwner": "AccountId",
+        "ResourceTypes": "ResourceTypes"
+      }
+    },
+    "RequesterComment": {
+      "type": "string"
+    },
+    "ResourceArns": {
+      "type": "list",
+      "member": "ARN"
+    },
+    "ResourceIdentifiers": {
+      "type": "list",
+      "member": "string"
+    },
+    "ResourceSelection": {
+      "type": "structure",
+      "members": {
+        "Resources": "ResourceArns",
+        "TieringDownSettingsInDays": "TieringDownSettingsInDays",
+        "ResourceType": "ResourceType"
+      }
+    },
+    "ResourceSelections": {
+      "type": "list",
+      "member": "ResourceSelection"
+    },
+    "ResourceType": {
+      "type": "string"
+    },
+    "ResourceTypeList": {
+      "type": "list",
+      "member": "ARN"
+    },
+    "ResourceTypeManagementPreference": {
+      "type": "map",
+      "value": "IsEnabled"
+    },
+    "ResourceTypeOptInIncremental": {
+      "type": "map",
+      "value": "IsEnabled"
+    },
+    "ResourceTypeOptInPreference": {
+      "type": "map",
+      "value": "IsEnabled"
+    },
+    "ResourceTypes": {
+      "type": "list",
+      "member": "ResourceType"
+    },
+    "RestoreTestingPlanForCreate": {
+      "type": "structure",
+      "members": {
+        "RecoveryPointSelection": "RestoreTestingRecoveryPointSelection",
+        "RestoreTestingPlanName": "String",
+        "ScheduleExpression": "String",
+        "ScheduleExpressionTimezone": "String",
+        "StartWindowHours": "integer"
+      }
+    },
+    "RestoreTestingPlanForUpdate": {
+      "type": "structure",
+      "members": {
+        "RecoveryPointSelection": "RestoreTestingRecoveryPointSelection",
+        "ScheduleExpression": "String",
+        "ScheduleExpressionTimezone": "String",
+        "StartWindowHours": "integer"
+      }
+    },
+    "RestoreTestingRecoveryPointSelection": {
+      "type": "structure",
+      "members": {
+        "Algorithm": "RestoreTestingRecoveryPointSelectionAlgorithm",
+        "ExcludeVaults": "stringList",
+        "IncludeVaults": "stringList",
+        "RecoveryPointTypes": "RestoreTestingRecoveryPointTypeList",
+        "SelectionWindowDays": "integer"
+      }
+    },
+    "RestoreTestingRecoveryPointSelectionAlgorithm": {
+      "type": "string"
+    },
+    "RestoreTestingRecoveryPointType": {
+      "type": "string"
+    },
+    "RestoreTestingRecoveryPointTypeList": {
+      "type": "list",
+      "member": "RestoreTestingRecoveryPointType"
+    },
+    "RestoreTestingSelectionForCreate": {
+      "type": "structure",
+      "members": {
+        "IamRoleArn": "String",
+        "ProtectedResourceArns": "stringList",
+        "ProtectedResourceConditions": "ProtectedResourceConditions",
+        "ProtectedResourceType": "String",
+        "RestoreMetadataOverrides": "SensitiveStringMap",
+        "RestoreTestingSelectionName": "String",
+        "ValidationWindowHours": "integer"
+      }
+    },
+    "RestoreTestingSelectionForUpdate": {
+      "type": "structure",
+      "members": {
+        "IamRoleArn": "String",
+        "ProtectedResourceArns": "stringList",
+        "ProtectedResourceConditions": "ProtectedResourceConditions",
+        "RestoreMetadataOverrides": "SensitiveStringMap",
+        "ValidationWindowHours": "integer"
+      }
+    },
+    "RestoreValidationStatus": {
+      "type": "string"
+    },
+    "RevokeRestoreAccessBackupVaultInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "S3BucketName": {
+      "type": "string"
+    },
+    "S3KeyPrefix": {
+      "type": "string"
+    },
+    "ScanAction": {
+      "type": "structure",
+      "members": {
+        "MalwareScanner": "MalwareScanner",
+        "ScanMode": "ScanMode"
+      }
+    },
+    "ScanActions": {
+      "type": "list",
+      "member": "ScanAction"
+    },
+    "ScanMode": {
+      "type": "string"
+    },
+    "ScanSetting": {
+      "type": "structure",
+      "members": {
+        "MalwareScanner": "MalwareScanner",
+        "ResourceTypes": "ResourceTypes",
+        "ScannerRoleArn": "IAMRoleArn"
+      }
+    },
+    "ScanSettings": {
+      "type": "list",
+      "member": "ScanSetting"
+    },
+    "SensitiveStringMap": {
+      "type": "map",
+      "value": "String"
+    },
+    "StartBackupJobInput": {
+      "type": "structure",
+      "members": {
+        "BackupVaultName": "BackupVaultName",
+        "LogicallyAirGappedBackupVaultArn": "ARN",
+        "ResourceArn": "ARN",
+        "IamRoleArn": "IAMRoleArn",
+        "IdempotencyToken": "string",
+        "StartWindowMinutes": "WindowMinutes",
+        "CompleteWindowMinutes": "WindowMinutes",
+        "Lifecycle": "Lifecycle",
+        "RecoveryPointTags": "Tags",
+        "BackupOptions": "BackupOptions",
+        "Index": "Index"
+      }
+    },
+    "StartCopyJobInput": {
+      "type": "structure",
+      "members": {
+        "RecoveryPointArn": "ARN",
+        "SourceBackupVaultName": "BackupVaultName",
+        "DestinationBackupVaultArn": "ARN",
+        "IamRoleArn": "IAMRoleArn",
+        "IdempotencyToken": "string",
+        "Lifecycle": "Lifecycle"
+      }
+    },
+    "StartReportJobInput": {
+      "type": "structure",
+      "members": {
+        "IdempotencyToken": "string"
+      }
+    },
+    "StartRestoreJobInput": {
+      "type": "structure",
+      "members": {
+        "RecoveryPointArn": "ARN",
+        "Metadata": "Metadata",
+        "IamRoleArn": "IAMRoleArn",
+        "IdempotencyToken": "string",
+        "ResourceType": "ResourceType",
+        "CopySourceTagsToRestoredResource": "boolean"
+      }
+    },
+    "StartScanJobInput": {
+      "type": "structure",
+      "members": {
+        "BackupVaultName": "String",
+        "ContinuousScanEndTime": "Timestamp",
+        "IamRoleArn": "String",
+        "IdempotencyToken": "String",
+        "MalwareScanner": "MalwareScanner",
+        "RecoveryPointArn": "String",
+        "ScanBaseRecoveryPointArn": "String",
+        "ScanMode": "ScanMode",
+        "ScannerRoleArn": "String"
+      }
+    },
+    "StopBackupJobInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "String": {
+      "type": "string"
+    },
+    "TagKeyList": {
+      "type": "list",
+      "member": "string"
+    },
+    "TagMap": {
+      "type": "map",
+      "value": "TagMapValueString"
+    },
+    "TagMapValueString": {
+      "type": "string"
+    },
+    "TagResourceInput": {
+      "type": "structure",
+      "members": {
+        "Tags": "Tags"
+      }
+    },
+    "TagValue": {
+      "type": "string"
+    },
+    "Tags": {
+      "type": "map",
+      "value": "TagValue"
+    },
+    "TieringConfigurationInputForCreate": {
+      "type": "structure",
+      "members": {
+        "TieringConfigurationName": "TieringConfigurationName",
+        "BackupVaultName": "BackupVaultNameOrWildcard",
+        "ResourceSelection": "ResourceSelections"
+      }
+    },
+    "TieringConfigurationInputForUpdate": {
+      "type": "structure",
+      "members": {
+        "ResourceSelection": "ResourceSelections",
+        "BackupVaultName": "BackupVaultNameOrWildcard"
+      }
+    },
+    "TieringConfigurationName": {
+      "type": "string"
+    },
+    "TieringDownSettingsInDays": {
+      "type": "integer"
+    },
+    "Timestamp": {
+      "type": "timestamp"
+    },
+    "Timezone": {
+      "type": "string"
+    },
+    "UntagResourceInput": {
+      "type": "structure",
+      "members": {
+        "TagKeyList": "TagKeyList"
+      }
+    },
+    "UpdateBackupPlanInput": {
+      "type": "structure",
+      "members": {
+        "BackupPlan": "BackupPlanInput"
+      }
+    },
+    "UpdateFrameworkInput": {
+      "type": "structure",
+      "members": {
+        "FrameworkDescription": "FrameworkDescription",
+        "FrameworkControls": "FrameworkControls",
+        "IdempotencyToken": "string"
+      }
+    },
+    "UpdateGlobalSettingsInput": {
+      "type": "structure",
+      "members": {
+        "GlobalSettings": "GlobalSettings"
+      }
+    },
+    "UpdateRecoveryPointIndexSettingsInput": {
+      "type": "structure",
+      "members": {
+        "IamRoleArn": "IAMRoleArn",
+        "Index": "Index"
+      }
+    },
+    "UpdateRecoveryPointLifecycleInput": {
+      "type": "structure",
+      "members": {
+        "Lifecycle": "Lifecycle"
+      }
+    },
+    "UpdateRegionSettingsInput": {
+      "type": "structure",
+      "members": {
+        "ResourceTypeOptInPreference": "ResourceTypeOptInPreference",
+        "ResourceTypeManagementPreference": "ResourceTypeManagementPreference",
+        "ResourceTypeOptInIncremental": "ResourceTypeOptInIncremental"
+      }
+    },
+    "UpdateReportPlanInput": {
+      "type": "structure",
+      "members": {
+        "ReportPlanDescription": "ReportPlanDescription",
+        "ReportDeliveryChannel": "ReportDeliveryChannel",
+        "ReportSetting": "ReportSetting",
+        "IdempotencyToken": "string"
+      }
+    },
+    "UpdateRestoreTestingPlanInput": {
+      "type": "structure",
+      "members": {
+        "RestoreTestingPlan": "RestoreTestingPlanForUpdate"
+      }
+    },
+    "UpdateRestoreTestingSelectionInput": {
+      "type": "structure",
+      "members": {
+        "RestoreTestingSelection": "RestoreTestingSelectionForUpdate"
+      }
+    },
+    "UpdateTieringConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "TieringConfiguration": "TieringConfigurationInputForUpdate"
+      }
+    },
+    "VaultNames": {
+      "type": "list",
+      "member": "string"
+    },
+    "WindowMinutes": {
+      "type": "long"
+    },
+    "boolean": {
+      "type": "boolean"
+    },
+    "integer": {
+      "type": "integer"
+    },
+    "string": {
+      "type": "string"
+    },
+    "stringList": {
+      "type": "list",
+      "member": "string"
+    },
+    "stringMap": {
+      "type": "map",
+      "value": "string"
+    },
+    "timestamp": {
+      "type": "timestamp"
+    }
+  }
+}

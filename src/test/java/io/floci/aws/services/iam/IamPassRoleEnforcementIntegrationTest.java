@@ -1482,10 +1482,12 @@ class IamPassRoleEnforcementIntegrationTest {
                 + "{\"namespaceName\":\"%s\",\"snapshotNamePrefix\":\"nightly\"}}}")
                 .formatted(action, namespace, role, namespace);
         String updateAction = "{\"scheduledActionName\":\"%s\",\"roleArn\":\"%s\"}".formatted(action, role);
+        // A scheduled action whose target creates a snapshot needs redshift-serverless:CreateSnapshot too.
         String actions = allow("redshift-serverless:CreateNamespace", "*") + ","
                 + allow("redshift-serverless:UpdateNamespace", "*") + ","
                 + allow("redshift-serverless:CreateScheduledAction", "*") + ","
-                + allow("redshift-serverless:UpdateScheduledAction", "*");
+                + allow("redshift-serverless:UpdateScheduledAction", "*") + ","
+                + allow("redshift-serverless:CreateSnapshot", "*");
 
         // A grant to pass the role to Redshift does not cover Redshift Serverless.
         user.policy(actions + "," + passRole(role, REDSHIFT));

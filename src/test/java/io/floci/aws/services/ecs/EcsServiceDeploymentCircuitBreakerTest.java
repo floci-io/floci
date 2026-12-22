@@ -353,7 +353,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
         assertEquals(List.of(original.getTaskArn()), runningTasks(service).stream().map(EcsTask::getTaskArn).toList());
         assertEquals("SUCCESSFUL", deploymentOf(service, "cb-rollback", successfulDeploymentId).getStatus());
         assertEquals("COMPLETED", liveDeployment(service, "cb-rollback").getRolloutState());
-        verify(publisher, times(2)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
+        verify(publisher, times(2)).emitDeploymentStateChange(any(), any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
                 argThat(reason -> reason.contains(successfulDeploymentId)), eq(REGION));
         // Neither revision has registries or endpoints: the rollback leaves the running task's registrations alone.
         verify(discoveryRegistrar, never()).reregisterTask(any(), any(), any(), any());

@@ -1,0 +1,209 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/temporary-delegation-building-integration.html",
+      "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
+      "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html",
+      "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "https://docs.aws.amazon.com/sns/latest/dg/subscribe-sqs-queue-to-sns-topic.html",
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html"
+    ],
+    "fetcher": "tools/aws/fetch_service_principal_grants.py",
+    "retrieved": "2026-12-21",
+    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them."
+  },
+  "grants": [
+    {
+      "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/temporary-delegation-building-integration.html",
+      "service": "iam",
+      "actions": [
+        "SNS:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:TOPIC-NAME"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
+      "service": "ses",
+      "actions": [
+        "sns:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:topic_name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
+      "service": "ses",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html",
+      "service": "ses",
+      "actions": [
+        "sns:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:topic_name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "SNS:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:topic_name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+      "service": "ses",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/subscribe-sqs-queue-to-sns-topic.html",
+      "service": "sns",
+      "actions": [
+        "sqs:SendMessage"
+      ],
+      "resources": [
+        "arn:aws:sqs:us-east-2:123456789012:MyQueue"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
+      "service": "sns",
+      "actions": [
+        "SQS:SendMessage"
+      ],
+      "resources": [
+        "arn:aws:sqs:us-east-2:123456789012:MyDeadLetterQueue"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
+      "service": "s3",
+      "actions": [
+        "SNS:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-east-1:111122223333:example-sns-topic"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
+      "service": "s3",
+      "actions": [
+        "SQS:SendMessage"
+      ],
+      "resources": [
+        "arn:aws:sqs:us-east-1:111122223333:queue-name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
+      "service": "s3",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
+      "service": "sns",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:us-east-2:123456789012:function:my-function"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
+      "service": "s3",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:us-east-2:123456789012:function:my-function"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
+      "service": "sns",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:us-east-2:123456789012:function:my-function"
+      ]
+    }
+  ]
+}

@@ -252,6 +252,19 @@ final class PassedRoles {
     }
 
     /**
+     * The action checked on each role a request passes, as the Service Reference gives it: the one action an
+     * operation's authorized actions carry the context key naming the service the role is passed to with.
+     */
+    static String action() {
+        return PassedRoleMembers.passing().action();
+    }
+
+    /** The condition key naming the service a role is passed to ({@link PassedRole#passedToService()}). */
+    static String passedToServiceKey() {
+        return PassedRoleMembers.passing().serviceKey();
+    }
+
+    /**
      * The roles a request for {@code operation}, as {@code <namespace>:<Operation>}, passes; empty when the operation
      * passes none or the request names none.
      */
@@ -345,9 +358,23 @@ final class PassedRoles {
      * the account, and an instance profile passing the roles it holds.
      */
     static List<PassedRole> ofBody(String operation, JsonNode body, Lookups lookups) {
+        return ofRequest(operation, SentRequest.json(body), lookups);
+    }
+
+    /**
+     * As {@link #ofBody}, for a JSON request or a Query request's form ({@link SentRequest}), read from the form as a
+     * direct Query request's are: an SNS Subscribe passes the role its {@code SubscriptionRoleArn} attribute names.
+     */
+    static List<PassedRole> ofRequest(String operation, SentRequest request, Lookups lookups) {
         List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
-        String raw = body == null ? null : body.toString();
-        return members == null ? List.of() : fromTable(operation, members, Map.of(), body, raw,
+        if (members == null) {
+            return List.of();
+        }
+        if (!request.form().isEmpty()) {
+            return fromTable(operation, members, request.form(), null, null, List.of(), lookups);
+        }
+        String raw = request.body() == null ? null : request.body().toString();
+        return fromTable(operation, members, Map.of(), request.body(), raw,
                 raw == null ? List.of() : lookups.openApiDefinitions(operation, raw), lookups);
     }
 
@@ -794,6 +821,27 @@ final class PassedRoles {
                 return null;
             }
         }
+    }
+
+    /**
+     * Whether an OpenAPI definition the request for {@code operation} imports, JSON or YAML, read as its service reads
+     * it ({@link Lookups#openApiDefinitions}), gives a value under {@code key} of its own: an ImportRestApi's
+     * {@code x-amazon-apigateway-policy}, the REST API's resource policy. False for a request importing none.
+     */
+    static boolean importedDefinitionHolds(String operation, String key, ContainerRequestContext ctx,
+                                           Lookups lookups) {
+        String raw = IamConditionContextResolver.formParameters(ctx).isEmpty()
+                ? IamConditionContextResolver.bodyText(ctx) : null;
+        if (raw == null) {
+            return false;
+        }
+        for (String text : lookups.openApiDefinitions(operation, raw)) {
+            JsonNode definition = document(text, "OpenAPI definition");
+            if (definition != null && definition.isObject() && definition.hasNonNull(key)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The YAML reader, made when a definition first needs it rather than when the class is. */

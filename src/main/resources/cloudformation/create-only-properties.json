@@ -853,6 +853,9 @@
     "Action",
     "EventSourceToken"
   ],
+  "AWS::Lambda::ResourcePolicy": [
+    "ResourceArn"
+  ],
   "AWS::Lambda::Url": [
     "TargetFunctionArn",
     "Qualifier"
@@ -1111,6 +1114,10 @@
     "ProfileName",
     "PlatformId",
     "SignatureValidityPeriod"
+  ],
+  "AWS::StepFunctions::Activity": [
+    "Name",
+    "EncryptionConfiguration"
   ],
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",

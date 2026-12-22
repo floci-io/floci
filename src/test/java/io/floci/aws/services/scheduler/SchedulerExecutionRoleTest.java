@@ -8,10 +8,13 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 class SchedulerExecutionRoleTest {
@@ -37,5 +40,30 @@ class SchedulerExecutionRoleTest {
         verify(serviceRoles).refusal("arn:aws-cn:iam::000000000000:role/run", "000000000000",
                 ServicePrincipals.of("scheduler"),
                 "arn:aws-cn:scheduler:xx-custom-1:000000000000:schedule-group/team", List.of());
+    }
+
+    @Test
+    void refusalNamesTheSessionTheRoleIsAssumedIn() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        String roleArn = "arn:aws:iam::000000000000:role/run";
+        String session = RoleResourceAccessAuthorizer.sessionArn(roleArn);
+        when(roleAccess.requestRefusal(eq(roleArn), eq("sns:Publish"), any(JsonNode.class), anyString(),
+                anyString(), anyString(), any(PassedRoleLookups.class)))
+                .thenReturn(Optional.of("User: " + session + " is not authorized to perform: sns:Publish"));
+        SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config, roleAccess,
+                mock(ServiceRoleAuthorizer.class), mock(PassedRoleLookups.class));
+        Target target = new Target();
+        target.setRoleArn(roleArn);
+        Schedule schedule = new Schedule();
+        schedule.setArn("arn:aws:scheduler:us-east-1:000000000000:schedule/default/nightly");
+        schedule.setTarget(target);
+
+        String message = executionRole.refusal(schedule, "sns:Publish", mock(JsonNode.class), "us-east-1")
+                .orElseThrow();
+
+        assertTrue(message.matches(Pattern.quote("User: " + session + "/")
+                + "[0-9a-f]{32} is not authorized to perform: sns:Publish"), message);
     }
 }

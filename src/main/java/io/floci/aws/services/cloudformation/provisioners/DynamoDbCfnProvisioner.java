@@ -80,6 +80,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final int TABLE_NAME_MAX_LENGTH = 255;
     private static final String KINESIS_STREAM_SPECIFICATION = "KinesisStreamSpecification";
     private static final String RESOURCE_POLICY = "ResourcePolicy";
+    private static final String DELETION_PROTECTION = "DeletionProtectionEnabled";
     /** The document this resource last attached, so a reference that now resolves differently is written again. */
     static final String APPLIED_POLICY_ATTR = "__FlociDynamoDbAppliedResourcePolicy";
     private static final String DESTINATION_ACTIVE = "ACTIVE";
@@ -191,6 +192,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // Likewise a global table's policy lives on each replica, so only a plain table's block is read.
         String desiredPolicy = plainTable ? declaredResourcePolicy(props, engine) : null;
         boolean policyManaged = plainTable && (desiredPolicy != null || ctx.previouslyDeclared(RESOURCE_POLICY));
+        Boolean declaredProtection = plainTable ? ctx.resolveOptionalBoolean(props, DELETION_PROTECTION) : null;
+        // A stack that never declared the property leaves protection alone; removing it the previous template
+        // declared returns the table to the default, which is off.
+        boolean protectionManaged = declaredProtection != null || plainTable && ctx.previouslyDeclared(DELETION_PROTECTION);
+        boolean desiredProtection = Boolean.TRUE.equals(declaredProtection);
         ThroughputSpec tableThroughput = plainTable ? declaredThroughput(props, "#", ctx) : NO_THROUGHPUT;
         Map<String, ThroughputSpec> indexThroughput = new LinkedHashMap<>();
         JsonNode sseSpec = props != null ? engine.resolveNode(props.get("SSESpecification")) : null;
@@ -351,6 +357,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
             reconcileTags(scope, table.getTableArn(), currentTags,
                     parseCfnTags(props != null ? props.get("Tags") : null, engine));
+
+            if (protectionManaged && table.isDeletionProtectionEnabled() != desiredProtection) {
+                table = dynamoDb.tables().setDeletionProtection(scope, tableName, desiredProtection);
+            }
 
             // A stack that never declared a policy leaves the table's alone; removing a block the previous
             // template declared detaches the policy it attached.
@@ -840,6 +850,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("tableName", tableName);
         ObjectNode tagsNode = snapshot.putObject("tags");
         tags.forEach(tagsNode::put);
+        snapshot.put(DELETION_PROTECTION, table.isDeletionProtectionEnabled());
         snapshot.put("streamEnabled", table.isStreamEnabled());
         snapshot.put("streamViewType", table.getStreamViewType());
         snapshot.put("ttlEnabled", ttl.enabled());
@@ -949,6 +960,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     new ThroughputSpec(capacityUnits(index.getValue()), null)));
             table = reconcileThroughput(scope, tableName, table,
                     new ThroughputSpec(capacityUnits(snapshot.get("tableCapacity")), null), priorIndexes);
+        }
+
+        if (snapshot.has(DELETION_PROTECTION)) {
+            boolean priorProtection = JsonNodes.asBoolean(snapshot.path(DELETION_PROTECTION), false);
+            if (priorProtection != table.isDeletionProtectionEnabled()) {
+                table = dynamoDb.tables().setDeletionProtection(scope, tableName, priorProtection);
+            }
         }
 
         if (JsonNodes.asBoolean(snapshot.path("streamEnabled"), false)) {

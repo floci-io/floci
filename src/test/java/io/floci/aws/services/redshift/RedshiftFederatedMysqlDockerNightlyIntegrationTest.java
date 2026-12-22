@@ -28,14 +28,13 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
-import static org.awaitility.Awaitility.await;
+import static io.floci.aws.testing.RdsRequests.awaitServerReady;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -129,7 +128,7 @@ class RedshiftFederatedMysqlDockerNightlyIntegrationTest {
             return rdsService.ensureInstanceBackend(dbInstanceId, REGION);
         });
 
-        awaitServerReady(rds, "shop", "myadmin", "MySecret123!");
+        awaitServerReady(rds, DatabaseEngine.MYSQL, "shop", "myadmin", "MySecret123!");
 
         secretId = "fed-my-secret-" + suffix;
         Secret secret = secretsManagerService.createSecret(secretId,
@@ -256,21 +255,6 @@ class RedshiftFederatedMysqlDockerNightlyIntegrationTest {
 
             rsStmt.execute("DROP SCHEMA ams");
         }
-    }
-
-    /**
-     * Floci reports an instance before its image has initialized the data directory, on a server that does not
-     * listen on TCP yet, so a refused or dropped connection is tried again until the server it then starts answers.
-     */
-    private static void awaitServerReady(DbInstance rds, String database, String username, String password) {
-        await().atMost(Duration.ofSeconds(120)).pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1))
-                .ignoreExceptionsInstanceOf(SQLException.class)
-                .until(() -> {
-                    try (Connection connection = openRdsConnection(rds, database, username, password);
-                         Statement statement = connection.createStatement()) {
-                        return statement.execute("SELECT 1");
-                    }
-                });
     }
 
     private static Connection openRdsConnection(DbInstance rds, String database,

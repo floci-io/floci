@@ -91,6 +91,28 @@ class ElbV2AddressesInVpcTest {
         verify(fixture.builder, times(2)).withEntrypoint(List.of("tail"));
     }
 
+    /**
+     * With a Docker host override configured, a node still relays to Floci's address on the network it shares with
+     * Floci: the listener's socket isn't published, so the override's host doesn't lead to it.
+     */
+    @Test
+    void aNodeRelaysToFlocisAddressOnItsNetworkWhateverTheDockerHostOverride() {
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolveOn(any())).thenReturn("floci.example.lan");
+        when(hostResolver.attachedAddressOn("floci-net")).thenReturn(Optional.of("172.18.0.2"));
+        when(fixture.containerBuilder.resolveDockerNetwork(Optional.empty())).thenReturn(Optional.of("floci-net"));
+        ElbV2LoadBalancerAddresses withOverride = new ElbV2LoadBalancerAddresses(config,
+                new RegionResolver(REGION, ACCOUNT), hostResolver,
+                fixture.relays(ElbV2LoadBalancerAddresses.SERVICE, null), fixture.placements);
+        service = newService(withOverride);
+        LoadBalancer lb = createLoadBalancer("web", "network");
+
+        createListener(lb, "TCP", 15008);
+
+        assertEquals(List.of("172.18.0.2", "172.18.0.2"), fixture.placements.all().stream()
+                .map(placement -> placement.relay().targetHost()).toList());
+    }
+
     @Test
     void eachNodeRelaysEveryListenerPortToThatListenersOwnSocket() {
         LoadBalancer lb = createLoadBalancer("web", "application");

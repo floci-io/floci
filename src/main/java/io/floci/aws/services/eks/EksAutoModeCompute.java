@@ -187,7 +187,12 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     synchronized void reconcile(Cluster cluster, String region) {
         List<Instance> launched = instancesOf(cluster, region, "pending", "running");
         JsonNode podList = read(cluster, "pods");
-        List<EksAutoModeNodes.PendingPod> pods = EksAutoModeNodes.unschedulablePods(podList);
+        // A pod's bound volumes decide which nodes can take it, as Karpenter reads them: where a node for it is
+        // launched, and where it could move when its node is consolidated.
+        EksAutoModeNodes.ClaimedVolumes volumes = EksAutoModeNodes.claimsVolumes(podList)
+                ? EksAutoModeNodes.ClaimedVolumes.of(read(cluster, "pvc"), read(cluster, "pv"))
+                : EksAutoModeNodes.ClaimedVolumes.NONE;
+        List<EksAutoModeNodes.PendingPod> pods = EksAutoModeNodes.unschedulablePods(podList, volumes);
         if (launched.isEmpty()) {
             emptySince.remove(cluster.getArn());
             consolidation.forget(cluster.getArn());
@@ -202,6 +207,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         // Read before the pass may stop, so a pool whose last node went shows none.
         JsonNode poolList = read(cluster, "nodepools");
         updatePoolStatus(cluster, region, poolList, launched, nodesByName);
+        clusterManager.reconcileBlockStorageWorkers(cluster, region, readyWorkers(region, launched, nodesByName));
         // The cluster's node runs user pods only while Auto Mode's nodes can't, by the pools as they are now.
         Map<String, CatalogImage> workerImages = clusterManager.autoModeWorkerImages(cluster);
         clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId(), EksAutoModeNodes.nodePools(poolList),
@@ -225,7 +231,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         Map<String, long[]> requests = EksAutoModeNodes.requestsByNode(podList);
         Map<String, List<EksAutoModeNodes.BoundPod>> boundPods = EksAutoModeNodes.boundPodsByNode(podList);
         Set<String> busy = EksAutoModeNodes.nodesWithWorkloads(podList);
-        Map<String, EksAutoModeNodes.NodeWorkload> workloads = EksAutoModeNodes.workloadPods(podList);
+        Map<String, EksAutoModeNodes.NodeWorkload> workloads = EksAutoModeNodes.workloadPods(podList, volumes);
         List<EksAutoModeConsolidation.Candidate> underutilized = new ArrayList<>();
         Set<String> readyIds = new HashSet<>();
         List<EksAutoModeNodes.PoolNode> poolNodes = new ArrayList<>();
@@ -1326,6 +1332,23 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     /** The cluster's Auto Mode instances in one of {@code states}, found by the tags they were launched with. */
+    /**
+     * Of {@code launched}, the instances whose own kubelet registered a node that is Ready, by the node's name: where the
+     * block storage driver's node part runs.
+     */
+    private Map<Instance, String> readyWorkers(String region, List<Instance> launched, Map<String, JsonNode> nodesByName) {
+        Map<Instance, String> ready = new LinkedHashMap<>();
+        for (Instance instance : launched) {
+            String nodeName = clusterManager.deriveInstanceNodeName(instance, region);
+            JsonNode node = nodesByName.get(nodeName);
+            if (node != null && "True".equals(EksAutoModeNodes.conditionStatus(node, "Ready"))
+                    && clusterManager.kubeletRegistersNode(instance)) {
+                ready.put(instance, nodeName);
+            }
+        }
+        return ready;
+    }
+
     List<Instance> instancesOf(Cluster cluster, String region, String... states) {
         Map<String, List<String>> filters = Map.of(
                 "tag:" + CLUSTER_TAG, List.of(cluster.getName()),
@@ -1363,7 +1386,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     private static List<Tag> tags(Cluster cluster, NodePool pool) {
         return List.of(new Tag(CLUSTER_TAG, cluster.getName()), new Tag(AWS_CLUSTER_TAG, cluster.getName()),
                 new Tag(POOL_TAG, pool.name()),
-                new Tag(NODE_CLASS_TAG, pool.nodeClass()), new Tag("kubernetes.io/cluster/" + cluster.getName(), "owned"),
+                new Tag(NODE_CLASS_TAG, pool.nodeClass()),
+                new Tag(EksClusterManager.CLUSTER_OWNERSHIP_TAG_PREFIX + cluster.getName(), "owned"),
                 new Tag(MANAGED_LAUNCH_TAG, MANAGED_LAUNCH));
     }
 
@@ -1581,7 +1605,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
 
     private JsonNode read(Cluster cluster, String kind) {
         List<String> command = "nodes".equals(kind) || "nodepools".equals(kind) || "nodeclasses".equals(kind)
-                || "nodeclaims".equals(kind) || "csr".equals(kind)
+                || "nodeclaims".equals(kind) || "csr".equals(kind) || "pv".equals(kind)
                 ? List.of("kubectl", "get", kind, "-o", "json") : List.of("kubectl", "get", kind, "-A", "-o", "json");
         return readJson(cluster, command, "get " + kind);
     }

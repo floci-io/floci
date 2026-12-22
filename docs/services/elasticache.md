@@ -51,6 +51,8 @@ keys outside a user's permitted key patterns. `SAVE`, `BGSAVE`, `BGREWRITEAOF`, 
 are denied as well, preventing backend persistence operations and outbound key migrations.
 These restrictions protect private backend credentials and key boundaries. AWS lists these among its
 [restricted cache commands](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/SupportedCommands.html).
+If the backend reports that the ACL command is unknown during user setup, the proxy closes the connection.
+Its debug log identifies the missing command. Use an ACL-enabled Valkey or Redis 6+ image.
 
 In a cluster-mode group, each node has a proxy of its own, which applies the access string on that
 node when the user signs in there. A client that follows a `MOVED` redirect signs in to the other

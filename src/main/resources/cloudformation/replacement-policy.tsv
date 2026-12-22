@@ -52,16 +52,16 @@ AWS::CloudFormation::CustomResource	own:The provider receives a Delete request w
 AWS::CloudFormation::StackSet	own:The replacement is recorded before stack instances are created, which can still fail.
 AWS::CloudFormation::WaitCondition	unchecked:not read yet
 AWS::CloudFormation::WaitConditionHandle	unchecked:not read yet
-AWS::CloudFront::CachePolicy	provisioner
-AWS::CloudFront::ConnectionGroup	provisioner
-AWS::CloudFront::Distribution	provisioner
-AWS::CloudFront::DistributionTenant	provisioner
-AWS::CloudFront::Function	provisioner
-AWS::CloudFront::KeyGroup	provisioner
-AWS::CloudFront::OriginAccessControl	provisioner
-AWS::CloudFront::OriginRequestPolicy	provisioner
-AWS::CloudFront::PublicKey	provisioner
-AWS::CloudFront::ResponseHeadersPolicy	provisioner
+AWS::CloudFront::CachePolicy	engine
+AWS::CloudFront::ConnectionGroup	engine
+AWS::CloudFront::Distribution	engine
+AWS::CloudFront::DistributionTenant	engine
+AWS::CloudFront::Function	engine
+AWS::CloudFront::KeyGroup	engine
+AWS::CloudFront::OriginAccessControl	engine
+AWS::CloudFront::OriginRequestPolicy	engine
+AWS::CloudFront::PublicKey	engine
+AWS::CloudFront::ResponseHeadersPolicy	engine
 AWS::CloudTrail::Trail	unchecked:not read yet
 AWS::CloudWatch::Alarm	unchecked:not read yet
 AWS::CloudWatch::CompositeAlarm	provisioner
@@ -87,37 +87,37 @@ AWS::Config::ConfigRule	inline:Provision attempts to delete the previous rule on
 AWS::DSQL::Cluster	unchecked:not read yet
 AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement flag. Both table arms track adoption.
 AWS::DynamoDB::Table	own:The create-only change decides replacement and rollback preserves an adopted table.
-AWS::EC2::EIP	provisioner
-AWS::EC2::EgressOnlyInternetGateway	provisioner
+AWS::EC2::EIP	engine
+AWS::EC2::EgressOnlyInternetGateway	engine
 AWS::EC2::FlowLog	unchecked:not read yet
-AWS::EC2::Instance	provisioner
-AWS::EC2::InternetGateway	provisioner
-AWS::EC2::KeyPair	provisioner
+AWS::EC2::Instance	engine
+AWS::EC2::InternetGateway	engine
+AWS::EC2::KeyPair	engine
 AWS::EC2::LaunchTemplate	inline:Provision attempts to delete the previous template on rename.
-AWS::EC2::NatGateway	provisioner
+AWS::EC2::NatGateway	engine
 AWS::EC2::NetworkAcl	unchecked:not read yet
 AWS::EC2::NetworkAclEntry	unchecked:not read yet
-AWS::EC2::PrefixList	provisioner
-AWS::EC2::Route	provisioner
-AWS::EC2::RouteTable	provisioner
+AWS::EC2::PrefixList	engine
+AWS::EC2::Route	engine
+AWS::EC2::RouteTable	engine
 AWS::EC2::SecurityGroup	unchecked:not read yet
 AWS::EC2::SecurityGroupEgress	inline:Provision revokes the previous rule after authorizing the new one.
 AWS::EC2::SecurityGroupIngress	inline:Provision revokes the previous rule after authorizing the new one.
-AWS::EC2::Subnet	provisioner
+AWS::EC2::Subnet	engine
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
-AWS::EC2::SubnetRouteTableAssociation	provisioner
+AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::VPC	engine
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
 AWS::ECR::Repository	provisioner
 AWS::ECS::CapacityProvider	unchecked:not read yet
-AWS::ECS::Cluster	provisioner
+AWS::ECS::Cluster	engine
 AWS::ECS::ClusterCapacityProviderAssociations	unchecked:not read yet
-AWS::ECS::Service	provisioner
-AWS::ECS::TaskDefinition	provisioner
-AWS::EFS::AccessPoint	provisioner
-AWS::EFS::FileSystem	provisioner
-AWS::EFS::MountTarget	provisioner
+AWS::ECS::Service	engine
+AWS::ECS::TaskDefinition	engine
+AWS::EFS::AccessPoint	engine
+AWS::EFS::FileSystem	engine
+AWS::EFS::MountTarget	engine
 AWS::EKS::Cluster	own:Recreating a missing cluster records the engine's replacement decision even if the resolved name differs.
 AWS::EKS::Nodegroup	own:Updating a nodegroup with a legacy name-only id publishes the composite id for the same nodegroup.
 AWS::EMR::Cluster	engine
@@ -129,12 +129,12 @@ AWS::EMR::Studio	engine
 AWS::EMR::StudioSessionMapping	provisioner
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
-AWS::ElastiCache::CacheCluster	provisioner
-AWS::ElastiCache::ReplicationGroup	provisioner
+AWS::ElastiCache::CacheCluster	engine
+AWS::ElastiCache::ReplicationGroup	engine
 AWS::ElastiCache::ServerlessCache	engine
-AWS::ElastiCache::SubnetGroup	provisioner
-AWS::ElastiCache::User	provisioner
-AWS::ElastiCache::UserGroup	provisioner
+AWS::ElastiCache::SubnetGroup	engine
+AWS::ElastiCache::User	engine
+AWS::ElastiCache::UserGroup	engine
 AWS::ElasticLoadBalancingV2::Listener	provisioner
 AWS::ElasticLoadBalancingV2::ListenerCertificate	provisioner
 AWS::ElasticLoadBalancingV2::ListenerRule	provisioner
@@ -174,11 +174,12 @@ AWS::Lambda::LayerVersion	unchecked:not read yet
 AWS::Lambda::MicrovmImage	own:A reused image can change its physical id from a name to an ARN.
 AWS::Lambda::NetworkConnector	own:A reused connector can change its physical id from an id to an ARN.
 AWS::Lambda::Permission	inline:Provision removes the previous statement before adding its replacement.
+AWS::Lambda::ResourcePolicy	engine
 AWS::Lambda::Url	inline:Moving the URL deletes the configuration on the previous function during provision.
 AWS::Lambda::Version	unchecked:not read yet
-AWS::Lambda::WebFunction	provisioner
-AWS::Lambda::WebFunctionEndpoint	provisioner
-AWS::Lambda::WebFunctionRevision	provisioner
+AWS::Lambda::WebFunction	engine
+AWS::Lambda::WebFunctionEndpoint	engine
+AWS::Lambda::WebFunctionRevision	engine
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
 AWS::Logs::MetricFilter	unchecked:not read yet
@@ -231,6 +232,7 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	engine
 AWS::ServiceDiscovery::PublicDnsNamespace	engine
 AWS::ServiceDiscovery::Service	engine
 AWS::Signer::SigningProfile	engine
+AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
 AWS::Transfer::Server	unchecked:not read yet
 AWS::Transfer::User	provisioner

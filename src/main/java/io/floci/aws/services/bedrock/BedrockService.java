@@ -2,6 +2,8 @@ package io.floci.aws.services.bedrock;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -55,20 +57,15 @@ public class BedrockService implements ResourceProvider {
 
     public static final String DRAFT_VERSION = "DRAFT";
     public static final String READY = "READY";
+    private static final String GUARDRAIL_MISSING = "This guardrail does not exist.";
+    private static final String GUARDRAIL_VERSION_MISSING = "This guardrail version does not exist.";
+    private static final String ENFORCED_GUARDRAIL_MISSING = "The guardrail provided in the request does not exist.";
+    private static final String TAGGED_GUARDRAIL_MISSING = "Guardrail not found";
 
     private static final Logger LOG = Logger.getLogger(BedrockService.class);
 
-    /** {@code GuardrailName} from the AWS model. */
-    private static final Pattern NAME_PATTERN = Pattern.compile("[0-9a-zA-Z\\-_]{1,50}");
-
     /** {@code GuardrailNumericalVersion} from the AWS model. */
     private static final Pattern NUMERICAL_VERSION_PATTERN = Pattern.compile("[1-9][0-9]{0,7}");
-
-    /** {@code GuardrailDescription} from the AWS model: min 1, max 200. */
-    private static final int DESCRIPTION_MAX = 200;
-
-    /** {@code GuardrailBlockedMessaging} from the AWS model: min 1, max 500. */
-    private static final int BLOCKED_MESSAGING_MAX = 500;
 
     /** {@code MaxResults} on {@code ListGuardrails} is capped at 1000 by the AWS model. */
     private static final int MAX_PAGE = 1000;
@@ -189,11 +186,12 @@ public class BedrockService implements ResourceProvider {
     }
 
     public synchronized Guardrail createGuardrail(JsonNode request, String region) {
-        String name = requiredName(request);
-        String description = boundedDescription(request);
-        String blockedInputMessaging = requiredBlockedMessaging(request, "blockedInputMessaging");
-        String blockedOutputsMessaging = requiredBlockedMessaging(request, "blockedOutputsMessaging");
+        BedrockRequestShapes.check("CreateGuardrail", request);
         GuardrailPolicyRules.check(request);
+        String name = textOrNull(request, "name");
+        String description = textOrNull(request, "description");
+        String blockedInputMessaging = textOrNull(request, "blockedInputMessaging");
+        String blockedOutputsMessaging = textOrNull(request, "blockedOutputsMessaging");
 
         for (Guardrail existing : draftsIn(region)) {
             if (name.equals(existing.getName())) {
@@ -234,16 +232,16 @@ public class BedrockService implements ResourceProvider {
         String guardrailId = resolveGuardrailId(identifier);
         String effectiveVersion = (version == null || version.isBlank()) ? DRAFT_VERSION : version;
         return guardrails.get(storageKey(region, guardrailId, effectiveVersion))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Guardrail " + guardrailId + " version " + effectiveVersion + " does not exist.", 404));
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", GUARDRAIL_MISSING, 404));
     }
 
     public synchronized Guardrail updateGuardrail(String identifier, JsonNode request, String region) {
-        String name = requiredName(request);
-        String description = boundedDescription(request);
-        String blockedInputMessaging = requiredBlockedMessaging(request, "blockedInputMessaging");
-        String blockedOutputsMessaging = requiredBlockedMessaging(request, "blockedOutputsMessaging");
+        BedrockRequestShapes.check("UpdateGuardrail", withIdentifier(request, identifier));
         GuardrailPolicyRules.check(request);
+        String name = textOrNull(request, "name");
+        String description = textOrNull(request, "description");
+        String blockedInputMessaging = textOrNull(request, "blockedInputMessaging");
+        String blockedOutputsMessaging = textOrNull(request, "blockedOutputsMessaging");
 
         Guardrail guardrail = getGuardrail(identifier, DRAFT_VERSION, region);
         // getGuardrail returns the stored draft, so the key must resolve before any setter runs.
@@ -273,7 +271,9 @@ public class BedrockService implements ResourceProvider {
                 throw new AwsException("ValidationException",
                         "guardrailVersion must be a numerical version.", 400);
             }
-            getGuardrail(guardrailId, version, region);
+            if (guardrails.get(storageKey(region, guardrailId, version)).isEmpty()) {
+                throw new AwsException("ResourceNotFoundException", GUARDRAIL_VERSION_MISSING, 404);
+            }
             rejectEnforcedGuardrailDeletion(guardrailId, version, region);
             guardrails.delete(storageKey(region, guardrailId, version));
             LOG.infov("Deleted Bedrock guardrail {0} version {1}", guardrailId, version);
@@ -281,8 +281,7 @@ public class BedrockService implements ResourceProvider {
         }
         List<Guardrail> versions = versionsOf(guardrailId, region);
         if (versions.isEmpty()) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Guardrail " + guardrailId + " does not exist.", 404);
+            throw new AwsException("ResourceNotFoundException", GUARDRAIL_MISSING, 404);
         }
         rejectEnforcedGuardrailDeletion(guardrailId, null, region);
         for (Guardrail guardrail : versions) {
@@ -315,8 +314,7 @@ public class BedrockService implements ResourceProvider {
             String guardrailId = resolveGuardrailId(identifier);
             matches = versionsOf(guardrailId, region);
             if (matches.isEmpty()) {
-                throw new AwsException("ResourceNotFoundException",
-                        "Guardrail " + guardrailId + " does not exist.", 404);
+                throw new AwsException("ResourceNotFoundException", GUARDRAIL_MISSING, 404);
             }
         }
         return Pagination.paginate(matches, BedrockService::listCursor, maxResults, nextToken,
@@ -789,11 +787,7 @@ public class BedrockService implements ResourceProvider {
                     "guardrailVersion must be a numerical version.", 400);
         }
         String identifier = requiredText(inferenceConfig, "guardrailIdentifier");
-        Guardrail guardrail = getGuardrail(identifier, version, region);
-        if (AwsArnUtils.looksLikeArn(identifier) && !identifier.equals(guardrail.getGuardrailArn())) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Guardrail " + identifier + " version " + version + " does not exist.", 404);
-        }
+        Guardrail guardrail = find(identifier, version, region, ENFORCED_GUARDRAIL_MISSING);
         JsonNode selectiveContentGuarding = selectiveContentGuarding(inferenceConfig.get("selectiveContentGuarding"));
         JsonNode modelEnforcement = modelEnforcement(inferenceConfig.get("modelEnforcement"));
 
@@ -904,7 +898,7 @@ public class BedrockService implements ResourceProvider {
             ApplicationInferenceProfile profile = getApplicationInferenceProfile(resourceArn, region);
             return profile.getTags() != null ? Map.copyOf(profile.getTags()) : Map.of();
         }
-        Guardrail guardrail = findByArn(resourceArn, region);
+        Guardrail guardrail = findByArn(resourceArn, region, TAGGED_GUARDRAIL_MISSING);
         return guardrail.getTags() != null ? guardrail.getTags() : Map.of();
     }
 
@@ -925,7 +919,7 @@ public class BedrockService implements ResourceProvider {
                     applicationProfileWithTags(profile, merged));
             return;
         }
-        Guardrail guardrail = findByArn(resourceArn, region);
+        Guardrail guardrail = findByArn(resourceArn, region, TAGGED_GUARDRAIL_MISSING);
         Map<String, String> merged = guardrail.getTags() == null
                 ? new HashMap<>()
                 : new HashMap<>(guardrail.getTags());
@@ -948,7 +942,7 @@ public class BedrockService implements ResourceProvider {
                     applicationProfileWithTags(profile, remaining));
             return;
         }
-        Guardrail guardrail = findByArn(resourceArn, region);
+        Guardrail guardrail = findByArn(resourceArn, region, TAGGED_GUARDRAIL_MISSING);
         Map<String, String> remaining = new HashMap<>(guardrail.getTags() != null ? guardrail.getTags() : Map.of());
         if (tagKeys != null) {
             tagKeys.forEach(remaining::remove);
@@ -1164,15 +1158,19 @@ public class BedrockService implements ResourceProvider {
         return guardrail.getGuardrailId() + "::" + sortableVersion;
     }
 
-    private Guardrail findByArn(String resourceArn, String region) {
+    /** The guardrail {@code resourceArn} names; {@code missing} is the message each operation answers when none does. */
+    private Guardrail findByArn(String resourceArn, String region, String missing) {
         if (resourceArn == null || resourceArn.isBlank()) {
             throw new AwsException("ValidationException", "resourceARN is required", 400);
         }
-        String guardrailId = resolveGuardrailId(resourceArn);
-        return guardrails.get(storageKey(region, guardrailId, DRAFT_VERSION))
-                .filter(guardrail -> !AwsArnUtils.looksLikeArn(resourceArn) || resourceArn.equals(guardrail.getGuardrailArn()))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource " + resourceArn + " does not exist.", 404));
+        return find(resourceArn, DRAFT_VERSION, region, missing);
+    }
+
+    /** The version an id or ARN names, an ARN only when it is the stored one; {@code missing} is the answer if none. */
+    private Guardrail find(String identifier, String version, String region, String missing) {
+        return guardrails.get(storageKey(region, resolveGuardrailId(identifier), version))
+                .filter(found -> !AwsArnUtils.looksLikeArn(identifier) || identifier.equals(found.getGuardrailArn()))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", missing, 404));
     }
 
     private static void requireResourcePolicyArn(String resourceArn) {
@@ -1188,7 +1186,7 @@ public class BedrockService implements ResourceProvider {
                 || !AwsArnUtils.parse(resourceArn).resource().startsWith(GUARDRAIL_RESOURCE_PREFIX)) {
             throw new AwsException("ResourceNotFoundException", "Resource " + resourceArn + " does not exist.", 404);
         }
-        return findByArn(resourceArn, region);
+        return findByArn(resourceArn, region, GUARDRAIL_MISSING);
     }
 
     private static boolean isGuardrailProfileArn(String resourceArn) {
@@ -1257,7 +1255,8 @@ public class BedrockService implements ResourceProvider {
 
     private static void validatePrincipalAndCondition(JsonNode principal, JsonNode condition, String accountRoot) {
         if (principal.isString() && "*".equals(JsonNodes.asText(principal))) {
-            List<String> organizations = strings(condition.path("StringEquals").path("aws:PrincipalOrgID"));
+            List<String> organizations = strings(condition.path("StringEquals")
+                    .path(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_ID)));
             if (organizations == null || organizations.size() != 1 || organizations.getFirst().isBlank()
                     || organizations.getFirst().contains("*")) {
                 throw invalidResourcePolicy("A statement with Principal * needs a StringEquals condition on "
@@ -1277,8 +1276,8 @@ public class BedrockService implements ResourceProvider {
         }
         for (Map.Entry<String, JsonNode> operator : condition.properties()) {
             String key = switch (operator.getKey()) {
-                case "StringEquals" -> "aws:PrincipalOrgID";
-                case "ForAnyValue:StringLike" -> "aws:PrincipalOrgPaths";
+                case "StringEquals" -> IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_ID);
+                case "ForAnyValue:StringLike" -> IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_PATHS);
                 default -> null;
             };
             if (key == null || !operator.getValue().isObject() || operator.getValue().size() != 1
@@ -1354,37 +1353,14 @@ public class BedrockService implements ResourceProvider {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 12).toLowerCase(Locale.ROOT);
     }
 
-    private String requiredName(JsonNode request) {
-        String name = requiredText(request, "name");
-        if (!NAME_PATTERN.matcher(name).matches()) {
-            throw new AwsException("ValidationException",
-                    "name must match [0-9a-zA-Z-_]+ and be at most 50 characters.", 400);
+    /** {@code request} with the identifier the path binds, which the model holds to its own shape too. */
+    private JsonNode withIdentifier(JsonNode request, String identifier) {
+        if (!(request instanceof ObjectNode body)) {
+            return request;
         }
-        return name;
-    }
-
-    /**
-     * {@code description} is optional, but the AWS model gives it a 1 to 200 character
-     * {@code GuardrailDescription} shape, so an over-long or empty value is rejected.
-     */
-    private String boundedDescription(JsonNode request) {
-        String description = textOrNull(request, "description");
-        if (description == null) {
-            return null;
-        }
-        return bounded(description, "description", DESCRIPTION_MAX);
-    }
-
-    private String requiredBlockedMessaging(JsonNode request, String field) {
-        return bounded(requiredText(request, field), field, BLOCKED_MESSAGING_MAX);
-    }
-
-    private String bounded(String value, String field, int max) {
-        if (value.isEmpty() || value.length() > max) {
-            throw new AwsException("ValidationException",
-                    field + " must be between 1 and " + max + " characters.", 400);
-        }
-        return value;
+        ObjectNode copy = body.deepCopy();
+        copy.put("guardrailIdentifier", identifier);
+        return copy;
     }
 
     /**

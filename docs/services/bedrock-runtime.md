@@ -22,6 +22,7 @@ The Bedrock control plane (`aws bedrock ...`) is a separate service: foundation 
 | `ConverseStream` | `POST /model/{modelId}/converse-stream` | `stub`: emits a static assistant turn as `messageStart`/`contentBlockDelta`/`contentBlockStop`/`messageStop`/`metadata` events. `proxy`: forwards a streaming request to the configured OpenAI-compatible backend and translates each SSE chunk into a Bedrock event as it arrives. Text deltas reach the client incrementally, not all at once. Response body is `application/vnd.amazon.eventstream`-framed. If the upstream stream ends without a `finish_reason` or `"[DONE]"` (e.g. a dropped connection), the failure is reported as an in-band `modelStreamErrorException` event, since the HTTP 200 is already committed by the time streaming starts, matching real Bedrock's own behavior for a mid-stream failure. |
 | `CountTokens` | `POST /model/{modelId}/count-tokens` | Estimates `inputTokens` deterministically for either a `converse` (`messages`, optional `system`, `toolConfig`, `additionalModelRequestFields`) or base64-encoded `invokeModel` (`body`) input payload, without invoking a model backend. |
 | `InvokeModelWithResponseStream` | `POST /model/{modelId}/invoke-with-response-stream` | `stub` and `proxy`: return 501 `UnsupportedOperationException`. `cli`: translates Anthropic Claude Messages and OpenAI Chat Completions bodies to a ConverseStream call and streams the model's own events in `chunk` frames, see [InvokeModel with the cli backend](#invokemodel-with-the-cli-backend). |
+| `ApplyGuardrail` | `POST /guardrail/{guardrailIdentifier}/version/{guardrailVersion}/apply` | Checks text against a guardrail stored through [Bedrock](bedrock.md), see [ApplyGuardrail](#applyguardrail). Only custom words and regexes are evaluated. |
 
 `modelId` is URL-decoded by JAX-RS and echoed verbatim. Plain model ids (e.g. `anthropic.claude-3-haiku-20240307-v1:0`), inference-profile ids (e.g. `us.anthropic.claude-3-5-sonnet-20241022-v2:0`), and full ARNs containing slashes (e.g. `arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-3-5-sonnet-20241022-v2:0`) are all accepted.
 
@@ -30,6 +31,26 @@ Converse accepts `messages`, `system`, `inferenceConfig`, and `toolConfig` field
 Converse and ConverseStream check `toolConfig` and the tool history before any backend runs, and return `400 ValidationException` for: an empty `toolConfig.tools` list, two tools with the same name, a tool name outside `[a-zA-Z0-9_-]+` or longer than 64 characters, a `toolChoice` naming a tool that is not in `tools`, `toolUse` or `toolResult` blocks without `toolConfig`, and a message that does not answer every `toolUse` id of the previous message with a `toolResult`. Converse was measured against AWS for these checks; ConverseStream applies the same checks but was not measured. InvokeModel is not checked this way.
 
 With the `stub` and `proxy` backends, InvokeModel bodies are passed through as opaque bytes and not parsed. The `cli` backend parses them, see below.
+
+## ApplyGuardrail
+
+`ApplyGuardrail` reads the guardrail's `DRAFT` or a published version from the Bedrock control plane, in the request's Region. It evaluates two policies:
+
+- Custom words match case-insensitively, only as whole words: a longer word that contains one does not match. A word disabled for the `source` (`inputEnabled` or `outputEnabled` false) is not evaluated, and one whose action for the `source` is `NONE` is reported without intervening.
+- Regexes match anywhere in the text. `BLOCK` intervenes, `ANONYMIZE` replaces each match with `{name}`, the regex's name, and `NONE` only reports. Overlapping matches are replaced by the earlier one's name.
+
+A `BLOCK` answers `blockedInputMessaging` or `blockedOutputsMessaging`, by `source`; otherwise an `ANONYMIZE` answers each text block masked. `outputScope` `FULL` also lists the words and regexes that were not found. Text qualified only as `grounding_source` or `query` is not evaluated. Usage counts one unit per started 1,000 evaluated characters for each policy the guardrail configures; regexes count as free sensitive information units, only when one matched. As AWS does, the response also carries `output`, a copy of `outputs`, and, when blocked, `blockedResponse` with the blocked message; neither is in the model, so SDKs ignore them.
+
+The request is checked against the constraints `tools/aws/regen_bedrock_runtime_shapes.py` generates from botocore's model, except the identifier and version in the path, which AWS judges by its own rules, the identifier first. Errors, as AWS answers them:
+
+- An identifier not shaped like the guardrail ids AWS mints (twelve lowercase letters or digits), or an ARN naming another Region: `400 ValidationException`, `Guardrail was enabled but input is in incorrect format.`
+- A version that is not a number, `DRAFT` or `ENFORCED`: `400 ValidationException`, `The provided request is not valid`.
+- A number with a leading zero, such as `0`: `400 ValidationException` naming the pattern.
+- A guardrail or version that does not exist, including an unpublished or deleted one: `400 ValidationException`, `The guardrail identifier or version provided in the request does not exist.`
+- An `OUTPUT` check against a guardrail with a contextual grounding policy, without a block qualified `grounding_source`: `400 ValidationException`, `The provided request does not contain the grounding source. Grounding source, query and content to guard are required for Guardrails contextual grounding policy evaluation.` Only a missing source is refused: AWS was recorded answering only that case.
+- A content block, or an image source, that sets no member or more than one (both are unions in the model): `400 ValidationException`, `The input fails to satisfy the constraints specified by Amazon Bedrock.`
+
+Denied topics, content filters, managed word lists, PII entities, contextual grounding and images are not evaluated: a guardrail configuring only those answers `NONE` (`actionReason` `No action.`), `outputScope` `FULL` lists each denied topic enabled for the `source` as not detected, even on text AWS would flag, and an image block is accepted but not checked. Each regex must finish within one second for the whole request, or the request fails with `500 InternalServerException`.
 
 ## Configuration
 
@@ -47,6 +68,31 @@ With the `stub` and `proxy` backends, InvokeModel bodies are passed through as o
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS` | _(none)_ | Comma-separated arguments passed to the command. Escape a comma inside an argument as `\,`, or wrap complex arguments in a script. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_REQUEST_TIMEOUT_SECONDS` | `300` | How long one request may run, including any wait for a free slot, before Floci stops the command and returns `ModelTimeoutException`. Must be positive. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_MAX_CONCURRENCY` | `4` | How many commands may run at once. Further requests wait in arrival order. Must be positive. |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED` | `false` | Apply a Converse or ConverseStream request's `guardrailConfig`, see [Guardrails on Converse and ConverseStream](#guardrails-on-converse-and-conversestream). Off, it is ignored. |
+
+## Guardrails on Converse and ConverseStream
+
+With `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED=true`, a Converse or ConverseStream request with a `guardrailConfig` is checked against its guardrail, before and after the model runs, with any backend. Off, the default, `guardrailConfig` is ignored.
+
+- A guardrail or version that does not exist is refused with `400 ValidationException`, `The guardrail identifier or version provided in the request does not exist.`, before the model runs.
+- The input is checked first. Once a message holds a `guardContent` text block, only those blocks are checked; otherwise the text of every message is. Tool results are not checked. The system prompt is checked only through its own `guardContent` blocks.
+- When the guardrail blocks the input, the model is not called. The answer is the guardrail's `blockedInputMessaging`, `stopReason` is `guardrail_intervened`, and the usage is zero.
+- When it masks the input, the model reads the masked text.
+- The model's text is checked next. When the guardrail blocks it, the whole answer, tool calls included, is replaced by `blockedOutputsMessaging`. When it masks it, each text block holds its masked text and the rest of the answer is the model's. Either way `stopReason` is `guardrail_intervened`.
+- With `trace` `enabled` or `enabled_full`, `trace.guardrail` holds `inputAssessment` and `outputAssessments` keyed by guardrail id.
+- ConverseStream holds the backend's events until the answer is checked. The trace is on the `metadata` event. A stream that fails sends only its exception.
+
+Recorded against AWS: a blocked input never reaches the model and is answered with `blockedInputMessaging` and zero usage; a blocked answer is `blockedOutputsMessaging` with the model's usage and its text in `trace.guardrail.modelOutput`; `stopReason` `guardrail_intervened` on both operations; `inputAssessment` in the trace; and the refusal of a missing or deleted guardrail. As the [Bedrock user guide](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-use-converse-api.html) describes: `guardContent` blocks narrowing the check, the system prompt checked only through its own `guardContent`, tool results not checked, and a masked answer reporting `guardrail_intervened`. Not recorded, so Floci's own choices:
+
+- A `guardrailConfig` without a string `guardrailIdentifier` or `guardrailVersion` is refused like a missing version; a misshapen identifier or version is refused as ApplyGuardrail refuses it.
+- A `guardContent` block without a string `text.text` is not a guarded block: the text of every message is checked.
+- The narrowing to `guardContent` applies to every policy; the user guide notes some policies, such as word filters, may still read other content.
+- A masked answer keeps its tool calls; a blocked answer drops them. A masked input keeps the model's `stopReason`.
+- `latencyMs` of a blocked input is 0, and `actionReason` in the trace.
+- `async` `streamProcessingMode` is answered like `sync`. A blocked stream answer is one text block at index 0; a masked one sends each text block's masked text as one delta, and its other events unchanged.
+- The input's `guardContent` blocks qualified `grounding_source` or `query` go with the output check, with those qualifiers only, also when they are qualified `guard_content` too. A guardrail with contextual grounding filters and no `grounding_source` block is refused before the model runs, with ApplyGuardrail's message. Contextual grounding is not scored, see [ApplyGuardrail](#applyguardrail).
+
+InvokeModel and the account's enforced guardrails do not apply a guardrail yet.
 
 ## Proxy Backend
 
@@ -462,5 +508,5 @@ print(resp["output"]["message"]["content"][0]["text"])
 - `InvokeModelWithResponseStream` against the `stub` and `proxy` backends (returns 501 `UnsupportedOperationException`).
 - `ConverseStream` tool calls are still accumulated across chunks and emitted as a single complete `contentBlockDelta` once the stream ends, rather than as incremental argument fragments — SDKs consume both the same way, since they concatenate `delta.toolUse.input` across events for a given `contentBlockIndex` before parsing it as JSON.
 - Model customization on the Bedrock control plane (see [Bedrock](bedrock.md) for what the control plane covers).
-- Applying a guardrail to a request: `guardrailConfig` and the guardrail headers are not evaluated. Guardrails themselves are managed through [Bedrock](bedrock.md).
+- Applying a guardrail to InvokeModel: its guardrail headers are not evaluated. Converse and ConverseStream apply one when enabled, see [Guardrails on Converse and ConverseStream](#guardrails-on-converse-and-conversestream). Guardrails themselves are managed through [Bedrock](bedrock.md).
 - Bedrock Agents, Knowledge Bases, provisioned throughput.

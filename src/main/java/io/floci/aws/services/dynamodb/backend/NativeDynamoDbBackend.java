@@ -207,6 +207,12 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public TableDefinition setDeletionProtection(Scope scope, String tableName, boolean enabled) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> tableService.setDeletionProtection(tableName, enabled, scope.region()));
+    }
+
+    @Override
     public TableDefinition createOnDemandTable(Scope scope, String tableName, List<KeySchemaElement> keySchema,
                                                List<AttributeDefinition> attributeDefinitions,
                                                List<GlobalSecondaryIndex> globalSecondaryIndexes,
@@ -272,7 +278,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     @Override
     public TimeToLive timeToLive(Scope scope, String tableName) {
         TableDefinition table = describeTable(scope, tableName);
-        boolean enabled = table.isTtlEnabled() && table.getTtlAttributeName() != null;
+        boolean enabled = table.isTtlActive();
         return new TimeToLive(enabled, enabled ? table.getTtlAttributeName() : null);
     }
 

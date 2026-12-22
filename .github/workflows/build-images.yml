@@ -141,6 +141,28 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.source-ref }}
 
+      # Keep this inline because source-ref can select a checkout without current CI scripts.
+      - name: Read literal project version
+        id: pom
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import xml.etree.ElementTree as ET
+
+          try:
+              project = ET.parse("pom.xml")
+              version = project.findtext("{http://maven.apache.org/POM/4.0.0}version", default="").strip()
+          except ET.ParseError:
+              # Maven can read POMs that ElementTree cannot parse.
+              version = ""
+          if version and "${" not in version:
+              if any(character.isspace() for character in version):
+                  raise SystemExit("Expected a single project version in pom.xml.")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print(f"version={version}", file=output)
+          PYTHON
+
       - &restore-maven-wrapper
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -148,10 +170,10 @@ jobs:
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
       # Run inline because source-ref can select older revisions of the project.
-      - &bootstrap-maven
-        name: Bootstrap Maven distribution
+      - name: Bootstrap Maven for version resolution
+        if: steps.pom.outputs.version == ''
         shell: bash
-        run: |
+        run: &bootstrap-maven |
           for attempt in 1 2 3; do
             if timeout --kill-after=5s 60s ./mvnw --version; then
               exit 0
@@ -168,24 +190,14 @@ jobs:
       - name: Resolve source revision
         id: source
         shell: bash
+        env:
+          POM_VERSION: ${{ steps.pom.outputs.version }}
         run: |
           source_sha="$(git rev-parse HEAD)"
           source_short="${source_sha:0:8}"
           timestamp="$(date -u +'%Y%m%d.%H%M%S')"
-          # Keep this inline because source-ref can select a checkout without current CI scripts.
-          product_version="$(python3 - <<'PYTHON'
-          import xml.etree.ElementTree as ET
-
-          try:
-              project = ET.parse("pom.xml")
-              version = project.findtext("{http://maven.apache.org/POM/4.0.0}version", default="")
-          except ET.ParseError:
-              # Let Maven read POMs that ElementTree cannot parse.
-              version = ""
-          print(version.strip())
-          PYTHON
-          )"
-          if [[ -z "$product_version" || "$product_version" == *'${'* ]]; then
+          product_version="$POM_VERSION"
+          if [[ -z "$product_version" ]]; then
             product_version="$(./mvnw -q -DforceStdout help:evaluate -Dexpression=project.version)"
           fi
           if [[ -z "$product_version" || "$product_version" == *[[:space:]]* || "$product_version" == *'${'* ]]; then
@@ -222,7 +234,10 @@ jobs:
           github-token: ${{ github.token }}
 
       - *restore-maven-wrapper
-      - *bootstrap-maven
+      - &bootstrap-native-maven
+        name: Bootstrap Maven distribution
+        shell: bash
+        run: *bootstrap-maven
 
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
@@ -268,7 +283,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - *restore-maven-wrapper
-      - *bootstrap-maven
+      - *bootstrap-native-maven
 
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated

@@ -1076,6 +1076,84 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface ApsServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * When set, the Prometheus-compatible APIs are served by the Cortex at this URL, run with
+         * {@code -auth.enabled=true}, and Floci manages no Cortex container.
+         * Env: FLOCI_SERVICES_APS_CORTEX_URL
+         */
+        Optional<String> cortexUrl();
+
+        /**
+         * The Cortex image the managed container runs, started on a workspace's first data-plane
+         * request. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_CORTEX_IMAGE
+         */
+        @WithDefault("quay.io/cortexproject/cortex:v1.22.0")
+        String cortexImage();
+
+        /**
+         * The Prometheus image each scraper's collector runs, in agent mode, started when the scraper is created. An
+         * exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_SCRAPER_IMAGE
+         */
+        @WithDefault("prom/prometheus:v3.17.0")
+        String scraperImage();
+
+        /**
+         * The OpenTelemetry collector image the collector of a scraper writing to a CloudWatch dataset runs, AWS's ADOT
+         * build, started when such a scraper is created. An exact version on purpose: a cached {@code :latest} is never
+         * re-pulled.
+         * Env: FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
+         */
+        @WithDefault("public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0") // partition-literal: configurable; ECR Public exists only in the commercial partition
+        String cloudwatchCollectorImage();
+
+        /**
+         * The kafka_exporter image a scraper's managed Kafka exporter runs, started with the collector of a scraper that
+         * has one. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
+         */
+        @WithDefault("danielqsj/kafka-exporter:v1.12.0")
+        String kafkaExporterImage();
+
+        /**
+         * When set, anomaly detectors are scored by the Random Cut Forest sidecar at this URL, and Floci manages no
+         * sidecar container.
+         * Env: FLOCI_SERVICES_APS_RCF_URL
+         */
+        Optional<String> rcfUrl();
+
+        /**
+         * The Random Cut Forest sidecar image (floci-io/floci-sidecars) that scores anomaly detectors, started on
+         * the first detector or preview. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_RCF_IMAGE
+         */
+        @WithDefault("floci/floci-sidecar-rcf:0.2.0")
+        String rcfImage();
+
+        /**
+         * Shape of the {@code prometheusEndpoint} that DescribeWorkspace reports.
+         * <ul>
+         *   <li>{@code floci}: an aps-workspaces host Floci serves, named like load balancer DNS
+         *       names: {@code http://aps-workspaces.<region>.localhost.floci.io:4566/workspaces/<id>/}
+         *       by default ({@code floci.hostname} replaces {@code localhost.floci.io}, and scheme and
+         *       port follow the effective base URL). A client that sends a signed request to the
+         *       endpoint it was given reaches Floci.</li>
+         *   <li>{@code aws}: the AWS form,
+         *       {@code https://aps-workspaces.<region>.<dnsSuffix>/workspaces/<id>/}, with the DNS
+         *       suffix of the region's partition.</li>
+         * </ul>
+         * The value is fixed when the workspace is created.
+         * Env: FLOCI_SERVICES_APS_ENDPOINT_STRATEGY
+         */
+        @WithDefault("floci")
+        EndpointStrategy endpointStrategy();
+
+        enum EndpointStrategy {
+            FLOCI,
+            AWS
+        }
     }
 
     interface CodeGuruReviewerServiceConfig {
@@ -1774,6 +1852,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("0")
         long gsiBackfillMs();
+
+        /**
+         * Milliseconds after an UpdateTimeToLive change before the table takes another. AWS waits one hour.
+         * 0 takes changes at once.
+         * Env: FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS
+         */
+        @WithDefault("0")
+        long ttlChangeIntervalMs();
 
         /**
          * Seconds LatestRestorableDateTime of point-in-time recovery trails the current time. AWS
@@ -3065,11 +3151,39 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("floci-firehose-staging")
         String stagingBucket();
+
+        /**
+         * Appends a newline to each delivered record that does not already end
+         * with one. On by default for newline-delimited output in local dev; set
+         * false to concatenate record bytes verbatim, as AWS does.
+         */
+        @WithDefault("true")
+        boolean appendRecordNewline();
     }
 
     interface KmsServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /** External key stores ({@code EXTERNAL_KEY_STORE} custom key stores). */
+        KmsXksConfig xks();
+    }
+
+    interface KmsXksConfig {
+        /**
+         * Exact external key store proxy hostnames allowed to resolve to loopback or private addresses, such as a
+         * proxy on localhost or a Docker network. Empty by default, as AWS reaches a {@code PUBLIC_ENDPOINT} proxy
+         * over the internet. A listed host still never reaches a link-local or metadata address. Env:
+         * {@code FLOCI_SERVICES_KMS_XKS_ALLOWED_PRIVATE_PROXY_HOSTS}
+         */
+        Optional<List<String>> allowedPrivateProxyHosts();
+
+        /**
+         * A base64-encoded 256-bit AES key that encrypts each external key store's proxy secret access key at rest
+         * with AES-256-GCM. Unset, the secret is stored as given, as IAM stores secret access keys. Env:
+         * {@code FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY}
+         */
+        Optional<String> credentialEncryptionKey();
     }
 
     interface CognitoServiceConfig {
@@ -3191,7 +3305,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
-        /** Seconds to wait before transitioning from PENDING_VALIDATION to ISSUED (0 = immediate) */
+        /**
+         * Seconds to wait before transitioning from PENDING_VALIDATION to ISSUED (0 = immediate, the default).
+         * A negative value never issues a requested public certificate: AWS leaves it pending until the
+         * domain is validated, which this emulator cannot observe.
+         */
         @WithDefault("0")
         int validationWaitSeconds();
     }
@@ -3209,6 +3327,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean scpEnforcementEnabled();
 
         Optional<String> managementAccountEmail();
+
+        /**
+         * Days a closed account stays in its organization before it is permanently closed and its resources are
+         * deleted: the post-closure period, 90 days on AWS. {@code 0} ends it at the next sweep.
+         */
+        @WithDefault("90")
+        int postClosurePeriodDays();
     }
 
     interface AthenaServiceConfig {
@@ -3223,7 +3348,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** When set, Floci uses this URL and skips floci-duck container management. */
         Optional<String> url();
 
-        @WithDefault("floci/floci-duck:1.1.0")
+        @WithDefault("floci/floci-duck:1.2.0")
         String defaultImage();
 
         /**
@@ -3489,6 +3614,19 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int port();
 
         /**
+         * The one address the credentials server listens on. Unset, it listens only where the
+         * per-network proxies forward to: every address when Floci runs in a container whose
+         * {@code quarkus.http.host} is a wildcard, as in the container Floci ships, since this port is
+         * published nowhere; otherwise loopback, the {@code docker0} bridge address that
+         * {@code host.docker.internal} points at, Floci's own Docker network addresses when it runs
+         * in a container, opened as it joins those networks, and the Docker host override when that is an address of this host. The
+         * server has no authentication of its own, so an address outside loopback needs
+         * {@code floci.security.allow-unsafe-network-exposure}.
+         * Env var: FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST
+         */
+        Optional<String> host();
+
+        /**
          * Image for the per-network credentials proxy, reusing the same minimal helper image as
          * security-group enforcement: it already carries {@code socat}, and one more single-purpose
          * use of an image Floci already builds and pulls is simpler than shipping a second one.
@@ -3529,6 +3667,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         BedrockProxyConfig proxy();
 
         BedrockCliConfig cli();
+
+        BedrockGuardrailsConfig guardrails();
+    }
+
+    interface BedrockGuardrailsConfig {
+        /** Applies a Converse or ConverseStream request's {@code guardrailConfig}. */
+        @WithDefault("false")
+        boolean enabled();
     }
 
     interface BedrockCliConfig {
@@ -3881,7 +4027,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
-        @WithDefault("floci/floci-ui:0.11.0")
+        @WithDefault("floci/floci-ui:0.12.0")
         String image();
 
         @WithDefault("floci-ui")
@@ -4937,13 +5083,20 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean defaultStorageClass();
 
         /**
-         * The local-path provisioner image that serves EKS Auto Mode block storage: while a cluster's
-         * {@code storageConfig.blockStorage} is enabled, claims of a StorageClass whose provisioner is
-         * {@code ebs.csi.eks.amazonaws.com} are provisioned from the node's disk by it. The default is the version
-         * k3s v1.36.0+k3s1 bundles.
+         * The local-path provisioner image that serves the EKS Auto Mode block storage volumes Floci made from the node's
+         * disk before it ran {@link #blockStorageDriverImage()}, until they are deleted; new claims get EC2 volumes. The
+         * default is the version k3s v1.36.0+k3s1 bundles.
          */
         @WithDefault("rancher/local-path-provisioner:v0.0.35")
         String blockStorageProvisionerImage();
+
+        /**
+         * The image of EKS Auto Mode's EBS CSI driver, which backs claims of {@code ebs.csi.eks.amazonaws.com} with EC2
+         * volumes. Floci builds its default from the upstream driver's source under that name; another image must hold
+         * the same binaries ({@code aws-ebs-csi-driver} and the CSI sidecars under {@code /bin}).
+         */
+        @WithDefault("floci/eks-auto-mode-ebs-csi:local")
+        String blockStorageDriverImage();
 
         /** The image of the helper pods that {@link #blockStorageProvisionerImage()} runs to create and remove volumes. */
         @WithDefault("rancher/mirrored-library-busybox:1.37.0")
@@ -5004,6 +5157,16 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("true")
         boolean embeddedDns();
+
+        /**
+         * When true, every caller is given a cluster's endpoint name, {@code https://<id>.gr7.<region>.eks.amazonaws.com},
+         * as on EKS, while Floci's port 443 serves the cluster's public endpoint: {@code DescribeCluster}, the other
+         * operations returning the cluster, and CloudFormation's {@code Endpoint}. A caller outside the cluster's VPC
+         * then needs a resolver that asks Floci's DNS for the name. When false, a caller outside the VPC is given the
+         * endpoint published on the Docker host.
+         */
+        @WithDefault("false")
+        boolean reportEndpointName();
 
         /**
          * When true, programs static routes inside EKS cluster containers from emulated VPC route

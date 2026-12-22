@@ -1,9 +1,6 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.scheduler.model.DeadLetterConfig;
-import io.floci.aws.services.scheduler.model.RetryPolicy;
-import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.quarkus.test.junit.QuarkusTest;
@@ -15,14 +12,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
-import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
-import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -150,14 +143,6 @@ class SchedulerUniversalSqsIntegrationTest {
     }
 
     private void fire(String input, String dlqName) {
-        String scheduleName = uniqueName("usqs");
-        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
-        harness.createSchedule(scheduleName, atExpression(fireAt), "ENABLED", UNIVERSAL_SEND_MESSAGE, input);
-        Schedule schedule = schedulerService.getSchedule(scheduleName, null, REGION);
-        if (dlqName != null) {
-            schedule.getTarget().setDeadLetterConfig(new DeadLetterConfig(queueArn(dlqName)));
-            schedule.getTarget().setRetryPolicy(new RetryPolicy(3600, 2));
-        }
-        harness.dispatcherFor(scheduleName).tick(fireAt.plusSeconds(5));
+        harness.fireOnce(UNIVERSAL_SEND_MESSAGE, input, dlqName);
     }
 }

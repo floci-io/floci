@@ -1,12 +1,7 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
-import io.floci.aws.core.common.AwsEndpoints;
-import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.EksTokens;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.auth.SigV4Canonicalization;
-import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
@@ -15,26 +10,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
-import java.util.TreeMap;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
-import java.util.stream.Collectors;
 
 /**
- * Mints EKS bearer tokens the way {@code aws eks get-token} does: a presigned
- * {@code sts:GetCallerIdentity} URL with an {@code x-k8s-aws-id} header bound into the
- * signature, base64url-encoded and prefixed with {@code k8s-aws-v1.}. This is the format
- * the {@code aws-iam-authenticator} webhook that fronts EKS clusters expects; see
- * https://github.com/kubernetes-sigs/aws-iam-authenticator's token generator for the reference
- * implementation this mirrors: a 60-second {@code X-Amz-Expires} (STS ignores it for this
- * action; real validity is a verifier-enforced 15 minutes off {@code X-Amz-Date}), refreshed
- * a minute early for clock-skew slack.
+ * Mints EKS bearer tokens the way {@code aws eks get-token} does, signed by {@link EksTokens}, for the
+ * credentials a kubeconfig's {@code exec} block resolves to, refreshed a minute before the 15 minutes a
+ * token is good for, for clock-skew slack.
  *
  * <p>Lets the kubernetes Lambda executor reach a real EKS cluster without shelling out to
  * the AWS CLI or an exec-credential plugin process, keeping {@link KubernetesApiClient}
@@ -61,26 +46,8 @@ import java.util.stream.Collectors;
  */
 final class EksTokenMinter {
 
-    private static final String CLUSTER_ID_HEADER = "x-k8s-aws-id";
-    private static final String TOKEN_PREFIX = "k8s-aws-v1.";
-    /**
-     * The {@code X-Amz-Expires} query value, matching aws-iam-authenticator's token generator.
-     * STS currently ignores this value for {@code GetCallerIdentity}; the token's real validity
-     * is {@link #TOKEN_VALIDITY_SECONDS}, enforced by the verifying webhook off {@code X-Amz-Date}
-     * instead. Kept at parity with the reference implementation rather than raised, since a
-     * larger value here has no verified effect and isn't what real callers actually send.
-     */
-    private static final int PRESIGN_QUERY_EXPIRES_SECONDS = 60;
-    /** Real token validity: aws-iam-authenticator's verifier treats every token as good for 15 minutes. */
-    private static final int TOKEN_VALIDITY_SECONDS = 15 * 60;
     /** Re-mint this long before the token's real validity would expire, for clock-skew slack. */
     private static final int REFRESH_MARGIN_SECONDS = 60;
-    private static final String EMPTY_BODY_SHA256 =
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    private static final DateTimeFormatter AMZ_DATE =
-            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
-    private static final DateTimeFormatter AMZ_DATE_STAMP =
-            DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
 
     private EksTokenMinter() {
     }
@@ -246,7 +213,7 @@ final class EksTokenMinter {
             Instant now = Instant.now();
             if (token == null || !now.isBefore(expiresAt.minusSeconds(REFRESH_MARGIN_SECONDS))) {
                 token = mint(clusterName, region, execEnv);
-                expiresAt = now.plusSeconds(TOKEN_VALIDITY_SECONDS);
+                expiresAt = now.plusSeconds(EksTokens.VALIDITY_SECONDS);
             }
             return token;
         }
@@ -267,60 +234,11 @@ final class EksTokenMinter {
      * can only ever be checked for shape, never against a hard-coded expected value.
      */
     static String mint(String clusterName, String region, AwsCredentials credentials, Clock clock) {
-        Instant now = clock.instant();
-        String amzDate = AMZ_DATE.format(now);
-        String dateStamp = AMZ_DATE_STAMP.format(now);
-        String host = stsHost(region);
-        String credentialScope = dateStamp + "/" + region + "/sts/aws4_request";
-        String signedHeaders = "host;" + CLUSTER_ID_HEADER;
-
-        TreeMap<String, String> queryParams = new TreeMap<>();
-        queryParams.put("Action", "GetCallerIdentity");
-        queryParams.put("Version", "2011-06-15");
-        queryParams.put("X-Amz-Algorithm", "AWS4-HMAC-SHA256");
-        queryParams.put("X-Amz-Credential", credentials.accessKeyId() + "/" + credentialScope);
-        queryParams.put("X-Amz-Date", amzDate);
-        queryParams.put("X-Amz-Expires", String.valueOf(PRESIGN_QUERY_EXPIRES_SECONDS));
-        queryParams.put("X-Amz-SignedHeaders", signedHeaders);
-        if (credentials.sessionToken() != null && !credentials.sessionToken().isBlank()) {
-            queryParams.put("X-Amz-Security-Token", credentials.sessionToken());
-        }
-
-        String canonicalQueryString = queryParams.entrySet().stream()
-                .map(e -> SigV4Canonicalization.uriEncode(e.getKey()) + "="
-                        + SigV4Canonicalization.uriEncode(e.getValue()))
-                .collect(Collectors.joining("&"));
-
-        // Sorted by header name ("host" < "x-k8s-aws-id"), matching X-Amz-SignedHeaders above.
-        String canonicalHeaders = "host:" + host + "\n" + CLUSTER_ID_HEADER + ":" + clusterName + "\n";
-        String canonicalRequest = "GET\n/\n" + canonicalQueryString + "\n"
-                + canonicalHeaders + "\n" + signedHeaders + "\n" + EMPTY_BODY_SHA256;
-
-        String stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + credentialScope + "\n"
-                + Digests.sha256Hex(canonicalRequest);
-        String signature;
-        try {
-            byte[] signingKey = SigV4RequestValidator.deriveSigningKey(
-                    credentials.secretAccessKey(), dateStamp, region, "sts");
-            signature = HexFormat.of().formatHex(SigV4RequestValidator.hmacSha256(signingKey, stringToSign));
-        } catch (Exception e) {
-            throw new IllegalStateException("Could not compute HMAC-SHA256: " + e.getMessage(), e);
-        }
-
-        String url = "https://" + host + "/?" + canonicalQueryString + "&X-Amz-Signature=" + signature;
-        return TOKEN_PREFIX + Base64Url.encode(url);
+        return EksTokens.mint(clusterName, region, credentials.accessKeyId(), credentials.secretAccessKey(),
+                credentials.sessionToken(), clock.instant());
     }
 
     record AwsCredentials(String accessKeyId, String secretAccessKey, String sessionToken) {
-    }
-
-    /**
-     * Maps a region to its STS hostname, honoring the region's actual partition. The partition
-     * table lives in {@link AwsRegions}, shared with ARN construction, so a region added in one
-     * place cannot be missing from the other.
-     */
-    private static String stsHost(String region) {
-        return AwsEndpoints.host("sts", region);
     }
 
     /**

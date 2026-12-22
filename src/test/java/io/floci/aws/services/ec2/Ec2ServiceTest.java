@@ -44,6 +44,7 @@ import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.SecurityGroupRule;
 import io.floci.aws.services.ec2.model.Snapshot;
@@ -315,7 +316,9 @@ class Ec2ServiceTest {
         assertEquals("DryRunOperation", dryRun.getErrorCode());
         service.deleteInternetGateway("us-east-1", igwId);
 
-        assertEquals(List.of(), service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()));
+        AwsException gone = assertThrows(AwsException.class,
+                () -> service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()));
+        assertEquals("InvalidInternetGatewayID.NotFound", gone.getErrorCode());
     }
 
     @Test
@@ -1225,6 +1228,39 @@ class Ec2ServiceTest {
         service.deleteVpc(region, vpcId);
     }
 
+    /**
+     * "All instances in the subnets associated with a route table associated with a gateway endpoint automatically use
+     * the gateway endpoint to access the service" (AWS PrivateLink guide, "Gateway endpoints"): a subnet with no table
+     * of its own uses the VPC's main one.
+     */
+    @Test
+    void aGatewayEndpointRoutesTheSubnetsOfItsRouteTablesForItsServiceOnly() {
+        Ec2Service service = mockModeService();
+        String region = "us-east-1";
+        String s3 = "com.amazonaws.us-east-1.s3";
+        Vpc vpc = service.createVpc(region, "10.83.0.0/16", false);
+        String vpcId = vpc.getVpcId();
+        String account = vpc.getOwnerId();
+        String onMain = service.createSubnet(region, vpcId, "10.83.1.0/24", "us-east-1a").getSubnetId();
+        String onOwn = service.createSubnet(region, vpcId, "10.83.2.0/24", "us-east-1a").getSubnetId();
+        String mainTable = service.describeRouteTables(region, List.of(), Map.of("vpc-id", List.of(vpcId))).stream()
+                .filter(table -> table.getAssociations().stream().anyMatch(RouteTableAssociation::isMain))
+                .findFirst().orElseThrow().getRouteTableId();
+        String ownTable = service.createRouteTable(region, vpcId).getRouteTableId();
+        service.associateRouteTable(region, ownTable, onOwn);
+        String gateway = service.createVpcEndpoint(region, vpcId, s3, "Gateway", List.of(mainTable), List.of(),
+                List.of(), null, null, List.of()).getVpcEndpointId();
+        service.createVpcEndpoint(region, vpcId, "com.amazonaws.us-east-1.dynamodb", "Gateway", List.of(ownTable),
+                List.of(), List.of(), null, null, List.of());
+
+        assertEquals(List.of(gateway), service.gatewayEndpointsRouting(account, region, vpcId, onMain, s3).stream()
+                .map(VpcEndpoint::getVpcEndpointId).toList());
+        assertTrue(service.gatewayEndpointsRouting(account, region, vpcId, onOwn, s3).isEmpty());
+        assertTrue(service.gatewayEndpointsRouting(account, "us-west-2", vpcId, onMain, s3).isEmpty());
+        assertTrue(service.gatewayEndpointsRouting("111122223333", region, vpcId, onMain, s3).isEmpty());
+        assertTrue(service.gatewayEndpointsRouting(account, region, vpcId, null, s3).isEmpty());
+    }
+
     @Test
     void strictVpcEndpointDeletionRefusesAMissingIdAndLeavesTheOthersWithTheirTags() {
         Ec2Service service = mockModeService();
@@ -1538,6 +1574,23 @@ class Ec2ServiceTest {
             types.put(item.get("resourceId"), item.get("resourceType"));
         }
         assertEquals(expected, types);
+    }
+
+    /** A gp3 volume created without IOPS reports AWS's baseline, 3000 IOPS and 125 MiB/s (measured); given ones stay. */
+    @Test
+    void aGp3VolumeCreatedWithoutIopsReportsTheBaseline() {
+        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+
+        Volume baseline = service.createVolume("us-east-1", "us-east-1a", "gp3", 8, false, 0, null, null, List.of());
+        Volume provisioned = service.createVolume("us-east-1", "us-east-1a", "gp3", 8, false, 4000, 250, null,
+                List.of());
+        Volume gp2 = service.createVolume("us-east-1", "us-east-1a", "gp2", 8, false, 0, null, null, List.of());
+
+        assertEquals(3000, baseline.getIops());
+        assertEquals(125, baseline.getThroughput());
+        assertEquals(4000, provisioned.getIops());
+        assertEquals(250, provisioned.getThroughput());
+        assertEquals(0, gp2.getIops());
     }
 
     @Test
@@ -3070,6 +3123,39 @@ class Ec2ServiceTest {
         assertEquals(1, retry.getInstances().size());
     }
 
+    @Test
+    void aServiceHeldInterfaceCannotBeAttachedToOrLaunchedWithAnInstance() {
+        // AWS: a requester-managed interface cannot be attached or detached, nor specified when
+        // launching an instance (EC2 user guide, Requester-managed network interfaces).
+        // The guide names no error code; InvalidNetworkInterface.InUse is Floci's existing one for an
+        // interface in use.
+        Ec2Service service = mockModeService();
+        String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of())
+                .getFirst().getSubnetId();
+        String eniId = service.createNetworkInterface("us-east-1", subnetId, null,
+                null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
+        String instanceId = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro",
+                1, 1, null, List.of(), subnetId, null, List.of(), null, null)
+                .getInstances().getFirst().getInstanceId();
+        // A mock launch finishes on the next read; AttachNetworkInterface needs it running.
+        service.describeInstances("us-east-1", List.of(instanceId), Map.of());
+        service.holdNetworkInterfaceForService("us-east-1", eniId);
+
+        AwsException attach = assertThrows(AwsException.class,
+                () -> service.attachNetworkInterface("us-east-1", eniId, instanceId, 1));
+        AwsException launch = assertThrows(AwsException.class,
+                () -> service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                        List.of(), null, null, List.of(), null, null, null, eniId, 0, null, null, null, null,
+                        false, null, null, null, false, null));
+
+        assertEquals("InvalidNetworkInterface.InUse", attach.getErrorCode());
+        assertEquals("InvalidNetworkInterface.InUse", launch.getErrorCode());
+        assertNull(readInterface(service, eniId).getAttachment());
+
+        service.releaseNetworkInterfaceFromService("us-east-1", eniId);
+        assertDoesNotThrow(() -> service.attachNetworkInterface("us-east-1", eniId, instanceId, 1));
+    }
+
     /**
      * IAM reads the interface a request names before the request runs, and must leave the store as it is, the request
      * being refused or not: an interface whose instance died without TerminateInstances is answered released, as
@@ -3108,6 +3194,110 @@ class Ec2ServiceTest {
         assertEquals("available", service.describeNetworkInterfaces("us-east-1", List.of(eniId), Map.of(), 0, null)
                 .networkInterfaces().getFirst().getStatus());
         assertNull(interfaces.getForAccount(account, "us-east-1::" + eniId).orElseThrow().getAttachment());
+    }
+
+    /**
+     * IAM reads the record of each resource a request names from the store EC2 keeps it in, as stored: a VPC, its
+     * security group and an instance launched into it, under the ids a request names them by, nothing for an id the
+     * caller holds nothing under, and a volume stored before accounts, under its bare key, read where it is.
+     */
+    @Test
+    void readingARecordForIamFindsItWhereItIsStored() {
+        String account = "000000000000";
+        InMemoryStorage<String, Volume> rawVolumes = new InMemoryStorage<>();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-volumes.json", new AccountAwareStorageBackend<>(rawVolumes, null, account))));
+        String vpcId = service.createVpc("us-east-1", "10.65.0.0/16", false).getVpcId();
+        Subnet subnet = service.createSubnet("us-east-1", vpcId, "10.65.1.0/24", "us-east-1b");
+        String groupId = service.createSecurityGroup("us-east-1", "held", "held", vpcId).getGroupId();
+        Instance instance = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.small", 1, 1, null,
+                List.of(groupId), subnet.getSubnetId(), null, List.of(), null, null).getInstances().getFirst();
+
+        Map<String, Object> vpcs = service.heldResources("us-east-1", "vpc", List.of(vpcId, "vpc-0123456789abcdef0"));
+        assertEquals(vpcId, ((Vpc) vpcs.get(vpcId)).getVpcId());
+        assertFalse(vpcs.containsKey("vpc-0123456789abcdef0"));
+        assertEquals(vpcId, ((SecurityGroup) service.heldResources("us-east-1", "security-group", List.of(groupId))
+                .get(groupId)).getVpcId());
+        Instance held = (Instance) service.heldResources("us-east-1", "instance", List.of(instance.getInstanceId()))
+                .get(instance.getInstanceId());
+        assertEquals("t3.small", held.getInstanceType());
+        assertEquals("us-east-1b", held.getPlacement().getAvailabilityZone());
+        assertTrue(service.heldResources("eu-west-1", "vpc", List.of(vpcId)).isEmpty());
+
+        Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 12, true, 0, null, null, List.of());
+        // Stored before accounts, under the bare key.
+        String bare = "us-east-1::" + volume.getVolumeId();
+        rawVolumes.delete(account + "/" + bare);
+        rawVolumes.put(bare, volume);
+        Volume read = (Volume) service.heldResources("us-east-1", "volume", List.of(volume.getVolumeId()))
+                .get(volume.getVolumeId());
+        assertEquals(12, read.getSize());
+        assertTrue(read.isEncrypted());
+        assertTrue(rawVolumes.keys().contains(bare));
+        assertFalse(rawVolumes.keys().contains(account + "/" + bare));
+    }
+
+    /**
+     * EC2's copy of a cluster node is read for IAM as Describe answers it: with the subnet, VPC and interfaces its
+     * cluster serves now, the group EC2 gave the copy's interface kept, and the copy's own instance type. The read
+     * changes neither the node its cluster serves nor tags stored before they were regional.
+     */
+    @Test
+    void readingAClusterNodesCopyForIamGivesItTheNetworkItsClusterServesNow() {
+        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory("000000000000");
+        AccountAwareStorageBackend<List<Tag>> tags = AccountAwareStorageBackend.inMemory("000000000000");
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-instances.json", instances, "ec2-tags.json", tags)));
+        String nodeId = "i-0de0000000000003c";
+        Instance copy = nodeOn(nodeId, "subnet-0old", "vpc-0old", "m5.large");
+        copy.setClusterNodeCopy(true);
+        copy.getNetworkInterfaces().getFirst()
+                .setGroups(new ArrayList<>(List.of(new GroupIdentifier("sg-0kept", "kept"))));
+        instances.put("eu-west-1::" + nodeId, copy);
+        tags.put(nodeId, new ArrayList<>(List.of(new Tag("Team", "node"))));
+        Instance node = nodeOn(nodeId, "subnet-0new", "vpc-0new", "m5.xlarge");
+        service.setClusterNodeInstanceProvider(new ClusterNodeInstanceProvider() {
+            @Override
+            public Optional<Instance> findInstance(String accountId, String region, String instanceId) {
+                return nodeId.equals(instanceId) && "eu-west-1".equals(region) ? Optional.of(node) : Optional.empty();
+            }
+
+            @Override
+            public List<Instance> listInstances(String accountId, String region) {
+                return "eu-west-1".equals(region) ? List.of(node) : List.of();
+            }
+        });
+
+        Instance held = (Instance) service.heldResources("eu-west-1", "instance", List.of(nodeId)).get(nodeId);
+        assertEquals("subnet-0new", held.getSubnetId());
+        assertEquals("vpc-0new", held.getVpcId());
+        assertEquals("m5.large", held.getInstanceType());
+        assertEquals(List.of("sg-0kept"), held.getNetworkInterfaces().getFirst().getGroups().stream()
+                .map(GroupIdentifier::getGroupId).toList());
+        assertTrue(node.getNetworkInterfaces().getFirst().getGroups().isEmpty());
+        assertTrue(tags.keys().contains(nodeId));
+    }
+
+    /** A cluster node's record in the Region, its one interface in {@code subnet}, holding no group. */
+    private static Instance nodeOn(String id, String subnet, String vpc, String type) {
+        Instance node = new Instance();
+        node.setInstanceId(id);
+        node.setRegion("eu-west-1");
+        node.setPlacement(new Placement("eu-west-1a"));
+        node.setState(InstanceState.running());
+        node.setInstanceType(type);
+        node.setSubnetId(subnet);
+        node.setVpcId(vpc);
+        InstanceNetworkInterface eni = new InstanceNetworkInterface();
+        eni.setNetworkInterfaceId("eni-0" + id.substring(3));
+        eni.setSubnetId(subnet);
+        eni.setGroups(new ArrayList<>());
+        node.setNetworkInterfaces(new ArrayList<>(List.of(eni)));
+        return node;
     }
 
     /**
@@ -3172,6 +3362,7 @@ class Ec2ServiceTest {
         AwsException inUse = assertThrows(AwsException.class,
                 () -> service.deleteNetworkInterface("us-east-1", eniId));
         assertEquals("InvalidParameterValue", inUse.getErrorCode());
+        assertEquals("Network interface '" + eniId + "' is currently in use.", inUse.getMessage());
 
         service.releaseNetworkInterfaceFromService("us-east-1", eniId);
 
@@ -3206,6 +3397,62 @@ class Ec2ServiceTest {
         NetworkInterface after = readInterface(service, eni.getNetworkInterfaceId());
         assertEquals("in-use", after.getStatus());
         assertEquals(instanceId, after.getAttachment().getInstanceId());
+    }
+
+    /**
+     * A caller-supplied ENI can only ever back one instance, so MaxCount must be
+     * rejected too, not just MinCount: with quota admission allowed to admit more than MinCount,
+     * a second instance would try to attach the same already-attached interface.
+     */
+    @Test
+    void aSuppliedNetworkInterfaceRefusesMaxCountAboveOne() {
+        Ec2Service service = mockModeService();
+        String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of())
+                .getFirst().getSubnetId();
+        NetworkInterface eni = service.createNetworkInterface("us-east-1", subnetId, null,
+                null, List.of(), List.of(), List.of());
+
+        AwsException error = assertThrows(AwsException.class, () -> service.runInstances("us-east-1",
+                "ami-1234567890abcdef0", "t3.micro", 1, 2, null, List.of(), null, null, List.of(), null, null, null,
+                eni.getNetworkInterfaceId(), 0));
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces may only be specified for a single instance.", error.getMessage());
+        assertEquals("available", readInterface(service, eni.getNetworkInterfaceId()).getStatus());
+    }
+
+    /**
+     * takeNetworkInterfaceForLaunch's lookup self-heals a stale attachment whose instance it
+     * can't find (releaseIfHostIsGone): an unlocked call let a second concurrent launch for the
+     * same supplied interface treat the first launch's just-written attachment as released,
+     * because the first launch had not yet stored its instance.
+     */
+    @Test
+    void aSecondLaunchForTheSameSuppliedInterfaceWaitsForTheFirstToStoreItsInstance() throws Exception {
+        ParkingStore<Instance> instancesStore = new ParkingStore<>();
+        AccountAwareStorageBackend<Instance> instancesBackend =
+                new AccountAwareStorageBackend<>(instancesStore, null, "000000000000");
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-instances.json", instancesBackend)));
+        String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of()).getFirst().getSubnetId();
+        String eniId = service.createNetworkInterface("us-east-1", subnetId, null,
+                null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
+
+        AtomicReference<Reservation> firstReservation = new AtomicReference<>();
+        AtomicReference<AwsException> secondError = new AtomicReference<>();
+        Runnable firstLaunch = () -> firstReservation.set(service.runInstances("us-east-1",
+                "ami-1234567890abcdef0", "t3.micro", 1, 1, null, List.of(), null, null, List.of(), null, null,
+                null, eniId, 0));
+        Runnable secondLaunch = () -> secondError.set(assertThrows(AwsException.class, () -> service.runInstances(
+                "us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null, List.of(), null, null, List.of(),
+                null, null, null, eniId, 0)));
+        instancesStore.parkNextWrite();
+
+        assertOperationWaitsForParkedStore(instancesStore, firstLaunch, secondLaunch);
+
+        assertEquals("InvalidNetworkInterface.InUse", secondError.get().getErrorCode());
+        NetworkInterface after = readInterface(service, eniId);
+        assertEquals("in-use", after.getStatus());
+        assertEquals(firstReservation.get().getInstances().getFirst().getInstanceId(),
+                after.getAttachment().getInstanceId());
     }
 
     private static NetworkInterface readInterface(Ec2Service service, String networkInterfaceId) {
@@ -4698,6 +4945,24 @@ class Ec2ServiceTest {
         Image copy = service.copyImage("us-east-1", "us-east-1", catalog.getImageId(), "copy", null, false, List.of());
         String copySnapshot = copy.getBlockDeviceMappings().getFirst().getEbs().getSnapshotId();
         assertEquals(1, service.describeSnapshots("us-east-1", List.of(copySnapshot), null, Map.of()).size());
+    }
+
+    /**
+     * A launch's gp3 root, which names no IOPS, is stored with AWS's 3000 baseline, while the volume its IAM check
+     * plans keeps none, so its {@code ec2:VolumeIops} stays the request's, as CreateVolume's does.
+     */
+    @Test
+    void aLaunchedGp3RootGetsTheBaselineButItsPlannedVolumeNamesNoIops() {
+        Ec2Service service = realCatalogService();
+
+        Instance launched = service.runInstances("us-east-1", "ami-ubuntu2404-amd64", "t3.micro",
+                1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        Volume planned = service.launchVolumes("us-east-1", "ami-ubuntu2404-amd64", List.of(), null).getFirst();
+
+        assertEquals(3000, service.describeVolumes("us-east-1", List.of(launched.getRootVolumeId()), Map.of())
+                .getFirst().getIops());
+        assertEquals("gp3", planned.getVolumeType());
+        assertEquals(0, planned.getIops());
     }
 
     @Test
@@ -7357,6 +7622,42 @@ class Ec2ServiceTest {
         verify(vpcNetworks, never()).reservePrivateIp("000000000000", "us-east-1", "subnet-a", "10.0.1.11");
     }
 
+    /**
+     * An instance's namespace coming up or going reaches the network listeners, with the address the instance reaches
+     * Floci at; a listener that throws doesn't keep the others from being told.
+     */
+    @Test
+    void anInstancesNamespaceComingUpOrGoingReachesTheNetworkListeners() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Ec2Service service = new Ec2Service(mockConfig(false), containerManager,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of()), mock(VpcNetworkManager.class));
+        Ec2InstanceNetworkListener failing = mock(Ec2InstanceNetworkListener.class);
+        doThrow(new IllegalStateException("boom")).when(failing).instanceNetworkReady(any(), any());
+        Ec2InstanceNetworkListener listener = mock(Ec2InstanceNetworkListener.class);
+        service.addInstanceNetworkListener(failing);
+        service.addInstanceNetworkListener(listener);
+        service.restoreMetadataRegistrations();
+        ArgumentCaptor<Ec2ContainerManager.NamespaceListener> namespaces =
+                ArgumentCaptor.forClass(Ec2ContainerManager.NamespaceListener.class);
+        verify(containerManager).setNamespaceListener(namespaces.capture());
+        Instance instance = persistedInstance("i-node", "10.0.1.10", InstanceState.running());
+        when(containerManager.flociHostFor(instance)).thenReturn("10.10.0.2");
+
+        namespaces.getValue().namespaceReady(instance, false);
+        namespaces.getValue().namespaceGone(instance);
+
+        verify(failing).instanceNetworkReady(instance, "10.10.0.2");
+        verify(listener).instanceNetworkReady(instance, "10.10.0.2");
+        verify(listener).instanceNetworkGone(instance);
+
+        // A container gone meanwhile: the listeners still hear of it, and nothing is thrown at the caller.
+        Instance gone = persistedInstance("i-gone", "10.0.1.11", InstanceState.running());
+        when(containerManager.flociHostFor(gone)).thenThrow(new IllegalStateException("no such container"));
+        namespaces.getValue().namespaceReady(gone, false);
+        verify(listener).instanceNetworkReady(gone, null);
+    }
+
     @Test
     void restoreRebuildsTheVpcNetworkPlanOfEveryAccount() {
         // Startup runs with no request account, so an account-scoped keys() sees only the default
@@ -8214,16 +8515,51 @@ class Ec2ServiceTest {
         assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
     }
 
-    @Test
-    void twoSpellingsOfOneBlockInOneRequestAreADuplicateAndWriteNothing() {
+    // AWS answers a rule a request names twice, by two spellings of one block or by the same one, as a malformed
+    // request, not as a duplicate of the group's rules (aws-emulator-evaluation-suite,
+    // wire/ec2/security-group-ingress-protocol-cidr-and-duplicate-validation.json, steps 9 and 10).
+    @ParameterizedTest
+    @ValueSource(strings = {"10.2.0.1/16", "10.2.0.0/16"})
+    void aRuleNamedTwiceInOneRequestIsRefusedAsARepeatAndWritesNothing(String second) {
         Ec2Service service = mockModeService();
         String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        List<IpPermission> request = List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission(second));
 
-        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
-                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission("10.2.0.1/16"))));
-        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+        AwsException ingress = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, request));
+        AwsException egress = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupEgress("us-east-1", groupId, request));
+
+        for (AwsException e : List.of(ingress, egress)) {
+            assertEquals("InvalidParameterValue", e.getErrorCode());
+            assertEquals("The same permission must not appear multiple times", e.getMessage());
+            assertEquals(400, e.getHttpStatus());
+        }
         assertEquals(List.of(), ingressCidrs(service, groupId));
         assertEquals(List.of(), ingressRuleIds(service, groupId));
+    }
+
+    @Test
+    void aRuleTheGroupAlreadyHasIsStillADuplicate() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16")));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.1/16"))));
+        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+    }
+
+    @Test
+    void aRepeatInTheRequestIsAnsweredBeforeARuleTheGroupAlreadyHas() {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16")));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission("10.3.0.0/16"),
+                        ipv4Permission("10.3.0.0/16"))));
+        assertEquals("InvalidParameterValue", e.getErrorCode());
     }
 
     @Test

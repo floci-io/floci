@@ -451,8 +451,9 @@ class Ec2InstanceCfnProvisionerTest {
         Instance i1 = reusable("i-1");
         i1.setInstanceType("m5.large");
         StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
 
-        provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\"}"),
                 ctx("i-1", props("{\"ImageId\": \"ami-1\", \"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
 
         assertEquals("i-1", r.getPhysicalId());
@@ -488,8 +489,9 @@ class Ec2InstanceCfnProvisionerTest {
         String previous = "{\"ImageId\": \"ami-1\", \"KeyName\": \"key\", \"SubnetId\": \"subnet-1\", "
                 + "\"NetworkInterfaces\": [{\"AssociatePublicIpAddress\": true}]}";
         StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
 
-        provisioner.provision(r, props("{}"), ctx("i-1", props(previous)));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{}"), ctx("i-1", props(previous)));
 
         assertEquals("i-1", r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
@@ -506,7 +508,7 @@ class Ec2InstanceCfnProvisionerTest {
             when(ec2.describeInstances("us-east-1", List.of("i-1"), null))
                     .thenReturn(List.of(reservationOf(first)));
 
-            provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"),
+            r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\"}"),
                     ctx("i-1", props("{\"ImageId\": \"ami-1\", " + declared + "}")));
 
             assertEquals("i-2", r.getPhysicalId(), declared);
@@ -523,7 +525,8 @@ class Ec2InstanceCfnProvisionerTest {
         provisioner.provision(r, props(previous), ctx(null));
         assertEquals("i-1", r.getPhysicalId());
 
-        provisioner.provision(r, props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props(previous)));
 
         assertEquals("i-2", r.getPhysicalId());
@@ -538,8 +541,10 @@ class Ec2InstanceCfnProvisionerTest {
         templateVersion("lt-1", null);
         reusable("i-1");
         StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
 
-        provisioner.provision(r, props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props("{\"ImageId\": \"ami-1\", \"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
 
         assertEquals("i-1", r.getPhysicalId());
@@ -558,7 +563,8 @@ class Ec2InstanceCfnProvisionerTest {
         provisioner.provision(r, props(previous), ctx(null));
         assertEquals("i-1", r.getPhysicalId());
 
-        provisioner.provision(r, props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props(previous)));
 
         assertEquals("i-2", r.getPhysicalId());
@@ -571,8 +577,10 @@ class Ec2InstanceCfnProvisionerTest {
         Instance i1 = reusable("i-1");
         i1.setKeyName("key-1");
         StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
 
-        provisioner.provision(r, props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props("{\"ImageId\": \"ami-1\", \"KeyName\": \"key-1\", "
                         + "\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
 
@@ -597,7 +605,8 @@ class Ec2InstanceCfnProvisionerTest {
         applied.setHttpPutResponseHopLimit(3);
         i1.setMetadataOptions(applied);
 
-        provisioner.provision(r, props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props(previous)));
 
         assertEquals("i-1", r.getPhysicalId());
@@ -929,7 +938,7 @@ class Ec2InstanceCfnProvisionerTest {
 
         when(ec2.describeInstances("us-east-1", List.of("i-1"), null))
                 .thenReturn(List.of(reservationOf(i1)));
-        provisioner.provision(r, props("{\"ImageId\": \"ami-2\"}"), ctx("i-1"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-2\"}"), ctx("i-1"));
 
         assertEquals("i-2", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -952,7 +961,8 @@ class Ec2InstanceCfnProvisionerTest {
 
         when(ec2.describeInstances("us-east-1", List.of("i-1"), null))
                 .thenReturn(List.of(reservationOf(i1)));
-        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"PrivateIpAddress\": \"10.0.0.6\"}"), ctx("i-1"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\", \"PrivateIpAddress\": \"10.0.0.6\"}"),
+                ctx("i-1"));
 
         assertEquals("i-2", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -974,7 +984,8 @@ class Ec2InstanceCfnProvisionerTest {
 
         when(ec2.describeInstances("us-east-1", List.of("i-1"), null))
                 .thenReturn(List.of(reservationOf(i1)));
-        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"AvailabilityZone\": \"us-east-1b\"}"), ctx("i-1"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\", \"AvailabilityZone\": \"us-east-1b\"}"),
+                ctx("i-1"));
 
         assertEquals("i-2", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -1133,7 +1144,7 @@ class Ec2InstanceCfnProvisionerTest {
         applied.setHttpTokens("required");
         i1.setMetadataOptions(applied);
 
-        provisioner.provision(r, props("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("""
                 {"LaunchTemplate": {"LaunchTemplateId": "lt-2", "Version": "2"}}
                 """), ctx("i-1"));
 
@@ -1245,7 +1256,7 @@ class Ec2InstanceCfnProvisionerTest {
                 {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "1"}}
                 """), ctx(null));
 
-        provisioner.provision(r, props("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("""
                 {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "2"}}
                 """), ctx("i-1"));
 
@@ -1480,7 +1491,8 @@ class Ec2InstanceCfnProvisionerTest {
         LaunchTemplateData.MetadataOptions applied = LaunchTemplateData.MetadataOptions.launchDefaults();
         applied.setHttpTokens("required");
         first.setMetadataOptions(applied);
-        provisioner.provision(r, props("{\"ImageId\": \"ami-2\"}"), ctx(first.getInstanceId()));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-2\"}"),
+                ctx(first.getInstanceId()));
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals(Map.of(Ec2InstanceCfnProvisioner.DECLARED_TAG_KEYS_ATTR, "[]"), declarations(r));
         return r;

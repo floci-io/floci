@@ -55,12 +55,28 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.*;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -934,27 +950,22 @@ public class CloudFormationService implements ResourceProvider {
         if (stack.getTemplateBody() == null || templateBody == null) {
             return false;
         }
-        // Tags are compared as a set. An update that sends none keeps the stack's, and so has
-        // nothing to change; an empty set removes them, which is a change only for a tagged stack.
+        Map<String, String> given = parameters == null ? Map.of() : parameters;
+        JsonNode template = expandedUpdateTemplate(stack, templateBody, given, region);
+        if (template == null) {
+            return false;
+        }
+        requireDefinedDependencies(template.path("Resources"));
+
+        // An update that omits tags keeps the deployed tags. An empty set removes them.
         if (tags != null && !tags.equals(stack.tagsSnapshot())) {
             return false;
         }
-        JsonNode submittedTemplate = parsedOrNull(templateBody);
         JsonNode deployedTemplate = parsedOrNull(stack.getTemplateBody());
-        if (submittedTemplate == null || deployedTemplate == null) {
+        if (deployedTemplate == null) {
             return false;
         }
-        Map<String, String> given = parameters == null ? Map.of() : parameters;
         try {
-            // Compared as execution stores it: AWS::Include fragments read again and merged, then
-            // the SAM transform applied with the stack's parameter values, which it can resolve
-            // into the expansion. A fragment that changed in S3 is a change.
-            JsonNode template = mergeAwsIncludes(submittedTemplate, given, region, ownerAccount(stack),
-                    stack.getStackName(), stack.getStackId());
-            if (samTransformProcessor.hasSamTransform(template)) {
-                template = samTransformProcessor.expandSamTemplate(template,
-                        samTransformParameters(template, given, region));
-            }
             // A nested stack is always updated, whether or not its template changed: AWS reads the
             // child template again and reports the nested stack as a change on every update.
             for (JsonNode resource : template.path("Resources")) {
@@ -967,11 +978,30 @@ public class CloudFormationService implements ResourceProvider {
             return comparedDeployedTemplate(stack, deployedTemplate, region)
                     .equals(comparedTemplate(template, submitted, stack, region, currentDynamicReferences(stack, region)));
         } catch (AwsException e) {
-            // An AWS::Include fragment, the SAM transform or an SSM parameter the update cannot
-            // process fails the update itself, which reports it as AWS does: it goes ahead rather
-            // than being refused as having nothing to change.
+            // Execution reports an SSM parameter or dynamic reference it cannot resolve.
             LOG.debugv("Treating an update as a change; its template did not process: {0}", e.getMessage());
             return false;
+        }
+    }
+
+    private JsonNode expandedUpdateTemplate(Stack stack, String templateBody, Map<String, String> parameters,
+                                            String region) {
+        JsonNode submitted = parsedOrNull(templateBody);
+        if (submitted == null) {
+            return null;
+        }
+        try {
+            JsonNode template = mergeAwsIncludes(submitted, parameters, region, ownerAccount(stack),
+                    stack.getStackName(), stack.getStackId());
+            if (samTransformProcessor.hasSamTransform(template)) {
+                return samTransformProcessor.expandSamTemplate(template,
+                        samTransformParameters(template, parameters, region));
+            }
+            return template;
+        } catch (AwsException e) {
+            // Execution owns transform failures and records them on the stack.
+            LOG.debugv("Could not expand the template for update comparison: {0}", e.getMessage());
+            return null;
         }
     }
 
@@ -3566,8 +3596,10 @@ public class CloudFormationService implements ResourceProvider {
                     stack.setStackPolicyBody(stackPolicy);
                 }
                 stack.replaceTags(operationTags);
-                stack.getResources().values().forEach(resource -> resource.getAttributes()
-                        .remove(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR));
+                stack.getResources().values().forEach(resource -> {
+                    resource.getAttributes().remove(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR);
+                    CfnRollback.commitCreate(resource);
+                });
                 refreshTemplateUses(stack, resources, conditions, physicalIds);
                 if (hasReplacementUpdates(stack) || hasRemovedOrConditionFalseResources(stack, resources, conditions)) {
                     stack.setStatus("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS");
@@ -3603,6 +3635,7 @@ public class CloudFormationService implements ResourceProvider {
                 return;
             }
 
+            stack.getResources().values().forEach(CfnRollback::commitCreate);
             // Recorded before the status, as the failed paths do: once the status is terminal another
             // operation may take the stack and its token, and this event carries this operation's.
             addEvent(stack, stack.getStackName(), stack.getStackId(),
@@ -5562,7 +5595,7 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * Fails a create/update before any stack state is mutated when a resource that will be created
-     * depends on a resource excluded by a false condition, or when resources depend on each other
+     * depends on an undefined or condition-disabled resource, or when resources depend on each other
      * in a cycle. Real CloudFormation rejects such a template synchronously ("Template format
      * error: Unresolved resource dependencies [...]" or "Circular dependency between resources:
      * [...]") rather than skipping the dependent or picking an arbitrary order, so mirror that.
@@ -6575,6 +6608,8 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private List<String> topologicalSort(JsonNode resources, Map<String, Boolean> conditions) {
+        requireDefinedDependencies(resources);
+
         // A resource left unsorted is in a dependency cycle or depends on one, so no creation
         // order exists; AWS rejects such a template instead of creating it in an arbitrary order.
         CreationOrder order = creationOrder(resources, conditions);
@@ -6583,6 +6618,17 @@ public class CloudFormationService implements ResourceProvider {
                     "Circular dependency between resources: [" + String.join(", ", order.circular()) + "]", 400);
         }
         return order.sorted();
+    }
+
+    private void requireDefinedDependencies(JsonNode resources) {
+        Set<String> undefined = new LinkedHashSet<>();
+        for (JsonNode resource : resources) {
+            collectExplicitDependencies(resource, undefined);
+        }
+        undefined.removeAll(resources.propertyNames());
+        if (!undefined.isEmpty()) {
+            throw unresolvedDependenciesError(undefined);
+        }
     }
 
     /**
@@ -6818,7 +6864,11 @@ public class CloudFormationService implements ResourceProvider {
                                                     Map<String, Boolean> conditions) {
         Set<String> deps = new LinkedHashSet<>();
         collectDependencies(resDef.path("Properties"), allIds, deps, conditions);
+        collectExplicitDependencies(resDef, deps);
+        return deps;
+    }
 
+    private static void collectExplicitDependencies(JsonNode resDef, Set<String> deps) {
         JsonNode dependsOn = resDef.path("DependsOn");
         if (dependsOn.isString()) {
             deps.add(JsonNodes.asText(dependsOn));
@@ -6827,7 +6877,6 @@ public class CloudFormationService implements ResourceProvider {
                 deps.add(JsonNodes.asText(d));
             }
         }
-        return deps;
     }
 
     /**

@@ -1,10 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
-import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,9 +11,11 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.mock;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Enforcement of the input constraints the 2014-03-28 model pins on the
@@ -29,32 +27,18 @@ import static org.mockito.Mockito.mock;
  */
 class CloudWatchLogsInputConstraintTest {
 
-    private static final String REGION = "us-east-1";
-    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = CloudWatchLogsHandlerTestSupport.REGION;
+    private static final String ACCOUNT = CloudWatchLogsHandlerTestSupport.ACCOUNT;
     private static final String GROUP = "constraint-group";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CloudWatchLogsHandlerTestSupport.MAPPER;
 
     private CloudWatchLogsHandler handler;
 
     @BeforeEach
     void setUp() {
-        CloudWatchLogsService service = new CloudWatchLogsService(
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                10_000,
-                new RegionResolver(REGION, ACCOUNT)
-        );
-        handler = new CloudWatchLogsHandler(
-                service,
-                new CloudWatchLogsCrossAccountService(
-                        new InMemoryStorage<>(), new InMemoryStorage<>(),
-                        new RegionResolver(REGION, ACCOUNT), MAPPER),
-                new CloudWatchLogsMetricFilterService(service,
-                        mock(CloudWatchMetricsService.class), new RegionResolver(REGION, ACCOUNT)),
-                MAPPER);
+        CloudWatchLogsHandlerTestSupport.Fixture fixture = CloudWatchLogsHandlerTestSupport.create();
+        CloudWatchLogsService service = fixture.service();
+        handler = fixture.handler();
         service.createLogGroup(GROUP, null, null, REGION);
         service.createLogStream(GROUP, "s1", REGION);
     }
@@ -95,6 +79,43 @@ class CloudWatchLogsInputConstraintTest {
                 e.getMessage());
     }
 
+    @Test
+    void describeLogGroups_emptyIdentifiers_isRejected() {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("logGroupIdentifiers");
+        AwsException e = expect400(() -> handler.handle("DescribeLogGroups", request, REGION));
+        assertEquals("1 validation error detected: Value at 'logGroupIdentifiers' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 1", e.getMessage());
+    }
+
+    @Test
+    void describeLogGroups_malformedIdentifiers_areRefusedNotIgnored() {
+        ObjectNode scalar = MAPPER.createObjectNode();
+        scalar.put("logGroupIdentifiers", GROUP);
+        ObjectNode nonString = MAPPER.createObjectNode();
+        nonString.putArray("logGroupIdentifiers").addNull();
+        for (ObjectNode request : List.of(scalar, nonString)) {
+            AwsException e = assertThrows(AwsException.class,
+                    () -> handler.handle("DescribeLogGroups", request, REGION));
+            assertEquals("SerializationException", e.getErrorCode());
+        }
+    }
+
+    @Test
+    void describeLogGroups_arnOfAnotherAccountOrRegion_selectsNoLocalGroup() {
+        for (String arn : List.of("arn:aws:logs:" + REGION + ":111111111111:log-group:" + GROUP,
+                "arn:aws:logs:eu-west-1:" + ACCOUNT + ":log-group:" + GROUP)) {
+            ObjectNode request = MAPPER.createObjectNode();
+            request.putArray("logGroupIdentifiers").add(arn);
+            ObjectNode body = (ObjectNode) handler.handle("DescribeLogGroups", request, REGION).getEntity();
+            assertEquals(0, body.get("logGroups").size());
+        }
+        ObjectNode local = MAPPER.createObjectNode();
+        local.putArray("logGroupIdentifiers").add("arn:aws:logs:" + REGION + ":" + ACCOUNT + ":log-group:" + GROUP);
+        assertEquals(1, ((ObjectNode) handler.handle("DescribeLogGroups", local, REGION).getEntity())
+                .get("logGroups").size());
+    }
+
     /** A PutLogEvents request for the test stream, one event per timestamp given. */
     private static ObjectNode putLogEvents(long... timestamps) {
         ObjectNode request = MAPPER.createObjectNode();
@@ -121,7 +142,10 @@ class CloudWatchLogsInputConstraintTest {
         expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", 1.5), REGION));
         AwsException overflow = expect400(() -> handler.handle(action,
                 eventRetrievalRequest().put("limit", 2_147_483_648L), REGION));
-        assertEquals("limit must be an integer.", overflow.getMessage());
+        // Exact AWS wording is unverified; assert the modeled bound and value instead.
+        assertEquals(10_000, CloudWatchLogsRequestShapes.limitBounds(action).max());
+        assertTrue(overflow.getMessage().contains("2147483648"));
+        assertTrue(overflow.getMessage().contains("10000"));
     }
 
     @ParameterizedTest

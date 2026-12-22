@@ -1,11 +1,14 @@
-"""The actions of the S3 Control tag condition key table, those that take s3:ResourceAccount or
-s3:ExistingObjectTag/<key>."""
+"""The actions of the S3 Control tag condition key table, those that take an S3 key the S3 user guide equates with a
+global key (s3:ResourceAccount), an S3 key AWS's pages say holds how the request was signed or sent (s3:authType and
+the rest), or s3:ExistingObjectTag/<key>."""
 import json
 import subprocess
 
 import pytest
 
-from regen_s3control_tag_condition_keys import OUTPUT, action_keys, validate
+from regen_s3control_tag_condition_keys import OUTPUT, action_keys, equated_keys, signing_keys, validate
+
+SIGNING = {"s3:authType": {"valueFrom": "authenticationMethod", "values": {"queryString": "REST-QUERY-STRING"}}}
 
 
 def test_only_the_resource_account_key_is_kept_from_the_action_and_its_resources():
@@ -13,7 +16,26 @@ def test_only_the_resource_account_key_is_kept_from_the_action_and_its_resources
                  "Actions": [{"Name": "TagResource", "ActionConditionKeys": ["aws:TagKeys", "s3:authType"]},
                              {"Name": "PutJobTagging", "Resources": [{"Name": "job"}]},
                              {"Name": "ListAccessPoints", "ActionConditionKeys": ["s3:authType"]}]}
-    assert action_keys(reference) == {"s3:PutJobTagging": ["s3:ResourceAccount"]}
+    assert action_keys(reference, signing={}) == {"s3:PutJobTagging": ["s3:ResourceAccount"]}
+
+
+def test_a_signing_key_is_kept_where_the_action_takes_it():
+    reference = {"Name": "s3", "Resources": [{"Name": "object", "ConditionKeys": ["s3:ResourceAccount"]}],
+                 "Actions": [{"Name": "GetObject", "ActionConditionKeys": ["s3:authType", "s3:signatureAge"],
+                              "Resources": [{"Name": "object"}]},
+                             {"Name": "ListAccessPoints", "ActionConditionKeys": ["s3:authType"]},
+                             {"Name": "PutAccessPointPublicAccessBlock"}]}
+    assert action_keys(reference, signing=SIGNING) == {"s3:GetObject": ["s3:ResourceAccount", "s3:authType"],
+                                                       "s3:ListAccessPoints": ["s3:authType"]}
+
+
+def test_the_signing_keys_come_from_the_pages_of_the_namespace():
+    source = {"keys": [{"key": "s3:authType", "valueFrom": "authenticationMethod",
+                        "values": {"postForm": "POST"}, "sentences": ["POST is the s3:authType value for POST"]},
+                       {"key": "s3express:authType", "valueFrom": "authenticationMethod",
+                        "values": {"postForm": "POST"}, "sentences": []}]}
+    assert signing_keys(source) == {"s3:authType": {"valueFrom": "authenticationMethod",
+                                                    "values": {"postForm": "POST"}}}
 
 
 def test_the_existing_object_tag_key_is_kept_beside_the_resource_account_key():
@@ -22,29 +44,110 @@ def test_the_existing_object_tag_key_is_kept_beside_the_resource_account_key():
                               "Resources": [{"Name": "object"}]},
                              {"Name": "GetObjectAttributes", "ActionConditionKeys": ["s3:ExistingObjectTag/<key>"]},
                              {"Name": "PutObject", "ActionConditionKeys": ["s3:RequestObjectTag/<key>"]}]}
-    assert action_keys(reference) == {"s3:GetObject": ["s3:ResourceAccount", "s3:ExistingObjectTag/<key>"],
+    assert action_keys(reference, signing={}) == {"s3:GetObject": ["s3:ResourceAccount", "s3:ExistingObjectTag/<key>"],
                                       "s3:GetObjectAttributes": ["s3:ExistingObjectTag/<key>"]}
 
 
-def test_the_vendored_table_holds_the_two_keys_alone():
+def test_the_vendored_table_holds_the_equated_signing_and_existing_object_tag_keys_alone():
     document = json.loads(OUTPUT.read_text())
     assert validate(document) == []
-    assert set(document) == {"_source", "actions"}
-    assert document["actions"]["s3:GetObject"] == ["s3:ResourceAccount", "s3:ExistingObjectTag/<key>"]
-    assert document["actions"]["s3:TagResource"] == ["s3:ResourceAccount"]
+    assert set(document) == {"_source", "equatedKeys", "signingKeys", "actions"}
+    assert document["equatedKeys"] == equated_keys() == {"s3:ResourceAccount": "aws:ResourceAccount"}
+    assert document["signingKeys"] == signing_keys()
+    assert set(document["signingKeys"]) == {"s3:TlsVersion", "s3:authType", "s3:signatureAge", "s3:signatureversion",
+                                            "s3:x-amz-content-sha256"}
+    assert document["signingKeys"]["s3:authType"]["values"] == {
+        "authorizationHeader": "REST-HEADER", "postForm": "POST", "queryString": "REST-QUERY-STRING"}
+    assert document["actions"]["s3:GetObject"] == [
+        "s3:ResourceAccount", "s3:TlsVersion", "s3:authType", "s3:signatureAge", "s3:signatureversion",
+        "s3:x-amz-content-sha256", "s3:ExistingObjectTag/<key>"]
+    assert "s3:ResourceAccount" in document["actions"]["s3:TagResource"]
     assert "s3:PutAccessPointPublicAccessBlock" not in document["actions"]
 
 
 def test_a_table_with_another_key_is_refused():
-    assert validate({"actions": {"s3:TagResource": ["aws:TagKeys"]}}) == [
-        "s3:TagResource lists a key other than s3:ResourceAccount or s3:ExistingObjectTag/<key>"]
-    assert validate({"actions": {}}) == ["actions is missing or empty"]
+    equated = {"s3:ResourceAccount": "aws:ResourceAccount"}
+    assert validate({"equatedKeys": equated, "signingKeys": SIGNING,
+                     "actions": {"s3:TagResource": ["aws:TagKeys"]}}) == [
+        "s3:TagResource lists a key other than s3:ResourceAccount or s3:authType or s3:ExistingObjectTag/<key>"]
+    assert validate({"equatedKeys": equated, "signingKeys": SIGNING, "actions": {}}) == [
+        "actions is missing or empty"]
+
+
+@pytest.mark.parametrize("signing", [None, {}, [], {"s3:authType": "REST-HEADER"}])
+def test_a_table_without_signing_keys_is_refused(signing):
+    document = {"equatedKeys": {"s3:ResourceAccount": "aws:ResourceAccount"},
+                "actions": {"s3:GetObject": ["s3:ResourceAccount"]}}
+    if signing is not None:
+        document["signingKeys"] = signing
+    assert validate(document) in (["signingKeys is missing or empty"], [
+        "signingKeys gives s3:authType no value source of s3-signing-condition-keys.json"])
+
+
+@pytest.mark.parametrize("facts", [
+    {"valueFrom": "requestBody"},
+    {"valueFrom": "header"},
+    {"valueFrom": "signatureAge", "values": {"queryString": "REST-QUERY-STRING"}},
+    {"valueFrom": "authenticationMethod", "values": {"browserForm": "POST"}},
+    {"valueFrom": "tlsVersion", "methods": ["telnet"]},
+    {"valueFrom": "tlsVersion", "comment": "an invented fact"},
+])
+def test_a_signing_key_with_facts_its_value_source_has_no_use_for_is_refused(facts):
+    document = {"equatedKeys": {"s3:ResourceAccount": "aws:ResourceAccount"}, "signingKeys": {"s3:authType": facts},
+                "actions": {"s3:GetObject": ["s3:authType"]}}
+    assert len(validate(document)) == 1
+    assert validate(document)[0].startswith("signingKeys gives s3:authType")
+
+
+@pytest.mark.parametrize("equated", [None, {}, {"s3:ResourceAccount": "s3:BucketOwner"},
+                                     {"lambda:SourceAccount": "aws:SourceAccount"}])
+def test_a_table_without_s3_keys_each_equal_to_a_global_key_is_refused(equated):
+    document = {"signingKeys": SIGNING, "actions": {"s3:GetObject": ["s3:ResourceAccount"]}}
+    if equated is not None:
+        document["equatedKeys"] = equated
+    assert validate(document) == ["equatedKeys is no map from each S3 key to the global key it equals"]
+
+
+def test_the_keys_come_from_the_guide_sentences_of_the_namespace():
+    # A key the guide equates is taken where the reference lists it, and the sentences of another namespace's key
+    # give the table nothing.
+    source = {"keys": [{"key": "s3:BucketOwnerAccount", "equals": "aws:ResourceAccount", "sentences": []},
+                       {"key": "s3express:ResourceAccount", "equals": "aws:ResourceAccount", "sentences": []}]}
+    equated = equated_keys(source)
+    assert equated == {"s3:BucketOwnerAccount": "aws:ResourceAccount"}
+    reference = {"Name": "s3", "Resources": [{"Name": "object", "ConditionKeys": ["s3:BucketOwnerAccount",
+                                                                                  "s3:ResourceAccount"]}],
+                 "Actions": [{"Name": "GetObject", "Resources": [{"Name": "object"}]}]}
+    assert action_keys(reference, equated, {}) == {"s3:GetObject": ["s3:BucketOwnerAccount"]}
+
+
+def test_the_sentences_are_verified_as_each_fetcher_verifies_them(monkeypatch):
+    import fetch_s3_equated_condition_keys as equated
+    import fetch_s3_signing_condition_keys as signing
+    import regen_s3control_tag_condition_keys as regen
+    for fetcher in (equated, signing):
+        monkeypatch.setattr(fetcher, "read_pages", lambda name=fetcher.OUTPUT.name: [name])
+        monkeypatch.setattr(fetcher, "problems", lambda pages: [f"stale on {' and '.join(pages)}"])
+    assert regen.verify_sentences() == ["stale on s3-equated-condition-keys.json",
+                                        "stale on s3-signing-condition-keys.json"]
+
+    def unreachable():
+        raise OSError("offline")
+    monkeypatch.setattr(signing, "read_pages", unreachable)
+    assert regen.verify_sentences() == ["stale on s3-equated-condition-keys.json",
+                                        "could not read the pages of s3-signing-condition-keys.json (offline)"]
 
 
 @pytest.mark.parametrize("changed", [
     "src/main/resources/aws/s3control-tag-condition-keys.json",
     "tools/aws/regen_s3control_tag_condition_keys.py",
     "tools/aws/test_regen_s3control_tag_condition_keys.py",
+    "tools/aws/sources/s3-equated-condition-keys.json",
+    "tools/aws/fetch_s3_equated_condition_keys.py",
+    "tools/aws/test_fetch_s3_equated_condition_keys.py",
+    "tools/aws/sources/s3-signing-condition-keys.json",
+    "tools/aws/fetch_s3_signing_condition_keys.py",
+    "tools/aws/test_fetch_s3_signing_condition_keys.py",
     "tools/aws/regen_iam_tag_on_create.py",
     "",
 ])
@@ -84,5 +187,5 @@ def test_resource_account_only_action_and_resource_coverage():
         {"Name": "GetObject", "Resources": [{"Name": "object"}]},
         {"Name": "ListBucket", "ActionConditionKeys": ["s3:ResourceAccount"]},
         {"Name": "PutAccessPointPublicAccessBlock"}]}
-    assert action_keys(reference) == {
+    assert action_keys(reference, signing={}) == {
         "s3:GetObject": ["s3:ResourceAccount"], "s3:ListBucket": ["s3:ResourceAccount"]}

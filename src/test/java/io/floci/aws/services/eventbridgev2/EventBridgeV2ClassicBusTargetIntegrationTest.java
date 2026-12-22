@@ -15,17 +15,14 @@ import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.PutRawEventsRequestEntry;
 import software.amazon.awssdk.services.sqs.SqsClient;
-import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import tools.jackson.databind.JsonNode;
 
-import java.time.Duration;
-import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
-import static org.awaitility.Awaitility.await;
+import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.receive;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -83,7 +80,7 @@ class EventBridgeV2ClassicBusTargetIntegrationTest {
                 .detailType("Order Placed").detail("{\"id\":\"o-1\"}").resources("arn:aws:s3:::bucket"))).entries()
                 .getFirst().eventId();
 
-        JsonNode delivered = json(receive(queueUrl).getFirst().body());
+        JsonNode delivered = json(receive(sqs, queueUrl).getFirst().body());
         assertEquals("com.shop", delivered.path("source").asString());
         assertEquals("Order Placed", delivered.path("detail-type").asString());
         assertEquals("o-1", delivered.at("/detail/id").asString());
@@ -103,7 +100,7 @@ class EventBridgeV2ClassicBusTargetIntegrationTest {
                 .data(SdkBytes.fromUtf8String("{\"x\":1}"))
                 .systemMetadata(system -> system.contentType("application/json")).build()));
 
-        JsonNode record = json(receive(deadUrl).getFirst().body());
+        JsonNode record = json(receive(sqs, deadUrl).getFirst().body());
         assertEquals("PARTIAL_BATCH_FAILURE", record.path("errorCode").asString());
         assertEquals("The target rejected one or more batch entries. Target error codes: InvalidArgument.",
                 record.path("errorMessage").asString());
@@ -164,12 +161,6 @@ class EventBridgeV2ClassicBusTargetIntegrationTest {
     private static String queueArn(String queueUrl) {
         return sqs.getQueueAttributes(r -> r.queueUrl(queueUrl).attributeNames(QueueAttributeName.QUEUE_ARN))
                 .attributes().get(QueueAttributeName.QUEUE_ARN);
-    }
-
-    private static List<Message> receive(String queueUrl) {
-        return await().atMost(Duration.ofSeconds(10)).until(
-                () -> sqs.receiveMessage(r -> r.queueUrl(queueUrl).waitTimeSeconds(0)).messages(),
-                found -> !found.isEmpty());
     }
 
     private static String suffix() {

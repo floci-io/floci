@@ -24,6 +24,15 @@ final class JsonMembers {
         return value.stringValue(null);
     }
 
+    /** The string value of {@code member}, which must be present and not empty. */
+    static String requiredText(JsonNode node, String member, String owner) {
+        String value = optionalText(node, member, owner);
+        if (value == null || value.isEmpty()) {
+            throw new IllegalArgumentException(owner + " must have a " + member + ".");
+        }
+        return value;
+    }
+
     /**
      * The whole number in {@code member}, written as a JSON number or as a string of digits, as DMS documents often
      * quote their numbers; {@code defaultValue} when it is absent or JSON {@code null}.

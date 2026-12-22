@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sesv2_shapes.py",
-    "botocore": "botocore 1.44.22 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
     "AssociateEmailIdentityCertificate": "AssociateEmailIdentityCertificateRequest",
@@ -14,6 +14,7 @@
     "CreateCustomVerificationEmailTemplate": "CreateCustomVerificationEmailTemplateRequest",
     "CreateDedicatedIpPool": "CreateDedicatedIpPoolRequest",
     "CreateDeliverabilityTestReport": "CreateDeliverabilityTestReportRequest",
+    "CreateDnsSetupUrl": "CreateDnsSetupUrlRequest",
     "CreateEmailIdentity": "CreateEmailIdentityRequest",
     "CreateEmailIdentityPolicy": "CreateEmailIdentityPolicyRequest",
     "CreateEmailTemplate": "CreateEmailTemplateRequest",
@@ -55,9 +56,11 @@
     "GetEmailIdentityPolicies": "GetEmailIdentityPoliciesRequest",
     "GetEmailTemplate": "GetEmailTemplateRequest",
     "GetExportJob": "GetExportJobRequest",
+    "GetHealth": "GetHealthRequest",
     "GetImportJob": "GetImportJobRequest",
     "GetMessageInsights": "GetMessageInsightsRequest",
     "GetMultiRegionEndpoint": "GetMultiRegionEndpointRequest",
+    "GetRecommendation": "GetRecommendationRequest",
     "GetReputationEntity": "GetReputationEntityRequest",
     "GetSuppressedDestination": "GetSuppressedDestinationRequest",
     "GetTenant": "GetTenantRequest",
@@ -74,6 +77,7 @@
     "ListExportJobs": "ListExportJobsRequest",
     "ListImportJobs": "ListImportJobsRequest",
     "ListMultiRegionEndpoints": "ListMultiRegionEndpointsRequest",
+    "ListRecommendationEvents": "ListRecommendationEventsRequest",
     "ListRecommendations": "ListRecommendationsRequest",
     "ListReputationEntities": "ListReputationEntitiesRequest",
     "ListResourceTenants": "ListResourceTenantsRequest",
@@ -119,6 +123,7 @@
     "UpdateCustomVerificationEmailTemplate": "UpdateCustomVerificationEmailTemplateRequest",
     "UpdateEmailIdentityPolicy": "UpdateEmailIdentityPolicyRequest",
     "UpdateEmailTemplate": "UpdateEmailTemplateRequest",
+    "UpdateRecommendation": "UpdateRecommendationRequest",
     "UpdateReputationEntityCustomerManagedStatus": "UpdateReputationEntityCustomerManagedStatusRequest",
     "UpdateReputationEntityPolicy": "UpdateReputationEntityPolicyRequest"
   },
@@ -281,8 +286,135 @@
     "ConfigurationSetFilterValue": {
       "type": "string"
     },
+    "ConfigurationSetListManagementOptions": {
+      "type": "structure",
+      "members": {
+        "ContactListName": "ContactListName",
+        "TopicName": "TopicName"
+      }
+    },
     "ConfigurationSetName": {
       "type": "string"
+    },
+    "ContactAttributeBooleanExpression": {
+      "type": "structure",
+      "members": {
+        "AttributeName": "ContactAttributeName",
+        "Operator": "ContactAttributeBooleanOperator"
+      }
+    },
+    "ContactAttributeBooleanOperator": {
+      "type": "string"
+    },
+    "ContactAttributeDateExpression": {
+      "type": "structure",
+      "members": {
+        "AttributeName": "ContactAttributeName",
+        "Operator": "ContactAttributeDateOperator",
+        "Value": "ContactAttributeDateValue"
+      }
+    },
+    "ContactAttributeDateOperator": {
+      "type": "string"
+    },
+    "ContactAttributeDateValue": {
+      "type": "timestamp"
+    },
+    "ContactAttributeExistenceExpression": {
+      "type": "structure",
+      "members": {
+        "AttributeName": "ContactAttributeName",
+        "Operator": "ContactAttributeExistenceOperator"
+      }
+    },
+    "ContactAttributeExistenceOperator": {
+      "type": "string"
+    },
+    "ContactAttributeExpression": {
+      "type": "structure",
+      "members": {
+        "StringExpression": "ContactAttributeStringExpression",
+        "NumberExpression": "ContactAttributeNumberExpression",
+        "BooleanExpression": "ContactAttributeBooleanExpression",
+        "DateExpression": "ContactAttributeDateExpression",
+        "ExistenceExpression": "ContactAttributeExistenceExpression"
+      }
+    },
+    "ContactAttributeExpressions": {
+      "type": "list",
+      "member": "ContactAttributeExpression"
+    },
+    "ContactAttributeFilter": {
+      "type": "structure",
+      "members": {
+        "LogicalOperator": "ContactAttributeLogicalOperator",
+        "FilterGroups": "ContactAttributeFilterGroups"
+      }
+    },
+    "ContactAttributeFilterGroup": {
+      "type": "structure",
+      "members": {
+        "LogicalOperator": "ContactAttributeLogicalOperator",
+        "Expressions": "ContactAttributeExpressions"
+      }
+    },
+    "ContactAttributeFilterGroups": {
+      "type": "list",
+      "member": "ContactAttributeFilterGroup"
+    },
+    "ContactAttributeLogicalOperator": {
+      "type": "string"
+    },
+    "ContactAttributeName": {
+      "type": "string"
+    },
+    "ContactAttributeNumberExpression": {
+      "type": "structure",
+      "members": {
+        "AttributeName": "ContactAttributeName",
+        "Operator": "ContactAttributeNumberOperator",
+        "Values": "ContactAttributeNumberValues",
+        "Value": "ContactAttributeNumberValue"
+      }
+    },
+    "ContactAttributeNumberOperator": {
+      "type": "string"
+    },
+    "ContactAttributeNumberValue": {
+      "type": "double"
+    },
+    "ContactAttributeNumberValues": {
+      "type": "list",
+      "member": "ContactAttributeNumberValue"
+    },
+    "ContactAttributeStringExpression": {
+      "type": "structure",
+      "members": {
+        "AttributeName": "ContactAttributeName",
+        "Operator": "ContactAttributeStringOperator",
+        "Values": "ContactAttributeStringValues"
+      }
+    },
+    "ContactAttributeStringOperator": {
+      "type": "string"
+    },
+    "ContactAttributeStringValue": {
+      "type": "string"
+    },
+    "ContactAttributeStringValues": {
+      "type": "list",
+      "member": "ContactAttributeStringValue"
+    },
+    "ContactAttributeType": {
+      "type": "string"
+    },
+    "ContactAttributesSchema": {
+      "type": "map",
+      "value": "ContactAttributeType"
+    },
+    "ContactAttributesToGet": {
+      "type": "list",
+      "member": "ContactAttributeName"
     },
     "ContactLanguage": {
       "type": "string"
@@ -291,7 +423,8 @@
       "type": "structure",
       "members": {
         "ContactListName": "ContactListName",
-        "ContactListImportAction": "ContactListImportAction"
+        "ContactListImportAction": "ContactListImportAction",
+        "EmailAddressValidation": "EmailAddressValidation"
       }
     },
     "ContactListImportAction": {
@@ -299,6 +432,13 @@
     },
     "ContactListName": {
       "type": "string"
+    },
+    "ContactListOptions": {
+      "type": "structure",
+      "members": {
+        "NoContactListOptions": "NoContactListOptions",
+        "ListManagementOptions": "ConfigurationSetListManagementOptions"
+      }
     },
     "Content": {
       "type": "structure",
@@ -326,7 +466,8 @@
         "SuppressionOptions": "SuppressionOptions",
         "VdmOptions": "VdmOptions",
         "ArchivingOptions": "ArchivingOptions",
-        "MessageSecurityOptions": "MessageSecurityOptions"
+        "MessageSecurityOptions": "MessageSecurityOptions",
+        "ContactListOptions": "ContactListOptions"
       }
     },
     "CreateContactListRequest": {
@@ -335,7 +476,8 @@
         "ContactListName": "ContactListName",
         "Topics": "Topics",
         "Description": "Description",
-        "Tags": "TagList"
+        "Tags": "TagList",
+        "AttributesSchema": "ContactAttributesSchema"
       }
     },
     "CreateContactRequest": {
@@ -344,7 +486,8 @@
         "EmailAddress": "EmailAddress",
         "TopicPreferences": "TopicPreferenceList",
         "UnsubscribeAll": "UnsubscribeAll",
-        "AttributesData": "AttributesData"
+        "AttributesData": "AttributesData",
+        "DefaultSubscriptionStatus": "DefaultContactSubscriptionStatus"
       }
     },
     "CreateCustomVerificationEmailTemplateRequest": {
@@ -374,6 +517,16 @@
         "FromEmailAddress": "EmailAddress",
         "Content": "EmailContent",
         "Tags": "TagList"
+      }
+    },
+    "CreateDnsSetupUrlRequest": {
+      "type": "structure",
+      "members": {
+        "Dkim": "DnsSetupDkim",
+        "MailFrom": "DnsSetupMailFrom",
+        "Dmarc": "DnsSetupDmarc",
+        "Tracking": "DnsSetupTracking",
+        "Bimi": "DnsSetupBimi"
       }
     },
     "CreateEmailIdentityPolicyRequest": {
@@ -452,6 +605,9 @@
       }
     },
     "DataFormat": {
+      "type": "string"
+    },
+    "DefaultContactSubscriptionStatus": {
       "type": "string"
     },
     "DefaultDimensionValue": {
@@ -582,6 +738,37 @@
     "DkimSigningKeyLength": {
       "type": "string"
     },
+    "DnsSetupBimi": {
+      "type": "structure",
+      "members": {
+        "LogoUrl": "DnsSetupBimiUrl",
+        "CertificateUrl": "DnsSetupBimiUrl"
+      }
+    },
+    "DnsSetupBimiUrl": {
+      "type": "string"
+    },
+    "DnsSetupDkim": {
+      "type": "structure",
+      "members": {}
+    },
+    "DnsSetupDmarc": {
+      "type": "structure",
+      "members": {}
+    },
+    "DnsSetupMailFrom": {
+      "type": "structure",
+      "members": {}
+    },
+    "DnsSetupSubdomainPrefix": {
+      "type": "string"
+    },
+    "DnsSetupTracking": {
+      "type": "structure",
+      "members": {
+        "SubdomainPrefix": "DnsSetupSubdomainPrefix"
+      }
+    },
     "Domain": {
       "type": "string"
     },
@@ -607,6 +794,16 @@
     "EmailAddressList": {
       "type": "list",
       "member": "EmailAddress"
+    },
+    "EmailAddressValidation": {
+      "type": "structure",
+      "members": {
+        "Status": "FeatureStatus",
+        "ConfidenceVerdictThreshold": "EmailAddressValidationConfidenceVerdictThreshold"
+      }
+    },
+    "EmailAddressValidationConfidenceVerdictThreshold": {
+      "type": "string"
     },
     "EmailContent": {
       "type": "structure",
@@ -809,6 +1006,10 @@
       "type": "structure",
       "members": {}
     },
+    "GetHealthRequest": {
+      "type": "structure",
+      "members": {}
+    },
     "GetImportJobRequest": {
       "type": "structure",
       "members": {}
@@ -818,6 +1019,10 @@
       "members": {}
     },
     "GetMultiRegionEndpointRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetRecommendationRequest": {
       "type": "structure",
       "members": {}
     },
@@ -838,7 +1043,8 @@
     "GuardianAttributes": {
       "type": "structure",
       "members": {
-        "OptimizedSharedDelivery": "FeatureStatus"
+        "OptimizedSharedDelivery": "FeatureStatus",
+        "ActionMode": "RecommendationActionMode"
       }
     },
     "GuardianOptions": {
@@ -938,7 +1144,8 @@
       "type": "structure",
       "members": {
         "FilteredStatus": "SubscriptionStatus",
-        "TopicFilter": "TopicFilter"
+        "TopicFilter": "TopicFilter",
+        "AttributeFilter": "ContactAttributeFilter"
       }
     },
     "ListContactsRequest": {
@@ -946,7 +1153,8 @@
       "members": {
         "Filter": "ListContactsFilter",
         "PageSize": "MaxItems",
-        "NextToken": "NextToken"
+        "NextToken": "NextToken",
+        "AttributesToGet": "ContactAttributesToGet"
       }
     },
     "ListCustomVerificationEmailTemplatesRequest": {
@@ -1012,6 +1220,15 @@
     "ListMultiRegionEndpointsRequest": {
       "type": "structure",
       "members": {}
+    },
+    "ListRecommendationEventsRequest": {
+      "type": "structure",
+      "members": {
+        "Type": "RecommendationEventType",
+        "SortOrder": "SortOrder",
+        "NextToken": "NextToken",
+        "PageSize": "MaxItems"
+      }
     },
     "ListRecommendationFilterValue": {
       "type": "string"
@@ -1208,6 +1425,10 @@
     },
     "NextToken": {
       "type": "string"
+    },
+    "NoContactListOptions": {
+      "type": "structure",
+      "members": {}
     },
     "Percentage100Wrapper": {
       "type": "integer"
@@ -1414,6 +1635,15 @@
     "RawMessageData": {
       "type": "blob"
     },
+    "RecommendationActionMode": {
+      "type": "string"
+    },
+    "RecommendationDecision": {
+      "type": "string"
+    },
+    "RecommendationEventType": {
+      "type": "string"
+    },
     "Region": {
       "type": "string"
     },
@@ -1551,6 +1781,9 @@
         "TopicArn": "AmazonResourceName"
       }
     },
+    "SortOrder": {
+      "type": "string"
+    },
     "SubscriptionStatus": {
       "type": "string"
     },
@@ -1682,7 +1915,8 @@
         "TopicName": "TopicName",
         "DisplayName": "DisplayName",
         "Description": "Description",
-        "DefaultSubscriptionStatus": "SubscriptionStatus"
+        "DefaultSubscriptionStatus": "SubscriptionStatus",
+        "SubscriptionManagement": "FeatureStatus"
       }
     },
     "TopicFilter": {
@@ -1743,14 +1977,16 @@
       "members": {
         "ConfigurationSetName": "ConfigurationSetName",
         "MessageSecurityOptions": "MessageSecurityOptions",
-        "TrackingOptions": "TrackingOptions"
+        "TrackingOptions": "TrackingOptions",
+        "ContactListOptions": "ContactListOptions"
       }
     },
     "UpdateContactListRequest": {
       "type": "structure",
       "members": {
         "Topics": "Topics",
-        "Description": "Description"
+        "Description": "Description",
+        "AttributesSchema": "ContactAttributesSchema"
       }
     },
     "UpdateContactRequest": {
@@ -1758,7 +1994,8 @@
       "members": {
         "TopicPreferences": "TopicPreferenceList",
         "UnsubscribeAll": "UnsubscribeAll",
-        "AttributesData": "AttributesData"
+        "AttributesData": "AttributesData",
+        "DefaultSubscriptionStatus": "DefaultContactSubscriptionStatus"
       }
     },
     "UpdateCustomVerificationEmailTemplateRequest": {
@@ -1781,6 +2018,12 @@
       "type": "structure",
       "members": {
         "TemplateContent": "EmailTemplateContent"
+      }
+    },
+    "UpdateRecommendationRequest": {
+      "type": "structure",
+      "members": {
+        "Status": "RecommendationDecision"
       }
     },
     "UpdateReputationEntityCustomerManagedStatusRequest": {

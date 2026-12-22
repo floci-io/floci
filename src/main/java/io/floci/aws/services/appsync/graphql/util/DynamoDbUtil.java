@@ -3,7 +3,11 @@ package io.floci.aws.services.appsync.graphql.util;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 public class DynamoDbUtil {
 

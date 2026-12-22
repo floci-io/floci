@@ -52,6 +52,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     private static final Logger LOG = Logger.getLogger(TaskPermissions.class);
     private static final String ANY_RESOURCE = "*";
+    private static final String PUBLISH = IamAuthorizedActions.actionFor("sns", "Publish");
+    private static final String PUT_OBJECT = IamAuthorizedActions.actionFor("s3", "PutObject");
     static final String RESULT_WRITER_SUCCEEDED = "SUCCEEDED_0.json";
     static final String RESULT_WRITER_FAILED = "FAILED_0.json";
     static final String RESULT_WRITER_MANIFEST = "manifest.json";
@@ -65,22 +67,9 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     private static final String EMR_SERVERLESS_PREFIX = "EmrServerless.";
     private static final String LAMBDA_PREFIX = "Lambda.";
     private static final String SECRETS_MANAGER_PREFIX = "SecretsManager.";
-    private static final Set<String> DYNAMODB_BATCHES = Set.of("dynamodb:BatchGetItem", "dynamodb:BatchWriteItem");
     private static final Set<String> DYNAMODB_OPTIMIZED =
             Set.of("putItem", "getItem", "deleteItem", "updateItem", "scan");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    /**
-     * The EMR calls each API makes, in order: a ByName API first lists the cluster's members to find the id, as the
-     * CDK's policy for it grants.
-     */
-    private static final Map<String, List<String>> EMR_CALLS = Map.of(
-            "createCluster", List.of("RunJobFlow"),
-            "setClusterTerminationProtection", List.of("SetTerminationProtection"),
-            "terminateCluster", List.of("TerminateJobFlows"),
-            "addStep", List.of("AddJobFlowSteps"),
-            "cancelStep", List.of("CancelSteps"),
-            "modifyInstanceFleetByName", List.of("ListInstanceFleets", "ModifyInstanceFleet"),
-            "modifyInstanceGroupByName", List.of("ListInstanceGroups", "ModifyInstanceGroups"));
     private static final String SCHEDULER_PREFIX = "Scheduler.";
     private static final String CLOUDFORMATION_PREFIX = "CloudFormation.";
     private static final String HTTP_PREFIX = "States.Http.";
@@ -125,14 +114,51 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      *               a role given by name is the account's of that name and a resource holding roles holds none
      * @param tables the DynamoDB table of a name in the state machine's Region, null for none, whose partition key a
      *               request's {@code dynamodb:LeadingKeys} are read by; without it a request offers none
+     * @param keys   the condition keys the same request made directly gives each of its checks, such as
+     *               {@code ecs:cluster} on an {@code ecs:RunTask}; without it a check has only its own, the tags it
+     *               carries
      */
-    record RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables) {
+    record RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables, CheckKeys keys) {
 
         static final RequestLookups NONE = new RequestLookups(null, null);
+
+        RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables) {
+            this(roles, tables, null);
+        }
 
         TableDefinition table(String name) {
             return tables == null || name == null ? null : tables.apply(name);
         }
+
+        /**
+         * The sets of condition keys {@code check}, one of the checks of a request in {@code owner}'s Region, has. A
+         * request naming something its service refuses to read, such as a DynamoDB table name shorter than three
+         * characters, gives the check its own keys alone, as {@link TaskPermissions#dynamoDbTable} reads such a name as
+         * naming no table: the integration answers the call.
+         */
+        List<Map<String, List<String>>> contexts(String operation, JsonNode request, AwsArnUtils.Arn owner,
+                                                 RequestChecks.Check check) {
+            if (keys == null) {
+                return List.of(check.context());
+            }
+            try {
+                return keys.of(operation, request, owner.region(), owner.accountId(), check);
+            } catch (AwsException expected) {
+                LOG.debugv("The {0} request names what its service refuses: {1}", operation, expected.getMessage());
+                return List.of(check.context());
+            }
+        }
+    }
+
+    /**
+     * The sets of condition keys the same JSON request for {@code operation} made directly gives {@code check}, one of
+     * its checks, in {@code region} of {@code accountId}: the keys the request carries for it and its own, its
+     * resource's aside.
+     */
+    @FunctionalInterface
+    interface CheckKeys {
+        List<Map<String, List<String>>> of(String operation, JsonNode request, String region, String accountId,
+                                           RequestChecks.Check check);
     }
 
     /** The permissions of a mapped integration, or nothing for one that is not checked. */
@@ -228,7 +254,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         }
         if (integration.isSdkService("secretsmanager") && SdkManagementTaskInvoker.supports(integration)) {
             return Optional.of(accessDenied(SECRETS_MANAGER_PREFIX,
-                    requestPermissions("secretsmanager", "DescribeSecret", input, machine, control.secrets())));
+                    requestPermissions("secretsmanager", AslExecutor.capitalizeFirst(integration.api()), input,
+                            machine, control.secrets())));
         }
         if (integration.isSdkService("sfn") && SFN_SDK.contains(integration.api())) {
             return Optional.of(sfnSdk(AslExecutor.capitalizeFirst(integration.api()), input, machine, control.states()));
@@ -280,7 +307,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                     redshiftData));
         }
         if (integration.isSdkService("rdsdata") && "executeStatement".equals(integration.api())) {
-            return Optional.of(rdsDataExecuteStatement(input));
+            return Optional.of(rdsData(AslExecutor.capitalizeFirst(integration.api()), input, machine, lookups));
         }
         return Optional.empty();
     }
@@ -291,7 +318,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of());
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of(new Permission("sqs:SendMessage",
+        return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of(new Permission(
+                IamAuthorizedActions.actionFor("sqs", "SendMessage"),
                 SqsService.queueArn(JsonNodes.asText(queueUrl), owner.partition(), owner.region(), owner.accountId()))));
     }
 
@@ -305,14 +333,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     private static TaskPermissions snsPublish(String errorPrefix, JsonNode input) {
         String deniedError = errorPrefix + "AuthorizationErrorException";
         if (JsonNodes.asText(input.path("PhoneNumber"), null) != null) {
-            return new TaskPermissions(deniedError, List.of(new Permission("sns:Publish", "*")));
+            return new TaskPermissions(deniedError, List.of(new Permission(PUBLISH, ANY_RESOURCE)));
         }
         String topicArn = JsonNodes.asText(input.path("TopicArn"), null);
         String resourceArn = topicArn != null ? topicArn : JsonNodes.asText(input.path("TargetArn"), null);
         if (!AwsArnUtils.isArnFor(resourceArn, "sns")) {
             return new TaskPermissions(deniedError, List.of());
         }
-        return new TaskPermissions(deniedError, List.of(new Permission("sns:Publish", resourceArn)));
+        return new TaskPermissions(deniedError, List.of(new Permission(PUBLISH, resourceArn)));
     }
 
     /**
@@ -337,7 +365,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             }
         }
         return new TaskPermissions("EventBridge.AccessDeniedException",
-                buses.stream().map(bus -> new Permission("events:PutEvents", bus)).toList());
+                buses.stream().map(bus -> new Permission(IamAuthorizedActions.actionFor("events", "PutEvents"), bus))
+                        .toList());
     }
 
     /**
@@ -347,10 +376,11 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     private static TaskPermissions dynamoDbOptimized(String api, JsonNode input, StateMachine machine,
                                                      RequestLookups lookups) {
-        String action = "dynamodb:" + AslExecutor.capitalizeFirst(api);
+        String operation = "dynamodb:" + AslExecutor.capitalizeFirst(api);
+        String action = IamAuthorizedActions.actionFor("dynamodb", AslExecutor.capitalizeFirst(api));
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         List<Map<String, List<String>>> contexts = dynamoDbConditionKeys(action, input, owner.region(), lookups);
-        return accessDenied(DYNAMODB_OPTIMIZED_PREFIX, RequestResources.ofBody(action, input, owner.partition(),
+        return accessDenied(DYNAMODB_OPTIMIZED_PREFIX, RequestResources.ofBody(operation, input, owner.partition(),
                 owner.region(), owner.accountId(), null).stream()
                 .filter(AwsArnUtils::isArn)
                 .flatMap(resource -> contexts.stream().map(context -> new Permission(action, resource, context)))
@@ -397,6 +427,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                                                RequestLookups lookups) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         String namedAs = "dynamodb:" + operation;
+        String action = IamAuthorizedActions.actionFor("dynamodb", operation);
         if (RequestResources.checkedByParts(namedAs)) {
             List<Permission> permissions = new ArrayList<>();
             for (RequestResources.Target target : RequestResources.targetsOfBody(namedAs, input, owner.partition(),
@@ -410,14 +441,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             }
             return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
         }
-        if (DYNAMODB_BATCHES.contains(namedAs) && input.path("RequestItems").isObject()) {
+        if (RequestResources.namedByMapKeys(namedAs) && input.path("RequestItems").isObject()) {
             List<Permission> permissions = new ArrayList<>();
             DynamoDbConditionKeys.batchTableRequests(input).forEach((reference, single) -> {
                 Map<String, List<String>> context = Map.copyOf(DynamoDbConditionKeys.extract(namedAs, single,
                         dynamoDbTable(StringNode.valueOf(reference), owner.region(), lookups)).conditionKeys());
                 RequestResources.ofBody(namedAs, single, owner.partition(), owner.region(), owner.accountId(), null)
                         .stream().filter(AwsArnUtils::isArn)
-                        .forEach(resource -> permissions.add(new Permission(namedAs, resource, context)));
+                        .forEach(resource -> permissions.add(new Permission(action, resource, context)));
             });
             return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
         }
@@ -428,7 +459,6 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         // What the same request made directly also needs (RequestChecks): the tags a CreateTable sends, as condition
         // keys of its own action, merged with DynamoDB's, and dynamodb:TagResource on the table it creates.
         List<Permission> direct = input.isObject() ? requestChecks(namedAs, input, machine, null, lookups) : List.of();
-        String action = IamAuthorizedActions.actionFor("dynamodb", operation);
         List<Map<String, List<String>>> tagContexts = direct.stream().filter(check -> check.action().equals(action))
                 .map(Permission::conditionKeys).distinct().toList();
         List<Map<String, List<String>>> merged = tagContexts.isEmpty() ? contexts : contexts.stream()
@@ -441,7 +471,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 .toList();
         List<Permission> permissions = new ArrayList<>((named.isEmpty() ? List.of(ANY_RESOURCE) : named).stream()
                 .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
-                .flatMap(resource -> merged.stream().map(context -> new Permission(namedAs, resource, context)))
+                .flatMap(resource -> merged.stream().map(context -> new Permission(action, resource, context)))
                 .toList());
         direct.stream().filter(check -> !check.action().equals(action)).forEach(permissions::add);
         return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
@@ -457,7 +487,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         if (bucket.isBlank() || key == null) {
             return accessDenied("S3.", List.of());
         }
-        return accessDenied("S3.", List.of(new Permission("s3:PutObject", s3ObjectArn(machine, bucket, key))));
+        return accessDenied("S3.", List.of(new Permission(PUT_OBJECT, s3ObjectArn(machine, bucket, key))));
     }
 
     /**
@@ -470,7 +500,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         if (bucket == null || bucket.isBlank() || key == null) {
             return List.of();
         }
-        return List.of(new Permission(S3ObjectActions.forVersion("s3:GetObject", versionId),
+        return List.of(new Permission(S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", "GetObject"),
+                versionId),
                 s3ObjectArn(machine, bucket, key),
                 versionId == null ? Map.of() : Map.of(IamConditionContextResolver.VERSION_ID, List.of(versionId))));
     }
@@ -484,7 +515,9 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         if (bucket == null || bucket.isBlank()) {
             return List.of();
         }
-        return List.of(new Permission("s3:ListBucket", s3BucketArn(machine, bucket),
+        // The reader lists with ListObjectsV2 ("arn:aws:states:::s3:listObjectsV2"), checked as its action.
+        return List.of(new Permission(IamAuthorizedActions.actionFor("s3", "ListObjectsV2"),
+                s3BucketArn(machine, bucket),
                 prefix == null ? Map.of() : Map.of(S3ConditionKeys.PREFIX, List.of(prefix))));
     }
 
@@ -507,7 +540,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 ? List.of(RESULT_WRITER_SUCCEEDED, RESULT_WRITER_FAILED, RESULT_WRITER_MANIFEST)
                 : List.of(RESULT_WRITER_SUCCEEDED, RESULT_WRITER_MANIFEST);
         return files.stream()
-                .map(file -> new Permission("s3:PutObject", s3ObjectArn(machine, bucket, base + file)))
+                .map(file -> new Permission(PUT_OBJECT, s3ObjectArn(machine, bucket, base + file)))
                 .toList();
     }
 
@@ -553,20 +586,19 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * {@code rds-data:ExecuteStatement} on the cluster and, since the Data API reads the database's credentials
-     * from it as the caller, {@code secretsmanager:GetSecretValue} on the secret. The members are read in either
-     * casing, as the task's request is recased. A request with no ARN for the cluster is answered by the service.
+     * The checks the same Data API request made directly gets ({@link #requestChecks}): the operation's action on the
+     * cluster it names and, as the Aurora user guide says the Data API reads the database's credentials as the caller
+     * ("Data API transparently calls Secrets Manager, which allows (or denies) the user's request for the secret"),
+     * {@code secretsmanager:GetSecretValue} on the secret it names. The members are read in either casing, as the
+     * task's request is recased. A request naming no cluster is answered by the service.
      */
-    private static TaskPermissions rdsDataExecuteStatement(JsonNode input) {
+    private static TaskPermissions rdsData(String operation, JsonNode input, StateMachine machine,
+                                           RequestLookups lookups) {
         JsonNode request = AslExecutor.recaseKeys(MAPPER, input, false);
-        String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        if (!AwsArnUtils.isArn(resourceArn)) {
+        if (requestPermissions("rds-data", operation, request, machine, null).isEmpty()) {
             return accessDenied(RDS_DATA_PREFIX, List.of());
         }
-        String secretArn = JsonNodes.asText(request.path("secretArn"), null);
-        Permission execute = new Permission("rds-data:ExecuteStatement", resourceArn);
-        return accessDenied(RDS_DATA_PREFIX, AwsArnUtils.isArn(secretArn)
-                ? List.of(execute, new Permission("secretsmanager:GetSecretValue", secretArn)) : List.of(execute));
+        return accessDenied(RDS_DATA_PREFIX, requestChecks("rds-data:" + operation, request, machine, null, lookups));
     }
 
     /**
@@ -593,14 +625,17 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * ({@link RequestChecks#of}): the operation's action on each resource the request names, {@code stored} finding the
      * ones only its service knows, or on any resource when it names none; {@code iam:PassRole} on each role it passes;
      * and the service's tagging action on what it creates, for the tags it carries, which the operation's own action
-     * is checked with too where it takes them. An operation the table does not read needs nothing here.
+     * is checked with too where it takes them. Each is checked with every set of condition keys the same request gives
+     * it ({@link RequestLookups#contexts}), such as {@code ecs:cluster}. An operation the table does not read needs
+     * nothing here.
      */
     private static List<Permission> requestChecks(String operation, JsonNode request, StateMachine machine,
                                                   StoredResourceArns stored, RequestLookups lookups) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         return RequestChecks.of(operation, request, owner.partition(), owner.region(), owner.accountId(), stored,
                         lookups.roles()).stream()
-                .map(check -> new Permission(check.action(), check.resource(), check.context()))
+                .flatMap(check -> lookups.contexts(operation, request, owner, check).stream()
+                        .map(context -> new Permission(check.action(), check.resource(), Map.copyOf(context))))
                 .toList();
     }
 
@@ -626,26 +661,28 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The EMR calls the API's {@code start} makes, each checked as the same call made directly is
-     * ({@link #requestChecks}): the integration finds the cluster by {@code ClusterId} alone, and hands it to each call
-     * in the member that call names it by. {@code RunJobFlow} is the task's own request, which acts on no resource
-     * type, passes the cluster's roles, which need {@code iam:PassRole}, as the CDK grants it on the service role, the
-     * cluster role and the auto scaling role, and needs {@code elasticmapreduce:AddTags} for the tags it sends, being
-     * checked with them itself. A request naming no cluster is refused by the integration.
+     * The EMR calls the API makes, in the order the Step Functions guide gives them
+     * ({@link IamAuthorizedActions#stepFunctionsCalls}), each checked as the same call made directly is
+     * ({@link #requestChecks}): a ByName API first lists the cluster's members ("At runtime the InstanceFleetId is
+     * determined automatically by the service integration by calling ListInstanceFleets"). The integration finds the
+     * cluster by {@code ClusterId} alone, and hands it to each call in the member that call names it by. A call acting
+     * on no resource type, a {@code RunJobFlow}, is the task's own request whole: it passes the cluster's roles, which
+     * need {@code iam:PassRole}, and needs {@code elasticmapreduce:AddTags} for the tags it sends, being checked with
+     * them itself. A request naming no cluster is refused by the integration.
      */
     private static TaskPermissions emr(String api, JsonNode input, StateMachine machine, RequestLookups lookups) {
         String clusterId = text(input.path("ClusterId"));
         List<Permission> permissions = new ArrayList<>();
-        for (String operation : EMR_CALLS.getOrDefault(api, List.of())) {
-            String namedAs = "elasticmapreduce:" + operation;
-            if ("RunJobFlow".equals(operation)) {
+        for (String namedAs : IamAuthorizedActions.stepFunctionsCalls("elasticmapreduce", api)) {
+            String operation = namedAs.substring(namedAs.indexOf(':') + 1);
+            if (RequestResources.actsOnNoResource(namedAs)) {
                 permissions.addAll(requestChecks(namedAs, input, machine, null, lookups));
                 continue;
             }
             if (clusterId == null) {
                 return accessDenied(EMR_PREFIX, List.of());
             }
-            permissions.addAll(requestChecks(namedAs, emrRequest(operation, clusterId), machine, null, lookups));
+            permissions.addAll(requestChecks(namedAs, emrRequest(operation, input, clusterId), machine, null, lookups));
         }
         return accessDenied(EMR_PREFIX, permissions);
     }
@@ -658,10 +695,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         return accessDenied("Ec2.", requestPermissions("ec2", "DescribeRegions", input, machine, null));
     }
 
-    /** The members of the EMR request the integration sends that name the cluster. */
-    private static JsonNode emrRequest(String operation, String clusterId) {
+    /**
+     * The EMR request the integration sends, as far as the tables read it: an {@code AddJobFlowSteps} request whole
+     * ({@link EmrTaskInvoker#addStepRequest}), its step's {@code ExecutionRoleArn} included, and, for any other
+     * operation, only the members naming the cluster.
+     */
+    private static JsonNode emrRequest(String operation, JsonNode input, String clusterId) {
         return switch (operation) {
-            case "AddJobFlowSteps" -> MAPPER.createObjectNode().put("JobFlowId", clusterId);
+            case "AddJobFlowSteps" -> EmrTaskInvoker.addStepRequest(input, clusterId);
             case "SetTerminationProtection", "TerminateJobFlows" -> {
                 ObjectNode request = MAPPER.createObjectNode();
                 request.putArray("JobFlowIds").add(clusterId);
@@ -673,10 +714,11 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     /**
      * The checks the request the integration sends EMR Serverless needs, as the same request made directly does
-     * ({@link RequestChecks}): its action on the application or job run it names, {@code CreateApplication} on no
-     * resource; {@code iam:PassRole} on a job run's execution role; and {@code emr-serverless:TagResource} on what a
-     * create or a job run tags, with the tags as condition keys of both. A request missing an id the integration
-     * requires is refused by it.
+     * ({@link RequestChecks}), for each call the Step Functions guide gives the API
+     * ({@link IamAuthorizedActions#stepFunctionsCalls}): its action on the application or job run it names,
+     * {@code CreateApplication} on no resource; {@code iam:PassRole} on a job run's execution role; and
+     * {@code emr-serverless:TagResource} on what a create or a job run tags, with the tags as condition keys of both. A
+     * request missing an id the integration requires is refused by it.
      */
     private static TaskPermissions emrServerless(String api, JsonNode input, StateMachine machine,
                                                  RequestLookups lookups) {
@@ -685,8 +727,11 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 || "cancelJobRun".equals(api) && !request.has("jobRunId")) {
             return accessDenied(EMR_SERVERLESS_PREFIX, List.of());
         }
-        return accessDenied(EMR_SERVERLESS_PREFIX, requestChecks("emr-serverless:" + AslExecutor.capitalizeFirst(api),
-                request, machine, null, lookups));
+        List<Permission> permissions = new ArrayList<>();
+        for (String operation : IamAuthorizedActions.stepFunctionsCalls("emr-serverless", api)) {
+            permissions.addAll(requestChecks(operation, request, machine, null, lookups));
+        }
+        return accessDenied(EMR_SERVERLESS_PREFIX, permissions);
     }
 
     /**
@@ -731,38 +776,43 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * {@code states:InvokeHTTPEndpoint} on the state machine, the resource the Developer Guide's policy scopes it to:
-     * a role allowed it on {@code *}, as the CDK grants it, is allowed it there too. The two condition keys the guide
-     * and the CDK write are given. The task reads its connection to authorize the request, so it also needs
-     * {@code events:RetrieveConnectionCredentials} on the connection and {@code secretsmanager:GetSecretValue} and
-     * {@code secretsmanager:DescribeSecret} on the secret {@code events} finds the connection keeps its credentials
-     * in, as the CDK's {@code HttpInvoke} task grants them; a connection EventBridge does not hold has no secret to
-     * ask for, and the integration answers it. A request naming no endpoint is refused by the integration.
+     * The checks the Step Functions guide gives an HTTP Task's role
+     * ({@link IamAuthorizedActions#stepFunctionsHttpChecks}: "Your state machine execution role must have the following
+     * permissions for an HTTP Task to call an HTTPS API"),
+     * each on what the task names of its type: the state machine, the resource the guide's policy scopes
+     * {@code states:InvokeHTTPEndpoint} to, the connection the task authorizes its request with, and the secret
+     * {@code events} finds the connection keeps its credentials in; a connection EventBridge does not hold has no
+     * secret to ask for, and the integration answers it. Each condition key a check takes is read from the task's
+     * field the guide gives it ({@code states:HTTPEndpoint} from {@code ApiEndpoint}). A request naming no endpoint is
+     * refused by the integration.
      */
     private static TaskPermissions httpInvoke(JsonNode input, StateMachine machine, StoredResourceArns events) {
-        String endpoint = text(input.path("ApiEndpoint"));
-        if (endpoint == null) {
+        if (text(input.path("ApiEndpoint")) == null) {
             return accessDenied(HTTP_PREFIX, List.of());
         }
-        Map<String, List<String>> keys = new LinkedHashMap<>();
-        keys.put("states:HTTPEndpoint", List.of(endpoint));
-        String method = text(input.path("Method"));
-        if (method != null) {
-            keys.put("states:HTTPMethod", List.of(method));
-        }
-        List<Permission> permissions = new ArrayList<>();
-        permissions.add(new Permission("states:InvokeHTTPEndpoint", machine.getStateMachineArn(), keys));
+        List<String> named = new ArrayList<>();
+        named.add(machine.getStateMachineArn());
         String connection = text(input.path("InvocationConfig").path("ConnectionArn"));
         if (connection == null) {
             connection = text(input.path("Authentication").path("ConnectionArn"));
         }
         if (connection != null) {
-            permissions.add(new Permission("events:RetrieveConnectionCredentials", connection));
-            Optional<String> secret = events == null ? Optional.empty() : events.recorded(connection, "SecretArn");
-            secret.ifPresent(arn -> {
-                permissions.add(new Permission("secretsmanager:GetSecretValue", arn));
-                permissions.add(new Permission("secretsmanager:DescribeSecret", arn));
+            named.add(connection);
+            if (events != null) {
+                events.recorded(connection, "SecretArn").ifPresent(named::add);
+            }
+        }
+        List<Permission> permissions = new ArrayList<>();
+        for (IamAuthorizedActions.TaskCheck check : IamAuthorizedActions.stepFunctionsHttpChecks()) {
+            Map<String, List<String>> keys = new LinkedHashMap<>();
+            check.keys().forEach((key, field) -> {
+                String value = text(input.path(field));
+                if (value != null) {
+                    keys.put(key, List.of(value));
+                }
             });
+            RequestResources.arnsOfTypes(check.action(), List.of(check.type()), named)
+                    .forEach(resource -> permissions.add(new Permission(check.action(), resource, Map.copyOf(keys))));
         }
         return accessDenied(HTTP_PREFIX, permissions);
     }

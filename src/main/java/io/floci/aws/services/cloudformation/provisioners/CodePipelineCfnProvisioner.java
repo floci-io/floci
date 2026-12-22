@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -33,8 +34,8 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(CodePipelineCfnProvisioner.class);
     // Configuration holds provider-defined keys that action executors match verbatim.
-    private static final CfnApiShapeConverter.Rules API_SHAPE =
-            new CfnApiShapeConverter.Rules(Map.of(), Set.of("Configuration"), Set.of(), false);
+    private static final ApiShapeConverter.Rules API_SHAPE =
+            new ApiShapeConverter.Rules(Map.of(), Set.of("Configuration"), Set.of(), false);
 
     private final CodePipelineService codePipelineService;
     private final RegionResolver regionResolver;
@@ -100,7 +101,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
     private static final String DISABLED_STAGES_ATTR = "__FlociCodePipelineDisabledStages";
 
     private void provisionPipeline(StackResource r, JsonNode props, ProvisionContext ctx) {
-        ObjectNode declaration = (ObjectNode) CfnApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
+        ObjectNode declaration = (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
         JsonNode transitions = declaration.remove("disableInboundStageTransitions");
         JsonNode tags = declaration.remove("tags");
         declaration.remove("restartExecutionOnUpdate");
@@ -216,7 +217,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionCustomActionType(StackResource r, JsonNode props, ProvisionContext ctx) {
-        ObjectNode request = (ObjectNode) CfnApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
+        ObjectNode request = (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
         request.remove("tags");
         String physicalId = JsonNodes.asText(request.path("category")) + "|Custom|"
                 + JsonNodes.asText(request.path("provider")) + "|" + JsonNodes.asText(request.path("version"), "1");
@@ -235,7 +236,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionWebhook(StackResource r, JsonNode props, ProvisionContext ctx) {
-        ObjectNode webhook = (ObjectNode) CfnApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
+        ObjectNode webhook = (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
         JsonNode registerNode = webhook.remove("registerWithThirdParty");
         boolean register = registerNode != null && JsonNodes.asBoolean(registerNode, false);
         String previousPhysicalId = r.getPhysicalId();

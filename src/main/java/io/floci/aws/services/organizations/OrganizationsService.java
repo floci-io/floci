@@ -31,6 +31,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -45,6 +46,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -151,6 +153,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     /** AWS holds an unaccepted handshake open for 15 days. */
     private static final int HANDSHAKE_TTL_DAYS = 15;
 
+    /** AWS keeps a closed account in its organization for 90 days before closing it permanently. */
+    private static final Duration DEFAULT_POST_CLOSURE_PERIOD = Duration.ofDays(90);
+
     private static final Pattern ACCOUNT_ID_PATTERN = Pattern.compile("\\d{12}");
     private static final Pattern ROOT_ID_PATTERN = Pattern.compile("r-[0-9a-z]{4,32}");
     private static final Pattern OU_ID_PATTERN = Pattern.compile("ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}");
@@ -174,6 +179,10 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     private final AccountAwareStorageBackend<OrganizationPolicy> policies;
     private final AccountAwareStorageBackend<CreateAccountStatus> createAccountStatuses;
     private final AccountAwareStorageBackend<Handshake> handshakes;
+    private final Consumer<String> storagePurge;
+    // A permanently closed account is one the storage purge has recorded: its record outlives the organization.
+    private final Predicate<String> purgedAccounts;
+    private final Duration postClosurePeriod;
     private final RegionResolver regionResolver;
     private final boolean scpEnforcementEnabled;
     private final String managementAccountEmail;
@@ -206,6 +215,10 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 new TypeReference<Map<String, CreateAccountStatus>>() {});
         this.handshakes = storageFactory.create("organizations", "organizations-handshakes.json",
                 new TypeReference<Map<String, Handshake>>() {});
+        this.storagePurge = storageFactory::purgeAccount;
+        this.purgedAccounts = storageFactory::isPurged;
+        this.postClosurePeriod = requireValidPostClosurePeriod(
+                Duration.ofDays(organizationsConfig.postClosurePeriodDays()));
     }
 
     OrganizationsService(ObjectMapper objectMapper,
@@ -259,6 +272,25 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                          boolean scpEnforcementEnabled,
                          String managementAccountEmail,
                          AccountAccessRoleProvisioner accountAccessRoleProvisioner) {
+        this(objectMapper, regionResolver, organizations, accounts, organizationalUnits, policies,
+                createAccountStatuses, handshakes, scpEnforcementEnabled, managementAccountEmail,
+                accountAccessRoleProvisioner, accountId -> { }, accountId -> false, DEFAULT_POST_CLOSURE_PERIOD);
+    }
+
+    OrganizationsService(ObjectMapper objectMapper,
+                         RegionResolver regionResolver,
+                         AccountAwareStorageBackend<Organization> organizations,
+                         AccountAwareStorageBackend<OrganizationAccount> accounts,
+                         AccountAwareStorageBackend<OrganizationalUnit> organizationalUnits,
+                         AccountAwareStorageBackend<OrganizationPolicy> policies,
+                         AccountAwareStorageBackend<CreateAccountStatus> createAccountStatuses,
+                         AccountAwareStorageBackend<Handshake> handshakes,
+                         boolean scpEnforcementEnabled,
+                         String managementAccountEmail,
+                         AccountAccessRoleProvisioner accountAccessRoleProvisioner,
+                         Consumer<String> storagePurge,
+                         Predicate<String> purgedAccounts,
+                         Duration postClosurePeriod) {
         this.objectMapper = objectMapper;
         this.regionResolver = regionResolver;
         this.organizations = organizations;
@@ -273,6 +305,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 : requireValidConfiguredEmail(managementAccountEmail);
         this.accountAccessRoleProvisioner = accountAccessRoleProvisioner;
         this.placementListeners = List.of();
+        this.storagePurge = storagePurge;
+        this.purgedAccounts = purgedAccounts;
+        this.postClosurePeriod = requireValidPostClosurePeriod(postClosurePeriod);
     }
 
     /** A parent reference as returned by {@code ListParents}. */
@@ -786,6 +821,10 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                     "You can't remove a closed account from the organization until its post-closure period ends.",
                     400);
         }
+        dropMember(organization, account);
+    }
+
+    private void dropMember(Organization organization, OrganizationAccount account) {
         detachAllPoliciesFrom(organization, account.getId());
         accounts.deleteForAccount(organization.getMasterAccountId(), account.getId());
         placementChanged(organization, account.getId());
@@ -803,9 +842,49 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                     "You attempted to close an account that is already closed.", 400);
         }
         // AWS holds the account in PENDING_CLOSURE for the few minutes closing takes, which Floci does not wait out.
+        account.setClosedTimestamp(Instant.now());
         account.setStatus(STATUS_SUSPENDED);
         accounts.putForAccount(organization.getMasterAccountId(), accountId, account);
         return account;
+    }
+
+    /**
+     * Ends the post-closure period of each closed account whose period is over at {@code now}, as AWS does after 90
+     * days (AWS Account Management Guide, "Close an AWS account"): the account is permanently closed, its resources
+     * are deleted and it leaves its organization. An account that fails is tried again by the next sweep.
+     */
+    public void endPostClosurePeriods(Instant now) {
+        for (OrganizationAccount account : accounts.scanAllAccounts()) {
+            if (isClosed(account)) {
+                try {
+                    endPostClosurePeriod(account, now);
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "Could not end the post-closure period of account {0}; the next sweep tries again",
+                            account.getId());
+                }
+            }
+        }
+    }
+
+    private void endPostClosurePeriod(OrganizationAccount account, Instant now) {
+        Organization organization = organizationById(account.getOrganizationId()).orElse(null);
+        if (organization == null) {
+            return;
+        }
+        if (account.getClosedTimestamp() == null) {
+            // Closed before closing was timed: its period starts with the first sweep that sees it.
+            account.setClosedTimestamp(now);
+            accounts.putForAccount(organization.getMasterAccountId(), account.getId(), account);
+        }
+        if (now.isBefore(account.getClosedTimestamp().plus(postClosurePeriod))) {
+            return;
+        }
+        // The purge records the account before it deletes anything, and the account leaves its organization last:
+        // an interrupted sweep leaves a closed member whose period is over, which the next sweep takes up again.
+        storagePurge.accept(account.getId());
+        dropMember(organization, account);
+        LOG.infov("Account {0} is permanently closed and has left organization {1}", account.getId(),
+                organization.getId());
     }
 
     /**
@@ -816,9 +895,15 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return isClosed(account) ? STATE_CLOSED : account.getStatus();
     }
 
+    /** Closed, whether in its post-closure period or permanently: either way its credentials are refused. */
     @Override
     public boolean isClosed(String accountId) {
-        return findAccount(accountId).filter(OrganizationsService::isClosed).isPresent();
+        return isPermanentlyClosed(accountId)
+                || findAccount(accountId).filter(OrganizationsService::isClosed).isPresent();
+    }
+
+    private boolean isPermanentlyClosed(String accountId) {
+        return accountId != null && purgedAccounts.test(accountId);
     }
 
     private static boolean isClosed(OrganizationAccount account) {
@@ -1196,7 +1281,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 ? organizationManagedBy(accountId)
                 : organizationById(member.getOrganizationId());
         return organization.map(found -> new OrganizationContext(
-                found.getId(), found.getMasterAccountId(), parentPath(found, member)));
+                found.getId(), Map.of(Organization.STRUCTURE, found.description()), parentPath(found, member)));
     }
 
     /** The organization this account manages, which is the one holding no member row for it. */
@@ -2140,7 +2225,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 builder.append(random.nextInt(10));
             }
             String candidate = builder.toString();
-            boolean taken = existing.stream().anyMatch(account -> candidate.equals(account.getId()));
+            // AWS never hands out the id of a closed account again.
+            boolean taken = isPermanentlyClosed(candidate)
+                    || existing.stream().anyMatch(account -> candidate.equals(account.getId()));
             if (!taken) {
                 return candidate;
             }
@@ -2371,6 +2458,16 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                             + " email address between 6 and 64 characters, got \"" + email + "\"");
         }
         return email;
+    }
+
+    private static Duration requireValidPostClosurePeriod(Duration period) {
+        if (period.isNegative()) {
+            throw new IllegalArgumentException(
+                    "floci.services.organizations.post-closure-period-days"
+                            + " (FLOCI_SERVICES_ORGANIZATIONS_POST_CLOSURE_PERIOD_DAYS) must be 0 or more, got "
+                            + period.toDays());
+        }
+        return period;
     }
 
     private void validateServicePrincipal(String servicePrincipal) {

@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.44.22 (local/aws/botocore)",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)",
     "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
@@ -12,6 +12,48 @@
     ],
     "acm:UpdateCertificateOptions": [
       "acm:ValidationMethod"
+    ],
+    "apigateway:CreateApi": [
+      "apigateway:Request/DisableExecuteApiEndpoint"
+    ],
+    "apigateway:CreateAuthorizer": [
+      "apigateway:Request/AuthorizerType",
+      "apigateway:Request/AuthorizerUri"
+    ],
+    "apigateway:CreateDeployment": [
+      "apigateway:Request/StageName"
+    ],
+    "apigateway:CreateDomainName": [
+      "apigateway:Request/EndpointType"
+    ],
+    "apigateway:CreateDomainNameAccessAssociation": [
+      "apigateway:Request/AccessAssociationSource",
+      "apigateway:Request/DomainNameArn"
+    ],
+    "apigateway:CreateRestApi": [
+      "apigateway:Request/DisableExecuteApiEndpoint"
+    ],
+    "apigateway:CreateRoute": [
+      "apigateway:Request/ApiKeyRequired"
+    ],
+    "apigateway:CreateRoutingRule": [
+      "apigateway:Request/Priority"
+    ],
+    "apigateway:PutMethod": [
+      "apigateway:Request/ApiKeyRequired"
+    ],
+    "apigateway:UpdateApi": [
+      "apigateway:Request/DisableExecuteApiEndpoint"
+    ],
+    "apigateway:UpdateAuthorizer": [
+      "apigateway:Request/AuthorizerType",
+      "apigateway:Request/AuthorizerUri"
+    ],
+    "apigateway:UpdateDomainName": [
+      "apigateway:Request/EndpointType"
+    ],
+    "apigateway:UpdateRoute": [
+      "apigateway:Request/ApiKeyRequired"
     ],
     "appsync:CreateGraphqlApi": [
       "appsync:Visibility"
@@ -40,7 +82,8 @@
       "aws-marketplace:Catalog"
     ],
     "aws-marketplace:StartChangeSet": [
-      "aws-marketplace:Intent"
+      "aws-marketplace:Intent",
+      "catalog:ChangeType"
     ],
     "backup:AssociateBackupVaultMpaApprovalTeam": [
       "backup:MpaApprovalTeamArn"
@@ -624,6 +667,365 @@
       "ec2-instance-connect:privateIpAddress",
       "ec2-instance-connect:remotePort"
     ],
+    "ec2:ModifyAddressAttribute": [
+      "ec2:Attribute/DomainName"
+    ],
+    "ec2:ModifyApplicationStatusCheck": [
+      "ec2:Attribute/Aggregation",
+      "ec2:Attribute/DeviceIndex",
+      "ec2:Attribute/FailureThreshold",
+      "ec2:Attribute/InitializationGracePeriodSeconds",
+      "ec2:Attribute/Interval",
+      "ec2:Attribute/IpScope",
+      "ec2:Attribute/IpVersion",
+      "ec2:Attribute/Path",
+      "ec2:Attribute/Port",
+      "ec2:Attribute/Protocol",
+      "ec2:Attribute/StatusCodeMatcher",
+      "ec2:Attribute/SuccessThreshold",
+      "ec2:Attribute/Timeout"
+    ],
+    "ec2:ModifyCapacityReservation": [
+      "ec2:Attribute/Accept",
+      "ec2:Attribute/AcceptModificationTerms",
+      "ec2:Attribute/AdditionalInfo",
+      "ec2:Attribute/EndDateType",
+      "ec2:Attribute/InstanceCount",
+      "ec2:Attribute/InstanceMatchCriteria",
+      "ec2:Attribute/QuoteId"
+    ],
+    "ec2:ModifyCapacityReservationFleet": [
+      "ec2:Attribute/RemoveEndDate",
+      "ec2:Attribute/TotalTargetCapacity"
+    ],
+    "ec2:ModifyClientVpnEndpoint": [
+      "ec2:Attribute/Description",
+      "ec2:Attribute/DisconnectOnSessionTimeout",
+      "ec2:Attribute/SelfServicePortal",
+      "ec2:Attribute/ServerCertificateArn",
+      "ec2:Attribute/SessionTimeoutHours",
+      "ec2:Attribute/SplitTunnel",
+      "ec2:Attribute/VpcId",
+      "ec2:Attribute/VpnPort"
+    ],
+    "ec2:ModifyClientVpnEndpointAuthorizationPolicy": [
+      "ec2:Attribute/Description",
+      "ec2:Attribute/PolicyDocument",
+      "ec2:Attribute/ShadowMode"
+    ],
+    "ec2:ModifyFleet": [
+      "ec2:Attribute/Context",
+      "ec2:Attribute/ExcessCapacityTerminationPolicy"
+    ],
+    "ec2:ModifyFpgaImageAttribute": [
+      "ec2:Attribute",
+      "ec2:Attribute/Description",
+      "ec2:Attribute/Name",
+      "ec2:Attribute/OperationType"
+    ],
+    "ec2:ModifyHosts": [
+      "ec2:Attribute/AutoPlacement",
+      "ec2:Attribute/HostMaintenance",
+      "ec2:Attribute/HostRecovery",
+      "ec2:Attribute/InstanceFamily",
+      "ec2:Attribute/InstanceType"
+    ],
+    "ec2:ModifyImageAttribute": [
+      "ec2:Attribute",
+      "ec2:Attribute/Description",
+      "ec2:Attribute/ImdsSupport",
+      "ec2:Attribute/OperationType",
+      "ec2:Attribute/Value"
+    ],
+    "ec2:ModifyInstanceAttribute": [
+      "ec2:Attribute",
+      "ec2:Attribute/DisableApiStop",
+      "ec2:Attribute/DisableApiTermination",
+      "ec2:Attribute/EbsOptimized",
+      "ec2:Attribute/EnaSupport",
+      "ec2:Attribute/InstanceInitiatedShutdownBehavior",
+      "ec2:Attribute/InstanceType",
+      "ec2:Attribute/Kernel",
+      "ec2:Attribute/Ramdisk",
+      "ec2:Attribute/SourceDestCheck",
+      "ec2:Attribute/SriovNetSupport",
+      "ec2:Attribute/Value"
+    ],
+    "ec2:ModifyInstanceConnectEndpoint": [
+      "ec2:Attribute/IpAddressType",
+      "ec2:Attribute/PreserveClientIp"
+    ],
+    "ec2:ModifyInstanceCpuOptions": [
+      "ec2:Attribute/CoreCount",
+      "ec2:Attribute/NestedVirtualization",
+      "ec2:Attribute/ThreadsPerCore"
+    ],
+    "ec2:ModifyInstanceCreditSpecification": [
+      "ec2:Attribute/ClientToken"
+    ],
+    "ec2:ModifyInstanceEventStartTime": [
+      "ec2:Attribute/InstanceEventId"
+    ],
+    "ec2:ModifyInstanceEventWindow": [
+      "ec2:Attribute/CronExpression",
+      "ec2:Attribute/Name"
+    ],
+    "ec2:ModifyInstanceMaintenanceOptions": [
+      "ec2:Attribute/AutoRecovery",
+      "ec2:Attribute/RebootMigration"
+    ],
+    "ec2:ModifyInstanceMetadataOptions": [
+      "ec2:Attribute/HttpEndpoint",
+      "ec2:Attribute/HttpProtocolIpv6",
+      "ec2:Attribute/HttpPutResponseHopLimit",
+      "ec2:Attribute/HttpTokens",
+      "ec2:Attribute/InstanceMetadataTags"
+    ],
+    "ec2:ModifyInstanceNetworkPerformanceOptions": [
+      "ec2:Attribute/BandwidthWeighting"
+    ],
+    "ec2:ModifyInstancePlacement": [
+      "ec2:Attribute/Affinity",
+      "ec2:Attribute/GroupId",
+      "ec2:Attribute/GroupName",
+      "ec2:Attribute/HostId",
+      "ec2:Attribute/HostResourceGroupArn",
+      "ec2:Attribute/PartitionNumber",
+      "ec2:Attribute/Tenancy"
+    ],
+    "ec2:ModifyIpam": [
+      "ec2:Attribute/Description",
+      "ec2:Attribute/EnablePrivateGua",
+      "ec2:Attribute/MeteredAccount",
+      "ec2:Attribute/Tier"
+    ],
+    "ec2:ModifyIpamPool": [
+      "ec2:Attribute/AllocationDefaultNetmaskLength",
+      "ec2:Attribute/AllocationMaxNetmaskLength",
+      "ec2:Attribute/AllocationMinNetmaskLength",
+      "ec2:Attribute/AutoImport",
+      "ec2:Attribute/ClearAllocationDefaultNetmaskLength",
+      "ec2:Attribute/Description"
+    ],
+    "ec2:ModifyIpamPoolAllocation": [
+      "ec2:Attribute/Description"
+    ],
+    "ec2:ModifyIpamPrefixListResolver": [
+      "ec2:Attribute/Description"
+    ],
+    "ec2:ModifyIpamResourceCidr": [
+      "ec2:Attribute/Monitored",
+      "ec2:Attribute/ResourceCidr",
+      "ec2:Attribute/ResourceId",
+      "ec2:Attribute/ResourceRegion"
+    ],
+    "ec2:ModifyIpamResourceDiscovery": [
+      "ec2:Attribute/Description"
+    ],
+    "ec2:ModifyIpamRoutingPolicyRegistration": [
+      "ec2:Attribute/Cidr",
+      "ec2:Attribute/Description",
+      "ec2:Attribute/Force",
+      "ec2:Attribute/MaxLength",
+      "ec2:Attribute/PermitMoreSpecificAnnouncements"
+    ],
+    "ec2:ModifyIpamScope": [
+      "ec2:Attribute/Description",
+      "ec2:Attribute/RemoveExternalAuthorityConfiguration"
+    ],
+    "ec2:ModifyLaunchTemplate": [
+      "ec2:Attribute/SetDefaultVersion"
+    ],
+    "ec2:ModifyLocalGatewayRoute": [
+      "ec2:Attribute/DestinationCidrBlock",
+      "ec2:Attribute/DestinationPrefixListId",
+      "ec2:Attribute/LocalGatewayVirtualInterfaceGroupId",
+      "ec2:Attribute/NetworkInterfaceId"
+    ],
+    "ec2:ModifyManagedPrefixList": [
+      "ec2:Attribute/CurrentVersion",
+      "ec2:Attribute/IpamPrefixListResolverSyncEnabled",
+      "ec2:Attribute/MaxEntries",
+      "ec2:Attribute/PrefixListName"
+    ],
+    "ec2:ModifyNetworkInterfaceAttribute": [
+      "ec2:Attribute/AssociatePublicIpAddress",
+      "ec2:Attribute/Description",
+      "ec2:Attribute/EnablePrimaryIpv6",
+      "ec2:Attribute/SourceDestCheck"
+    ],
+    "ec2:ModifyPrivateDnsNameOptions": [
+      "ec2:Attribute/EnableResourceNameDnsAAAARecord",
+      "ec2:Attribute/EnableResourceNameDnsARecord",
+      "ec2:Attribute/PrivateDnsHostnameType"
+    ],
+    "ec2:ModifyPublicIpDnsNameOptions": [
+      "ec2:Attribute/HostnameType"
+    ],
+    "ec2:ModifyReservedInstances": [
+      "ec2:Attribute/ClientToken"
+    ],
+    "ec2:ModifySnapshotAttribute": [
+      "ec2:Attribute",
+      "ec2:Attribute/OperationType"
+    ],
+    "ec2:ModifySnapshotTier": [
+      "ec2:Attribute/StorageTier"
+    ],
+    "ec2:ModifySpotFleetRequest": [
+      "ec2:Attribute/Context",
+      "ec2:Attribute/ExcessCapacityTerminationPolicy",
+      "ec2:Attribute/OnDemandTargetCapacity",
+      "ec2:Attribute/TargetCapacity"
+    ],
+    "ec2:ModifySubnetAttribute": [
+      "ec2:Attribute/AssignIpv6AddressOnCreation",
+      "ec2:Attribute/CustomerOwnedIpv4Pool",
+      "ec2:Attribute/DisableLniAtDeviceIndex",
+      "ec2:Attribute/EnableDns64",
+      "ec2:Attribute/EnableLniAtDeviceIndex",
+      "ec2:Attribute/EnableResourceNameDnsAAAARecordOnLaunch",
+      "ec2:Attribute/EnableResourceNameDnsARecordOnLaunch",
+      "ec2:Attribute/MapCustomerOwnedIpOnLaunch",
+      "ec2:Attribute/MapPublicIpOnLaunch",
+      "ec2:Attribute/PrivateDnsHostnameTypeOnLaunch"
+    ],
+    "ec2:ModifyTrafficMirrorFilterRule": [
+      "ec2:Attribute/Description",
+      "ec2:Attribute/DestinationCidrBlock",
+      "ec2:Attribute/Protocol",
+      "ec2:Attribute/RuleAction",
+      "ec2:Attribute/RuleNumber",
+      "ec2:Attribute/SourceCidrBlock",
+      "ec2:Attribute/TrafficDirection"
+    ],
+    "ec2:ModifyTrafficMirrorSession": [
+      "ec2:Attribute/Description",
+      "ec2:Attribute/PacketLength",
+      "ec2:Attribute/SessionNumber",
+      "ec2:Attribute/TrafficMirrorFilterId",
+      "ec2:Attribute/TrafficMirrorTargetId",
+      "ec2:Attribute/VirtualNetworkId"
+    ],
+    "ec2:ModifyTransitGateway": [
+      "ec2:Attribute/Description"
+    ],
+    "ec2:ModifyTransitGatewayAttachmentNatConfiguration": [
+      "ec2:Attribute/NatGatewaySupport",
+      "ec2:Attribute/NatSystemRouteSupport",
+      "ec2:Attribute/ResetNatGatewayRules"
+    ],
+    "ec2:ModifyTransitGatewayPrefixListReference": [
+      "ec2:Attribute/Blackhole",
+      "ec2:Attribute/TransitGatewayAttachmentId"
+    ],
+    "ec2:ModifyVerifiedAccessEndpoint": [
+      "ec2:Attribute/Description",
+      "ec2:Attribute/VerifiedAccessGroupId"
+    ],
+    "ec2:ModifyVerifiedAccessEndpointPolicy": [
+      "ec2:Attribute/PolicyDocument",
+      "ec2:Attribute/PolicyEnabled"
+    ],
+    "ec2:ModifyVerifiedAccessGroup": [
+      "ec2:Attribute/Description",
+      "ec2:Attribute/VerifiedAccessInstanceId"
+    ],
+    "ec2:ModifyVerifiedAccessGroupPolicy": [
+      "ec2:Attribute/PolicyDocument",
+      "ec2:Attribute/PolicyEnabled"
+    ],
+    "ec2:ModifyVerifiedAccessInstance": [
+      "ec2:Attribute/CidrEndpointsCustomSubDomain",
+      "ec2:Attribute/Description"
+    ],
+    "ec2:ModifyVerifiedAccessTrustProvider": [
+      "ec2:Attribute/Description"
+    ],
+    "ec2:ModifyVolume": [
+      "ec2:Attribute/Iops",
+      "ec2:Attribute/MultiAttachEnabled",
+      "ec2:Attribute/Size",
+      "ec2:Attribute/Throughput",
+      "ec2:Attribute/TrimOnAttach",
+      "ec2:Attribute/VolumeType"
+    ],
+    "ec2:ModifyVolumeAttribute": [
+      "ec2:Attribute/AutoEnableIO"
+    ],
+    "ec2:ModifyVpcAttribute": [
+      "ec2:Attribute/EnableDnsHostnames",
+      "ec2:Attribute/EnableDnsSupport",
+      "ec2:Attribute/EnableNetworkAddressUsageMetrics"
+    ],
+    "ec2:ModifyVpcBlockPublicAccessExclusion": [
+      "ec2:Attribute/InternetGatewayExclusionMode"
+    ],
+    "ec2:ModifyVpcEncryptionControl": [
+      "ec2:Attribute/ApiGatewayV2Exclusion",
+      "ec2:Attribute/EgressOnlyInternetGatewayExclusion",
+      "ec2:Attribute/ElasticFileSystemExclusion",
+      "ec2:Attribute/GlobalAcceleratorExclusion",
+      "ec2:Attribute/InternetGatewayExclusion",
+      "ec2:Attribute/LambdaExclusion",
+      "ec2:Attribute/Mode",
+      "ec2:Attribute/NatGatewayExclusion",
+      "ec2:Attribute/VirtualPrivateGatewayExclusion",
+      "ec2:Attribute/VpcLatticeExclusion",
+      "ec2:Attribute/VpcPeeringExclusion"
+    ],
+    "ec2:ModifyVpcEndpoint": [
+      "ec2:Attribute/IpAddressType",
+      "ec2:Attribute/PolicyDocument",
+      "ec2:Attribute/PrivateDnsEnabled",
+      "ec2:Attribute/ResetPolicy"
+    ],
+    "ec2:ModifyVpcEndpointServiceConfiguration": [
+      "ec2:Attribute/AcceptanceRequired",
+      "ec2:Attribute/PrivateDnsName",
+      "ec2:Attribute/RemovePrivateDnsName"
+    ],
+    "ec2:ModifyVpcEndpointServicePayerResponsibility": [
+      "ec2:Attribute/PayerResponsibility"
+    ],
+    "ec2:ModifyVpcEndpointServicePermissions": [
+      "ec2:Attribute/PermissionType"
+    ],
+    "ec2:ModifyVpcTenancy": [
+      "ec2:Attribute/InstanceTenancy"
+    ],
+    "ec2:ModifyVpnConnection": [
+      "ec2:Attribute/CustomerGatewayId",
+      "ec2:Attribute/TransitGatewayId",
+      "ec2:Attribute/VpnGatewayId"
+    ],
+    "ec2:ModifyVpnConnectionOptions": [
+      "ec2:Attribute/LocalIpv4NetworkCidr",
+      "ec2:Attribute/LocalIpv6NetworkCidr",
+      "ec2:Attribute/RemoteIpv4NetworkCidr",
+      "ec2:Attribute/RemoteIpv6NetworkCidr",
+      "ec2:Attribute/TunnelBandwidth"
+    ],
+    "ec2:ModifyVpnTunnelCertificate": [
+      "ec2:Attribute/VpnTunnelOutsideIpAddress"
+    ],
+    "ec2:ModifyVpnTunnelOptions": [
+      "ec2:Attribute/PreSharedKeyStorage",
+      "ec2:Attribute/SkipTunnelReplacement",
+      "ec2:Attribute/VpnTunnelOutsideIpAddress"
+    ],
+    "ec2:ResetAddressAttribute": [
+      "ec2:Attribute"
+    ],
+    "ec2:ResetFpgaImageAttribute": [
+      "ec2:Attribute"
+    ],
+    "ec2:ResetImageAttribute": [
+      "ec2:Attribute"
+    ],
+    "ec2:ResetSnapshotAttribute": [
+      "ec2:Attribute"
+    ],
     "ecs:CreateExpressGatewayService": [
       "ecs:subnet"
     ],
@@ -1196,6 +1598,9 @@
     "lambda:RemovePermission": [
       "lambda:FunctionUrlAuthType"
     ],
+    "lambda:StopDurableExecutionsByFunction": [
+      "lambda:ExecutionStatuses"
+    ],
     "lambda:UpdateFunctionConfiguration": [
       "lambda:Layer",
       "lambda:SecurityGroupIds",
@@ -1347,6 +1752,9 @@
     "redshift:AuthorizeDataShare": [
       "redshift:AllowWrites",
       "redshift:ConsumerIdentifier"
+    ],
+    "redshift:CreateClusterUser": [
+      "redshift:DbUser"
     ],
     "redshift:DeauthorizeDataShare": [
       "redshift:ConsumerIdentifier"
@@ -1894,6 +2302,36 @@
     "sso:UpdateInstance": [
       "sso:VpceAccessRequired"
     ],
+    "states:CreateStateMachineAlias": [
+      "states:StateMachineQualifier"
+    ],
+    "states:DeleteStateMachineAlias": [
+      "states:StateMachineQualifier"
+    ],
+    "states:DeleteStateMachineVersion": [
+      "states:StateMachineQualifier"
+    ],
+    "states:DescribeStateMachine": [
+      "states:StateMachineQualifier"
+    ],
+    "states:DescribeStateMachineAlias": [
+      "states:StateMachineQualifier"
+    ],
+    "states:ListExecutions": [
+      "states:StateMachineQualifier"
+    ],
+    "states:ListStateMachineAliases": [
+      "states:StateMachineQualifier"
+    ],
+    "states:StartExecution": [
+      "states:StateMachineQualifier"
+    ],
+    "states:StartSyncExecution": [
+      "states:StateMachineQualifier"
+    ],
+    "states:UpdateStateMachineAlias": [
+      "states:StateMachineQualifier"
+    ],
     "sts:AssumeRole": [
       "sts:ExternalId",
       "sts:RoleSessionName",
@@ -1960,6 +2398,33 @@
       "String"
     ],
     "acm:ValidationMethod": [
+      "String"
+    ],
+    "apigateway:Request/AccessAssociationSource": [
+      "String"
+    ],
+    "apigateway:Request/ApiKeyRequired": [
+      "ArrayOfBool"
+    ],
+    "apigateway:Request/AuthorizerType": [
+      "ArrayOfString"
+    ],
+    "apigateway:Request/AuthorizerUri": [
+      "ArrayOfString"
+    ],
+    "apigateway:Request/DisableExecuteApiEndpoint": [
+      "Bool"
+    ],
+    "apigateway:Request/DomainNameArn": [
+      "ARN"
+    ],
+    "apigateway:Request/EndpointType": [
+      "ArrayOfString"
+    ],
+    "apigateway:Request/Priority": [
+      "Numeric"
+    ],
+    "apigateway:Request/StageName": [
       "String"
     ],
     "appsync:Visibility": [
@@ -2035,6 +2500,9 @@
       "String"
     ],
     "bedrock:TrustedAccessProgramOptIn": [
+      "String"
+    ],
+    "catalog:ChangeType": [
       "String"
     ],
     "cloudformation:ChangeSetName": [
@@ -2364,6 +2832,549 @@
     "ec2-instance-connect:remotePort": [
       "Numeric"
     ],
+    "ec2:Attribute": [
+      "String"
+    ],
+    "ec2:Attribute/Accept": [
+      "String"
+    ],
+    "ec2:Attribute/AcceptModificationTerms": [
+      "String"
+    ],
+    "ec2:Attribute/AcceptanceRequired": [
+      "String"
+    ],
+    "ec2:Attribute/AdditionalInfo": [
+      "String"
+    ],
+    "ec2:Attribute/Affinity": [
+      "String"
+    ],
+    "ec2:Attribute/Aggregation": [
+      "String"
+    ],
+    "ec2:Attribute/AllocationDefaultNetmaskLength": [
+      "String"
+    ],
+    "ec2:Attribute/AllocationMaxNetmaskLength": [
+      "String"
+    ],
+    "ec2:Attribute/AllocationMinNetmaskLength": [
+      "String"
+    ],
+    "ec2:Attribute/ApiGatewayV2Exclusion": [
+      "String"
+    ],
+    "ec2:Attribute/AssignIpv6AddressOnCreation": [
+      "String"
+    ],
+    "ec2:Attribute/AssociatePublicIpAddress": [
+      "String"
+    ],
+    "ec2:Attribute/AutoEnableIO": [
+      "String"
+    ],
+    "ec2:Attribute/AutoImport": [
+      "String"
+    ],
+    "ec2:Attribute/AutoPlacement": [
+      "String"
+    ],
+    "ec2:Attribute/AutoRecovery": [
+      "String"
+    ],
+    "ec2:Attribute/BandwidthWeighting": [
+      "String"
+    ],
+    "ec2:Attribute/Blackhole": [
+      "String"
+    ],
+    "ec2:Attribute/Cidr": [
+      "String"
+    ],
+    "ec2:Attribute/CidrEndpointsCustomSubDomain": [
+      "String"
+    ],
+    "ec2:Attribute/ClearAllocationDefaultNetmaskLength": [
+      "String"
+    ],
+    "ec2:Attribute/ClientToken": [
+      "String"
+    ],
+    "ec2:Attribute/Context": [
+      "String"
+    ],
+    "ec2:Attribute/CoreCount": [
+      "String"
+    ],
+    "ec2:Attribute/CronExpression": [
+      "String"
+    ],
+    "ec2:Attribute/CurrentVersion": [
+      "String"
+    ],
+    "ec2:Attribute/CustomerGatewayId": [
+      "String"
+    ],
+    "ec2:Attribute/CustomerOwnedIpv4Pool": [
+      "String"
+    ],
+    "ec2:Attribute/Description": [
+      "String"
+    ],
+    "ec2:Attribute/DestinationCidrBlock": [
+      "String"
+    ],
+    "ec2:Attribute/DestinationPrefixListId": [
+      "String"
+    ],
+    "ec2:Attribute/DeviceIndex": [
+      "String"
+    ],
+    "ec2:Attribute/DisableApiStop": [
+      "String"
+    ],
+    "ec2:Attribute/DisableApiTermination": [
+      "String"
+    ],
+    "ec2:Attribute/DisableLniAtDeviceIndex": [
+      "String"
+    ],
+    "ec2:Attribute/DisconnectOnSessionTimeout": [
+      "String"
+    ],
+    "ec2:Attribute/DomainName": [
+      "String"
+    ],
+    "ec2:Attribute/EbsOptimized": [
+      "String"
+    ],
+    "ec2:Attribute/EgressOnlyInternetGatewayExclusion": [
+      "String"
+    ],
+    "ec2:Attribute/ElasticFileSystemExclusion": [
+      "String"
+    ],
+    "ec2:Attribute/EnaSupport": [
+      "String"
+    ],
+    "ec2:Attribute/EnableDns64": [
+      "String"
+    ],
+    "ec2:Attribute/EnableDnsHostnames": [
+      "String"
+    ],
+    "ec2:Attribute/EnableDnsSupport": [
+      "String"
+    ],
+    "ec2:Attribute/EnableLniAtDeviceIndex": [
+      "String"
+    ],
+    "ec2:Attribute/EnableNetworkAddressUsageMetrics": [
+      "String"
+    ],
+    "ec2:Attribute/EnablePrimaryIpv6": [
+      "String"
+    ],
+    "ec2:Attribute/EnablePrivateGua": [
+      "String"
+    ],
+    "ec2:Attribute/EnableResourceNameDnsAAAARecord": [
+      "String"
+    ],
+    "ec2:Attribute/EnableResourceNameDnsAAAARecordOnLaunch": [
+      "String"
+    ],
+    "ec2:Attribute/EnableResourceNameDnsARecord": [
+      "String"
+    ],
+    "ec2:Attribute/EnableResourceNameDnsARecordOnLaunch": [
+      "String"
+    ],
+    "ec2:Attribute/EndDateType": [
+      "String"
+    ],
+    "ec2:Attribute/ExcessCapacityTerminationPolicy": [
+      "String"
+    ],
+    "ec2:Attribute/FailureThreshold": [
+      "String"
+    ],
+    "ec2:Attribute/Force": [
+      "String"
+    ],
+    "ec2:Attribute/GlobalAcceleratorExclusion": [
+      "String"
+    ],
+    "ec2:Attribute/GroupId": [
+      "String"
+    ],
+    "ec2:Attribute/GroupName": [
+      "String"
+    ],
+    "ec2:Attribute/HostId": [
+      "String"
+    ],
+    "ec2:Attribute/HostMaintenance": [
+      "String"
+    ],
+    "ec2:Attribute/HostRecovery": [
+      "String"
+    ],
+    "ec2:Attribute/HostResourceGroupArn": [
+      "String"
+    ],
+    "ec2:Attribute/HostnameType": [
+      "String"
+    ],
+    "ec2:Attribute/HttpEndpoint": [
+      "String"
+    ],
+    "ec2:Attribute/HttpProtocolIpv6": [
+      "String"
+    ],
+    "ec2:Attribute/HttpPutResponseHopLimit": [
+      "String"
+    ],
+    "ec2:Attribute/HttpTokens": [
+      "String"
+    ],
+    "ec2:Attribute/ImdsSupport": [
+      "String"
+    ],
+    "ec2:Attribute/InitializationGracePeriodSeconds": [
+      "String"
+    ],
+    "ec2:Attribute/InstanceCount": [
+      "String"
+    ],
+    "ec2:Attribute/InstanceEventId": [
+      "String"
+    ],
+    "ec2:Attribute/InstanceFamily": [
+      "String"
+    ],
+    "ec2:Attribute/InstanceInitiatedShutdownBehavior": [
+      "String"
+    ],
+    "ec2:Attribute/InstanceMatchCriteria": [
+      "String"
+    ],
+    "ec2:Attribute/InstanceMetadataTags": [
+      "String"
+    ],
+    "ec2:Attribute/InstanceTenancy": [
+      "String"
+    ],
+    "ec2:Attribute/InstanceType": [
+      "String"
+    ],
+    "ec2:Attribute/InternetGatewayExclusion": [
+      "String"
+    ],
+    "ec2:Attribute/InternetGatewayExclusionMode": [
+      "String"
+    ],
+    "ec2:Attribute/Interval": [
+      "String"
+    ],
+    "ec2:Attribute/Iops": [
+      "String"
+    ],
+    "ec2:Attribute/IpAddressType": [
+      "String"
+    ],
+    "ec2:Attribute/IpScope": [
+      "String"
+    ],
+    "ec2:Attribute/IpVersion": [
+      "String"
+    ],
+    "ec2:Attribute/IpamPrefixListResolverSyncEnabled": [
+      "String"
+    ],
+    "ec2:Attribute/Kernel": [
+      "String"
+    ],
+    "ec2:Attribute/LambdaExclusion": [
+      "String"
+    ],
+    "ec2:Attribute/LocalGatewayVirtualInterfaceGroupId": [
+      "String"
+    ],
+    "ec2:Attribute/LocalIpv4NetworkCidr": [
+      "String"
+    ],
+    "ec2:Attribute/LocalIpv6NetworkCidr": [
+      "String"
+    ],
+    "ec2:Attribute/MapCustomerOwnedIpOnLaunch": [
+      "String"
+    ],
+    "ec2:Attribute/MapPublicIpOnLaunch": [
+      "String"
+    ],
+    "ec2:Attribute/MaxEntries": [
+      "String"
+    ],
+    "ec2:Attribute/MaxLength": [
+      "String"
+    ],
+    "ec2:Attribute/MeteredAccount": [
+      "String"
+    ],
+    "ec2:Attribute/Mode": [
+      "String"
+    ],
+    "ec2:Attribute/Monitored": [
+      "String"
+    ],
+    "ec2:Attribute/MultiAttachEnabled": [
+      "String"
+    ],
+    "ec2:Attribute/Name": [
+      "String"
+    ],
+    "ec2:Attribute/NatGatewayExclusion": [
+      "String"
+    ],
+    "ec2:Attribute/NatGatewaySupport": [
+      "String"
+    ],
+    "ec2:Attribute/NatSystemRouteSupport": [
+      "String"
+    ],
+    "ec2:Attribute/NestedVirtualization": [
+      "String"
+    ],
+    "ec2:Attribute/NetworkInterfaceId": [
+      "String"
+    ],
+    "ec2:Attribute/OnDemandTargetCapacity": [
+      "String"
+    ],
+    "ec2:Attribute/OperationType": [
+      "String"
+    ],
+    "ec2:Attribute/PacketLength": [
+      "String"
+    ],
+    "ec2:Attribute/PartitionNumber": [
+      "String"
+    ],
+    "ec2:Attribute/Path": [
+      "String"
+    ],
+    "ec2:Attribute/PayerResponsibility": [
+      "String"
+    ],
+    "ec2:Attribute/PermissionType": [
+      "String"
+    ],
+    "ec2:Attribute/PermitMoreSpecificAnnouncements": [
+      "String"
+    ],
+    "ec2:Attribute/PolicyDocument": [
+      "String"
+    ],
+    "ec2:Attribute/PolicyEnabled": [
+      "String"
+    ],
+    "ec2:Attribute/Port": [
+      "String"
+    ],
+    "ec2:Attribute/PreSharedKeyStorage": [
+      "String"
+    ],
+    "ec2:Attribute/PrefixListName": [
+      "String"
+    ],
+    "ec2:Attribute/PreserveClientIp": [
+      "String"
+    ],
+    "ec2:Attribute/PrivateDnsEnabled": [
+      "String"
+    ],
+    "ec2:Attribute/PrivateDnsHostnameType": [
+      "String"
+    ],
+    "ec2:Attribute/PrivateDnsHostnameTypeOnLaunch": [
+      "String"
+    ],
+    "ec2:Attribute/PrivateDnsName": [
+      "String"
+    ],
+    "ec2:Attribute/Protocol": [
+      "String"
+    ],
+    "ec2:Attribute/QuoteId": [
+      "String"
+    ],
+    "ec2:Attribute/Ramdisk": [
+      "String"
+    ],
+    "ec2:Attribute/RebootMigration": [
+      "String"
+    ],
+    "ec2:Attribute/RemoteIpv4NetworkCidr": [
+      "String"
+    ],
+    "ec2:Attribute/RemoteIpv6NetworkCidr": [
+      "String"
+    ],
+    "ec2:Attribute/RemoveEndDate": [
+      "String"
+    ],
+    "ec2:Attribute/RemoveExternalAuthorityConfiguration": [
+      "String"
+    ],
+    "ec2:Attribute/RemovePrivateDnsName": [
+      "String"
+    ],
+    "ec2:Attribute/ResetNatGatewayRules": [
+      "String"
+    ],
+    "ec2:Attribute/ResetPolicy": [
+      "String"
+    ],
+    "ec2:Attribute/ResourceCidr": [
+      "String"
+    ],
+    "ec2:Attribute/ResourceId": [
+      "String"
+    ],
+    "ec2:Attribute/ResourceRegion": [
+      "String"
+    ],
+    "ec2:Attribute/RuleAction": [
+      "String"
+    ],
+    "ec2:Attribute/RuleNumber": [
+      "String"
+    ],
+    "ec2:Attribute/SelfServicePortal": [
+      "String"
+    ],
+    "ec2:Attribute/ServerCertificateArn": [
+      "String"
+    ],
+    "ec2:Attribute/SessionNumber": [
+      "String"
+    ],
+    "ec2:Attribute/SessionTimeoutHours": [
+      "String"
+    ],
+    "ec2:Attribute/SetDefaultVersion": [
+      "String"
+    ],
+    "ec2:Attribute/ShadowMode": [
+      "String"
+    ],
+    "ec2:Attribute/Size": [
+      "String"
+    ],
+    "ec2:Attribute/SkipTunnelReplacement": [
+      "String"
+    ],
+    "ec2:Attribute/SourceCidrBlock": [
+      "String"
+    ],
+    "ec2:Attribute/SourceDestCheck": [
+      "String"
+    ],
+    "ec2:Attribute/SplitTunnel": [
+      "String"
+    ],
+    "ec2:Attribute/SriovNetSupport": [
+      "String"
+    ],
+    "ec2:Attribute/StatusCodeMatcher": [
+      "String"
+    ],
+    "ec2:Attribute/StorageTier": [
+      "String"
+    ],
+    "ec2:Attribute/SuccessThreshold": [
+      "String"
+    ],
+    "ec2:Attribute/TargetCapacity": [
+      "String"
+    ],
+    "ec2:Attribute/Tenancy": [
+      "String"
+    ],
+    "ec2:Attribute/ThreadsPerCore": [
+      "String"
+    ],
+    "ec2:Attribute/Throughput": [
+      "String"
+    ],
+    "ec2:Attribute/Tier": [
+      "String"
+    ],
+    "ec2:Attribute/Timeout": [
+      "String"
+    ],
+    "ec2:Attribute/TotalTargetCapacity": [
+      "String"
+    ],
+    "ec2:Attribute/TrafficDirection": [
+      "String"
+    ],
+    "ec2:Attribute/TrafficMirrorFilterId": [
+      "String"
+    ],
+    "ec2:Attribute/TrafficMirrorTargetId": [
+      "String"
+    ],
+    "ec2:Attribute/TransitGatewayAttachmentId": [
+      "String"
+    ],
+    "ec2:Attribute/TransitGatewayId": [
+      "String"
+    ],
+    "ec2:Attribute/TrimOnAttach": [
+      "String"
+    ],
+    "ec2:Attribute/TunnelBandwidth": [
+      "String"
+    ],
+    "ec2:Attribute/Value": [
+      "String"
+    ],
+    "ec2:Attribute/VerifiedAccessGroupId": [
+      "String"
+    ],
+    "ec2:Attribute/VerifiedAccessInstanceId": [
+      "String"
+    ],
+    "ec2:Attribute/VirtualNetworkId": [
+      "String"
+    ],
+    "ec2:Attribute/VirtualPrivateGatewayExclusion": [
+      "String"
+    ],
+    "ec2:Attribute/VolumeType": [
+      "String"
+    ],
+    "ec2:Attribute/VpcId": [
+      "String"
+    ],
+    "ec2:Attribute/VpcLatticeExclusion": [
+      "String"
+    ],
+    "ec2:Attribute/VpcPeeringExclusion": [
+      "String"
+    ],
+    "ec2:Attribute/VpnGatewayId": [
+      "String"
+    ],
+    "ec2:Attribute/VpnPort": [
+      "String"
+    ],
+    "ec2:Attribute/VpnTunnelOutsideIpAddress": [
+      "String"
+    ],
     "ecs:cluster": [
       "ARN"
     ],
@@ -2633,6 +3644,9 @@
     ],
     "lambda:CodeSigningConfigArn": [
       "ARN"
+    ],
+    "lambda:ExecutionStatuses": [
+      "ArrayOfString"
     ],
     "lambda:FunctionUrlAuthType": [
       "String"
@@ -3012,6 +4026,9 @@
     "sso:VpceAccessRequired": [
       "Bool"
     ],
+    "states:StateMachineQualifier": [
+      "ArrayOfString"
+    ],
     "sts:DurationSeconds": [
       "Numeric"
     ],
@@ -3055,6 +4072,467 @@
       "String"
     ]
   },
+  "keyResourceTypes": {
+    "apigateway:PATCH": {
+      "apigateway:Request/ApiKeyRequired": [
+        "Api",
+        "Method",
+        "RestApi",
+        "Route"
+      ]
+    },
+    "apigateway:POST": {
+      "apigateway:Request/ApiKeyRequired": [
+        "Apis",
+        "RestApis",
+        "Routes"
+      ]
+    },
+    "apigateway:PUT": {
+      "apigateway:Request/ApiKeyRequired": [
+        "Api",
+        "Apis",
+        "RestApi"
+      ]
+    },
+    "ec2:ModifyApplicationStatusCheck": {
+      "ec2:Attribute/Aggregation": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/DeviceIndex": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/FailureThreshold": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/InitializationGracePeriodSeconds": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/Interval": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/IpScope": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/IpVersion": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/Path": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/Port": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/Protocol": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/StatusCodeMatcher": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/SuccessThreshold": [
+        "application-status-check"
+      ],
+      "ec2:Attribute/Timeout": [
+        "application-status-check"
+      ]
+    },
+    "ec2:ModifyCapacityReservation": {
+      "ec2:Attribute/Accept": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/AcceptModificationTerms": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/AdditionalInfo": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/EndDateType": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/InstanceCount": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/InstanceMatchCriteria": [
+        "capacity-reservation"
+      ],
+      "ec2:Attribute/QuoteId": [
+        "capacity-reservation"
+      ]
+    },
+    "ec2:ModifyClientVpnEndpoint": {
+      "ec2:Attribute/Description": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/DisconnectOnSessionTimeout": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/SelfServicePortal": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/ServerCertificateArn": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/SessionTimeoutHours": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/SplitTunnel": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/VpcId": [
+        "client-vpn-endpoint"
+      ],
+      "ec2:Attribute/VpnPort": [
+        "client-vpn-endpoint"
+      ]
+    },
+    "ec2:ModifyFleet": {
+      "ec2:Attribute/Context": [
+        "fleet"
+      ],
+      "ec2:Attribute/ExcessCapacityTerminationPolicy": [
+        "fleet"
+      ]
+    },
+    "ec2:ModifyInstanceAttribute": {
+      "ec2:Attribute": [
+        "instance"
+      ],
+      "ec2:Attribute/DisableApiStop": [
+        "instance"
+      ],
+      "ec2:Attribute/DisableApiTermination": [
+        "instance"
+      ],
+      "ec2:Attribute/EbsOptimized": [
+        "instance"
+      ],
+      "ec2:Attribute/EnaSupport": [
+        "instance"
+      ],
+      "ec2:Attribute/InstanceInitiatedShutdownBehavior": [
+        "instance"
+      ],
+      "ec2:Attribute/InstanceType": [
+        "instance"
+      ],
+      "ec2:Attribute/Kernel": [
+        "instance"
+      ],
+      "ec2:Attribute/Ramdisk": [
+        "instance"
+      ],
+      "ec2:Attribute/SourceDestCheck": [
+        "instance"
+      ],
+      "ec2:Attribute/SriovNetSupport": [
+        "instance"
+      ],
+      "ec2:Attribute/Value": [
+        "instance"
+      ]
+    },
+    "ec2:ModifyInstanceConnectEndpoint": {
+      "ec2:Attribute/IpAddressType": [
+        "instance-connect-endpoint"
+      ],
+      "ec2:Attribute/PreserveClientIp": [
+        "instance-connect-endpoint"
+      ]
+    },
+    "ec2:ModifyInstancePlacement": {
+      "ec2:Attribute/Affinity": [
+        "instance"
+      ],
+      "ec2:Attribute/GroupId": [
+        "instance"
+      ],
+      "ec2:Attribute/GroupName": [
+        "instance"
+      ],
+      "ec2:Attribute/HostId": [
+        "instance"
+      ],
+      "ec2:Attribute/HostResourceGroupArn": [
+        "instance"
+      ],
+      "ec2:Attribute/PartitionNumber": [
+        "instance"
+      ],
+      "ec2:Attribute/Tenancy": [
+        "instance"
+      ]
+    },
+    "ec2:ModifyIpamPrefixListResolver": {
+      "ec2:Attribute/Description": [
+        "ipam-prefix-list-resolver"
+      ]
+    },
+    "ec2:ModifyLocalGatewayRoute": {
+      "ec2:Attribute/DestinationCidrBlock": [
+        "local-gateway-route-table"
+      ],
+      "ec2:Attribute/DestinationPrefixListId": [
+        "local-gateway-route-table"
+      ],
+      "ec2:Attribute/LocalGatewayVirtualInterfaceGroupId": [
+        "local-gateway-route-table"
+      ],
+      "ec2:Attribute/NetworkInterfaceId": [
+        "local-gateway-route-table"
+      ]
+    },
+    "ec2:ModifyNetworkInterfaceAttribute": {
+      "ec2:Attribute/AssociatePublicIpAddress": [
+        "network-interface"
+      ],
+      "ec2:Attribute/Description": [
+        "network-interface"
+      ],
+      "ec2:Attribute/EnablePrimaryIpv6": [
+        "network-interface"
+      ],
+      "ec2:Attribute/SourceDestCheck": [
+        "network-interface"
+      ]
+    },
+    "ec2:ModifySpotFleetRequest": {
+      "ec2:Attribute/Context": [
+        "spot-fleet-request"
+      ],
+      "ec2:Attribute/ExcessCapacityTerminationPolicy": [
+        "spot-fleet-request"
+      ],
+      "ec2:Attribute/OnDemandTargetCapacity": [
+        "spot-fleet-request"
+      ],
+      "ec2:Attribute/TargetCapacity": [
+        "spot-fleet-request"
+      ]
+    },
+    "ec2:ModifyTrafficMirrorSession": {
+      "ec2:Attribute/Description": [
+        "traffic-mirror-session"
+      ],
+      "ec2:Attribute/PacketLength": [
+        "traffic-mirror-session"
+      ],
+      "ec2:Attribute/SessionNumber": [
+        "traffic-mirror-session"
+      ],
+      "ec2:Attribute/TrafficMirrorFilterId": [
+        "traffic-mirror-session"
+      ],
+      "ec2:Attribute/TrafficMirrorTargetId": [
+        "traffic-mirror-session"
+      ],
+      "ec2:Attribute/VirtualNetworkId": [
+        "traffic-mirror-session"
+      ]
+    },
+    "ec2:ModifyTransitGateway": {
+      "ec2:Attribute/Description": [
+        "transit-gateway"
+      ]
+    },
+    "ec2:ModifyTransitGatewayPrefixListReference": {
+      "ec2:Attribute/Blackhole": [
+        "prefix-list",
+        "transit-gateway-route-table"
+      ],
+      "ec2:Attribute/TransitGatewayAttachmentId": [
+        "prefix-list",
+        "transit-gateway-route-table"
+      ]
+    },
+    "ec2:ModifyVerifiedAccessEndpoint": {
+      "ec2:Attribute/Description": [
+        "verified-access-endpoint"
+      ],
+      "ec2:Attribute/VerifiedAccessGroupId": [
+        "verified-access-endpoint"
+      ]
+    },
+    "ec2:ModifyVerifiedAccessGroup": {
+      "ec2:Attribute/Description": [
+        "verified-access-group"
+      ],
+      "ec2:Attribute/VerifiedAccessInstanceId": [
+        "verified-access-group"
+      ]
+    },
+    "ec2:ModifyVpcEndpoint": {
+      "ec2:Attribute/IpAddressType": [
+        "vpc-endpoint"
+      ],
+      "ec2:Attribute/PolicyDocument": [
+        "vpc-endpoint"
+      ],
+      "ec2:Attribute/PrivateDnsEnabled": [
+        "vpc-endpoint"
+      ],
+      "ec2:Attribute/ResetPolicy": [
+        "vpc-endpoint"
+      ]
+    }
+  },
+  "actionResourceTypes": {
+    "apigateway:PATCH": [
+      "Account",
+      "Api",
+      "ApiKey",
+      "ApiMapping",
+      "Authorizer",
+      "BasePathMapping",
+      "ClientCertificate",
+      "Deployment",
+      "DocumentationPart",
+      "DocumentationVersion",
+      "DomainName",
+      "GatewayResponse",
+      "Integration",
+      "IntegrationResponse",
+      "Method",
+      "MethodResponse",
+      "Model",
+      "PrivateBasePathMapping",
+      "PrivateDomainName",
+      "RequestValidator",
+      "Resource",
+      "RestApi",
+      "Route",
+      "RouteRequestParameter",
+      "RouteResponse",
+      "Stage",
+      "Template",
+      "UsagePlan",
+      "UsagePlanKey",
+      "VpcLink"
+    ],
+    "apigateway:POST": [
+      "ApiKeys",
+      "ApiMappings",
+      "Apis",
+      "Authorizers",
+      "BasePathMappings",
+      "ClientCertificates",
+      "Deployments",
+      "DocumentationParts",
+      "DocumentationVersions",
+      "DomainNameAccessAssociations",
+      "DomainNames",
+      "GatewayResponses",
+      "IntegrationResponse",
+      "IntegrationResponses",
+      "Integrations",
+      "MethodResponse",
+      "Models",
+      "PrivateBasePathMappings",
+      "RequestValidators",
+      "Resources",
+      "RestApis",
+      "RouteResponses",
+      "Routes",
+      "Stages",
+      "UsagePlanKeys",
+      "UsagePlans",
+      "VpcLinks"
+    ],
+    "apigateway:PUT": [
+      "Api",
+      "Apis",
+      "DocumentationPart",
+      "GatewayResponse",
+      "IntegrationResponse",
+      "MethodResponse",
+      "RestApi",
+      "Tags"
+    ],
+    "ec2:ModifyApplicationStatusCheck": [
+      "application-status-check",
+      "security-group",
+      "subnet"
+    ],
+    "ec2:ModifyCapacityReservation": [
+      "capacity-reservation",
+      "capacity-reservation-modification-quote"
+    ],
+    "ec2:ModifyClientVpnEndpoint": [
+      "client-vpn-endpoint",
+      "security-group",
+      "transit-gateway",
+      "vpc"
+    ],
+    "ec2:ModifyFleet": [
+      "fleet",
+      "image",
+      "launch-template",
+      "subnet"
+    ],
+    "ec2:ModifyInstanceAttribute": [
+      "instance",
+      "security-group",
+      "volume"
+    ],
+    "ec2:ModifyInstanceConnectEndpoint": [
+      "instance-connect-endpoint",
+      "security-group"
+    ],
+    "ec2:ModifyInstancePlacement": [
+      "dedicated-host",
+      "instance",
+      "placement-group"
+    ],
+    "ec2:ModifyIpamPrefixListResolver": [
+      "ipam-prefix-list-resolver",
+      "ipam-scope"
+    ],
+    "ec2:ModifyLocalGatewayRoute": [
+      "local-gateway-route-table",
+      "local-gateway-virtual-interface-group",
+      "network-interface",
+      "prefix-list"
+    ],
+    "ec2:ModifyNetworkInterfaceAttribute": [
+      "instance",
+      "network-interface",
+      "security-group",
+      "subnet"
+    ],
+    "ec2:ModifySpotFleetRequest": [
+      "launch-template",
+      "spot-fleet-request",
+      "subnet"
+    ],
+    "ec2:ModifyTrafficMirrorSession": [
+      "traffic-mirror-filter",
+      "traffic-mirror-session",
+      "traffic-mirror-target"
+    ],
+    "ec2:ModifyTransitGateway": [
+      "transit-gateway",
+      "transit-gateway-route-table"
+    ],
+    "ec2:ModifyTransitGatewayPrefixListReference": [
+      "prefix-list",
+      "transit-gateway-attachment",
+      "transit-gateway-route-table"
+    ],
+    "ec2:ModifyVerifiedAccessEndpoint": [
+      "subnet",
+      "verified-access-endpoint",
+      "verified-access-group"
+    ],
+    "ec2:ModifyVerifiedAccessGroup": [
+      "verified-access-group",
+      "verified-access-instance"
+    ],
+    "ec2:ModifyVpcEndpoint": [
+      "route-table",
+      "security-group",
+      "subnet",
+      "vpc-endpoint"
+    ]
+  },
   "members": {
     "acm:RequestCertificate": {
       "acm:Export": [
@@ -3067,6 +4545,80 @@
     "acm:UpdateCertificateOptions": {
       "acm:ValidationMethod": [
         "Options.ValidationMethod"
+      ]
+    },
+    "apigateway:CreateApi": {
+      "apigateway:Request/DisableExecuteApiEndpoint": [
+        "disableExecuteApiEndpoint"
+      ]
+    },
+    "apigateway:CreateAuthorizer": {
+      "apigateway:Request/AuthorizerType": [
+        "authorizerType"
+      ],
+      "apigateway:Request/AuthorizerUri": [
+        "authorizerUri"
+      ]
+    },
+    "apigateway:CreateDeployment": {
+      "apigateway:Request/StageName": [
+        "stageName"
+      ]
+    },
+    "apigateway:CreateDomainName": {
+      "apigateway:Request/EndpointType": [
+        "domainNameConfigurations.*.endpointType"
+      ]
+    },
+    "apigateway:CreateDomainNameAccessAssociation": {
+      "apigateway:Request/AccessAssociationSource": [
+        "accessAssociationSource"
+      ],
+      "apigateway:Request/DomainNameArn": [
+        "domainNameArn"
+      ]
+    },
+    "apigateway:CreateRestApi": {
+      "apigateway:Request/DisableExecuteApiEndpoint": [
+        "disableExecuteApiEndpoint"
+      ]
+    },
+    "apigateway:CreateRoute": {
+      "apigateway:Request/ApiKeyRequired": [
+        "apiKeyRequired"
+      ]
+    },
+    "apigateway:CreateRoutingRule": {
+      "apigateway:Request/Priority": [
+        "priority"
+      ]
+    },
+    "apigateway:PutMethod": {
+      "apigateway:Request/ApiKeyRequired": [
+        "apiKeyRequired"
+      ]
+    },
+    "apigateway:UpdateApi": {
+      "apigateway:Request/DisableExecuteApiEndpoint": [
+        "disableExecuteApiEndpoint"
+      ]
+    },
+    "apigateway:UpdateAuthorizer": {
+      "apigateway:Request/AuthorizerType": [
+        "authorizerType"
+      ],
+      "apigateway:Request/AuthorizerUri": [
+        "authorizerUri"
+      ]
+    },
+    "apigateway:UpdateDomainName": {
+      "apigateway:Request/EndpointType": [
+        "domainNameConfigurations.*.endpointType"
+      ]
+    },
+    "apigateway:UpdateRoute": {
+      "apigateway:Request/ApiKeyRequired": [
+        "apiKeyRequired"
       ]
     },
     "appsync:CreateGraphqlApi": {
@@ -3118,6 +4670,9 @@
     "aws-marketplace:StartChangeSet": {
       "aws-marketplace:Intent": [
         "Intent"
+      ],
+      "catalog:ChangeType": [
+        "ChangeSet.*.ChangeType"
       ]
     },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
@@ -4352,6 +5907,811 @@
         "?remotePort"
       ]
     },
+    "ec2:ModifyAddressAttribute": {
+      "ec2:Attribute/DomainName": [
+        "DomainName"
+      ]
+    },
+    "ec2:ModifyApplicationStatusCheck": {
+      "ec2:Attribute/Aggregation": [
+        "Aggregation"
+      ],
+      "ec2:Attribute/DeviceIndex": [
+        "DeviceIndex"
+      ],
+      "ec2:Attribute/FailureThreshold": [
+        "FailureThreshold"
+      ],
+      "ec2:Attribute/InitializationGracePeriodSeconds": [
+        "InitializationGracePeriodSeconds"
+      ],
+      "ec2:Attribute/Interval": [
+        "Interval"
+      ],
+      "ec2:Attribute/IpScope": [
+        "IpScope"
+      ],
+      "ec2:Attribute/IpVersion": [
+        "IpVersion"
+      ],
+      "ec2:Attribute/Path": [
+        "Path"
+      ],
+      "ec2:Attribute/Port": [
+        "Port"
+      ],
+      "ec2:Attribute/Protocol": [
+        "Protocol"
+      ],
+      "ec2:Attribute/StatusCodeMatcher": [
+        "StatusCodeMatcher"
+      ],
+      "ec2:Attribute/SuccessThreshold": [
+        "SuccessThreshold"
+      ],
+      "ec2:Attribute/Timeout": [
+        "Timeout"
+      ]
+    },
+    "ec2:ModifyCapacityReservation": {
+      "ec2:Attribute/Accept": [
+        "Accept"
+      ],
+      "ec2:Attribute/AcceptModificationTerms": [
+        "AcceptModificationTerms"
+      ],
+      "ec2:Attribute/AdditionalInfo": [
+        "AdditionalInfo"
+      ],
+      "ec2:Attribute/EndDateType": [
+        "EndDateType"
+      ],
+      "ec2:Attribute/InstanceCount": [
+        "InstanceCount"
+      ],
+      "ec2:Attribute/InstanceMatchCriteria": [
+        "InstanceMatchCriteria"
+      ],
+      "ec2:Attribute/QuoteId": [
+        "QuoteId"
+      ]
+    },
+    "ec2:ModifyCapacityReservationFleet": {
+      "ec2:Attribute/RemoveEndDate": [
+        "RemoveEndDate"
+      ],
+      "ec2:Attribute/TotalTargetCapacity": [
+        "TotalTargetCapacity"
+      ]
+    },
+    "ec2:ModifyClientVpnEndpoint": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ],
+      "ec2:Attribute/DisconnectOnSessionTimeout": [
+        "DisconnectOnSessionTimeout"
+      ],
+      "ec2:Attribute/SelfServicePortal": [
+        "SelfServicePortal"
+      ],
+      "ec2:Attribute/ServerCertificateArn": [
+        "ServerCertificateArn"
+      ],
+      "ec2:Attribute/SessionTimeoutHours": [
+        "SessionTimeoutHours"
+      ],
+      "ec2:Attribute/SplitTunnel": [
+        "SplitTunnel"
+      ],
+      "ec2:Attribute/VpcId": [
+        "VpcId"
+      ],
+      "ec2:Attribute/VpnPort": [
+        "VpnPort"
+      ]
+    },
+    "ec2:ModifyClientVpnEndpointAuthorizationPolicy": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ],
+      "ec2:Attribute/PolicyDocument": [
+        "PolicyDocument"
+      ],
+      "ec2:Attribute/ShadowMode": [
+        "ShadowMode"
+      ]
+    },
+    "ec2:ModifyFleet": {
+      "ec2:Attribute/Context": [
+        "Context"
+      ],
+      "ec2:Attribute/ExcessCapacityTerminationPolicy": [
+        "ExcessCapacityTerminationPolicy"
+      ]
+    },
+    "ec2:ModifyFpgaImageAttribute": {
+      "ec2:Attribute": [
+        "Attribute"
+      ],
+      "ec2:Attribute/Description": [
+        "Description"
+      ],
+      "ec2:Attribute/Name": [
+        "Name"
+      ],
+      "ec2:Attribute/OperationType": [
+        "OperationType"
+      ]
+    },
+    "ec2:ModifyHosts": {
+      "ec2:Attribute/AutoPlacement": [
+        "AutoPlacement"
+      ],
+      "ec2:Attribute/HostMaintenance": [
+        "HostMaintenance"
+      ],
+      "ec2:Attribute/HostRecovery": [
+        "HostRecovery"
+      ],
+      "ec2:Attribute/InstanceFamily": [
+        "InstanceFamily"
+      ],
+      "ec2:Attribute/InstanceType": [
+        "InstanceType"
+      ]
+    },
+    "ec2:ModifyImageAttribute": {
+      "ec2:Attribute": [
+        "Attribute"
+      ],
+      "ec2:Attribute/Description": [
+        "Description.Value"
+      ],
+      "ec2:Attribute/ImdsSupport": [
+        "ImdsSupport.Value"
+      ],
+      "ec2:Attribute/OperationType": [
+        "OperationType"
+      ],
+      "ec2:Attribute/Value": [
+        "Value"
+      ]
+    },
+    "ec2:ModifyInstanceAttribute": {
+      "ec2:Attribute": [
+        "Attribute"
+      ],
+      "ec2:Attribute/DisableApiStop": [
+        "DisableApiStop.Value"
+      ],
+      "ec2:Attribute/DisableApiTermination": [
+        "DisableApiTermination.Value"
+      ],
+      "ec2:Attribute/EbsOptimized": [
+        "EbsOptimized.Value"
+      ],
+      "ec2:Attribute/EnaSupport": [
+        "EnaSupport.Value"
+      ],
+      "ec2:Attribute/InstanceInitiatedShutdownBehavior": [
+        "InstanceInitiatedShutdownBehavior.Value"
+      ],
+      "ec2:Attribute/InstanceType": [
+        "InstanceType.Value"
+      ],
+      "ec2:Attribute/Kernel": [
+        "Kernel.Value"
+      ],
+      "ec2:Attribute/Ramdisk": [
+        "Ramdisk.Value"
+      ],
+      "ec2:Attribute/SourceDestCheck": [
+        "SourceDestCheck.Value"
+      ],
+      "ec2:Attribute/SriovNetSupport": [
+        "SriovNetSupport.Value"
+      ],
+      "ec2:Attribute/Value": [
+        "Value"
+      ]
+    },
+    "ec2:ModifyInstanceConnectEndpoint": {
+      "ec2:Attribute/IpAddressType": [
+        "IpAddressType"
+      ],
+      "ec2:Attribute/PreserveClientIp": [
+        "PreserveClientIp"
+      ]
+    },
+    "ec2:ModifyInstanceCpuOptions": {
+      "ec2:Attribute/CoreCount": [
+        "CoreCount"
+      ],
+      "ec2:Attribute/NestedVirtualization": [
+        "NestedVirtualization"
+      ],
+      "ec2:Attribute/ThreadsPerCore": [
+        "ThreadsPerCore"
+      ]
+    },
+    "ec2:ModifyInstanceCreditSpecification": {
+      "ec2:Attribute/ClientToken": [
+        "ClientToken"
+      ]
+    },
+    "ec2:ModifyInstanceEventStartTime": {
+      "ec2:Attribute/InstanceEventId": [
+        "InstanceEventId"
+      ]
+    },
+    "ec2:ModifyInstanceEventWindow": {
+      "ec2:Attribute/CronExpression": [
+        "CronExpression"
+      ],
+      "ec2:Attribute/Name": [
+        "Name"
+      ]
+    },
+    "ec2:ModifyInstanceMaintenanceOptions": {
+      "ec2:Attribute/AutoRecovery": [
+        "AutoRecovery"
+      ],
+      "ec2:Attribute/RebootMigration": [
+        "RebootMigration"
+      ]
+    },
+    "ec2:ModifyInstanceMetadataOptions": {
+      "ec2:Attribute/HttpEndpoint": [
+        "HttpEndpoint"
+      ],
+      "ec2:Attribute/HttpProtocolIpv6": [
+        "HttpProtocolIpv6"
+      ],
+      "ec2:Attribute/HttpPutResponseHopLimit": [
+        "HttpPutResponseHopLimit"
+      ],
+      "ec2:Attribute/HttpTokens": [
+        "HttpTokens"
+      ],
+      "ec2:Attribute/InstanceMetadataTags": [
+        "InstanceMetadataTags"
+      ]
+    },
+    "ec2:ModifyInstanceNetworkPerformanceOptions": {
+      "ec2:Attribute/BandwidthWeighting": [
+        "BandwidthWeighting"
+      ]
+    },
+    "ec2:ModifyInstancePlacement": {
+      "ec2:Attribute/Affinity": [
+        "Affinity"
+      ],
+      "ec2:Attribute/GroupId": [
+        "GroupId"
+      ],
+      "ec2:Attribute/GroupName": [
+        "GroupName"
+      ],
+      "ec2:Attribute/HostId": [
+        "HostId"
+      ],
+      "ec2:Attribute/HostResourceGroupArn": [
+        "HostResourceGroupArn"
+      ],
+      "ec2:Attribute/PartitionNumber": [
+        "PartitionNumber"
+      ],
+      "ec2:Attribute/Tenancy": [
+        "Tenancy"
+      ]
+    },
+    "ec2:ModifyIpam": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ],
+      "ec2:Attribute/EnablePrivateGua": [
+        "EnablePrivateGua"
+      ],
+      "ec2:Attribute/MeteredAccount": [
+        "MeteredAccount"
+      ],
+      "ec2:Attribute/Tier": [
+        "Tier"
+      ]
+    },
+    "ec2:ModifyIpamPool": {
+      "ec2:Attribute/AllocationDefaultNetmaskLength": [
+        "AllocationDefaultNetmaskLength"
+      ],
+      "ec2:Attribute/AllocationMaxNetmaskLength": [
+        "AllocationMaxNetmaskLength"
+      ],
+      "ec2:Attribute/AllocationMinNetmaskLength": [
+        "AllocationMinNetmaskLength"
+      ],
+      "ec2:Attribute/AutoImport": [
+        "AutoImport"
+      ],
+      "ec2:Attribute/ClearAllocationDefaultNetmaskLength": [
+        "ClearAllocationDefaultNetmaskLength"
+      ],
+      "ec2:Attribute/Description": [
+        "Description"
+      ]
+    },
+    "ec2:ModifyIpamPoolAllocation": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ]
+    },
+    "ec2:ModifyIpamPrefixListResolver": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ]
+    },
+    "ec2:ModifyIpamResourceCidr": {
+      "ec2:Attribute/Monitored": [
+        "Monitored"
+      ],
+      "ec2:Attribute/ResourceCidr": [
+        "ResourceCidr"
+      ],
+      "ec2:Attribute/ResourceId": [
+        "ResourceId"
+      ],
+      "ec2:Attribute/ResourceRegion": [
+        "ResourceRegion"
+      ]
+    },
+    "ec2:ModifyIpamResourceDiscovery": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ]
+    },
+    "ec2:ModifyIpamRoutingPolicyRegistration": {
+      "ec2:Attribute/Cidr": [
+        "Cidr"
+      ],
+      "ec2:Attribute/Description": [
+        "Description"
+      ],
+      "ec2:Attribute/Force": [
+        "Force"
+      ],
+      "ec2:Attribute/MaxLength": [
+        "MaxLength"
+      ],
+      "ec2:Attribute/PermitMoreSpecificAnnouncements": [
+        "PermitMoreSpecificAnnouncements"
+      ]
+    },
+    "ec2:ModifyIpamScope": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ],
+      "ec2:Attribute/RemoveExternalAuthorityConfiguration": [
+        "RemoveExternalAuthorityConfiguration"
+      ]
+    },
+    "ec2:ModifyLaunchTemplate": {
+      "ec2:Attribute/SetDefaultVersion": [
+        "SetDefaultVersion"
+      ]
+    },
+    "ec2:ModifyLocalGatewayRoute": {
+      "ec2:Attribute/DestinationCidrBlock": [
+        "DestinationCidrBlock"
+      ],
+      "ec2:Attribute/DestinationPrefixListId": [
+        "DestinationPrefixListId"
+      ],
+      "ec2:Attribute/LocalGatewayVirtualInterfaceGroupId": [
+        "LocalGatewayVirtualInterfaceGroupId"
+      ],
+      "ec2:Attribute/NetworkInterfaceId": [
+        "NetworkInterfaceId"
+      ]
+    },
+    "ec2:ModifyManagedPrefixList": {
+      "ec2:Attribute/CurrentVersion": [
+        "CurrentVersion"
+      ],
+      "ec2:Attribute/IpamPrefixListResolverSyncEnabled": [
+        "IpamPrefixListResolverSyncEnabled"
+      ],
+      "ec2:Attribute/MaxEntries": [
+        "MaxEntries"
+      ],
+      "ec2:Attribute/PrefixListName": [
+        "PrefixListName"
+      ]
+    },
+    "ec2:ModifyNetworkInterfaceAttribute": {
+      "ec2:Attribute/AssociatePublicIpAddress": [
+        "AssociatePublicIpAddress"
+      ],
+      "ec2:Attribute/Description": [
+        "Description.Value"
+      ],
+      "ec2:Attribute/EnablePrimaryIpv6": [
+        "EnablePrimaryIpv6"
+      ],
+      "ec2:Attribute/SourceDestCheck": [
+        "SourceDestCheck.Value"
+      ]
+    },
+    "ec2:ModifyPrivateDnsNameOptions": {
+      "ec2:Attribute/EnableResourceNameDnsAAAARecord": [
+        "EnableResourceNameDnsAAAARecord"
+      ],
+      "ec2:Attribute/EnableResourceNameDnsARecord": [
+        "EnableResourceNameDnsARecord"
+      ],
+      "ec2:Attribute/PrivateDnsHostnameType": [
+        "PrivateDnsHostnameType"
+      ]
+    },
+    "ec2:ModifyPublicIpDnsNameOptions": {
+      "ec2:Attribute/HostnameType": [
+        "HostnameType"
+      ]
+    },
+    "ec2:ModifyReservedInstances": {
+      "ec2:Attribute/ClientToken": [
+        "ClientToken"
+      ]
+    },
+    "ec2:ModifySnapshotAttribute": {
+      "ec2:Attribute": [
+        "Attribute"
+      ],
+      "ec2:Attribute/OperationType": [
+        "OperationType"
+      ]
+    },
+    "ec2:ModifySnapshotTier": {
+      "ec2:Attribute/StorageTier": [
+        "StorageTier"
+      ]
+    },
+    "ec2:ModifySpotFleetRequest": {
+      "ec2:Attribute/Context": [
+        "Context"
+      ],
+      "ec2:Attribute/ExcessCapacityTerminationPolicy": [
+        "ExcessCapacityTerminationPolicy"
+      ],
+      "ec2:Attribute/OnDemandTargetCapacity": [
+        "OnDemandTargetCapacity"
+      ],
+      "ec2:Attribute/TargetCapacity": [
+        "TargetCapacity"
+      ]
+    },
+    "ec2:ModifySubnetAttribute": {
+      "ec2:Attribute/AssignIpv6AddressOnCreation": [
+        "AssignIpv6AddressOnCreation.Value"
+      ],
+      "ec2:Attribute/CustomerOwnedIpv4Pool": [
+        "CustomerOwnedIpv4Pool"
+      ],
+      "ec2:Attribute/DisableLniAtDeviceIndex": [
+        "DisableLniAtDeviceIndex.Value"
+      ],
+      "ec2:Attribute/EnableDns64": [
+        "EnableDns64.Value"
+      ],
+      "ec2:Attribute/EnableLniAtDeviceIndex": [
+        "EnableLniAtDeviceIndex"
+      ],
+      "ec2:Attribute/EnableResourceNameDnsAAAARecordOnLaunch": [
+        "EnableResourceNameDnsAAAARecordOnLaunch.Value"
+      ],
+      "ec2:Attribute/EnableResourceNameDnsARecordOnLaunch": [
+        "EnableResourceNameDnsARecordOnLaunch.Value"
+      ],
+      "ec2:Attribute/MapCustomerOwnedIpOnLaunch": [
+        "MapCustomerOwnedIpOnLaunch.Value"
+      ],
+      "ec2:Attribute/MapPublicIpOnLaunch": [
+        "MapPublicIpOnLaunch.Value"
+      ],
+      "ec2:Attribute/PrivateDnsHostnameTypeOnLaunch": [
+        "PrivateDnsHostnameTypeOnLaunch"
+      ]
+    },
+    "ec2:ModifyTrafficMirrorFilterRule": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ],
+      "ec2:Attribute/DestinationCidrBlock": [
+        "DestinationCidrBlock"
+      ],
+      "ec2:Attribute/Protocol": [
+        "Protocol"
+      ],
+      "ec2:Attribute/RuleAction": [
+        "RuleAction"
+      ],
+      "ec2:Attribute/RuleNumber": [
+        "RuleNumber"
+      ],
+      "ec2:Attribute/SourceCidrBlock": [
+        "SourceCidrBlock"
+      ],
+      "ec2:Attribute/TrafficDirection": [
+        "TrafficDirection"
+      ]
+    },
+    "ec2:ModifyTrafficMirrorSession": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ],
+      "ec2:Attribute/PacketLength": [
+        "PacketLength"
+      ],
+      "ec2:Attribute/SessionNumber": [
+        "SessionNumber"
+      ],
+      "ec2:Attribute/TrafficMirrorFilterId": [
+        "TrafficMirrorFilterId"
+      ],
+      "ec2:Attribute/TrafficMirrorTargetId": [
+        "TrafficMirrorTargetId"
+      ],
+      "ec2:Attribute/VirtualNetworkId": [
+        "VirtualNetworkId"
+      ]
+    },
+    "ec2:ModifyTransitGateway": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ]
+    },
+    "ec2:ModifyTransitGatewayAttachmentNatConfiguration": {
+      "ec2:Attribute/NatGatewaySupport": [
+        "NatGatewaySupport"
+      ],
+      "ec2:Attribute/NatSystemRouteSupport": [
+        "NatSystemRouteSupport"
+      ],
+      "ec2:Attribute/ResetNatGatewayRules": [
+        "ResetNatGatewayRules"
+      ]
+    },
+    "ec2:ModifyTransitGatewayPrefixListReference": {
+      "ec2:Attribute/Blackhole": [
+        "Blackhole"
+      ],
+      "ec2:Attribute/TransitGatewayAttachmentId": [
+        "TransitGatewayAttachmentId"
+      ]
+    },
+    "ec2:ModifyVerifiedAccessEndpoint": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ],
+      "ec2:Attribute/VerifiedAccessGroupId": [
+        "VerifiedAccessGroupId"
+      ]
+    },
+    "ec2:ModifyVerifiedAccessEndpointPolicy": {
+      "ec2:Attribute/PolicyDocument": [
+        "PolicyDocument"
+      ],
+      "ec2:Attribute/PolicyEnabled": [
+        "PolicyEnabled"
+      ]
+    },
+    "ec2:ModifyVerifiedAccessGroup": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ],
+      "ec2:Attribute/VerifiedAccessInstanceId": [
+        "VerifiedAccessInstanceId"
+      ]
+    },
+    "ec2:ModifyVerifiedAccessGroupPolicy": {
+      "ec2:Attribute/PolicyDocument": [
+        "PolicyDocument"
+      ],
+      "ec2:Attribute/PolicyEnabled": [
+        "PolicyEnabled"
+      ]
+    },
+    "ec2:ModifyVerifiedAccessInstance": {
+      "ec2:Attribute/CidrEndpointsCustomSubDomain": [
+        "CidrEndpointsCustomSubDomain"
+      ],
+      "ec2:Attribute/Description": [
+        "Description"
+      ]
+    },
+    "ec2:ModifyVerifiedAccessTrustProvider": {
+      "ec2:Attribute/Description": [
+        "Description"
+      ]
+    },
+    "ec2:ModifyVolume": {
+      "ec2:Attribute/Iops": [
+        "Iops"
+      ],
+      "ec2:Attribute/MultiAttachEnabled": [
+        "MultiAttachEnabled"
+      ],
+      "ec2:Attribute/Size": [
+        "Size"
+      ],
+      "ec2:Attribute/Throughput": [
+        "Throughput"
+      ],
+      "ec2:Attribute/TrimOnAttach": [
+        "TrimOnAttach"
+      ],
+      "ec2:Attribute/VolumeType": [
+        "VolumeType"
+      ]
+    },
+    "ec2:ModifyVolumeAttribute": {
+      "ec2:Attribute/AutoEnableIO": [
+        "AutoEnableIO.Value"
+      ]
+    },
+    "ec2:ModifyVpcAttribute": {
+      "ec2:Attribute/EnableDnsHostnames": [
+        "EnableDnsHostnames.Value"
+      ],
+      "ec2:Attribute/EnableDnsSupport": [
+        "EnableDnsSupport.Value"
+      ],
+      "ec2:Attribute/EnableNetworkAddressUsageMetrics": [
+        "EnableNetworkAddressUsageMetrics.Value"
+      ]
+    },
+    "ec2:ModifyVpcBlockPublicAccessExclusion": {
+      "ec2:Attribute/InternetGatewayExclusionMode": [
+        "InternetGatewayExclusionMode"
+      ]
+    },
+    "ec2:ModifyVpcEncryptionControl": {
+      "ec2:Attribute/ApiGatewayV2Exclusion": [
+        "ApiGatewayV2Exclusion"
+      ],
+      "ec2:Attribute/EgressOnlyInternetGatewayExclusion": [
+        "EgressOnlyInternetGatewayExclusion"
+      ],
+      "ec2:Attribute/ElasticFileSystemExclusion": [
+        "ElasticFileSystemExclusion"
+      ],
+      "ec2:Attribute/GlobalAcceleratorExclusion": [
+        "GlobalAcceleratorExclusion"
+      ],
+      "ec2:Attribute/InternetGatewayExclusion": [
+        "InternetGatewayExclusion"
+      ],
+      "ec2:Attribute/LambdaExclusion": [
+        "LambdaExclusion"
+      ],
+      "ec2:Attribute/Mode": [
+        "Mode"
+      ],
+      "ec2:Attribute/NatGatewayExclusion": [
+        "NatGatewayExclusion"
+      ],
+      "ec2:Attribute/VirtualPrivateGatewayExclusion": [
+        "VirtualPrivateGatewayExclusion"
+      ],
+      "ec2:Attribute/VpcLatticeExclusion": [
+        "VpcLatticeExclusion"
+      ],
+      "ec2:Attribute/VpcPeeringExclusion": [
+        "VpcPeeringExclusion"
+      ]
+    },
+    "ec2:ModifyVpcEndpoint": {
+      "ec2:Attribute/IpAddressType": [
+        "IpAddressType"
+      ],
+      "ec2:Attribute/PolicyDocument": [
+        "PolicyDocument"
+      ],
+      "ec2:Attribute/PrivateDnsEnabled": [
+        "PrivateDnsEnabled"
+      ],
+      "ec2:Attribute/ResetPolicy": [
+        "ResetPolicy"
+      ]
+    },
+    "ec2:ModifyVpcEndpointServiceConfiguration": {
+      "ec2:Attribute/AcceptanceRequired": [
+        "AcceptanceRequired"
+      ],
+      "ec2:Attribute/PrivateDnsName": [
+        "PrivateDnsName"
+      ],
+      "ec2:Attribute/RemovePrivateDnsName": [
+        "RemovePrivateDnsName"
+      ]
+    },
+    "ec2:ModifyVpcEndpointServicePayerResponsibility": {
+      "ec2:Attribute/PayerResponsibility": [
+        "PayerResponsibility"
+      ]
+    },
+    "ec2:ModifyVpcEndpointServicePermissions": {
+      "ec2:Attribute/PermissionType": [
+        "PermissionType"
+      ]
+    },
+    "ec2:ModifyVpcTenancy": {
+      "ec2:Attribute/InstanceTenancy": [
+        "InstanceTenancy"
+      ]
+    },
+    "ec2:ModifyVpnConnection": {
+      "ec2:Attribute/CustomerGatewayId": [
+        "CustomerGatewayId"
+      ],
+      "ec2:Attribute/TransitGatewayId": [
+        "TransitGatewayId"
+      ],
+      "ec2:Attribute/VpnGatewayId": [
+        "VpnGatewayId"
+      ]
+    },
+    "ec2:ModifyVpnConnectionOptions": {
+      "ec2:Attribute/LocalIpv4NetworkCidr": [
+        "LocalIpv4NetworkCidr"
+      ],
+      "ec2:Attribute/LocalIpv6NetworkCidr": [
+        "LocalIpv6NetworkCidr"
+      ],
+      "ec2:Attribute/RemoteIpv4NetworkCidr": [
+        "RemoteIpv4NetworkCidr"
+      ],
+      "ec2:Attribute/RemoteIpv6NetworkCidr": [
+        "RemoteIpv6NetworkCidr"
+      ],
+      "ec2:Attribute/TunnelBandwidth": [
+        "TunnelBandwidth"
+      ]
+    },
+    "ec2:ModifyVpnTunnelCertificate": {
+      "ec2:Attribute/VpnTunnelOutsideIpAddress": [
+        "VpnTunnelOutsideIpAddress"
+      ]
+    },
+    "ec2:ModifyVpnTunnelOptions": {
+      "ec2:Attribute/PreSharedKeyStorage": [
+        "PreSharedKeyStorage"
+      ],
+      "ec2:Attribute/SkipTunnelReplacement": [
+        "SkipTunnelReplacement"
+      ],
+      "ec2:Attribute/VpnTunnelOutsideIpAddress": [
+        "VpnTunnelOutsideIpAddress"
+      ]
+    },
+    "ec2:ResetAddressAttribute": {
+      "ec2:Attribute": [
+        "Attribute"
+      ]
+    },
+    "ec2:ResetFpgaImageAttribute": {
+      "ec2:Attribute": [
+        "Attribute"
+      ]
+    },
+    "ec2:ResetImageAttribute": {
+      "ec2:Attribute": [
+        "Attribute"
+      ]
+    },
+    "ec2:ResetSnapshotAttribute": {
+      "ec2:Attribute": [
+        "Attribute"
+      ]
+    },
     "ecs:CreateExpressGatewayService": {
       "ecs:subnet": [
         "networkConfiguration.subnets.*"
@@ -5163,6 +7523,11 @@
         "CodeSigningConfigArn"
       ]
     },
+    "lambda:StopDurableExecutionsByFunction": {
+      "lambda:ExecutionStatuses": [
+        "ExecutionStatuses.*"
+      ]
+    },
     "lambda:UpdateFunctionConfiguration": {
       "lambda:Layer": [
         "Layers.*"
@@ -5442,6 +7807,11 @@
       ],
       "redshift:ConsumerIdentifier": [
         "ConsumerIdentifier"
+      ]
+    },
+    "redshift:CreateClusterUser": {
+      "redshift:DbUser": [
+        "DbUser"
       ]
     },
     "redshift:DeauthorizeDataShare": {
@@ -6429,6 +8799,59 @@
         "NetworkConfiguration.VpceAccessRequired"
       ]
     },
+    "states:CreateStateMachineAlias": {
+      "states:StateMachineQualifier": [
+        "routingConfiguration.*.stateMachineVersionArn",
+        "name"
+      ]
+    },
+    "states:DeleteStateMachineAlias": {
+      "states:StateMachineQualifier": [
+        "stateMachineAliasArn"
+      ]
+    },
+    "states:DeleteStateMachineVersion": {
+      "states:StateMachineQualifier": [
+        "stateMachineVersionArn"
+      ]
+    },
+    "states:DescribeStateMachine": {
+      "states:StateMachineQualifier": [
+        "stateMachineArn"
+      ]
+    },
+    "states:DescribeStateMachineAlias": {
+      "states:StateMachineQualifier": [
+        "stateMachineAliasArn"
+      ]
+    },
+    "states:ListExecutions": {
+      "states:StateMachineQualifier": [
+        "mapRunArn",
+        "stateMachineArn"
+      ]
+    },
+    "states:ListStateMachineAliases": {
+      "states:StateMachineQualifier": [
+        "stateMachineArn"
+      ]
+    },
+    "states:StartExecution": {
+      "states:StateMachineQualifier": [
+        "stateMachineArn"
+      ]
+    },
+    "states:StartSyncExecution": {
+      "states:StateMachineQualifier": [
+        "stateMachineArn"
+      ]
+    },
+    "states:UpdateStateMachineAlias": {
+      "states:StateMachineQualifier": [
+        "routingConfiguration.*.stateMachineVersionArn",
+        "stateMachineAliasArn"
+      ]
+    },
     "sts:AssumeRole": {
       "sts:ExternalId": [
         "ExternalId"
@@ -6534,6 +8957,48 @@
     "acm:UpdateCertificateOptions": {
       "Options.ValidationMethod": "ValidationMethod"
     },
+    "apigateway:CreateApi": {
+      "disableExecuteApiEndpoint": "__boolean"
+    },
+    "apigateway:CreateAuthorizer": {
+      "authorizerType": "AuthorizerType",
+      "authorizerUri": "UriWithLengthBetween1And2048"
+    },
+    "apigateway:CreateDeployment": {
+      "stageName": "String"
+    },
+    "apigateway:CreateDomainName": {
+      "domainNameConfigurations.*.endpointType": "EndpointType"
+    },
+    "apigateway:CreateDomainNameAccessAssociation": {
+      "accessAssociationSource": "String",
+      "domainNameArn": "String"
+    },
+    "apigateway:CreateRestApi": {
+      "disableExecuteApiEndpoint": "Boolean"
+    },
+    "apigateway:CreateRoute": {
+      "apiKeyRequired": "__boolean"
+    },
+    "apigateway:CreateRoutingRule": {
+      "priority": "RoutingRulePriority"
+    },
+    "apigateway:PutMethod": {
+      "apiKeyRequired": "Boolean"
+    },
+    "apigateway:UpdateApi": {
+      "disableExecuteApiEndpoint": "__boolean"
+    },
+    "apigateway:UpdateAuthorizer": {
+      "authorizerType": "AuthorizerType",
+      "authorizerUri": "UriWithLengthBetween1And2048"
+    },
+    "apigateway:UpdateDomainName": {
+      "domainNameConfigurations.*.endpointType": "EndpointType"
+    },
+    "apigateway:UpdateRoute": {
+      "apiKeyRequired": "__boolean"
+    },
     "appsync:CreateGraphqlApi": {
       "visibility": "GraphQLApiVisibility"
     },
@@ -6561,6 +9026,7 @@
       "Catalog": "Catalog"
     },
     "aws-marketplace:StartChangeSet": {
+      "ChangeSet.*.ChangeType": "ChangeType",
       "Intent": "Intent"
     },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
@@ -7134,6 +9600,365 @@
     "dsql:UpdateCluster": {
       "multiRegionProperties.witnessRegion": "Region"
     },
+    "ec2:ModifyAddressAttribute": {
+      "DomainName": "String"
+    },
+    "ec2:ModifyApplicationStatusCheck": {
+      "Aggregation": "AggregationStatusEnum",
+      "DeviceIndex": "Integer",
+      "FailureThreshold": "Integer",
+      "InitializationGracePeriodSeconds": "InitializationGracePeriodSeconds",
+      "Interval": "Integer",
+      "IpScope": "IpScopeEnum",
+      "IpVersion": "IpVersionEnum",
+      "Path": "String",
+      "Port": "PortNumber",
+      "Protocol": "NetworkProtocolEnum",
+      "StatusCodeMatcher": "String",
+      "SuccessThreshold": "Integer",
+      "Timeout": "Integer"
+    },
+    "ec2:ModifyCapacityReservation": {
+      "Accept": "Boolean",
+      "AcceptModificationTerms": "Boolean",
+      "AdditionalInfo": "String",
+      "EndDateType": "EndDateType",
+      "InstanceCount": "Integer",
+      "InstanceMatchCriteria": "InstanceMatchCriteria",
+      "QuoteId": "CapacityReservationModificationQuoteId"
+    },
+    "ec2:ModifyCapacityReservationFleet": {
+      "RemoveEndDate": "Boolean",
+      "TotalTargetCapacity": "Integer"
+    },
+    "ec2:ModifyClientVpnEndpoint": {
+      "Description": "String",
+      "DisconnectOnSessionTimeout": "Boolean",
+      "SelfServicePortal": "SelfServicePortal",
+      "ServerCertificateArn": "String",
+      "SessionTimeoutHours": "Integer",
+      "SplitTunnel": "Boolean",
+      "VpcId": "VpcId",
+      "VpnPort": "Integer"
+    },
+    "ec2:ModifyClientVpnEndpointAuthorizationPolicy": {
+      "Description": "String",
+      "PolicyDocument": "String",
+      "ShadowMode": "ClientVpnAuthorizationPolicyShadowMode"
+    },
+    "ec2:ModifyFleet": {
+      "Context": "String",
+      "ExcessCapacityTerminationPolicy": "FleetExcessCapacityTerminationPolicy"
+    },
+    "ec2:ModifyFpgaImageAttribute": {
+      "Attribute": "FpgaImageAttributeName",
+      "Description": "String",
+      "Name": "String",
+      "OperationType": "OperationType"
+    },
+    "ec2:ModifyHosts": {
+      "AutoPlacement": "AutoPlacement",
+      "HostMaintenance": "HostMaintenance",
+      "HostRecovery": "HostRecovery",
+      "InstanceFamily": "String",
+      "InstanceType": "String"
+    },
+    "ec2:ModifyImageAttribute": {
+      "Attribute": "String",
+      "Description.Value": "String",
+      "ImdsSupport.Value": "String",
+      "OperationType": "OperationType",
+      "Value": "String"
+    },
+    "ec2:ModifyInstanceAttribute": {
+      "Attribute": "InstanceAttributeName",
+      "DisableApiStop.Value": "Boolean",
+      "DisableApiTermination.Value": "Boolean",
+      "EbsOptimized.Value": "Boolean",
+      "EnaSupport.Value": "Boolean",
+      "InstanceInitiatedShutdownBehavior.Value": "String",
+      "InstanceType.Value": "String",
+      "Kernel.Value": "String",
+      "Ramdisk.Value": "String",
+      "SourceDestCheck.Value": "Boolean",
+      "SriovNetSupport.Value": "String",
+      "Value": "ModifyInstanceAttributeValue"
+    },
+    "ec2:ModifyInstanceConnectEndpoint": {
+      "IpAddressType": "IpAddressType",
+      "PreserveClientIp": "Boolean"
+    },
+    "ec2:ModifyInstanceCpuOptions": {
+      "CoreCount": "Integer",
+      "NestedVirtualization": "NestedVirtualizationSpecification",
+      "ThreadsPerCore": "Integer"
+    },
+    "ec2:ModifyInstanceCreditSpecification": {
+      "ClientToken": "String"
+    },
+    "ec2:ModifyInstanceEventStartTime": {
+      "InstanceEventId": "String"
+    },
+    "ec2:ModifyInstanceEventWindow": {
+      "CronExpression": "InstanceEventWindowCronExpression",
+      "Name": "String"
+    },
+    "ec2:ModifyInstanceMaintenanceOptions": {
+      "AutoRecovery": "InstanceAutoRecoveryState",
+      "RebootMigration": "InstanceRebootMigrationState"
+    },
+    "ec2:ModifyInstanceMetadataOptions": {
+      "HttpEndpoint": "InstanceMetadataEndpointState",
+      "HttpProtocolIpv6": "InstanceMetadataProtocolState",
+      "HttpPutResponseHopLimit": "Integer",
+      "HttpTokens": "HttpTokensState",
+      "InstanceMetadataTags": "InstanceMetadataTagsState"
+    },
+    "ec2:ModifyInstanceNetworkPerformanceOptions": {
+      "BandwidthWeighting": "InstanceBandwidthWeighting"
+    },
+    "ec2:ModifyInstancePlacement": {
+      "Affinity": "Affinity",
+      "GroupId": "PlacementGroupId",
+      "GroupName": "PlacementGroupName",
+      "HostId": "DedicatedHostId",
+      "HostResourceGroupArn": "String",
+      "PartitionNumber": "Integer",
+      "Tenancy": "HostTenancy"
+    },
+    "ec2:ModifyIpam": {
+      "Description": "String",
+      "EnablePrivateGua": "Boolean",
+      "MeteredAccount": "IpamMeteredAccount",
+      "Tier": "IpamTier"
+    },
+    "ec2:ModifyIpamPool": {
+      "AllocationDefaultNetmaskLength": "IpamNetmaskLength",
+      "AllocationMaxNetmaskLength": "IpamNetmaskLength",
+      "AllocationMinNetmaskLength": "IpamNetmaskLength",
+      "AutoImport": "Boolean",
+      "ClearAllocationDefaultNetmaskLength": "Boolean",
+      "Description": "String"
+    },
+    "ec2:ModifyIpamPoolAllocation": {
+      "Description": "String"
+    },
+    "ec2:ModifyIpamPrefixListResolver": {
+      "Description": "String"
+    },
+    "ec2:ModifyIpamResourceCidr": {
+      "Monitored": "Boolean",
+      "ResourceCidr": "String",
+      "ResourceId": "String",
+      "ResourceRegion": "String"
+    },
+    "ec2:ModifyIpamResourceDiscovery": {
+      "Description": "String"
+    },
+    "ec2:ModifyIpamRoutingPolicyRegistration": {
+      "Cidr": "String",
+      "Description": "String",
+      "Force": "BoxedBoolean",
+      "MaxLength": "IpamRoutingPolicyRegistrationMaxLength",
+      "PermitMoreSpecificAnnouncements": "BoxedBoolean"
+    },
+    "ec2:ModifyIpamScope": {
+      "Description": "String",
+      "RemoveExternalAuthorityConfiguration": "Boolean"
+    },
+    "ec2:ModifyLaunchTemplate": {
+      "SetDefaultVersion": "String"
+    },
+    "ec2:ModifyLocalGatewayRoute": {
+      "DestinationCidrBlock": "String",
+      "DestinationPrefixListId": "PrefixListResourceId",
+      "LocalGatewayVirtualInterfaceGroupId": "LocalGatewayVirtualInterfaceGroupId",
+      "NetworkInterfaceId": "NetworkInterfaceId"
+    },
+    "ec2:ModifyManagedPrefixList": {
+      "CurrentVersion": "Long",
+      "IpamPrefixListResolverSyncEnabled": "BoxedBoolean",
+      "MaxEntries": "Integer",
+      "PrefixListName": "String"
+    },
+    "ec2:ModifyNetworkInterfaceAttribute": {
+      "AssociatePublicIpAddress": "Boolean",
+      "Description.Value": "String",
+      "EnablePrimaryIpv6": "Boolean",
+      "SourceDestCheck.Value": "Boolean"
+    },
+    "ec2:ModifyPrivateDnsNameOptions": {
+      "EnableResourceNameDnsAAAARecord": "Boolean",
+      "EnableResourceNameDnsARecord": "Boolean",
+      "PrivateDnsHostnameType": "HostnameType"
+    },
+    "ec2:ModifyPublicIpDnsNameOptions": {
+      "HostnameType": "PublicIpDnsOption"
+    },
+    "ec2:ModifyReservedInstances": {
+      "ClientToken": "String"
+    },
+    "ec2:ModifySnapshotAttribute": {
+      "Attribute": "SnapshotAttributeName",
+      "OperationType": "OperationType"
+    },
+    "ec2:ModifySnapshotTier": {
+      "StorageTier": "TargetStorageTier"
+    },
+    "ec2:ModifySpotFleetRequest": {
+      "Context": "String",
+      "ExcessCapacityTerminationPolicy": "ExcessCapacityTerminationPolicy",
+      "OnDemandTargetCapacity": "Integer",
+      "TargetCapacity": "Integer"
+    },
+    "ec2:ModifySubnetAttribute": {
+      "AssignIpv6AddressOnCreation.Value": "Boolean",
+      "CustomerOwnedIpv4Pool": "CoipPoolId",
+      "DisableLniAtDeviceIndex.Value": "Boolean",
+      "EnableDns64.Value": "Boolean",
+      "EnableLniAtDeviceIndex": "Integer",
+      "EnableResourceNameDnsAAAARecordOnLaunch.Value": "Boolean",
+      "EnableResourceNameDnsARecordOnLaunch.Value": "Boolean",
+      "MapCustomerOwnedIpOnLaunch.Value": "Boolean",
+      "MapPublicIpOnLaunch.Value": "Boolean",
+      "PrivateDnsHostnameTypeOnLaunch": "HostnameType"
+    },
+    "ec2:ModifyTrafficMirrorFilterRule": {
+      "Description": "String",
+      "DestinationCidrBlock": "String",
+      "Protocol": "Integer",
+      "RuleAction": "TrafficMirrorRuleAction",
+      "RuleNumber": "Integer",
+      "SourceCidrBlock": "String",
+      "TrafficDirection": "TrafficDirection"
+    },
+    "ec2:ModifyTrafficMirrorSession": {
+      "Description": "String",
+      "PacketLength": "Integer",
+      "SessionNumber": "Integer",
+      "TrafficMirrorFilterId": "TrafficMirrorFilterId",
+      "TrafficMirrorTargetId": "TrafficMirrorTargetId",
+      "VirtualNetworkId": "Integer"
+    },
+    "ec2:ModifyTransitGateway": {
+      "Description": "String"
+    },
+    "ec2:ModifyTransitGatewayAttachmentNatConfiguration": {
+      "NatGatewaySupport": "TransitGatewayAttachmentNatGatewaySupportValue",
+      "NatSystemRouteSupport": "TransitGatewayAttachmentNatSystemRouteSupportValue",
+      "ResetNatGatewayRules": "Boolean"
+    },
+    "ec2:ModifyTransitGatewayPrefixListReference": {
+      "Blackhole": "Boolean",
+      "TransitGatewayAttachmentId": "TransitGatewayAttachmentId"
+    },
+    "ec2:ModifyVerifiedAccessEndpoint": {
+      "Description": "String",
+      "VerifiedAccessGroupId": "VerifiedAccessGroupId"
+    },
+    "ec2:ModifyVerifiedAccessEndpointPolicy": {
+      "PolicyDocument": "String",
+      "PolicyEnabled": "Boolean"
+    },
+    "ec2:ModifyVerifiedAccessGroup": {
+      "Description": "String",
+      "VerifiedAccessInstanceId": "VerifiedAccessInstanceId"
+    },
+    "ec2:ModifyVerifiedAccessGroupPolicy": {
+      "PolicyDocument": "String",
+      "PolicyEnabled": "Boolean"
+    },
+    "ec2:ModifyVerifiedAccessInstance": {
+      "CidrEndpointsCustomSubDomain": "String",
+      "Description": "String"
+    },
+    "ec2:ModifyVerifiedAccessTrustProvider": {
+      "Description": "String"
+    },
+    "ec2:ModifyVolume": {
+      "Iops": "Integer",
+      "MultiAttachEnabled": "Boolean",
+      "Size": "Integer",
+      "Throughput": "Integer",
+      "TrimOnAttach": "TrimOnAttach",
+      "VolumeType": "VolumeType"
+    },
+    "ec2:ModifyVolumeAttribute": {
+      "AutoEnableIO.Value": "Boolean"
+    },
+    "ec2:ModifyVpcAttribute": {
+      "EnableDnsHostnames.Value": "Boolean",
+      "EnableDnsSupport.Value": "Boolean",
+      "EnableNetworkAddressUsageMetrics.Value": "Boolean"
+    },
+    "ec2:ModifyVpcBlockPublicAccessExclusion": {
+      "InternetGatewayExclusionMode": "InternetGatewayExclusionMode"
+    },
+    "ec2:ModifyVpcEncryptionControl": {
+      "ApiGatewayV2Exclusion": "VpcEncryptionControlExclusionStateInput",
+      "EgressOnlyInternetGatewayExclusion": "VpcEncryptionControlExclusionStateInput",
+      "ElasticFileSystemExclusion": "VpcEncryptionControlExclusionStateInput",
+      "GlobalAcceleratorExclusion": "VpcEncryptionControlExclusionStateInput",
+      "InternetGatewayExclusion": "VpcEncryptionControlExclusionStateInput",
+      "LambdaExclusion": "VpcEncryptionControlExclusionStateInput",
+      "Mode": "VpcEncryptionControlMode",
+      "NatGatewayExclusion": "VpcEncryptionControlExclusionStateInput",
+      "VirtualPrivateGatewayExclusion": "VpcEncryptionControlExclusionStateInput",
+      "VpcLatticeExclusion": "VpcEncryptionControlExclusionStateInput",
+      "VpcPeeringExclusion": "VpcEncryptionControlExclusionStateInput"
+    },
+    "ec2:ModifyVpcEndpoint": {
+      "IpAddressType": "IpAddressType",
+      "PolicyDocument": "String",
+      "PrivateDnsEnabled": "Boolean",
+      "ResetPolicy": "Boolean"
+    },
+    "ec2:ModifyVpcEndpointServiceConfiguration": {
+      "AcceptanceRequired": "Boolean",
+      "PrivateDnsName": "String",
+      "RemovePrivateDnsName": "Boolean"
+    },
+    "ec2:ModifyVpcEndpointServicePayerResponsibility": {
+      "PayerResponsibility": "PayerResponsibility"
+    },
+    "ec2:ModifyVpcEndpointServicePermissions": {
+      "PermissionType": "PermissionType"
+    },
+    "ec2:ModifyVpcTenancy": {
+      "InstanceTenancy": "VpcTenancy"
+    },
+    "ec2:ModifyVpnConnection": {
+      "CustomerGatewayId": "CustomerGatewayId",
+      "TransitGatewayId": "TransitGatewayId",
+      "VpnGatewayId": "VpnGatewayId"
+    },
+    "ec2:ModifyVpnConnectionOptions": {
+      "LocalIpv4NetworkCidr": "String",
+      "LocalIpv6NetworkCidr": "String",
+      "RemoteIpv4NetworkCidr": "String",
+      "RemoteIpv6NetworkCidr": "String",
+      "TunnelBandwidth": "VpnTunnelBandwidth"
+    },
+    "ec2:ModifyVpnTunnelCertificate": {
+      "VpnTunnelOutsideIpAddress": "String"
+    },
+    "ec2:ModifyVpnTunnelOptions": {
+      "PreSharedKeyStorage": "String",
+      "SkipTunnelReplacement": "Boolean",
+      "VpnTunnelOutsideIpAddress": "String"
+    },
+    "ec2:ResetAddressAttribute": {
+      "Attribute": "AddressAttributeName"
+    },
+    "ec2:ResetFpgaImageAttribute": {
+      "Attribute": "ResetFpgaImageAttributeName"
+    },
+    "ec2:ResetImageAttribute": {
+      "Attribute": "ResetImageAttributeName"
+    },
+    "ec2:ResetSnapshotAttribute": {
+      "Attribute": "SnapshotAttributeName"
+    },
     "ecs:CreateExpressGatewayService": {
       "networkConfiguration.subnets.*": "String"
     },
@@ -7541,6 +10366,9 @@
     "lambda:PutFunctionCodeSigningConfig": {
       "CodeSigningConfigArn": "CodeSigningConfigArn"
     },
+    "lambda:StopDurableExecutionsByFunction": {
+      "ExecutionStatuses.*": "StopDurableExecutionsByFunctionStatusFilter"
+    },
     "lambda:UpdateFunctionConfiguration": {
       "Layers.*": "LayerVersionArn",
       "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
@@ -7691,6 +10519,9 @@
     "redshift:AuthorizeDataShare": {
       "AllowWrites": "BooleanOptional",
       "ConsumerIdentifier": "String"
+    },
+    "redshift:CreateClusterUser": {
+      "DbUser": "String"
     },
     "redshift:DeauthorizeDataShare": {
       "ConsumerIdentifier": "String"
@@ -8161,6 +10992,39 @@
     "sso:UpdateInstance": {
       "NetworkConfiguration.VpceAccessRequired": "Boolean"
     },
+    "states:CreateStateMachineAlias": {
+      "name": "CharacterRestrictedName",
+      "routingConfiguration.*.stateMachineVersionArn": "Arn"
+    },
+    "states:DeleteStateMachineAlias": {
+      "stateMachineAliasArn": "Arn"
+    },
+    "states:DeleteStateMachineVersion": {
+      "stateMachineVersionArn": "LongArn"
+    },
+    "states:DescribeStateMachine": {
+      "stateMachineArn": "Arn"
+    },
+    "states:DescribeStateMachineAlias": {
+      "stateMachineAliasArn": "Arn"
+    },
+    "states:ListExecutions": {
+      "mapRunArn": "LongArn",
+      "stateMachineArn": "Arn"
+    },
+    "states:ListStateMachineAliases": {
+      "stateMachineArn": "Arn"
+    },
+    "states:StartExecution": {
+      "stateMachineArn": "Arn"
+    },
+    "states:StartSyncExecution": {
+      "stateMachineArn": "Arn"
+    },
+    "states:UpdateStateMachineAlias": {
+      "routingConfiguration.*.stateMachineVersionArn": "Arn",
+      "stateMachineAliasArn": "Arn"
+    },
     "sts:AssumeRole": {
       "ExternalId": "externalIdType",
       "RoleSessionName": "roleSessionNameType",
@@ -8218,6 +11082,48 @@
     "acm:UpdateCertificateOptions": {
       "Options.ValidationMethod": "string"
     },
+    "apigateway:CreateApi": {
+      "disableExecuteApiEndpoint": "boolean"
+    },
+    "apigateway:CreateAuthorizer": {
+      "authorizerType": "string",
+      "authorizerUri": "string"
+    },
+    "apigateway:CreateDeployment": {
+      "stageName": "string"
+    },
+    "apigateway:CreateDomainName": {
+      "domainNameConfigurations.*.endpointType": "string"
+    },
+    "apigateway:CreateDomainNameAccessAssociation": {
+      "accessAssociationSource": "string",
+      "domainNameArn": "string"
+    },
+    "apigateway:CreateRestApi": {
+      "disableExecuteApiEndpoint": "boolean"
+    },
+    "apigateway:CreateRoute": {
+      "apiKeyRequired": "boolean"
+    },
+    "apigateway:CreateRoutingRule": {
+      "priority": "integer"
+    },
+    "apigateway:PutMethod": {
+      "apiKeyRequired": "boolean"
+    },
+    "apigateway:UpdateApi": {
+      "disableExecuteApiEndpoint": "boolean"
+    },
+    "apigateway:UpdateAuthorizer": {
+      "authorizerType": "string",
+      "authorizerUri": "string"
+    },
+    "apigateway:UpdateDomainName": {
+      "domainNameConfigurations.*.endpointType": "string"
+    },
+    "apigateway:UpdateRoute": {
+      "apiKeyRequired": "boolean"
+    },
     "appsync:CreateGraphqlApi": {
       "visibility": "string"
     },
@@ -8245,6 +11151,7 @@
       "Catalog": "string"
     },
     "aws-marketplace:StartChangeSet": {
+      "ChangeSet.*.ChangeType": "string",
       "Intent": "string"
     },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
@@ -8818,6 +11725,365 @@
     "dsql:UpdateCluster": {
       "multiRegionProperties.witnessRegion": "string"
     },
+    "ec2:ModifyAddressAttribute": {
+      "DomainName": "string"
+    },
+    "ec2:ModifyApplicationStatusCheck": {
+      "Aggregation": "string",
+      "DeviceIndex": "integer",
+      "FailureThreshold": "integer",
+      "InitializationGracePeriodSeconds": "integer",
+      "Interval": "integer",
+      "IpScope": "string",
+      "IpVersion": "string",
+      "Path": "string",
+      "Port": "integer",
+      "Protocol": "string",
+      "StatusCodeMatcher": "string",
+      "SuccessThreshold": "integer",
+      "Timeout": "integer"
+    },
+    "ec2:ModifyCapacityReservation": {
+      "Accept": "boolean",
+      "AcceptModificationTerms": "boolean",
+      "AdditionalInfo": "string",
+      "EndDateType": "string",
+      "InstanceCount": "integer",
+      "InstanceMatchCriteria": "string",
+      "QuoteId": "string"
+    },
+    "ec2:ModifyCapacityReservationFleet": {
+      "RemoveEndDate": "boolean",
+      "TotalTargetCapacity": "integer"
+    },
+    "ec2:ModifyClientVpnEndpoint": {
+      "Description": "string",
+      "DisconnectOnSessionTimeout": "boolean",
+      "SelfServicePortal": "string",
+      "ServerCertificateArn": "string",
+      "SessionTimeoutHours": "integer",
+      "SplitTunnel": "boolean",
+      "VpcId": "string",
+      "VpnPort": "integer"
+    },
+    "ec2:ModifyClientVpnEndpointAuthorizationPolicy": {
+      "Description": "string",
+      "PolicyDocument": "string",
+      "ShadowMode": "string"
+    },
+    "ec2:ModifyFleet": {
+      "Context": "string",
+      "ExcessCapacityTerminationPolicy": "string"
+    },
+    "ec2:ModifyFpgaImageAttribute": {
+      "Attribute": "string",
+      "Description": "string",
+      "Name": "string",
+      "OperationType": "string"
+    },
+    "ec2:ModifyHosts": {
+      "AutoPlacement": "string",
+      "HostMaintenance": "string",
+      "HostRecovery": "string",
+      "InstanceFamily": "string",
+      "InstanceType": "string"
+    },
+    "ec2:ModifyImageAttribute": {
+      "Attribute": "string",
+      "Description.Value": "string",
+      "ImdsSupport.Value": "string",
+      "OperationType": "string",
+      "Value": "string"
+    },
+    "ec2:ModifyInstanceAttribute": {
+      "Attribute": "string",
+      "DisableApiStop.Value": "boolean",
+      "DisableApiTermination.Value": "boolean",
+      "EbsOptimized.Value": "boolean",
+      "EnaSupport.Value": "boolean",
+      "InstanceInitiatedShutdownBehavior.Value": "string",
+      "InstanceType.Value": "string",
+      "Kernel.Value": "string",
+      "Ramdisk.Value": "string",
+      "SourceDestCheck.Value": "boolean",
+      "SriovNetSupport.Value": "string",
+      "Value": "string"
+    },
+    "ec2:ModifyInstanceConnectEndpoint": {
+      "IpAddressType": "string",
+      "PreserveClientIp": "boolean"
+    },
+    "ec2:ModifyInstanceCpuOptions": {
+      "CoreCount": "integer",
+      "NestedVirtualization": "string",
+      "ThreadsPerCore": "integer"
+    },
+    "ec2:ModifyInstanceCreditSpecification": {
+      "ClientToken": "string"
+    },
+    "ec2:ModifyInstanceEventStartTime": {
+      "InstanceEventId": "string"
+    },
+    "ec2:ModifyInstanceEventWindow": {
+      "CronExpression": "string",
+      "Name": "string"
+    },
+    "ec2:ModifyInstanceMaintenanceOptions": {
+      "AutoRecovery": "string",
+      "RebootMigration": "string"
+    },
+    "ec2:ModifyInstanceMetadataOptions": {
+      "HttpEndpoint": "string",
+      "HttpProtocolIpv6": "string",
+      "HttpPutResponseHopLimit": "integer",
+      "HttpTokens": "string",
+      "InstanceMetadataTags": "string"
+    },
+    "ec2:ModifyInstanceNetworkPerformanceOptions": {
+      "BandwidthWeighting": "string"
+    },
+    "ec2:ModifyInstancePlacement": {
+      "Affinity": "string",
+      "GroupId": "string",
+      "GroupName": "string",
+      "HostId": "string",
+      "HostResourceGroupArn": "string",
+      "PartitionNumber": "integer",
+      "Tenancy": "string"
+    },
+    "ec2:ModifyIpam": {
+      "Description": "string",
+      "EnablePrivateGua": "boolean",
+      "MeteredAccount": "string",
+      "Tier": "string"
+    },
+    "ec2:ModifyIpamPool": {
+      "AllocationDefaultNetmaskLength": "integer",
+      "AllocationMaxNetmaskLength": "integer",
+      "AllocationMinNetmaskLength": "integer",
+      "AutoImport": "boolean",
+      "ClearAllocationDefaultNetmaskLength": "boolean",
+      "Description": "string"
+    },
+    "ec2:ModifyIpamPoolAllocation": {
+      "Description": "string"
+    },
+    "ec2:ModifyIpamPrefixListResolver": {
+      "Description": "string"
+    },
+    "ec2:ModifyIpamResourceCidr": {
+      "Monitored": "boolean",
+      "ResourceCidr": "string",
+      "ResourceId": "string",
+      "ResourceRegion": "string"
+    },
+    "ec2:ModifyIpamResourceDiscovery": {
+      "Description": "string"
+    },
+    "ec2:ModifyIpamRoutingPolicyRegistration": {
+      "Cidr": "string",
+      "Description": "string",
+      "Force": "boolean",
+      "MaxLength": "integer",
+      "PermitMoreSpecificAnnouncements": "boolean"
+    },
+    "ec2:ModifyIpamScope": {
+      "Description": "string",
+      "RemoveExternalAuthorityConfiguration": "boolean"
+    },
+    "ec2:ModifyLaunchTemplate": {
+      "SetDefaultVersion": "string"
+    },
+    "ec2:ModifyLocalGatewayRoute": {
+      "DestinationCidrBlock": "string",
+      "DestinationPrefixListId": "string",
+      "LocalGatewayVirtualInterfaceGroupId": "string",
+      "NetworkInterfaceId": "string"
+    },
+    "ec2:ModifyManagedPrefixList": {
+      "CurrentVersion": "long",
+      "IpamPrefixListResolverSyncEnabled": "boolean",
+      "MaxEntries": "integer",
+      "PrefixListName": "string"
+    },
+    "ec2:ModifyNetworkInterfaceAttribute": {
+      "AssociatePublicIpAddress": "boolean",
+      "Description.Value": "string",
+      "EnablePrimaryIpv6": "boolean",
+      "SourceDestCheck.Value": "boolean"
+    },
+    "ec2:ModifyPrivateDnsNameOptions": {
+      "EnableResourceNameDnsAAAARecord": "boolean",
+      "EnableResourceNameDnsARecord": "boolean",
+      "PrivateDnsHostnameType": "string"
+    },
+    "ec2:ModifyPublicIpDnsNameOptions": {
+      "HostnameType": "string"
+    },
+    "ec2:ModifyReservedInstances": {
+      "ClientToken": "string"
+    },
+    "ec2:ModifySnapshotAttribute": {
+      "Attribute": "string",
+      "OperationType": "string"
+    },
+    "ec2:ModifySnapshotTier": {
+      "StorageTier": "string"
+    },
+    "ec2:ModifySpotFleetRequest": {
+      "Context": "string",
+      "ExcessCapacityTerminationPolicy": "string",
+      "OnDemandTargetCapacity": "integer",
+      "TargetCapacity": "integer"
+    },
+    "ec2:ModifySubnetAttribute": {
+      "AssignIpv6AddressOnCreation.Value": "boolean",
+      "CustomerOwnedIpv4Pool": "string",
+      "DisableLniAtDeviceIndex.Value": "boolean",
+      "EnableDns64.Value": "boolean",
+      "EnableLniAtDeviceIndex": "integer",
+      "EnableResourceNameDnsAAAARecordOnLaunch.Value": "boolean",
+      "EnableResourceNameDnsARecordOnLaunch.Value": "boolean",
+      "MapCustomerOwnedIpOnLaunch.Value": "boolean",
+      "MapPublicIpOnLaunch.Value": "boolean",
+      "PrivateDnsHostnameTypeOnLaunch": "string"
+    },
+    "ec2:ModifyTrafficMirrorFilterRule": {
+      "Description": "string",
+      "DestinationCidrBlock": "string",
+      "Protocol": "integer",
+      "RuleAction": "string",
+      "RuleNumber": "integer",
+      "SourceCidrBlock": "string",
+      "TrafficDirection": "string"
+    },
+    "ec2:ModifyTrafficMirrorSession": {
+      "Description": "string",
+      "PacketLength": "integer",
+      "SessionNumber": "integer",
+      "TrafficMirrorFilterId": "string",
+      "TrafficMirrorTargetId": "string",
+      "VirtualNetworkId": "integer"
+    },
+    "ec2:ModifyTransitGateway": {
+      "Description": "string"
+    },
+    "ec2:ModifyTransitGatewayAttachmentNatConfiguration": {
+      "NatGatewaySupport": "string",
+      "NatSystemRouteSupport": "string",
+      "ResetNatGatewayRules": "boolean"
+    },
+    "ec2:ModifyTransitGatewayPrefixListReference": {
+      "Blackhole": "boolean",
+      "TransitGatewayAttachmentId": "string"
+    },
+    "ec2:ModifyVerifiedAccessEndpoint": {
+      "Description": "string",
+      "VerifiedAccessGroupId": "string"
+    },
+    "ec2:ModifyVerifiedAccessEndpointPolicy": {
+      "PolicyDocument": "string",
+      "PolicyEnabled": "boolean"
+    },
+    "ec2:ModifyVerifiedAccessGroup": {
+      "Description": "string",
+      "VerifiedAccessInstanceId": "string"
+    },
+    "ec2:ModifyVerifiedAccessGroupPolicy": {
+      "PolicyDocument": "string",
+      "PolicyEnabled": "boolean"
+    },
+    "ec2:ModifyVerifiedAccessInstance": {
+      "CidrEndpointsCustomSubDomain": "string",
+      "Description": "string"
+    },
+    "ec2:ModifyVerifiedAccessTrustProvider": {
+      "Description": "string"
+    },
+    "ec2:ModifyVolume": {
+      "Iops": "integer",
+      "MultiAttachEnabled": "boolean",
+      "Size": "integer",
+      "Throughput": "integer",
+      "TrimOnAttach": "string",
+      "VolumeType": "string"
+    },
+    "ec2:ModifyVolumeAttribute": {
+      "AutoEnableIO.Value": "boolean"
+    },
+    "ec2:ModifyVpcAttribute": {
+      "EnableDnsHostnames.Value": "boolean",
+      "EnableDnsSupport.Value": "boolean",
+      "EnableNetworkAddressUsageMetrics.Value": "boolean"
+    },
+    "ec2:ModifyVpcBlockPublicAccessExclusion": {
+      "InternetGatewayExclusionMode": "string"
+    },
+    "ec2:ModifyVpcEncryptionControl": {
+      "ApiGatewayV2Exclusion": "string",
+      "EgressOnlyInternetGatewayExclusion": "string",
+      "ElasticFileSystemExclusion": "string",
+      "GlobalAcceleratorExclusion": "string",
+      "InternetGatewayExclusion": "string",
+      "LambdaExclusion": "string",
+      "Mode": "string",
+      "NatGatewayExclusion": "string",
+      "VirtualPrivateGatewayExclusion": "string",
+      "VpcLatticeExclusion": "string",
+      "VpcPeeringExclusion": "string"
+    },
+    "ec2:ModifyVpcEndpoint": {
+      "IpAddressType": "string",
+      "PolicyDocument": "string",
+      "PrivateDnsEnabled": "boolean",
+      "ResetPolicy": "boolean"
+    },
+    "ec2:ModifyVpcEndpointServiceConfiguration": {
+      "AcceptanceRequired": "boolean",
+      "PrivateDnsName": "string",
+      "RemovePrivateDnsName": "boolean"
+    },
+    "ec2:ModifyVpcEndpointServicePayerResponsibility": {
+      "PayerResponsibility": "string"
+    },
+    "ec2:ModifyVpcEndpointServicePermissions": {
+      "PermissionType": "string"
+    },
+    "ec2:ModifyVpcTenancy": {
+      "InstanceTenancy": "string"
+    },
+    "ec2:ModifyVpnConnection": {
+      "CustomerGatewayId": "string",
+      "TransitGatewayId": "string",
+      "VpnGatewayId": "string"
+    },
+    "ec2:ModifyVpnConnectionOptions": {
+      "LocalIpv4NetworkCidr": "string",
+      "LocalIpv6NetworkCidr": "string",
+      "RemoteIpv4NetworkCidr": "string",
+      "RemoteIpv6NetworkCidr": "string",
+      "TunnelBandwidth": "string"
+    },
+    "ec2:ModifyVpnTunnelCertificate": {
+      "VpnTunnelOutsideIpAddress": "string"
+    },
+    "ec2:ModifyVpnTunnelOptions": {
+      "PreSharedKeyStorage": "string",
+      "SkipTunnelReplacement": "boolean",
+      "VpnTunnelOutsideIpAddress": "string"
+    },
+    "ec2:ResetAddressAttribute": {
+      "Attribute": "string"
+    },
+    "ec2:ResetFpgaImageAttribute": {
+      "Attribute": "string"
+    },
+    "ec2:ResetImageAttribute": {
+      "Attribute": "string"
+    },
+    "ec2:ResetSnapshotAttribute": {
+      "Attribute": "string"
+    },
     "ecs:CreateExpressGatewayService": {
       "networkConfiguration.subnets.*": "string"
     },
@@ -9225,6 +12491,9 @@
     "lambda:PutFunctionCodeSigningConfig": {
       "CodeSigningConfigArn": "string"
     },
+    "lambda:StopDurableExecutionsByFunction": {
+      "ExecutionStatuses.*": "string"
+    },
     "lambda:UpdateFunctionConfiguration": {
       "Layers.*": "string",
       "VpcConfig.SecurityGroupIds.*": "string",
@@ -9375,6 +12644,9 @@
     "redshift:AuthorizeDataShare": {
       "AllowWrites": "boolean",
       "ConsumerIdentifier": "string"
+    },
+    "redshift:CreateClusterUser": {
+      "DbUser": "string"
     },
     "redshift:DeauthorizeDataShare": {
       "ConsumerIdentifier": "string"
@@ -9845,6 +13117,39 @@
     "sso:UpdateInstance": {
       "NetworkConfiguration.VpceAccessRequired": "boolean"
     },
+    "states:CreateStateMachineAlias": {
+      "name": "string",
+      "routingConfiguration.*.stateMachineVersionArn": "string"
+    },
+    "states:DeleteStateMachineAlias": {
+      "stateMachineAliasArn": "string"
+    },
+    "states:DeleteStateMachineVersion": {
+      "stateMachineVersionArn": "string"
+    },
+    "states:DescribeStateMachine": {
+      "stateMachineArn": "string"
+    },
+    "states:DescribeStateMachineAlias": {
+      "stateMachineAliasArn": "string"
+    },
+    "states:ListExecutions": {
+      "mapRunArn": "string",
+      "stateMachineArn": "string"
+    },
+    "states:ListStateMachineAliases": {
+      "stateMachineArn": "string"
+    },
+    "states:StartExecution": {
+      "stateMachineArn": "string"
+    },
+    "states:StartSyncExecution": {
+      "stateMachineArn": "string"
+    },
+    "states:UpdateStateMachineAlias": {
+      "routingConfiguration.*.stateMachineVersionArn": "string",
+      "stateMachineAliasArn": "string"
+    },
     "sts:AssumeRole": {
       "ExternalId": "string",
       "RoleSessionName": "string",
@@ -9916,9 +13221,50 @@
       ]
     }
   },
+  "memberApis": {
+    "apigateway:CreateAuthorizer": {
+      "authorizerType": [
+        "rest-json/2018-11-29"
+      ],
+      "authorizerUri": [
+        "rest-json/2018-11-29"
+      ]
+    },
+    "apigateway:CreateDomainName": {
+      "domainNameConfigurations.*.endpointType": [
+        "rest-json/2018-11-29"
+      ]
+    },
+    "apigateway:UpdateAuthorizer": {
+      "authorizerType": [
+        "rest-json/2018-11-29"
+      ],
+      "authorizerUri": [
+        "rest-json/2018-11-29"
+      ]
+    },
+    "apigateway:UpdateDomainName": {
+      "domainNameConfigurations.*.endpointType": [
+        "rest-json/2018-11-29"
+      ]
+    }
+  },
   "protocols": {
     "acm:RequestCertificate": "json",
     "acm:UpdateCertificateOptions": "json",
+    "apigateway:CreateApi": "rest-json",
+    "apigateway:CreateAuthorizer": "rest-json",
+    "apigateway:CreateDeployment": "rest-json",
+    "apigateway:CreateDomainName": "rest-json",
+    "apigateway:CreateDomainNameAccessAssociation": "rest-json",
+    "apigateway:CreateRestApi": "rest-json",
+    "apigateway:CreateRoute": "rest-json",
+    "apigateway:CreateRoutingRule": "rest-json",
+    "apigateway:PutMethod": "rest-json",
+    "apigateway:UpdateApi": "rest-json",
+    "apigateway:UpdateAuthorizer": "rest-json",
+    "apigateway:UpdateDomainName": "rest-json",
+    "apigateway:UpdateRoute": "rest-json",
     "appsync:CreateGraphqlApi": "rest-json",
     "aws-marketplace:ListAgreementCancellationRequests": "smithy-rpc-v2-cbor",
     "aws-marketplace:ListAgreementCharges": "smithy-rpc-v2-cbor",
@@ -10054,6 +13400,74 @@
     "connect:UpdatePhoneNumber": "rest-json",
     "dsql:CreateCluster": "rest-json",
     "dsql:UpdateCluster": "rest-json",
+    "ec2:ModifyAddressAttribute": "ec2",
+    "ec2:ModifyApplicationStatusCheck": "ec2",
+    "ec2:ModifyCapacityReservation": "ec2",
+    "ec2:ModifyCapacityReservationFleet": "ec2",
+    "ec2:ModifyClientVpnEndpoint": "ec2",
+    "ec2:ModifyClientVpnEndpointAuthorizationPolicy": "ec2",
+    "ec2:ModifyFleet": "ec2",
+    "ec2:ModifyFpgaImageAttribute": "ec2",
+    "ec2:ModifyHosts": "ec2",
+    "ec2:ModifyImageAttribute": "ec2",
+    "ec2:ModifyInstanceAttribute": "ec2",
+    "ec2:ModifyInstanceConnectEndpoint": "ec2",
+    "ec2:ModifyInstanceCpuOptions": "ec2",
+    "ec2:ModifyInstanceCreditSpecification": "ec2",
+    "ec2:ModifyInstanceEventStartTime": "ec2",
+    "ec2:ModifyInstanceEventWindow": "ec2",
+    "ec2:ModifyInstanceMaintenanceOptions": "ec2",
+    "ec2:ModifyInstanceMetadataOptions": "ec2",
+    "ec2:ModifyInstanceNetworkPerformanceOptions": "ec2",
+    "ec2:ModifyInstancePlacement": "ec2",
+    "ec2:ModifyIpam": "ec2",
+    "ec2:ModifyIpamPool": "ec2",
+    "ec2:ModifyIpamPoolAllocation": "ec2",
+    "ec2:ModifyIpamPrefixListResolver": "ec2",
+    "ec2:ModifyIpamResourceCidr": "ec2",
+    "ec2:ModifyIpamResourceDiscovery": "ec2",
+    "ec2:ModifyIpamRoutingPolicyRegistration": "ec2",
+    "ec2:ModifyIpamScope": "ec2",
+    "ec2:ModifyLaunchTemplate": "ec2",
+    "ec2:ModifyLocalGatewayRoute": "ec2",
+    "ec2:ModifyManagedPrefixList": "ec2",
+    "ec2:ModifyNetworkInterfaceAttribute": "ec2",
+    "ec2:ModifyPrivateDnsNameOptions": "ec2",
+    "ec2:ModifyPublicIpDnsNameOptions": "ec2",
+    "ec2:ModifyReservedInstances": "ec2",
+    "ec2:ModifySnapshotAttribute": "ec2",
+    "ec2:ModifySnapshotTier": "ec2",
+    "ec2:ModifySpotFleetRequest": "ec2",
+    "ec2:ModifySubnetAttribute": "ec2",
+    "ec2:ModifyTrafficMirrorFilterRule": "ec2",
+    "ec2:ModifyTrafficMirrorSession": "ec2",
+    "ec2:ModifyTransitGateway": "ec2",
+    "ec2:ModifyTransitGatewayAttachmentNatConfiguration": "ec2",
+    "ec2:ModifyTransitGatewayPrefixListReference": "ec2",
+    "ec2:ModifyVerifiedAccessEndpoint": "ec2",
+    "ec2:ModifyVerifiedAccessEndpointPolicy": "ec2",
+    "ec2:ModifyVerifiedAccessGroup": "ec2",
+    "ec2:ModifyVerifiedAccessGroupPolicy": "ec2",
+    "ec2:ModifyVerifiedAccessInstance": "ec2",
+    "ec2:ModifyVerifiedAccessTrustProvider": "ec2",
+    "ec2:ModifyVolume": "ec2",
+    "ec2:ModifyVolumeAttribute": "ec2",
+    "ec2:ModifyVpcAttribute": "ec2",
+    "ec2:ModifyVpcBlockPublicAccessExclusion": "ec2",
+    "ec2:ModifyVpcEncryptionControl": "ec2",
+    "ec2:ModifyVpcEndpoint": "ec2",
+    "ec2:ModifyVpcEndpointServiceConfiguration": "ec2",
+    "ec2:ModifyVpcEndpointServicePayerResponsibility": "ec2",
+    "ec2:ModifyVpcEndpointServicePermissions": "ec2",
+    "ec2:ModifyVpcTenancy": "ec2",
+    "ec2:ModifyVpnConnection": "ec2",
+    "ec2:ModifyVpnConnectionOptions": "ec2",
+    "ec2:ModifyVpnTunnelCertificate": "ec2",
+    "ec2:ModifyVpnTunnelOptions": "ec2",
+    "ec2:ResetAddressAttribute": "ec2",
+    "ec2:ResetFpgaImageAttribute": "ec2",
+    "ec2:ResetImageAttribute": "ec2",
+    "ec2:ResetSnapshotAttribute": "ec2",
     "ecs:CreateExpressGatewayService": "json",
     "ecs:CreateService": "json",
     "ecs:CreateTaskSet": "json",
@@ -10164,6 +13578,7 @@
     "lambda:CreateWebFunction": "rest-json",
     "lambda:CreateWebFunctionEndpoint": "rest-json",
     "lambda:PutFunctionCodeSigningConfig": "rest-json",
+    "lambda:StopDurableExecutionsByFunction": "rest-json",
     "lambda:UpdateFunctionConfiguration": "rest-json",
     "lambda:UpdateFunctionUrlConfig": "rest-json",
     "lambda:UpdateWebFunctionEndpoint": "rest-json",
@@ -10207,6 +13622,7 @@
     "redshift-serverless:DeleteRoleAssociation": "json",
     "redshift:AssociateDataShareConsumer": "query",
     "redshift:AuthorizeDataShare": "query",
+    "redshift:CreateClusterUser": "query",
     "redshift:DeauthorizeDataShare": "query",
     "redshift:DisassociateDataShareConsumer": "query",
     "redshift:GetClusterCredentials": "query",
@@ -10326,6 +13742,16 @@
     "ssm:StartChangeRequestExecution": "json",
     "ssm:UpdateResourceDataSync": "json",
     "sso:UpdateInstance": "json",
+    "states:CreateStateMachineAlias": "json",
+    "states:DeleteStateMachineAlias": "json",
+    "states:DeleteStateMachineVersion": "json",
+    "states:DescribeStateMachine": "json",
+    "states:DescribeStateMachineAlias": "json",
+    "states:ListExecutions": "json",
+    "states:ListStateMachineAliases": "json",
+    "states:StartExecution": "json",
+    "states:StartSyncExecution": "json",
+    "states:UpdateStateMachineAlias": "json",
     "sts:AssumeRole": "query",
     "sts:GetScopedCredentials": "query",
     "sts:GetWebIdentityToken": "query",
@@ -10389,6 +13815,16 @@
   },
   "namePrefixes": {
     "kms:RequestAlias": "alias/"
+  },
+  "qualifiers": {
+    "states:StateMachineQualifier": {
+      "type": "statemachine",
+      "names": {
+        "states:CreateStateMachineAlias": [
+          "name"
+        ]
+      }
+    }
   },
   "sameResourceKeys": {
     "kms:ReEncryptFrom": [
@@ -10474,7 +13910,12 @@
     }
   },
   "entryLists": {
-    "events:PutEvents": "Entries"
+    "aws-marketplace:StartChangeSet": "ChangeSet",
+    "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
+    "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
+    "ecs:RegisterTaskDefinition": "containerDefinitions",
+    "events:PutEvents": "Entries",
+    "sagemaker:CreateTrainingJob": "InputDataConfig"
   },
   "arnKeyResources": {
     "bedrock:Converse": {

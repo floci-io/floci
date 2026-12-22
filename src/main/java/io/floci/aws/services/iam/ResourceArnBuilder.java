@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -239,6 +240,15 @@ public class ResourceArnBuilder {
     /** As {@link #requestChecks(String, JsonNode, String, String, String)}, {@code roles} finding the roles it passes. */
     public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
                                                    String accountId, PassedRoleLookups roles) {
+        return requestChecks(operation, SentRequest.json(request), partition, region, accountId, roles);
+    }
+
+    /**
+     * As {@link #requestChecks(String, JsonNode, String, String, String, PassedRoleLookups)}, for a JSON request or a
+     * Query request's form ({@link SentRequest}).
+     */
+    public List<RequestChecks.Check> requestChecks(String operation, SentRequest request, String partition,
+                                                   String region, String accountId, PassedRoleLookups roles) {
         return RequestChecks.of(operation, request, partition, region, accountId,
                 storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles);
     }

@@ -1,0 +1,105 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/permissions.html",
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-control-access-using-iam-policies-to-invoke-api.html",
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-access-control-iam.html",
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-control-access-iam.html",
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-lambda-authorizer-output.html",
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-lambda-authorizer.html",
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-api-lambda-auth.html"
+    ],
+    "fetcher": "tools/aws/fetch_apigateway_invoke_permissions.py",
+    "retrieved": "2026-12-20",
+    "note": "What invoking a REST API method under user authentication needs and the actions its policies hold, what each such action is used for, what invoking an HTTP API route under IAM authorization needs, how a WebSocket API's IAM authorization differs from a REST API's, and what each kind of API's Lambda authorizer returns, copied as the guide's pages give them."
+  },
+  "rest": {
+    "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/permissions.html",
+    "paragraph": "To allow an API caller to invoke the API or refresh its caching, you must create IAM policies that permit a specified API caller to invoke the API method for which user authentication is enabled. The API developer sets the method's authorizationType property to AWS_IAM to require that the caller submit the user's credentials to be authenticated. API Gateway supports Signature Version 4a (SigV4a) and Signature Version 4 (SigV4) to authenticate the user's credentials. For more information, see AWS Signature Version 4. Then, you attach the policy to a user, role, or group.",
+    "verb": "invoke",
+    "authorizationType": "AWS_IAM",
+    "actionsParagraph": "In this IAM permissions policy statement, the IAM Resource element contains a list of deployed API methods identified by given HTTP verbs and API Gateway resource paths. The IAM Action element contains the required API Gateway API executing actions. These actions include execute-api:Invoke or execute-api:InvalidateCache, where execute-api designates the underlying API execution component of API Gateway.",
+    "actions": [
+      "execute-api:Invoke",
+      "execute-api:InvalidateCache"
+    ]
+  },
+  "actionFormat": {
+    "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-control-access-using-iam-policies-to-invoke-api.html",
+    "actions": [
+      {
+        "action": "*",
+        "use": "which represents all of the following actions."
+      },
+      {
+        "action": "Invoke",
+        "use": "used to invoke an API upon a client request."
+      },
+      {
+        "action": "InvalidateCache",
+        "use": "used to invalidate API cache upon a client request."
+      }
+    ]
+  },
+  "http": {
+    "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-access-control-iam.html",
+    "sentence": "API Gateway invokes your API route only if the client has execute-api permission for the route.",
+    "namespace": "execute-api",
+    "resourcePolicies": "Resource policies aren't currently supported for HTTP APIs."
+  },
+  "webSocket": {
+    "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-control-access-iam.html",
+    "paragraph": "IAM authorization in WebSocket APIs is similar to that for REST APIs, with the following exceptions:",
+    "like": "REST APIs",
+    "actions": {
+      "item": "The execute-api action supports ManageConnections in addition to existing actions (Invoke, InvalidateCache). ManageConnections controls access to the @connections API.",
+      "namespace": "execute-api",
+      "added": "ManageConnections",
+      "existing": [
+        "Invoke",
+        "InvalidateCache"
+      ]
+    },
+    "routeFormat": {
+      "item": "WebSocket routes use a different ARN format:",
+      "format": "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/{route-key}"
+    },
+    "connectionsFormat": {
+      "item": "The @connections API uses the same ARN format as REST APIs:",
+      "format": "arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/POST/@connections"
+    },
+    "signing": "When you use IAM authorization, you must sign requests with Signature Version 4 (SigV4)."
+  },
+  "lambdaAuthorizers": {
+    "rest": {
+      "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-lambda-authorizer-output.html",
+      "sentence": "a policy statement specifies whether to allow or deny (Effect) the API Gateway execution service to invoke (Action) the specified API method (Resource).",
+      "verb": "invoke",
+      "exampleActions": [
+        "execute-api:Invoke"
+      ]
+    },
+    "http": {
+      "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-lambda-authorizer.html",
+      "sentence": "If you choose the 1.0 format version, Lambda authorizers must return an IAM policy that allows or denies access to your API route.",
+      "formatVersion": "1.0",
+      "exampleActions": [
+        "execute-api:Invoke"
+      ]
+    },
+    "webSocket": {
+      "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-api-lambda-auth.html",
+      "paragraph": "A Lambda authorizer function in WebSocket APIs is similar to that for REST APIs, with the following exceptions:",
+      "like": "REST APIs",
+      "exceptions": [
+        "You can only use a Lambda authorizer function for the $connect route.",
+        "You cannot use path variables (event.pathParameters), because the path is fixed.",
+        "event.methodArn is different from its REST API equivalent, because it has no HTTP method. In the case of $connect, methodArn ends with \"$connect\": arn:aws:execute-api:{region}:{account-id}:{api-id}/{stage-name}/$connect",
+        "The context variables in event.requestContext are different from those for REST APIs."
+      ],
+      "exampleActions": [
+        "execute-api:Invoke"
+      ]
+    }
+  }
+}

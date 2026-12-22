@@ -600,7 +600,7 @@ check is `NotAuthorizedException`.
 
 | Action | Description |
 |--------|-------------|
-| ListUsers | Lists users stored in a user pool, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `PaginationToken` while more remain. `Filter` matches one attribute with `=` or `^=`: `status` is the user's enabled flag (`Enabled` or `Disabled`, case-sensitive), and `cognito:user_status` matches its value case-insensitively. |
+| ListUsers | Lists users stored in a user pool, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `PaginationToken` while more remain. `Filter` matches one attribute with `=` or `^=`: `status` is the user's enabled flag (`Enabled` or `Disabled`, case-sensitive), and `cognito:user_status` matches its value case-insensitively. `AttributesToGet` limits each user's `Attributes` to the names it lists (`sub` included only when listed); omitted or empty, every attribute is returned. |
 
 ## Supported AuthFlow Values
 

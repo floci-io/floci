@@ -62,6 +62,47 @@ class IamViaServiceContextTest {
     }
 
     @Test
+    void aRequestThroughAVpcEndpointCarriesItsKeysForTheServicesSupportingThemAndNoSourceIp() {
+        RequestEndpoint endpoint = new RequestEndpoint("vpce-0123456789abcdef0", "vpc-0a1b2c3d",
+                "arn:aws:ec2:us-east-1:111111111111:vpc/vpc-0a1b2c3d", "10.0.1.15", "111111111111", "o-a1b2c3d4e5",
+                "o-a1b2c3d4e5/r-ab12/", null);
+        RequestConnection connection = new RequestConnection("192.0.2.10", true, Map.of()).through(endpoint);
+
+        Map<String, List<String>> context = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(context, connection, "s3:GetObject");
+        assertFalse(context.containsKey("aws:SourceIp"));
+        assertEquals(List.of("true"), context.get("aws:SecureTransport"));
+        assertEquals(List.of("vpce-0123456789abcdef0"), context.get("aws:SourceVpce"));
+        assertEquals(List.of("vpc-0a1b2c3d"), context.get("aws:SourceVpc"));
+        assertEquals(List.of("arn:aws:ec2:us-east-1:111111111111:vpc/vpc-0a1b2c3d"),
+                context.get("aws:SourceVpcArn"));
+        assertEquals(List.of("10.0.1.15"), context.get("aws:VpcSourceIp"));
+        assertEquals(List.of("111111111111"), context.get("aws:VpceAccount"));
+        assertEquals(List.of("o-a1b2c3d4e5"), context.get("aws:VpceOrgID"));
+        assertEquals(List.of("o-a1b2c3d4e5/r-ab12/"), context.get("aws:VpceOrgPaths"));
+
+        // The guide lists the services supporting aws:SourceVpcArn, and excepts iam:PassRole from IAM's.
+        Map<String, List<String>> passRole = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(passRole, connection, "iam:PassRole");
+        assertFalse(passRole.containsKey("aws:SourceVpcArn"));
+        assertEquals(List.of("vpce-0123456789abcdef0"), passRole.get("aws:SourceVpce"));
+
+        Map<String, List<String>> direct = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(direct, new RequestConnection("192.0.2.10", true, Map.of()),
+                "s3:GetObject");
+        assertEquals(List.of("192.0.2.10"), direct.get("aws:SourceIp"));
+        assertFalse(direct.containsKey("aws:SourceVpce"));
+    }
+
+    @Test
+    void anEndpointCreatedWithNoPolicyHasTheDefaultOne() {
+        RequestEndpoint endpoint = new RequestEndpoint("vpce-1", "vpc-1", null, null, "111111111111", null, null, " ");
+        assertEquals(IamGlobalConditionKeys.defaultEndpointPolicy(), endpoint.policy());
+        assertEquals("{}", new RequestEndpoint("vpce-1", "vpc-1", null, null, "111111111111", null, null, "{}")
+                .policy());
+    }
+
+    @Test
     void aCallCarriesTheValuesTheGuideGivesADirectOrAForwardedOne() {
         assertEquals("false", IamGlobalConditionKeys.directCallValues().get("aws:ViaAWSService"));
         assertEquals("true", IamGlobalConditionKeys.forwardedCallValues().get("aws:ViaAWSService"));

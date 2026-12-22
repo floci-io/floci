@@ -33,7 +33,8 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                                  String licenseModel,
                                  Integer iops,
                                  Integer storageThroughput,
-                                 String performanceInsightsKmsKeyId) {
+                                 String performanceInsightsKmsKeyId,
+                                 String databaseInsightsMode) {
     public DbInstanceSettings(Boolean storageEncrypted, String kmsKeyId, Integer backupRetentionPeriod,
                               String preferredBackupWindow, String preferredMaintenanceWindow,
                               Boolean copyTagsToSnapshot, Integer monitoringInterval, String monitoringRoleArn,
@@ -46,7 +47,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 preferredMaintenanceWindow, copyTagsToSnapshot, monitoringInterval, monitoringRoleArn,
                 performanceInsightsEnabled, performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
-                caCertificateIdentifier, licenseModel, iops, storageThroughput, null);
+                caCertificateIdentifier, licenseModel, iops, storageThroughput, null, null);
     }
 
     public DbInstanceSettings(Boolean storageEncrypted, String kmsKeyId, Integer backupRetentionPeriod,
@@ -126,6 +127,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
      * of a window given alone comes from the instance or from a default.
      */
     public void validate() {
+        DbClusterMonitoringSettings.validateMode(databaseInsightsMode);
         if (kmsKeyId != null && !kmsKeyId.isBlank() && !Boolean.TRUE.equals(storageEncrypted)) {
             throw new AwsException("InvalidParameterCombination",
                     "You must enable StorageEncrypted when you specify KmsKeyId", 400);
@@ -222,7 +224,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
-                caCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId);
+                caCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId, databaseInsightsMode);
     }
 
     public DbInstanceSettings withKmsKeyId(String resolvedKmsKeyId) {
@@ -231,7 +233,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
-                caCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId);
+                caCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId, databaseInsightsMode);
     }
 
     /** The same settings with the Performance Insights key the service resolved to a key ARN. */
@@ -241,7 +243,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
-                caCertificateIdentifier, licenseModel, iops, storageThroughput, resolvedKeyId);
+                caCertificateIdentifier, licenseModel, iops, storageThroughput, resolvedKeyId, databaseInsightsMode);
     }
 
     public DbInstanceSettings withStorageType(String resolvedStorageType) {
@@ -250,7 +252,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, resolvedStorageType,
-                caCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId);
+                caCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId, databaseInsightsMode);
     }
 
     /** The same settings with the CA certificate the service resolved. */
@@ -260,7 +262,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
-                resolvedCaCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId);
+                resolvedCaCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId, databaseInsightsMode);
     }
 
     /** Create's documented default: "io1, if the Iops parameter is specified". */
@@ -299,6 +301,9 @@ public record DbInstanceSettings(Boolean storageEncrypted,
         }
         if (monitoringRoleArn != null && !monitoringRoleArn.isBlank()) {
             instance.setMonitoringRoleArn(monitoringRoleArn);
+        }
+        if (databaseInsightsMode != null) {
+            instance.setDatabaseInsightsMode(databaseInsightsMode);
         }
         if (performanceInsightsEnabled != null) {
             instance.setPerformanceInsightsEnabled(performanceInsightsEnabled);

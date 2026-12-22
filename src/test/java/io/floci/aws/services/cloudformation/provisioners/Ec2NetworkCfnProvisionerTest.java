@@ -178,7 +178,7 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void subnetSetsItsIdAndTheThreeAttributesAndAppliesMapPublicIpOnLaunch() {
-        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", "us-east-1a")).thenReturn(subnet());
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", "us-east-1a", null)).thenReturn(subnet());
         ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
                 .put("AvailabilityZone", "us-east-1a").put("MapPublicIpOnLaunch", true);
         StackResource r = resource("AWS::EC2::Subnet", "Subnet");
@@ -186,14 +186,14 @@ class Ec2NetworkCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals(SUBNET_ID, r.getPhysicalId());
-        assertEquals(Set.of("SubnetId", "VpcId", "AvailabilityZone"), r.getAttributes().keySet());
+        assertEquals(Set.of("SubnetId", "VpcId", "AvailabilityZone", "AvailabilityZoneId"), r.getAttributes().keySet());
         assertEquals("us-east-1a", r.getAttributes().get("AvailabilityZone"));
         verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "mapPublicIpOnLaunch", "true");
     }
 
     @Test
     void subnetWithoutMapPublicIpOnLaunchLeavesTheAttributeAlone() {
-        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull())).thenReturn(subnet());
+        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull(), isNull())).thenReturn(subnet());
 
         provisioner.provision(resource("AWS::EC2::Subnet", "Subnet"),
                 mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24"), ctx());
@@ -448,9 +448,9 @@ class Ec2NetworkCfnProvisionerTest {
         ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
                 .put("AvailabilityZone", "us-east-1a").put("MapPublicIpOnLaunch", false);
 
-        provisioner.provision(r, props, ctx(SUBNET_ID));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(SUBNET_ID));
 
-        verify(ec2, never()).createSubnet(any(), any(), any(), any());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
         verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "mapPublicIpOnLaunch", "false");
         assertEquals(SUBNET_ID, r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
@@ -486,9 +486,9 @@ class Ec2NetworkCfnProvisionerTest {
         StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
         ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.9/24");
 
-        provisioner.provision(r, props, ctx(SUBNET_ID));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(SUBNET_ID));
 
-        verify(ec2, never()).createSubnet(any(), any(), any(), any());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
         assertEquals(SUBNET_ID, r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
@@ -503,9 +503,9 @@ class Ec2NetworkCfnProvisionerTest {
         ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.9/24")
                 .put("MapPublicIpOnLaunch", true);
 
-        provisioner.provision(r, props, ctx(SUBNET_ID));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(SUBNET_ID));
 
-        verify(ec2, never()).createSubnet(any(), any(), any(), any());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
         assertEquals(SUBNET_ID, r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
@@ -517,11 +517,11 @@ class Ec2NetworkCfnProvisionerTest {
         when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
         Subnet replacement = subnet();
         replacement.setSubnetId("subnet-replacement");
-        when(ec2.createSubnet(REGION, VPC_ID, "10.0.2.0/24", "us-east-1a")).thenReturn(replacement);
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.2.0/24", "us-east-1a", null)).thenReturn(replacement);
         StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
         ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.2.0/24").put("AvailabilityZone", "us-east-1a");
 
-        provisioner.provision(r, props, ctx(SUBNET_ID));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(SUBNET_ID));
 
         assertEquals("subnet-replacement", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -531,10 +531,75 @@ class Ec2NetworkCfnProvisionerTest {
     }
 
     @Test
+    void aSubnetDeclaredByAvailabilityZoneIdIsCreatedInThatZone() {
+        Subnet created = subnet();
+        created.setAvailabilityZone("us-east-1b");
+        created.setAvailabilityZoneId("use1-az2");
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", null, "use1-az2")).thenReturn(created);
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZoneId", "use1-az2");
+        StackResource r = resource("AWS::EC2::Subnet", "Subnet");
+
+        provisioner.provision(r, props, ctx());
+
+        assertEquals("us-east-1b", r.getAttributes().get("AvailabilityZone"));
+        assertEquals("use1-az2", r.getAttributes().get("AvailabilityZoneId"));
+        verify(ec2).createSubnet(REGION, VPC_ID, "10.0.1.0/24", null, "use1-az2");
+    }
+
+    @Test
+    void aSubnetWithAChangedAvailabilityZoneIdIsReplaced() {
+        Subnet current = subnet();
+        current.setAvailabilityZoneId("use1-az1");
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        Subnet replacement = subnet();
+        replacement.setSubnetId("subnet-replacement");
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", null, "use1-az2")).thenReturn(replacement);
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZoneId", "use1-az2");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(SUBNET_ID));
+
+        assertEquals("subnet-replacement", r.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void aSubnetWithABlankAvailabilityZoneIdIsKept() {
+        Subnet current = subnet();
+        current.setAvailabilityZoneId("use1-az1");
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZoneId", "");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(SUBNET_ID));
+
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void aSubnetWithTheSameAvailabilityZoneIdIsKept() {
+        Subnet current = subnet();
+        current.setAvailabilityZoneId("use1-az1");
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZoneId", "use1-az1");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(SUBNET_ID));
+
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
     void aSubnetGoneOutOfBandIsCreatedAnew() {
         when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of()))
                 .thenThrow(new AwsException("InvalidSubnetID.NotFound", "gone", 400));
-        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", null)).thenReturn(subnet());
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", null, null)).thenReturn(subnet());
         StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of());
 
         provisioner.provision(r, mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24"), ctx(SUBNET_ID));
@@ -574,7 +639,7 @@ class Ec2NetworkCfnProvisionerTest {
         when(ec2.createRouteTable(REGION, "vpc-other")).thenReturn(replacement);
         StackResource r = prior("AWS::EC2::RouteTable", "Rtb", RTB_ID, Map.of("RouteTableId", RTB_ID));
 
-        provisioner.provision(r, mapper.createObjectNode().put("VpcId", "vpc-other"), ctx(RTB_ID));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, mapper.createObjectNode().put("VpcId", "vpc-other"), ctx(RTB_ID));
 
         assertEquals("rtb-replacement", r.getPhysicalId());
         assertEquals(RTB_ID, provisioner.updateCleanupPhysicalId(r));
@@ -597,7 +662,8 @@ class Ec2NetworkCfnProvisionerTest {
         NatGateway replacement = natGateway("nat-replacement");
         when(ec2.createNatGateway(REGION, "subnet-other", ALLOC_ID, "public", null, List.of(), List.of(), null, List.of())).thenReturn(replacement);
         StackResource moved = prior("AWS::EC2::NatGateway", "Nat", NAT_ID, Map.of("NatGatewayId", NAT_ID));
-        provisioner.provision(moved, mapper.createObjectNode().put("SubnetId", "subnet-other").put("AllocationId", ALLOC_ID), ctx(NAT_ID));
+        moved = ProvisionContexts.provisionUpdate(provisioner, moved,
+                mapper.createObjectNode().put("SubnetId", "subnet-other").put("AllocationId", ALLOC_ID), ctx(NAT_ID));
         assertEquals("nat-replacement", moved.getPhysicalId());
         assertEquals(NAT_ID, provisioner.updateCleanupPhysicalId(moved));
     }
@@ -635,7 +701,8 @@ class Ec2NetworkCfnProvisionerTest {
         replacement.setRouteTableAssociationId("rtbassoc-replacement");
         when(ec2.associateRouteTable(REGION, RTB_ID, "subnet-other")).thenReturn(replacement);
         StackResource moved = prior("AWS::EC2::SubnetRouteTableAssociation", "Assoc", ASSOC_ID, Map.of("Id", ASSOC_ID));
-        provisioner.provision(moved, mapper.createObjectNode().put("RouteTableId", RTB_ID).put("SubnetId", "subnet-other"), ctx(ASSOC_ID));
+        moved = ProvisionContexts.provisionUpdate(provisioner, moved,
+                mapper.createObjectNode().put("RouteTableId", RTB_ID).put("SubnetId", "subnet-other"), ctx(ASSOC_ID));
         assertEquals("rtbassoc-replacement", moved.getPhysicalId());
         assertEquals(ASSOC_ID, provisioner.updateCleanupPhysicalId(moved));
         provisioner.completeUpdate(moved);
@@ -708,7 +775,7 @@ class Ec2NetworkCfnProvisionerTest {
         StackResource r = prior("AWS::EC2::Route", "Default", RTB_ID + "|0.0.0.0/0", Map.of("CidrBlock", "0.0.0.0/0"));
         ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID).put("DestinationCidrBlock", "10.1.0.0/16").put("GatewayId", IGW_ID);
 
-        provisioner.provision(r, props, ctx(RTB_ID + "|0.0.0.0/0"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(RTB_ID + "|0.0.0.0/0"));
 
         verify(ec2).createRoute(REGION, RTB_ID, "10.1.0.0/16", null, null, IGW_ID, null, null, null, null, null, null);
         assertEquals(RTB_ID + "|10.1.0.0/16", r.getPhysicalId());
@@ -755,7 +822,7 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void tagsAreWrittenOnCreateForEveryTaggableType() {
-        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull())).thenReturn(subnet());
+        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull(), isNull())).thenReturn(subnet());
         RouteTable rt = new RouteTable();
         rt.setRouteTableId(RTB_ID);
         when(ec2.createRouteTable(REGION, VPC_ID)).thenReturn(rt);
@@ -1107,7 +1174,7 @@ class Ec2NetworkCfnProvisionerTest {
         when(ec2.createNatGateway(REGION, SUBNET_ID, null, "private", "10.0.1.60", List.of(), List.of(), null, List.of()))
                 .thenReturn(natGateway("nat-replacement", "eni-0fedcba9876543210", "10.0.1.60"));
         StackResource moved = prior("AWS::EC2::NatGateway", "Nat", NAT_ID, Map.of("NatGatewayId", NAT_ID));
-        provisioner.provision(moved, privateNat.deepCopy().put("PrivateIpAddress", "10.0.1.60"), ctx(NAT_ID));
+        moved = ProvisionContexts.provisionUpdate(provisioner, moved, privateNat.deepCopy().put("PrivateIpAddress", "10.0.1.60"), ctx(NAT_ID));
         assertEquals("nat-replacement", moved.getPhysicalId());
         assertEquals(NAT_ID, provisioner.updateCleanupPhysicalId(moved));
     }
@@ -1124,7 +1191,8 @@ class Ec2NetworkCfnProvisionerTest {
         StackResource r = prior("AWS::EC2::NatGateway", "Nat", NAT_ID,
                 Map.of("NatGatewayId", NAT_ID, "EniId", "eni-0123456789abcdef0"));
 
-        provisioner.provision(r, mapper.createObjectNode().put("SubnetId", SUBNET_ID).put("ConnectivityType", "private"), ctx(NAT_ID));
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                mapper.createObjectNode().put("SubnetId", SUBNET_ID).put("ConnectivityType", "private"), ctx(NAT_ID));
 
         assertEquals("nat-private", r.getPhysicalId());
         assertEquals(NAT_ID, provisioner.updateCleanupPhysicalId(r));
@@ -1477,7 +1545,7 @@ class Ec2NetworkCfnProvisionerTest {
             assertEquals("ValidationError", e.getErrorCode());
             assertEquals(c.expected(), e.getMessage());
         }
-        verify(ec2, never()).createSubnet(any(), any(), any(), any());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
         verify(ec2, never()).createRouteTable(any(), any());
         verify(ec2, never()).associateRouteTable(any(), any(), any());
         verify(ec2, never()).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
@@ -1512,7 +1580,7 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void aFailedStepAfterACreateDeletesWhatWasJustCreatedAndPropagates() {
-        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull())).thenReturn(subnet());
+        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull(), isNull())).thenReturn(subnet());
         RouteTable rt = new RouteTable();
         rt.setRouteTableId(RTB_ID);
         when(ec2.createRouteTable(REGION, VPC_ID)).thenReturn(rt);
@@ -1542,7 +1610,7 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void aSuccessfulCreateLeavesNoRollbackOwnedMarker() {
-        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull())).thenReturn(subnet());
+        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull(), isNull())).thenReturn(subnet());
         StackResource r = resource("AWS::EC2::Subnet", "Subnet");
 
         provisioner.provision(r, withTags(mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24"), "k", "v"), ctx());
@@ -1553,7 +1621,7 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void aFailedUndoOfACreateLeavesTheEntityRollbackOwnedAndReportsTheReason() {
-        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull())).thenReturn(subnet());
+        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull(), isNull())).thenReturn(subnet());
         doThrow(new AwsException("TagLimitExceeded", "too many tags", 400)).when(ec2).createTags(any(), any(), any());
         doThrow(new AwsException("DependencyViolation", "in use", 400)).when(ec2).deleteSubnet(REGION, SUBNET_ID);
         StackResource r = resource("AWS::EC2::Subnet", "Subnet");
@@ -1575,7 +1643,7 @@ class Ec2NetworkCfnProvisionerTest {
         when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
         Subnet replacement = subnet();
         replacement.setSubnetId("subnet-replacement");
-        when(ec2.createSubnet(REGION, VPC_ID, "10.0.2.0/24", "us-east-1a")).thenReturn(replacement);
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.2.0/24", "us-east-1a", null)).thenReturn(replacement);
         doThrow(new AwsException("TagLimitExceeded", "too many tags", 400)).when(ec2).createTags(any(), any(), any());
         doThrow(new AwsException("DependencyViolation", "in use", 400)).when(ec2).deleteSubnet(REGION, "subnet-replacement");
         StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
@@ -1595,7 +1663,7 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void aFreshCreateThatCouldNotBeRemovedRecordsNoCleanupEntry() {
-        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull())).thenReturn(subnet());
+        when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull(), isNull())).thenReturn(subnet());
         doThrow(new AwsException("TagLimitExceeded", "too many tags", 400)).when(ec2).createTags(any(), any(), any());
         doThrow(new AwsException("DependencyViolation", "in use", 400)).when(ec2).deleteSubnet(REGION, SUBNET_ID);
         StackResource r = resource("AWS::EC2::Subnet", "Subnet");
@@ -2009,7 +2077,7 @@ class Ec2NetworkCfnProvisionerTest {
                 .thenReturn(prefixList(1, 2, OFFICE));
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", "pl-gone", Map.of("PrefixListId", "pl-gone"));
 
-        provisioner.provision(r, prefixListProps(2, "192.0.2.0/24", "office"), ctx("pl-gone"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, prefixListProps(2, "192.0.2.0/24", "office"), ctx("pl-gone"));
 
         assertEquals(PREFIX_LIST_ID, r.getPhysicalId());
         assertEquals("pl-gone", provisioner.updateCleanupPhysicalId(r));
@@ -2076,7 +2144,7 @@ class Ec2NetworkCfnProvisionerTest {
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", "Firewall-1a2b3c4d",
                 Map.of("Arn", "arn:aws:stub:::Firewall"));
 
-        provisioner.provision(r, prefixListProps(2, "192.0.2.0/24", "office"), ctx("Firewall-1a2b3c4d"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, prefixListProps(2, "192.0.2.0/24", "office"), ctx("Firewall-1a2b3c4d"));
 
         assertEquals(PREFIX_LIST_ID, r.getPhysicalId());
         assertTrue(provisioner.rollbackUpdate(r));

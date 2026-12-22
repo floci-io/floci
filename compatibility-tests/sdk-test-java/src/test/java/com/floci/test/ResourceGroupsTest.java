@@ -5,11 +5,20 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.CapacityReservation;
 import software.amazon.awssdk.services.resourcegroups.ResourceGroupsClient;
+import software.amazon.awssdk.services.resourcegroups.model.BadRequestException;
+import software.amazon.awssdk.services.resourcegroups.model.CreateGroupResponse;
 import software.amazon.awssdk.services.resourcegroups.model.GroupConfigurationItem;
 import software.amazon.awssdk.services.resourcegroups.model.GroupConfigurationParameter;
+import software.amazon.awssdk.services.resourcegroups.model.GroupFilter;
+import software.amazon.awssdk.services.resourcegroups.model.GroupFilterName;
+import software.amazon.awssdk.services.resourcegroups.model.GroupIdentifier;
 import software.amazon.awssdk.services.resourcegroups.model.GroupResourcesResponse;
 import software.amazon.awssdk.services.resourcegroups.model.ListGroupResourcesResponse;
 import software.amazon.awssdk.services.resourcegroups.model.NotFoundException;
+import software.amazon.awssdk.services.resourcegroups.model.QueryType;
+import software.amazon.awssdk.services.resourcegroups.model.ResourceIdentifier;
+import software.amazon.awssdk.services.resourcegroups.model.ResourceQuery;
+import software.amazon.awssdk.services.sqs.SqsClient;
 
 import java.util.List;
 import java.util.Map;
@@ -17,8 +26,56 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@DisplayName("Resource Groups capacity reservation pools through the AWS SDK")
+@DisplayName("Resource Groups through the AWS SDK")
 class ResourceGroupsTest {
+    @Test
+    @DisplayName("Create a tag-query group, list it and resolve the resources its tags match")
+    void tagQueryGroupLifecycle() {
+        try (ResourceGroupsClient groups = TestFixtures.resourceGroupsClient();
+                SqsClient sqs = TestFixtures.sqsClient()) {
+            String name = TestFixtures.uniqueName("tag-group");
+            String value = TestFixtures.uniqueName("value");
+            String queueUrl = sqs.createQueue(request -> request.queueName(TestFixtures.uniqueName("tag-group-queue"))
+                    .tags(Map.of("rg-compat", value))).queueUrl();
+            String query = "{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],"
+                    + "\"TagFilters\":[{\"Key\":\"rg-compat\",\"Values\":[\"" + value + "\"]}]}";
+            try {
+                String queueArn = sqs.getQueueAttributes(request -> request.queueUrl(queueUrl)
+                        .attributeNamesWithStrings("QueueArn")).attributesAsStrings().get("QueueArn");
+                CreateGroupResponse created = groups.createGroup(request -> request.name(name)
+                        .description("compat tag group")
+                        .resourceQuery(ResourceQuery.builder().type(QueryType.TAG_FILTERS_1_0).query(query).build()));
+                String arn = created.group().groupArn();
+                try {
+                    assertThat(created.resourceQuery().type()).isEqualTo(QueryType.TAG_FILTERS_1_0);
+                    assertThat(created.resourceQuery().query()).isEqualTo(query);
+                    assertThat(groups.getGroupQuery(request -> request.group(arn)).groupQuery().resourceQuery().query())
+                            .isEqualTo(query);
+                    assertThat(groups.listGroupsPaginator(request -> request.maxResults(1)).stream()
+                            .flatMap(page -> page.groupIdentifiers().stream()))
+                            .filteredOn(identifier -> identifier.groupName().equals(name))
+                            .singleElement().extracting(GroupIdentifier::groupArn, GroupIdentifier::description)
+                            .containsExactly(arn, "compat tag group");
+                    assertThat(groups.listGroups(request -> request.filters(GroupFilter.builder()
+                            .name(GroupFilterName.CONFIGURATION_TYPE).values("AWS::EC2::CapacityReservationPool")
+                            .build())).groupIdentifiers()).extracting(GroupIdentifier::groupName)
+                            .doesNotContain(name);
+                    assertThat(groups.listGroupResources(request -> request.group(arn)).resourceIdentifiers())
+                            .extracting(ResourceIdentifier::resourceArn).containsExactly(queueArn);
+                    assertThatThrownBy(() -> groups.groupResources(request -> request.group(arn)
+                            .resourceArns(queueArn))).isInstanceOf(BadRequestException.class);
+                } finally {
+                    groups.deleteGroup(request -> request.group(arn));
+                }
+                assertThat(groups.listGroupsPaginator(request -> request.maxResults(50)).stream()
+                        .flatMap(page -> page.groupIdentifiers().stream()))
+                        .extracting(GroupIdentifier::groupName).doesNotContain(name);
+            } finally {
+                sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            }
+        }
+    }
+
     @Test
     @DisplayName("Store verified membership and delete only the group")
     void capacityPoolLifecycle() {

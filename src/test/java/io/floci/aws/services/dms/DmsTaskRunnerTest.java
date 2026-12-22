@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayDeque;
@@ -308,7 +309,7 @@ class DmsTaskRunnerTest {
             DmsTaskRunner.Submission run = new DmsTaskRunner.Submission(ACCOUNT_ID, REGION,
                     REGION + "::" + task.substring(task.lastIndexOf(':') + 1),
                     task, "full-load", mapper.createObjectNode(), mapper.createObjectNode(), null, null, null, null,
-                    List.of());
+                    List.of(), Set.of());
             // The run has chosen its outcome, and a stop arrives before it is recorded.
             service.journal().running(run, () -> true);
             assertEquals("stopping", service.stopReplicationTask(arnRequest(task), REGION).getAttributes()
@@ -425,6 +426,32 @@ class DmsTaskRunnerTest {
     }
 
     @Test
+    void resumeProcessingWithChangedTransformationRulesIsRefused() {
+        String task = createTask("renamed", "full-load", sourceArn, mappingsRenaming("orders", "purchases"));
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+            throw new IllegalStateException("source went away");
+        };
+        start(task, "start-replication");
+        runQueued();
+
+        start(task, "resume-processing");
+        assertEquals("starting", status(task));
+        runQueued();
+
+        service.modifyReplicationTask(arnRequest(task).put("TableMappings", mappingsRenaming("orders", "sales")),
+                REGION);
+        AwsException error = assertThrows(AwsException.class, () -> start(task, "resume-processing"));
+        assertEquals("InvalidResourceStateFault", error.getErrorCode());
+        assertThat(error.getMessage(), containsString("transformation rules"));
+        assertThat(error.getMessage(), containsString("reload-target"));
+
+        script = run -> { };
+        assertEquals("starting", start(task, "reload-target").getAttributes().path("Status").asString());
+    }
+
+    @Test
     void reloadTargetStartsAfresh() {
         String task = createTask("reload", "full-load", sourceArn);
         script = run -> {
@@ -441,6 +468,300 @@ class DmsTaskRunnerTest {
         assertEquals(Set.of(), completedSeen.get(1));
         assertTrue(tableStatistics(task, null).isEmpty());
         assertEquals(0, stats(task).path("TablesLoaded").asInt());
+    }
+
+    @Test
+    void reloadAskedDuringTheFullLoadLoadsTheTablesAgainAfterIt() {
+        String task = createTask("reload-during", "full-load", sourceArn);
+        List<Boolean> customersSelected = new ArrayList<>();
+        script = run -> {
+            customersSelected.add(run.tableMappings().selects("app", "customers", false));
+            if (completedSeen.size() == 1) {
+                run.tableLoading(ORDERS);
+                run.tableCompleted(ORDERS, 10);
+                run.tableLoading(CUSTOMERS);
+                assertEquals(task, service.reloadTables(reloadRequest(task, ORDERS), REGION));
+                ObjectNode orders = tableStatistics(task, filter("table-name", "orders")).getFirst();
+                assertEquals("Table is being reloaded", orders.path("TableState").asString());
+                assertTrue(orders.path("FullLoadReloaded").asBoolean());
+                assertEquals(2, stats(task).path("TablesLoading").asInt());
+                run.tableCompleted(CUSTOMERS, 4);
+            } else {
+                run.tableLoading(ORDERS);
+                assertEquals("Table is being reloaded",
+                        tableStatistics(task, filter("table-name", "orders")).getFirst().path("TableState")
+                                .asString());
+                run.tableCompleted(ORDERS, 12);
+            }
+        };
+
+        start(task, "start-replication");
+        runQueued();
+
+        assertEquals(List.of(Set.of(), Set.of()), completedSeen);
+        assertEquals(List.of(true, false), customersSelected);
+        assertEquals("stopped", status(task));
+        assertEquals("Stop Reason FULL_LOAD_ONLY_FINISHED", task(task).path("StopReason").asString());
+        ObjectNode orders = tableStatistics(task, filter("table-name", "orders")).getFirst();
+        assertEquals("Table completed", orders.path("TableState").asString());
+        assertEquals(12L, orders.path("FullLoadRows").asLong());
+        assertTrue(orders.path("FullLoadReloaded").asBoolean());
+        assertFalse(tableStatistics(task, filter("table-name", "customers")).getFirst().path("FullLoadReloaded")
+                .asBoolean());
+        assertEquals(2, stats(task).path("TablesLoaded").asInt());
+        assertEquals(0, stats(task).path("TablesLoading").asInt());
+    }
+
+    @Test
+    void reloadOfARunningCdcTaskAfterItsFullLoadRunsAPassOfItsOwn() {
+        String task = createTask("reload-after", "full-load-and-cdc", sourceArn);
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+            run.tableLoading(CUSTOMERS);
+            run.tableCompleted(CUSTOMERS, 4);
+        };
+        start(task, "start-replication");
+        runQueued();
+        assertEquals("running", status(task));
+
+        script = run -> {
+            assertFalse(run.tableMappings().selects("app", "orders", false));
+            run.tableLoading(CUSTOMERS);
+            run.tableCompleted(CUSTOMERS, 6);
+        };
+        service.reloadTables(reloadRequest(task, CUSTOMERS), REGION);
+        assertEquals("Table is being reloaded",
+                tableStatistics(task, filter("table-name", "customers")).getFirst().path("TableState").asString());
+        assertEquals(1, stats(task).path("TablesLoading").asInt());
+        assertEquals(1, stats(task).path("TablesLoaded").asInt());
+        runQueued();
+
+        assertEquals(Set.of(), completedSeen.get(1));
+        assertEquals("running", status(task));
+        ObjectNode customers = tableStatistics(task, filter("table-name", "customers")).getFirst();
+        assertEquals("Table completed", customers.path("TableState").asString());
+        assertEquals(6L, customers.path("FullLoadRows").asLong());
+        assertEquals(2, stats(task).path("TablesLoaded").asInt());
+    }
+
+    @Test
+    void stopBeforeAReloadIsLoadedCancelsTheTable() {
+        String task = createTask("reload-stop", "full-load", sourceArn);
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+            service.reloadTables(reloadRequest(task, ORDERS), REGION);
+            service.stopReplicationTask(arnRequest(task), REGION);
+        };
+
+        start(task, "start-replication");
+        runQueued();
+
+        assertEquals(1, completedSeen.size());
+        assertEquals("stopped", status(task));
+        assertEquals("Stop Reason NORMAL", task(task).path("StopReason").asString());
+        assertEquals("Table cancelled", tableStatistics(task, null).getFirst().path("TableState").asString());
+        assertEquals(0, stats(task).path("TablesLoading").asInt());
+    }
+
+    @Test
+    void restartResumesAnInterruptedReload() {
+        String task = createTask("reload-restart", "full-load-and-cdc", sourceArn);
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+        };
+        start(task, "start-replication");
+        runQueued();
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        queued.clear();
+
+        restart();
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 11);
+        };
+        service.resumeInterruptedTasks();
+        runQueued();
+
+        assertEquals(Set.of(), completedSeen.getLast());
+        assertEquals("running", status(task));
+        ObjectNode orders = tableStatistics(task, null).getFirst();
+        assertEquals("Table completed", orders.path("TableState").asString());
+        assertEquals(11L, orders.path("FullLoadRows").asLong());
+    }
+
+    @Test
+    void reloadTablesIsValidatedAndNeedsARunningTask() {
+        String task = createTask("reload-checks", "full-load-and-cdc", sourceArn);
+        AwsException notRunning = assertThrows(AwsException.class,
+                () -> service.reloadTables(reloadRequest(task, ORDERS), REGION));
+        assertEquals("InvalidResourceStateFault", notRunning.getErrorCode());
+
+        start(task, "start-replication");
+        runQueued();
+        assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                () -> service.reloadTables(reloadRequest(task, ORDERS).put("ReloadOption", "everything"), REGION))
+                .getErrorCode());
+        assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                () -> service.reloadTables(arnRequest(task), REGION)).getErrorCode());
+        ObjectNode unnamed = arnRequest(task);
+        unnamed.putArray("TablesToReload").addObject().put("SchemaName", "app");
+        assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                () -> service.reloadTables(unnamed, REGION)).getErrorCode());
+
+        assertEquals(task, service.reloadTables(reloadRequest(task, ORDERS).put("ReloadOption", "validate-only"),
+                REGION));
+        assertTrue(queued.isEmpty());
+    }
+
+    @Test
+    void reloadTablesRejectsAnEmptyListAndNamesThatAreNotStrings() {
+        String task = createTask("reload-input", "full-load-and-cdc", sourceArn);
+        start(task, "start-replication");
+        runQueued();
+
+        ObjectNode empty = arnRequest(task);
+        empty.putArray("TablesToReload");
+        assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                () -> service.reloadTables(empty, REGION)).getErrorCode());
+        ObjectNode numbered = arnRequest(task);
+        numbered.putArray("TablesToReload").addObject().put("SchemaName", 123).put("TableName", true);
+        assertEquals("SerializationException", assertThrows(AwsException.class,
+                () -> service.reloadTables(numbered, REGION)).getErrorCode());
+        ObjectNode scalar = arnRequest(task);
+        scalar.putArray("TablesToReload").add("app.orders");
+        assertEquals("SerializationException", assertThrows(AwsException.class,
+                () -> service.reloadTables(scalar, REGION)).getErrorCode());
+        for (JsonNode notAList : List.of(mapper.createObjectNode(), mapper.createObjectNode().stringNode("app.orders"),
+                mapper.createObjectNode().numberNode(1))) {
+            ObjectNode request = arnRequest(task);
+            request.set("TablesToReload", notAList);
+            assertEquals("SerializationException", assertThrows(AwsException.class,
+                    () -> service.reloadTables(request, REGION)).getErrorCode());
+        }
+        ObjectNode explicitNull = arnRequest(task);
+        explicitNull.putNull("TablesToReload");
+        assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
+                () -> service.reloadTables(explicitNull, REGION)).getErrorCode());
+        assertTrue(queued.isEmpty());
+    }
+
+    @Test
+    void reloadedTableTheSourceNoLongerHasEndsInError() {
+        String task = loadOrders("reload-gone", "full-load-and-cdc");
+        script = run -> { };
+
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        runQueued();
+
+        assertEquals("running", status(task));
+        assertEquals("Table error", tableStatistics(task, null).getFirst().path("TableState").asString());
+        assertEquals(0, stats(task).path("TablesLoading").asInt());
+        assertEquals(1, stats(task).path("TablesErrored").asInt());
+    }
+
+    @Test
+    void reloadThatFailsBeforeAnyTableLeavesNoneLoading() {
+        String task = loadOrders("reload-fails", "full-load-and-cdc");
+        script = run -> {
+            throw new IllegalStateException("source went away");
+        };
+
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        runQueued();
+
+        assertEquals("failed", status(task));
+        assertEquals("Table error", tableStatistics(task, null).getFirst().path("TableState").asString());
+        assertEquals(0, stats(task).path("TablesLoading").asInt());
+    }
+
+    @Test
+    void reloadAskedWhileTheTableLoadsSurvivesARestart() {
+        String task = createTask("reload-lost", "full-load", sourceArn);
+        script = run -> {
+            run.tableLoading(ORDERS);
+            service.reloadTables(reloadRequest(task, ORDERS), REGION);
+            run.tableCompleted(ORDERS, 10);
+            assertEquals("Table is being reloaded",
+                    tableStatistics(task, null).getFirst().path("TableState").asString());
+            assertEquals(1, stats(task).path("TablesLoading").asInt());
+            runner.cancelAll();
+        };
+        start(task, "start-replication");
+        runQueued();
+
+        restart();
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 11);
+        };
+        service.resumeInterruptedTasks();
+        runQueued();
+
+        assertEquals(Set.of(), completedSeen.getLast());
+        assertEquals("stopped", status(task));
+        ObjectNode orders = tableStatistics(task, null).getFirst();
+        assertEquals("Table completed", orders.path("TableState").asString());
+        assertEquals(11L, orders.path("FullLoadRows").asLong());
+        assertTrue(orders.path("FullLoadReloaded").asBoolean());
+    }
+
+    @Test
+    void restartResumesAnInterruptedReloadOfACdcTask() {
+        String task = createTask("reload-cdc", "cdc", sourceArn);
+        start(task, "start-replication");
+        runQueued();
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+        };
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        runQueued();
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        queued.clear();
+
+        restart();
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 11);
+        };
+        service.resumeInterruptedTasks();
+        runQueued();
+
+        assertEquals("running", status(task));
+        ObjectNode orders = tableStatistics(task, null).getFirst();
+        assertEquals("Table completed", orders.path("TableState").asString());
+        assertEquals(11L, orders.path("FullLoadRows").asLong());
+        assertEquals(0, stats(task).path("TablesLoading").asInt());
+    }
+
+    @Test
+    void restartCancelsTheReloadOfAStoppingTask() {
+        String task = loadOrders("reload-stopping", "full-load-and-cdc");
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        service.stopReplicationTask(arnRequest(task), REGION);
+        queued.clear();
+
+        restart();
+        service.resumeInterruptedTasks();
+
+        assertEquals("stopped", status(task));
+        assertEquals("Table cancelled", tableStatistics(task, null).getFirst().path("TableState").asString());
+        assertEquals(0, stats(task).path("TablesLoading").asInt());
+    }
+
+    /** A task whose first run loaded {@code app.orders}. */
+    private String loadOrders(String identifier, String migrationType) {
+        String task = createTask(identifier, migrationType, sourceArn);
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+        };
+        start(task, "start-replication");
+        runQueued();
+        return task;
     }
 
     @Test
@@ -723,6 +1044,15 @@ class DmsTaskRunnerTest {
                 + "\"rule-action\":\"include\"}]}";
     }
 
+    private static String mappingsRenaming(String tableName, String renamedTo) {
+        return "{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\","
+                + "\"object-locator\":{\"schema-name\":\"app\",\"table-name\":\"" + tableName + "\"},"
+                + "\"rule-action\":\"include\"},{\"rule-type\":\"transformation\",\"rule-id\":\"2\","
+                + "\"rule-name\":\"2\",\"rule-target\":\"table\",\"object-locator\":{\"schema-name\":\"app\","
+                + "\"table-name\":\"" + tableName + "\"},\"rule-action\":\"rename\",\"value\":\"" + renamedTo
+                + "\"}]}";
+    }
+
     private String createTask(String identifier, String migrationType, String source, String mappings) {
         return service.createReplicationTask(mapper.createObjectNode().put("ReplicationTaskIdentifier", identifier)
                         .put("SourceEndpointArn", source).put("TargetEndpointArn", targetArn)
@@ -760,6 +1090,15 @@ class DmsTaskRunnerTest {
         ObjectNode request = mapper.createObjectNode();
         ObjectNode filter = request.putArray("Filters").addObject().put("Name", name);
         filter.putArray("Values").add(value);
+        return request;
+    }
+
+    private ObjectNode reloadRequest(String task, TableName... tables) {
+        ObjectNode request = arnRequest(task);
+        ArrayNode list = request.putArray("TablesToReload");
+        for (TableName table : tables) {
+            list.addObject().put("SchemaName", table.schema()).put("TableName", table.table());
+        }
         return request;
     }
 

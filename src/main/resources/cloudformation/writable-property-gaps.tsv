@@ -147,6 +147,7 @@ AWS::CloudWatch::Alarm	WarmUpConfiguration	accepted and ignored
 AWS::CloudWatch::CompositeAlarm	ActionConfiguration	accepted and ignored
 AWS::CloudWatch::OTelEnrichment	EnableTagEnrichment	accepted and ignored
 AWS::CodeDeploy::DeploymentGroup	Deployment	accepted and ignored; the stack creates the group without running a first deployment
+AWS::CodeDeploy::DeploymentGroup	DeploymentQueue	accepted and ignored
 AWS::CodeDeploy::DeploymentGroup	Ec2DeploymentOptions	accepted and ignored
 AWS::Cognito::UserPoolClient	AuthSessionValidity	accepted and ignored
 AWS::Cognito::UserPoolClient	EnablePropagateAdditionalUserContextData	accepted and ignored
@@ -167,7 +168,6 @@ AWS::DynamoDB::GlobalTable	VectorIndexes	accepted and ignored
 AWS::DynamoDB::GlobalTable	WriteOnDemandThroughputSettings	accepted and ignored
 AWS::DynamoDB::GlobalTable	WriteProvisionedThroughputSettings	accepted and ignored
 AWS::DynamoDB::Table	ContributorInsightsSpecification	accepted and ignored
-AWS::DynamoDB::Table	DeletionProtectionEnabled	accepted and ignored
 AWS::DynamoDB::Table	ImportSourceSpecification	accepted and ignored
 AWS::DynamoDB::Table	OnDemandThroughput	accepted and ignored
 AWS::DynamoDB::Table	PointInTimeRecoverySpecification	accepted and ignored
@@ -185,7 +185,6 @@ AWS::EC2::FlowLog	TagFieldSpecifications	accepted and ignored
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored
 AWS::EC2::Instance	Affinity	accepted and ignored
 AWS::EC2::Instance	AvailabilityZoneId	accepted and ignored
-AWS::EC2::Instance	BlockDeviceMappings	accepted and ignored
 AWS::EC2::Instance	CpuOptions	accepted and ignored
 AWS::EC2::Instance	CreditSpecification	accepted and ignored
 AWS::EC2::Instance	DisableApiTermination	accepted and ignored
@@ -221,7 +220,6 @@ AWS::EC2::Route	LocalGatewayId	accepted and ignored
 AWS::EC2::Route	OdbNetworkArn	accepted and ignored
 AWS::EC2::Route	VpcEndpointId	accepted and ignored
 AWS::EC2::Subnet	AssignIpv6AddressOnCreation	accepted and ignored
-AWS::EC2::Subnet	AvailabilityZoneId	accepted and ignored
 AWS::EC2::Subnet	EnableDns64	accepted and ignored
 AWS::EC2::Subnet	EnableLniAtDeviceIndex	accepted and ignored
 AWS::EC2::Subnet	Ipv4IpamPoolId	accepted and ignored
@@ -240,8 +238,6 @@ AWS::EC2::VPCEndpoint	ResourceConfigurationArn	accepted and ignored
 AWS::EC2::VPCEndpoint	ServiceNetworkArn	accepted and ignored
 AWS::EC2::VPCEndpoint	ServiceRegion	accepted and ignored
 AWS::EC2::VPCEndpoint	Tags	accepted and ignored
-AWS::ECR::Repository	EmptyOnDelete	accepted and ignored
-AWS::ECR::Repository	ImageTagMutabilityExclusionFilters	accepted and ignored
 AWS::ECS::CapacityProvider	ClusterName	accepted and ignored
 AWS::ECS::CapacityProvider	ManagedInstancesProvider	accepted and ignored
 AWS::ECS::Cluster	CapacityProviders	accepted and ignored
@@ -588,7 +584,6 @@ AWS::S3::Bucket	AnalyticsConfigurations	silently dropped, as the S3CfnProvisione
 AWS::S3::Bucket	DefaultStorageClass	The S3 provisioner does not apply a default storage class to the bucket.
 AWS::S3::Bucket	IntelligentTieringConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	InventoryConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
-AWS::S3::Bucket	LoggingConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	MetadataConfiguration	accepted and ignored
 AWS::S3::Bucket	MetadataTableConfiguration	accepted and ignored
 AWS::S3::Bucket	MetricsConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
