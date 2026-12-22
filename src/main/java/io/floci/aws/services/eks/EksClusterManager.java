@@ -274,8 +274,6 @@ public class EksClusterManager
             """;
     static final String VPC_CNI_ADDON = "vpc-cni";
     static final String VPC_CNI_KIND_CRD = "eniconfigs.crd.k8s.amazonaws.com"; // partition-literal: a Kubernetes API group
-    /** How long a vpc-cni add-on stays CREATING while the node does not serve the ENIConfig kind. */
-    static final int VPC_CNI_KIND_WAIT_SECONDS = 60;
     private static final String ENDPOINT_MODE_NETWORK = "network";
     public static final String DEFAULT_POD_CIDR = "10.42.0.0/16";
 
@@ -4221,69 +4219,21 @@ public class EksClusterManager
     }
 
     /**
-     * Once {@link #vpcCniChanged} answered true: waits in the background, up to {@link #VPC_CNI_KIND_WAIT_SECONDS},
-     * until the node serves the ENIConfig kind, which k3s does a few seconds after the manifest was copied, and then
-     * calls {@code done} with null, or with the reason when the kind did not come.
+     * Whether the node's API serves the ENIConfig kind, which k3s does a few seconds after the manifest was copied.
+     * False while it does not, and when the node cannot be asked, as the kind is not served then either.
      */
-    public void awaitVpcCniKindInBackground(Cluster cluster, Consumer<String> done) {
+    public boolean vpcCniKindServed(Cluster cluster) {
         String containerId = cluster.getContainerId();
-        guestSetupExecutor.execute(() -> {
-            boolean served = false;
-            try {
-                served = awaitVpcCniKind(containerId, cluster);
-            } catch (RuntimeException e) {
-                LOG.warnv(e, "EKS cluster {0}: waiting for the ENIConfig kind failed", cluster.getName());
-            }
-            done.accept(served ? null : "The ENIConfig kind is not served " + VPC_CNI_KIND_WAIT_SECONDS
-                    + " seconds after the vpc-cni add-on was created.");
-        });
-    }
-
-    /**
-     * Waits, up to {@link #VPC_CNI_KIND_WAIT_SECONDS}, until the node's API serves the ENIConfig kind. True when it
-     * does, or when the add-on is gone meanwhile, which leaves nothing to wait for.
-     */
-    boolean awaitVpcCniKind(String containerId, Cluster cluster) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(VPC_CNI_KIND_WAIT_SECONDS);
-        while (true) {
-            // DeleteAddon removed the manifest while this wait ran: the kind will not come
-            if (!vpcCniStillInstalled(cluster)) {
-                return true;
-            }
-            try {
-                long remainingSeconds = Math.max(0, TimeUnit.NANOSECONDS.toSeconds(deadline - System.nanoTime()));
-                ContainerExec.Result established = execInContainerForResult(containerId, new String[]{"kubectl", "wait",
-                        "--for=condition=established", "--timeout=5s", "crd/" + VPC_CNI_KIND_CRD},
-                        (int) Math.min(15, remainingSeconds + 6));
-                if (established.exitCode() == 0) {
-                    return true;
-                }
-            } catch (RuntimeException e) {
-                LOG.debugv("EKS cluster {0}: could not ask the node for the ENIConfig kind yet: {1}", cluster.getName(), e.getMessage());
-            }
-            if (!vpcCniStillInstalled(cluster)) {
-                return true;
-            }
-            if (System.nanoTime() >= deadline) {
-                LOG.warnv("EKS cluster {0}: the ENIConfig kind is not served {1}s after the vpc-cni add-on was created",
-                        cluster.getName(), VPC_CNI_KIND_WAIT_SECONDS);
-                return false;
-            }
-            try {
-                Thread.sleep(1000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
+        if (containerId == null) {
+            return false;
         }
-    }
-
-    private boolean vpcCniStillInstalled(Cluster cluster) {
-        EksAddonService addons = addonService();
         try {
-            return addons != null && addons.isInstalled(cluster, VPC_CNI_ADDON);
+            return execInContainerForResult(containerId, new String[]{"kubectl", "wait",
+                    "--for=condition=established", "--timeout=2s", "crd/" + VPC_CNI_KIND_CRD}, 10).exitCode() == 0;
         } catch (RuntimeException e) {
-            return true;
+            LOG.debugv("EKS cluster {0}: could not ask the node for the ENIConfig kind: {1}", cluster.getName(),
+                    e.getMessage());
+            return false;
         }
     }
 

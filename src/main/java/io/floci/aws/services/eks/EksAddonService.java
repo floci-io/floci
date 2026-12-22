@@ -10,7 +10,6 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AddonHealth;
-import io.floci.aws.services.eks.model.AddonIssue;
 import io.floci.aws.services.eks.model.AddonInfo;
 import io.floci.aws.services.eks.model.AddonPodIdentityAssociation;
 import io.floci.aws.services.eks.model.Cluster;
@@ -206,12 +205,10 @@ public class EksAddonService {
 
     /**
      * Moves a stored add-on from {@code from} to {@code to}: an add-on whose work in the node is still going on is
-     * CREATING, and ACTIVE, or CREATE_FAILED with {@code failure} as its health issue, once that work is over. Nothing
-     * happens, and nothing is returned, for an add-on that is gone or no longer in {@code from}, as when it was deleted
-     * meanwhile. Reads and writes in the cluster's account, as it runs without a request.
+     * CREATING, and ACTIVE once that work is over. Nothing happens, and nothing is returned, for an add-on that is gone
+     * or no longer in {@code from}, as when it was deleted meanwhile. Reads and writes in the cluster's account.
      */
-    public synchronized Optional<Addon> transition(Cluster cluster, String addonName, String from, String to,
-                                                   String failure) {
+    public synchronized Optional<Addon> transition(Cluster cluster, String addonName, String from, String to) {
         String accountId = AwsArnUtils.parse(cluster.getArn()).accountId();
         String storageKey = prefix(cluster) + addonName.trim().toLowerCase(Locale.ROOT);
         Optional<StoredAddon> stored = AccountAwareStorageBackend.getInAccount(storage, accountId, storageKey);
@@ -219,10 +216,8 @@ public class EksAddonService {
             return Optional.empty();
         }
         Addon current = stored.get().addon();
-        AddonHealth health = failure == null ? current.health()
-                : new AddonHealth(List.of(new AddonIssue("InternalFailure", failure, List.of())));
         Addon moved = new Addon(current.addonArn(), current.addonName(), current.addonVersion(), current.clusterName(),
-                to, health, current.createdAt(), EpochSeconds.fromInstant(Instant.now()),
+                to, current.health(), current.createdAt(), EpochSeconds.fromInstant(Instant.now()),
                 current.serviceAccountRoleArn(), current.configurationValues(), current.tags(),
                 current.podIdentityAssociations(), current.owner(), current.publisher());
         AccountAwareStorageBackend.putInAccount(storage, accountId, storageKey,
@@ -318,7 +313,8 @@ public class EksAddonService {
                 current.addonName(),
                 newVersion,
                 current.clusterName(),
-                "ACTIVE",
+                // an update does not finish the work a create started in the node
+                "CREATING".equals(current.status()) ? "CREATING" : "ACTIVE",
                 current.health(),
                 current.createdAt(),
                 now,

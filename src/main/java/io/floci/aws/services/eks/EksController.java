@@ -418,11 +418,8 @@ public class EksController {
             clusterManager.podIdentityAgentChanged(cluster);
         }
         if (isVpcCni(addon) && clusterManager.vpcCniChanged(cluster)) {
-            // As on AWS: CREATING until the node serves the ENIConfig kind, which clients wait for
-            addon = addons.transition(cluster, addon.addonName(), "ACTIVE", "CREATING", null).orElse(addon);
-            String addonName = addon.addonName();
-            clusterManager.awaitVpcCniKindInBackground(cluster, failure -> addons.transition(cluster, addonName,
-                    "CREATING", failure == null ? "ACTIVE" : "CREATE_FAILED", failure));
+            // As on AWS: CREATING until the node serves the ENIConfig kind; DescribeAddon, which clients poll, moves it
+            addon = addons.transition(cluster, addon.addonName(), "ACTIVE", "CREATING").orElse(addon);
         }
         return Response.ok(Map.of("addon", addon)).build();
     }
@@ -446,6 +443,9 @@ public class EksController {
                                   @PathParam("addonName") String addonName) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
         Addon addon = addons.describe(cluster, addonName);
+        if (isVpcCni(addon) && "CREATING".equals(addon.status()) && clusterManager.vpcCniKindServed(cluster)) {
+            addon = addons.transition(cluster, addon.addonName(), "CREATING", "ACTIVE").orElse(addon);
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 

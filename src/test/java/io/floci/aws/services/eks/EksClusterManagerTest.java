@@ -5725,16 +5725,14 @@ class EksClusterManagerTest {
         }
 
         @Test
-        void theWaitForTheKindEndsOnceTheNodeServesIt() {
-            EksAddonService addons = Mockito.mock(EksAddonService.class);
-            manager.setAddonService(addons);
+        void theKindIsServedOnceTheNodeReportsItEstablished() {
             EksClusterManager spied = Mockito.spy(manager);
             Cluster cluster = cluster();
-            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            cluster.setContainerId("container-1");
             doReturn(new ContainerExec.Result(0, "", "", false))
                     .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
 
-            assertTrue(spied.awaitVpcCniKind("container-1", cluster));
+            assertTrue(spied.vpcCniKindServed(cluster));
 
             verify(spied, Mockito.times(1)).execInContainerForResult(eq("container-1"),
                     argThat(cmd -> cmd != null && List.of(cmd).contains("crd/" + EksClusterManager.VPC_CNI_KIND_CRD)),
@@ -5742,7 +5740,40 @@ class EksClusterManagerTest {
         }
 
         @Test
-        void deletingTheVpcCniAddonDoesNotWaitForTheKind() {
+        void theKindIsNotServedWhileTheNodeDoesNotHaveItYet() {
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            doReturn(new ContainerExec.Result(1, "", "not found", false))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+        }
+
+        @Test
+        void theKindIsNotServedWhenTheNodeCannotBeAsked() {
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            doThrow(new IllegalStateException("container is not running"))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+        }
+
+        @Test
+        void aClusterWithoutANodeServesNoKind() {
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId(null);
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+
+            verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        @Test
+        void deletingTheVpcCniAddonDoesNotAskTheNodeForTheKind() {
             EksAddonService addons = Mockito.mock(EksAddonService.class);
             manager.setAddonService(addons);
             EksClusterManager spied = Mockito.spy(manager);
@@ -5756,21 +5787,6 @@ class EksClusterManagerTest {
             assertFalse(spied.vpcCniChanged(cluster));
 
             verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
-        }
-
-        @Test
-        void aWaitForTheKindEndsOnceTheAddonIsDeleted() {
-            EksAddonService addons = Mockito.mock(EksAddonService.class);
-            manager.setAddonService(addons);
-            EksClusterManager spied = Mockito.spy(manager);
-            Cluster cluster = cluster();
-            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true, false);
-            doReturn(new ContainerExec.Result(1, "", "not found", false))
-                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
-
-            assertTrue(spied.awaitVpcCniKind("container-1", cluster));
-
-            verify(spied, Mockito.times(1)).execInContainerForResult(eq("container-1"), any(), anyInt());
         }
 
         @Test
