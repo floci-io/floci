@@ -560,6 +560,9 @@ input or one past a limit says "Invalid execution input.". `StartExecution` read
 the state machine and the name and before a version or alias, and `StartSyncExecution` before the
 state machine. An absent input is stored as `{}`. Floci does not check the input's size.
 
+A Pass state that leaves its input alone returns the value Floci read, where AWS returns the input
+text. For the input `{"a":1} x` the output is `{"a":1}` on Floci and `{"a":1} x` on AWS.
+
 ## Execution names
 
 A name has 1 to 80 characters. `StartExecution` and `StartSyncExecution` answer any other length with
