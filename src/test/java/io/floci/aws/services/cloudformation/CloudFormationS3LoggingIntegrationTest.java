@@ -1,7 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.s3.S3AccessLogs;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,16 +18,13 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.LoggingEnabled;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,6 +34,10 @@ class CloudFormationS3LoggingIntegrationTest {
     private final String stack = "bucket-logging-" + UUID.randomUUID();
     private CloudFormationClient cfn;
     private S3Client s3;
+
+    // GetBucketLogging records requests. Keep asynchronous delivery out of these configuration tests.
+    @InjectMock
+    S3AccessLogs accessLogs;
 
     @BeforeEach
     void clients() {
@@ -47,11 +51,7 @@ class CloudFormationS3LoggingIntegrationTest {
     void cleanup() {
         try {
             if (cfn.describeStacks().stacks().stream().anyMatch(value -> stack.equals(value.stackName()))) {
-                cfn.deleteStack(request -> request.stackName(stack));
-                await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                        .untilAsserted(() ->
-                        assertFalse(cfn.describeStacks().stacks().stream()
-                                .anyMatch(value -> stack.equals(value.stackName()))));
+                CfnStackWaits.deleteStack(cfn, stack);
             }
             assertTrue(s3.listBuckets().buckets().isEmpty(), "The stack must retire both owned buckets");
         } finally {
@@ -63,7 +63,7 @@ class CloudFormationS3LoggingIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"SimplePrefix", "EventTime", "DeliveryTime"})
     void createsTheDeclaredDestinationPrefixAndObjectKeyFormat(String format) {
-        create(template("logs/&<", format));
+        CfnStackWaits.createStack(cfn, stack, template("logs/&<", format).toString(), "CREATE_COMPLETE");
         LoggingEnabled logging = logging();
         assertNotNull(logging, "CloudFormation must apply the bucket logging configuration");
         assertEquals(outputs().get("Logs"), logging.targetBucket());
@@ -78,7 +78,7 @@ class CloudFormationS3LoggingIntegrationTest {
 
     @Test
     void rollbackRemovalAndUnmanagedChangesFollowTheOwningTemplate() {
-        create(template("original/", "SimplePrefix"));
+        CfnStackWaits.createStack(cfn, stack, template("original/", "SimplePrefix").toString(), "CREATE_COMPLETE");
         LoggingEnabled original = logging();
         assertNotNull(original);
         ObjectNode failed = template("attempted/", "DeliveryTime");
@@ -86,19 +86,19 @@ class CloudFormationS3LoggingIntegrationTest {
         secret.put("Type", "AWS::SecretsManager::Secret").put("DependsOn", "Bucket");
         secret.putObject("Properties").put("SecretString", "explicit")
                 .putObject("GenerateSecretString").put("PasswordLength", 32);
-        update(failed, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.updateStack(cfn, stack, failed.toString(), "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(original, logging(), "A later resource failure must restore the actual logging configuration");
 
         ObjectNode removed = template("unused/", "SimplePrefix");
         removed.withObject("/Resources/Bucket/Properties").remove("LoggingConfiguration");
-        update(removed, "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(cfn, stack, removed.toString(), "UPDATE_COMPLETE");
         assertNull(logging(), "Removing the declared property disables logging");
         Map<String, String> outputs = outputs();
         s3.putBucketLogging(request -> request.bucket(outputs.get("Bucket")).bucketLoggingStatus(status ->
                 status.loggingEnabled(value -> value.targetBucket(outputs.get("Logs")).targetPrefix("external/"))));
         removed.withObject("/Resources/Bucket/Properties").putArray("Tags")
                 .addObject().put("Key", "generation").put("Value", "next");
-        update(removed, "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(cfn, stack, removed.toString(), "UPDATE_COMPLETE");
         assertEquals("external/", logging().targetPrefix(), "An undeclared setting remains owned by its caller");
     }
 
@@ -106,30 +106,45 @@ class CloudFormationS3LoggingIntegrationTest {
     void anEmptyLoggingConfigurationUsesTheSourceBucket() {
         ObjectNode template = template("unused/", "SimplePrefix");
         template.withObject("/Resources/Bucket/Properties").putObject("LoggingConfiguration");
-        create(template);
+        CfnStackWaits.createStack(cfn, stack, template.toString(), "CREATE_COMPLETE");
         assertEquals(outputs().get("Bucket"), logging().targetBucket());
         assertEquals("", logging().targetPrefix());
     }
 
+    @Test
+    void missingDestinationRollsBackCreation() {
+        ObjectNode invalid = template("logs/", "SimplePrefix");
+        invalid.withObject("/Resources/Bucket/Properties/LoggingConfiguration")
+                .put("DestinationBucketName", stack + "-missing");
+        CfnStackWaits.createStack(cfn, stack, invalid.toString(), "ROLLBACK_COMPLETE");
+        assertBucketFailure("CREATE_FAILED");
+        assertTrue(s3.listBuckets().buckets().isEmpty(), "Creation rollback must remove the stack's buckets");
+    }
+
+    @Test
+    void missingDestinationOnUpdatePreservesTheOriginalLoggingConfiguration() {
+        ObjectNode template = template("original/", "SimplePrefix");
+        CfnStackWaits.createStack(cfn, stack, template.toString(), "CREATE_COMPLETE");
+        LoggingEnabled original = logging();
+        assertNotNull(original);
+
+        template.withObject("/Resources/Bucket/Properties/LoggingConfiguration")
+                .put("DestinationBucketName", stack + "-missing");
+        CfnStackWaits.updateStack(cfn, stack, template.toString(), "UPDATE_ROLLBACK_COMPLETE");
+        assertBucketFailure("UPDATE_FAILED");
+        assertEquals(original, logging());
+    }
+
+    private void assertBucketFailure(String status) {
+        assertTrue(cfn.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .anyMatch(event -> "Bucket".equals(event.logicalResourceId())
+                        && status.equals(event.resourceStatusAsString())
+                        && event.resourceStatusReason().contains("target bucket for logging")),
+                "Expected a bucket failure for the invalid logging destination");
+    }
+
     private LoggingEnabled logging() {
         return s3.getBucketLogging(request -> request.bucket(outputs().get("Bucket"))).loggingEnabled();
-    }
-
-    private void create(ObjectNode template) {
-        cfn.createStack(request -> request.stackName(stack).templateBody(template.toString()));
-        awaitStatus("CREATE_COMPLETE");
-    }
-
-    private void update(ObjectNode template, String expected) {
-        cfn.updateStack(request -> request.stackName(stack).templateBody(template.toString()));
-        awaitStatus(expected);
-    }
-
-    private void awaitStatus(String expected) {
-        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .untilAsserted(() ->
-                assertEquals(expected, cfn.describeStacks(request -> request.stackName(stack))
-                        .stacks().getFirst().stackStatusAsString()));
     }
 
     private Map<String, String> outputs() {

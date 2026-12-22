@@ -972,17 +972,23 @@ public class S3Service implements Resettable, ResourceProvider {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
 
-        if (loggingConfigurationXml == null || loggingConfigurationXml.isBlank()) {
+        String targetName = XmlParser.extractFirst(loggingConfigurationXml, "TargetBucket", null);
+        if (targetName == null) {
+            if (XmlParser.extractElementTree(loggingConfigurationXml, "LoggingEnabled") != null) {
+                throw new AwsException("MalformedXML", "LoggingEnabled requires a TargetBucket.", 400);
+            }
             bucket.setLoggingConfiguration(null);
         } else {
-            String targetBucket = XmlParser.extractFirst(loggingConfigurationXml, "TargetBucket", null);
-            if (targetBucket == null) {
-                bucket.setLoggingConfiguration(null);
-            } else {
-                bucket.setLoggingConfiguration(loggingConfigurationXml);
+            // The bucket store scopes both lookups to the source owner, even with a global namespace.
+            Bucket target = bucketStore.get(targetName).orElseThrow(() -> new AwsException(
+                    "InvalidTargetBucketForLogging", "The target bucket for logging must exist and belong "
+                            + "to the source bucket owner.", 400));
+            if (!Objects.equals(listedBucketRegion(bucket), listedBucketRegion(target))) {
+                throw new AwsException("CrossLocationLoggingProhibited",
+                        "The target bucket for logging must be in the same Region as the source bucket.", 403);
             }
+            bucket.setLoggingConfiguration(loggingConfigurationXml);
         }
-
         bucketStore.put(bucketName, bucket);
     }
 

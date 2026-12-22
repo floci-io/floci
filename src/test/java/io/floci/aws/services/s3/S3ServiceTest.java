@@ -85,6 +85,7 @@ class S3ServiceTest {
     @Test
     void restoringAnOlderBucketSnapshotPreservesItsLoggingConfiguration() {
         s3Service.createBucket("bucket", "us-east-1");
+        s3Service.createBucket("logs", "us-east-1");
         String configuration = s3Service.snapshotBucketConfiguration("bucket");
         ObjectNode snapshot = (ObjectNode) JacksonConfig.jsonMapper().readTree(configuration);
         snapshot.remove("loggingConfiguration");
@@ -95,6 +96,40 @@ class S3ServiceTest {
         s3Service.restoreBucketConfiguration("bucket", snapshot.toString());
 
         assertEquals(logging, s3Service.getBucketLogging("bucket"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            <LoggingEnabled/>                                 | MalformedXML
+            <LoggingEnabled><TargetBucket/></LoggingEnabled>  | InvalidTargetBucketForLogging
+            """)
+    void enablingLoggingRequiresATargetBucket(String enabled, String expectedCode) {
+        s3Service.createBucket("source", "us-east-1");
+        String original = "<BucketLoggingStatus><LoggingEnabled><TargetBucket>source</TargetBucket>"
+                + "<TargetPrefix/></LoggingEnabled></BucketLoggingStatus>";
+        s3Service.putBucketLogging("source", original);
+
+        AwsException error = assertThrows(AwsException.class, () -> s3Service.putBucketLogging("source",
+                "<BucketLoggingStatus>" + enabled + "</BucketLoggingStatus>"));
+        assertEquals(expectedCode, error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals(original, s3Service.getBucketLogging("source"));
+    }
+
+    @Test
+    void crossRegionLoggingPreservesThePriorConfiguration() {
+        s3Service.createBucket("source", "us-east-1");
+        s3Service.createBucket("other-region", "eu-west-1");
+        String configuration = "<BucketLoggingStatus><LoggingEnabled><TargetBucket>%s</TargetBucket>"
+                + "<TargetPrefix>logs/</TargetPrefix></LoggingEnabled></BucketLoggingStatus>";
+        String original = configuration.formatted("source");
+        s3Service.putBucketLogging("source", original);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> s3Service.putBucketLogging("source", configuration.formatted("other-region")));
+        assertEquals("CrossLocationLoggingProhibited", error.getErrorCode());
+        assertEquals(403, error.getHttpStatus());
+        assertEquals(original, s3Service.getBucketLogging("source"));
     }
 
     /**

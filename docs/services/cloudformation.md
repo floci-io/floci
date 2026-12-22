@@ -808,7 +808,8 @@ publishes no format for this resource's identifier, so the format is Floci's.
 
 `AWS::S3::Bucket.LoggingConfiguration` sets the destination bucket, log file prefix and
 object key format returned by S3 `GetBucketLogging`. The destination defaults to the source
-bucket. Templates can select a simple prefix or a date-partitioned prefix.
+bucket. An explicit destination must exist in the same account and Region. Templates can
+select a simple prefix or a date-partitioned prefix.
 
 Updates apply in place. Removing a previously declared configuration disables logging.
 If the template has never declared the property, an update preserves settings applied

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -105,10 +106,20 @@ class S3CfnProvisionerTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"7", "true"})
+    void loggingPrefixUsesTheResolvedScalarText(String scalar) {
+        provisionBucket("{\"BucketName\":\"source\",\"LoggingConfiguration\":{\"LogFilePrefix\":" + scalar + "}}");
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketLogging(eq("source"), xml.capture());
+        assertEquals(scalar, XmlParser.extractFirst(xml.getValue(), "TargetPrefix", null));
+    }
+
+    @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             {"TargetObjectKeyFormat":{"SimplePrefix":{},"PartitionedPrefix":{}}} | Only one
             {"TargetObjectKeyFormat":{"PartitionedPrefix":{"PartitionDateSource":"Other"}}} | PartitionDateSource
             {"TargetObjectKeyFormat":{"SimplePrefix":{"unexpected":true}}} | extraneous key
+            {"LogFilePrefix":{}} | expected type: String
             {"DestinationBucketName":[]} | expected type: String
             """)
     void malformedLoggingDoesNotCreateOrChangeABucket(String logging, String reason) {
