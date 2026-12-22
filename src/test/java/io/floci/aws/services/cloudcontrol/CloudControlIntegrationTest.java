@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudcontrol;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AppSyncRequests;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CloudControlWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,6 +13,7 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.iam.model.Role;
@@ -362,7 +364,7 @@ class CloudControlIntegrationTest {
     }
 
     @Test
-    void deleteServiceLinkedRoleNeedsTheIdentityRecordedByCloudControl() {
+    void deleteServiceLinkedRoleUsesTheRecordedIdentityOrTheRoleName() {
         String type = "AWS::IAM::ServiceLinkedRole";
         String ct = "application/x-amz-json-1.0";
         String suffix = UUID.randomUUID().toString().substring(0, 12);
@@ -379,13 +381,46 @@ class CloudControlIntegrationTest {
             }
             assertThrows(NoSuchEntityException.class, () -> iam.getRole(r -> r.roleName(name)));
 
+            String second = startCreate(type, desired, ct, ACCOUNT_A_AUTH);
+            assertEquals(name, awaitIdentifier(second, ct, ACCOUNT_A_AUTH));
+            iam.deleteServiceLinkedRole(r -> r.roleName(name));
             Role external = iam.createServiceLinkedRole(r -> r.awsServiceName("autoscaling.amazonaws.com")
                     .customSuffix(suffix)).role();
             try {
-                deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, name, "FAILED");
+                // The first delete targets the old role ID. The next request has only the name.
+                deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, name, "SUCCESS");
                 assertEquals(external.roleId(), iam.getRole(r -> r.roleName(name)).role().roleId());
+                deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, name, "SUCCESS");
+                assertThrows(NoSuchEntityException.class, () -> iam.getRole(r -> r.roleName(name)));
             } finally {
-                iam.deleteServiceLinkedRole(r -> r.roleName(external.roleName()));
+                try {
+                    iam.deleteServiceLinkedRole(r -> r.roleName(external.roleName()));
+                } catch (NoSuchEntityException ignored) {
+                    // The successful delete already removed the role.
+                }
+            }
+        }
+    }
+
+    @Test
+    void deleteServiceLinkedRoleByNameWhenAStackCreatedIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 12);
+        String stack = "cloud-control-" + suffix;
+        String name = "AWSServiceRoleForAutoScaling_" + suffix;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "111111111111", Region.US_EAST_1);
+             IamClient iam = AwsTestClients.create(IamClient.builder(), "111111111111", Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(stack).capabilitiesWithStrings("CAPABILITY_IAM").templateBody("""
+                    {"Resources":{"Scaling":{"Type":"AWS::IAM::ServiceLinkedRole",
+                     "Properties":{"AWSServiceName":"autoscaling.amazonaws.com","CustomSuffix":"%s"}}}}
+                    """.formatted(suffix)));
+            try {
+                CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE");
+                assertEquals(name, iam.getRole(r -> r.roleName(name)).role().roleName());
+                deleteThroughCloudControl("application/x-amz-json-1.0", ACCOUNT_A_AUTH,
+                        "AWS::IAM::ServiceLinkedRole", name, "SUCCESS");
+                assertThrows(NoSuchEntityException.class, () -> iam.getRole(r -> r.roleName(name)));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
             }
         }
     }

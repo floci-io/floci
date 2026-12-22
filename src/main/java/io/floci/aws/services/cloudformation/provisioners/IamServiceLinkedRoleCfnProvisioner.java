@@ -57,6 +57,11 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
 
     @Override
     public void delete(StackResource resource, String region) {
+        // Cloud Control can delete by RoleName without a stack or a prior CreateResource.
+        if (resource.getLogicalId() == null && resource.getAttributes().isEmpty()) {
+            iam.deleteServiceLinkedRoleIfPresent(resource.getPhysicalId());
+            return;
+        }
         deleteRole(resource, resource.getPhysicalId());
     }
 

@@ -59,10 +59,12 @@ Cloud Control.
   `<ApiMappingId>|<DomainName>` and an `AWS::VerifiedPermissions::Policy`
   `<PolicyId>|<PolicyStoreId>`.
 - **Delete needs create-time state** for `AWS::EKS::Nodegroup`, `AWS::IAM::Policy`,
-  `AWS::IAM::ServiceLinkedRole`, `Custom::*` and `AWS::CloudFormation::CustomResource`.
-  If Cloud Control lacks the saved attributes, `DeleteResource` returns a `FAILED`
-  progress event. For service-linked roles, the saved IAM role ID protects a new
-  role that has the same name.
+  `Custom::*` and `AWS::CloudFormation::CustomResource`. If Cloud Control lacks
+  the saved attributes, `DeleteResource` returns a `FAILED` progress event.
+- **Service-linked roles** use `RoleName` as the identifier. Cloud Control can delete
+  an `AWS::IAM::ServiceLinkedRole` that IAM or CloudFormation created. If Cloud Control
+  recorded a role ID at creation, deletion checks that ID to protect a different role
+  that now has the same name.
 - **No account context**: Cloud Control requests don't carry an account id; Floci uses
   its default test account (`000000000000`) for all resources.
 - **IAM enforcement**: with enforcement on, a request is checked as the `cloudformation:`

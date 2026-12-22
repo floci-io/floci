@@ -75,7 +75,7 @@ public class CloudControlService {
 
     /** These deletes need create-time attributes. The identifier alone would silently do nothing. */
     private static final Set<String> ATTRIBUTE_BACKED_DELETES =
-            Set.of("AWS::EKS::Nodegroup", "AWS::IAM::Policy", "AWS::IAM::ServiceLinkedRole");
+            Set.of("AWS::EKS::Nodegroup", "AWS::IAM::Policy");
 
     /** RequestToken → ProgressEvent. Cloud Control is async; clients poll by token. */
     private final Map<String, ProgressEvent> requests = new ConcurrentHashMap<>();
