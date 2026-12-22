@@ -7592,11 +7592,35 @@ public class Ec2QueryHandler {
 
     // ─── Volume handlers ──────────────────────────────────────────────────────
 
+    /**
+     * CreateVolume's size checks, each measured: a negative size is refused, a snapshot or not, before the snapshot is
+     * looked up; without a snapshot a volume needs a size, and at least 1 GiB (the message names the volume type,
+     * gp2 when the request names none); with one, 0 counts as unset.
+     */
+    private static void requireVolumeSize(String sizeStr, int size, String snapshotId, String volumeType) {
+        if (size < 0) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value (" + sizeStr + ") for parameter size is invalid. Value must be a positive integer.", 400);
+        }
+        if (snapshotId != null && !snapshotId.isBlank()) {
+            return;
+        }
+        if (sizeStr == null) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter size/snapshot", 400);
+        }
+        if (size == 0) {
+            String type = volumeType != null ? volumeType : "gp2";
+            throw new AwsException("InvalidParameterValue", "The volume size is invalid for " + type + " volumes: 0 GiB. "
+                    + type + " volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
+                    400);
+        }
+    }
+
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {
         String availabilityZone = p.getFirst("AvailabilityZone");
         String volumeType = p.getFirst("VolumeType");
         String sizeStr = p.getFirst("Size");
-        // Unset is 0: a volume from a snapshot then takes the snapshot's size; any other is refused below.
+        // Unset is 0: a volume from a snapshot then takes the snapshot's size, as it does for an explicit 0.
         int size = sizeStr != null ? Integer.parseInt(sizeStr) : 0;
         String encryptedStr = p.getFirst("Encrypted");
         // Unset is null: only an explicit false is refused for an encrypted snapshot.
@@ -7616,10 +7640,7 @@ public class Ec2QueryHandler {
         String snapshotId = p.getFirst("SnapshotId");
         String kmsKeyId = p.getFirst("KmsKeyId");
 
-        if (sizeStr == null && (snapshotId == null || snapshotId.isBlank())) {
-            // A volume needs a size or a snapshot to take one from; AWS doesn't default one (measured).
-            throw new AwsException("MissingParameter", "The request must contain the parameter size/snapshot", 400);
-        }
+        requireVolumeSize(sizeStr, size, snapshotId, volumeType);
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
         if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
             // A dry run naming a snapshot the Region does not hold keeps the real call's error (measured); the real
