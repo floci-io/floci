@@ -60,6 +60,14 @@ public final class DynamoDbBatchRequestItems {
         requireKeyLists(requestItems);
     }
 
+    /** Refuses more keys or writes than one call takes, counted over all its tables. */
+    static void requireCount(int count, int max, String operation) {
+        if (count > max) {
+            throw new AwsException("ValidationException",
+                    "Too many items requested for the " + operation + " call", 400);
+        }
+    }
+
     private static void requireValidWrite(JsonNode request, JsonNode requestItems, String region, String partition) {
         if (requestItems.properties().isEmpty()) {
             throw new AwsException("ValidationException",

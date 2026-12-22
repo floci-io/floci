@@ -1981,6 +1981,8 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        DynamoDbService.requireBatchWriteCount(items);
+
         for (Map.Entry<String, List<JsonNode>> entry : items.entrySet()) {
             TableDefinition bwTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
             Set<String> seen = new HashSet<>();
@@ -2107,6 +2109,9 @@ public class NativeDynamoDbJsonHandler {
             }
             tableRequest.path("Keys").forEach(key -> requireReadableValues(key, ""));
         }
+
+        DynamoDbBatchRequestItems.requireCount(
+                items.values().stream().mapToInt(entry -> entry.path("Keys").size()).sum(), 100, "BatchGetItem");
 
         for (Map.Entry<String, JsonNode> entry : items.entrySet()) {
             TableDefinition bgTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
