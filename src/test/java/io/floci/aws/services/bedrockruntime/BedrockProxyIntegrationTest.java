@@ -364,10 +364,10 @@ class BedrockProxyIntegrationTest {
             .contentType("application/json")
             .header("Authorization", AUTH_HEADER)
             .body("""
-                {"messages":[{"role":"user","content":[
+                {"system":[{"guardContent":{"text":{"text":"Be brief"}}}],
+                 "messages":[{"role":"user","content":[
                     {"text":"Answer this:"},
-                    {"guardContent":{"text":{"text":"What is S3?","qualifiers":["query"]}}},
-                    {"guardContent":{"image":{"format":"png","source":{"bytes":"AQID"}}}}
+                    {"guardContent":{"text":{"text":"What is S3?","qualifiers":["query"]}}}
                 ]}]}
                 """)
         .when()
@@ -376,38 +376,47 @@ class BedrockProxyIntegrationTest {
             .statusCode(200);
 
         assertEquals(objectMapper.readTree("""
-            [{"type":"text","text":"Answer this:"},
-             {"type":"text","text":"What is S3?"},
-             {"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}]
-            """), objectMapper.readTree(received.get().body()).path("messages").get(0).path("content"));
+            [{"role":"system","content":"Be brief"},
+             {"role":"user","content":"Answer this:\\nWhat is S3?"}]
+            """), objectMapper.readTree(received.get().body()).path("messages"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {
-        "{\"document\":{\"format\":\"txt\",\"name\":\"notes\",\"source\":{\"bytes\":\"aGVsbG8=\"}}}",
-        "{\"video\":{\"format\":\"mp4\",\"source\":{\"bytes\":\"AQID\"}}}",
-        "{\"audio\":{\"format\":\"mp3\",\"source\":{\"bytes\":\"AQID\"}}}",
-        "{\"searchResult\":{\"source\":\"https://example.com\",\"title\":\"result\",\"content\":[{\"text\":\"result\"}]}}",
-        "{\"guardContent\":{}}",
-        "{\"guardContent\":{\"text\":{\"text\":1}}}"
+        "{\"document\":{\"format\":\"txt\",\"name\":\"notes\",\"source\":{\"bytes\":\"aGVsbG8=\"}}}|document",
+        "{\"video\":{\"format\":\"mp4\",\"source\":{\"bytes\":\"AQID\"}}}|video",
+        "{\"audio\":{\"format\":\"mp3\",\"source\":{\"bytes\":\"AQID\"}}}|audio",
+        "{\"searchResult\":{\"source\":\"https://example.com\",\"title\":\"result\",\"content\":[{\"text\":\"result\"}]}}|searchResult",
+        "{\"guardContent\":{}}|guardContent text",
+        "{\"guardContent\":{\"text\":{\"text\":1}}}|guardContent text",
+        "{\"guardContent\":{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AQID\"}}}}|guardContent text"
     })
-    void untranslatableMessageBlocksFailBeforeCallingProxy(String block) {
+    void untranslatableMessageBlocksFailBeforeCallingProxy(String blockAndMessage) {
+        String block = blockAndMessage.substring(0, blockAndMessage.lastIndexOf('|'));
+        String named = blockAndMessage.substring(blockAndMessage.lastIndexOf('|') + 1);
         nextResponseBody.set("""
             {"choices":[{"finish_reason":"stop","message":{"content":"unexpected"}}]}
             """);
         for (String operation : new String[]{"converse", "converse-stream"}) {
-            given()
-                .contentType("application/json")
-                .header("Authorization", AUTH_HEADER)
-                .body("""
+            for (String body : new String[]{
+                    """
                     {"messages":[{"role":"user","content":[{"text":"Answer this:"},%s]}]}
-                    """.formatted(block))
-            .when()
-                .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/" + operation)
-            .then()
-                .statusCode(400)
-                .body("__type", equalTo("ValidationException"));
-            assertNull(received.get());
+                    """.formatted(block),
+                    """
+                    {"system":[%s],"messages":[{"role":"user","content":[{"text":"Answer this:"}]}]}
+                    """.formatted(block)}) {
+                given()
+                    .contentType("application/json")
+                    .header("Authorization", AUTH_HEADER)
+                    .body(body)
+                .when()
+                    .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/" + operation)
+                .then()
+                    .statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", containsString(named));
+                assertNull(received.get());
+            }
         }
     }
 

@@ -3,6 +3,7 @@ package io.floci.aws.services.bedrockruntime;
 import io.floci.aws.core.common.AwsEventStreamDecoder;
 import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.bedrockruntime.backend.GuardContentBlocks;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -216,7 +217,7 @@ final class ConverseGuardrail {
         boolean guardedOnly = false;
         for (JsonNode message : request.path("messages")) {
             for (JsonNode block : message.path("content")) {
-                guardedOnly |= guardedText(block).isString();
+                guardedOnly |= GuardContentBlocks.guardedText(block).isString();
             }
         }
         for (JsonNode message : modelRequest.path("messages")) {
@@ -341,8 +342,8 @@ final class ConverseGuardrail {
         }
         for (int i = 0; i < array.size(); i++) {
             JsonNode block = array.get(i);
-            if (guardedText(block).isString()) {
-                ObjectNode plain = JSON.objectNode().put(TEXT, guardedText(block).stringValue());
+            if (GuardContentBlocks.guardedText(block).isString()) {
+                ObjectNode plain = JSON.objectNode().put(TEXT, GuardContentBlocks.guardedText(block).stringValue());
                 array.set(i, plain);
                 found.add(plain);
                 qualifiers.add(block.path(GUARD_CONTENT).path(TEXT).path("qualifiers"));
@@ -351,11 +352,6 @@ final class ConverseGuardrail {
                 qualifiers.add(MissingNode.getInstance());
             }
         }
-    }
-
-    /** The text of {@code block}'s {@code guardContent}, missing unless the block guards text. */
-    private static JsonNode guardedText(JsonNode block) {
-        return block.path(GUARD_CONTENT).path(TEXT).path(TEXT);
     }
 
     private static ArrayNode textContent(JsonNode blocks) {

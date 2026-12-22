@@ -30,7 +30,8 @@ final class BedrockOpenAiTranslator {
 
     private static final Logger LOG = Logger.getLogger(BedrockOpenAiTranslator.class);
 
-    private static final List<String> UNSUPPORTED_BLOCKS = List.of("document", "video", "audio", "searchResult");
+    /** Content block members that carry no prompt text, so the proxy leaves them out: prompt caching, and the model's own reasoning and citations. */
+    private static final List<String> IGNORED_BLOCKS = List.of("cachePoint", "reasoningContent", "citationsContent");
 
     private BedrockOpenAiTranslator() {
     }
@@ -49,7 +50,7 @@ final class BedrockOpenAiTranslator {
         JsonNode system = bedrockRequest.path("system");
         if (system.isArray()) {
             for (JsonNode block : system) {
-                String text = JsonNodes.asText(block.path("text"), null);
+                String text = plainText(block);
                 if (text != null) {
                     ObjectNode msg = openAiMessages.addObject();
                     msg.put("role", "system");
@@ -213,29 +214,13 @@ final class BedrockOpenAiTranslator {
                     toolCalls.add(toolCall(mapper, block.path("toolUse")));
                     continue;
                 }
-                if (block.has("guardContent")) {
-                    // guardContent is a union of text and image; the proxy forwards either as plain content.
-                    JsonNode guarded = block.path("guardContent");
-                    if (guarded.has("image")) {
-                        block = guarded;
-                    } else if (guarded.path("text").path("text").isString()) {
-                        block = guarded.path("text");
-                    } else {
-                        throw invalid("guardContent needs a text or image member.");
-                    }
-                }
                 if (block.has("image")) {
                     parts.addObject().put("type", "image_url").putObject("image_url")
                             .put("url", imageDataUrl(block.path("image")));
                     hasImages = true;
                     continue;
                 }
-                for (String unsupported : UNSUPPORTED_BLOCKS) {
-                    if (block.has(unsupported)) {
-                        throw invalid("The proxy cannot translate " + unsupported + " content blocks.");
-                    }
-                }
-                String blockText = JsonNodes.asText(block.path("text"), null);
+                String blockText = plainText(block);
                 if (blockText != null) {
                     parts.addObject().put("type", "text").put("text", blockText);
                     if (text.length() > 0) {
@@ -262,6 +247,29 @@ final class BedrockOpenAiTranslator {
                 msg.set("tool_calls", toolCalls);
             }
         }
+    }
+
+    /**
+     * The prompt text of a text or guardContent text block. A block the proxy cannot translate is refused rather
+     * than dropped, so the model never answers a partial prompt; a block that carries no prompt text yields null.
+     */
+    private static String plainText(JsonNode block) {
+        JsonNode guarded = GuardContentBlocks.guardedText(block);
+        if (guarded.isString()) {
+            return JsonNodes.asText(guarded);
+        }
+        if (block.has("text")) {
+            return JsonNodes.asText(block.path("text"), null);
+        }
+        if (block.has("guardContent")) {
+            throw invalid("The proxy supports only guardContent text blocks.");
+        }
+        for (String member : block.propertyNames()) {
+            if (!IGNORED_BLOCKS.contains(member)) {
+                throw invalid("The proxy cannot translate " + member + " content blocks.");
+            }
+        }
+        return null;
     }
 
     private static String imageDataUrl(JsonNode image) {
