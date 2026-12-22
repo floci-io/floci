@@ -326,7 +326,7 @@ resource status reason naming them, which `DescribeStackEvents` returns on its `
 `UPDATE_COMPLETE` event:
 
 ```
-Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, LoggingConfiguration. They were accepted and have no effect.
+Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, MetricsConfigurations. They were accepted and have no effect.
 ```
 
 The properties are the ones listed in `src/main/resources/cloudformation/writable-property-gaps.tsv`
@@ -803,6 +803,16 @@ publishes no format for this resource's identifier, so the format is Floci's.
 - A certificate the listener's list already held when the resource declared it, one added outside
   the stack for instance, was not added by the resource: neither dropping it from `Certificates` nor
   deleting the resource takes it off the listener.
+
+## S3 access logging configuration
+
+`AWS::S3::Bucket.LoggingConfiguration` sets the destination bucket, log file prefix and
+object key format returned by S3 `GetBucketLogging`. The destination defaults to the source
+bucket. Templates can select a simple prefix or a date-partitioned prefix.
+
+Updates apply in place. Removing a previously declared configuration disables logging.
+If the template has never declared the property, an update preserves settings applied
+directly through S3. A failed stack update restores the previous logging configuration.
 
 ## S3 ownership controls
 

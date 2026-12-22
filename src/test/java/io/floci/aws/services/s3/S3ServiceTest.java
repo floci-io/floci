@@ -36,6 +36,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -79,6 +80,21 @@ class S3ServiceTest {
     void setUp() {
         Path dataRoot = tempDir.resolve("s3");
         s3Service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), dataRoot, false);
+    }
+
+    @Test
+    void restoringAnOlderBucketSnapshotPreservesItsLoggingConfiguration() {
+        s3Service.createBucket("bucket", "us-east-1");
+        String configuration = s3Service.snapshotBucketConfiguration("bucket");
+        ObjectNode snapshot = (ObjectNode) JacksonConfig.jsonMapper().readTree(configuration);
+        snapshot.remove("loggingConfiguration");
+        String logging = "<BucketLoggingStatus><LoggingEnabled><TargetBucket>logs</TargetBucket>"
+                + "<TargetPrefix>access/</TargetPrefix></LoggingEnabled></BucketLoggingStatus>";
+        s3Service.putBucketLogging("bucket", logging);
+
+        s3Service.restoreBucketConfiguration("bucket", snapshot.toString());
+
+        assertEquals(logging, s3Service.getBucketLogging("bucket"));
     }
 
     /**

@@ -3781,6 +3781,7 @@ public class S3Service implements Resettable, ResourceProvider {
         snapshot.put("lifecycleConfiguration", bucket.getLifecycleConfiguration());
         snapshot.put("transitionDefaultMinimumObjectSize", bucket.getTransitionDefaultMinimumObjectSize());
         snapshot.put("ownershipControlsConfiguration", bucket.getOwnershipControlsConfiguration());
+        snapshot.put("loggingConfiguration", bucket.getLoggingConfiguration());
         snapshot.set("tags", objectMapper.valueToTree(bucket.getTags()));
         snapshot.set("notificationConfiguration", objectMapper.valueToTree(bucket.getNotificationConfiguration()));
         snapshot.put("objectLockEnabled", bucket.isObjectLockEnabled());
@@ -3835,6 +3836,9 @@ public class S3Service implements Resettable, ResourceProvider {
         bucket.setLifecycleConfiguration(lifecycle);
         bucket.setTransitionDefaultMinimumObjectSize(transitionSize);
         bucket.setOwnershipControlsConfiguration(ownership);
+        if (snapshot.has("loggingConfiguration")) {
+            bucket.setLoggingConfiguration(snapshotText(snapshot, "loggingConfiguration"));
+        }
         bucket.setTags(tags);
         bucket.setNotificationConfiguration(notifications);
         restoreObjectLock(snapshot, bucket);

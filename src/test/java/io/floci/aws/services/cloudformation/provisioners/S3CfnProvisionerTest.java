@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -88,6 +89,34 @@ class S3CfnProvisionerTest {
         StackResource r = resource("Bucket", "AWS::S3::Bucket");
         provisioner.provision(r, props(json), ctx);
         return r;
+    }
+
+    @Test
+    void loggingDefaultsToTheSourceBucketAndEscapesThePrefix() {
+        provisionBucket("""
+                {"BucketName":"source","LoggingConfiguration":{"LogFilePrefix":"logs/&<",
+                  "TargetObjectKeyFormat":{"PartitionedPrefix":{}}}}
+                """);
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketLogging(eq("source"), xml.capture());
+        assertEquals("source", XmlParser.extractFirst(xml.getValue(), "TargetBucket", null));
+        assertEquals("logs/&<", XmlParser.extractFirst(xml.getValue(), "TargetPrefix", null));
+        assertEquals("EventTime", XmlParser.extractFirst(xml.getValue(), "PartitionDateSource", null));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"TargetObjectKeyFormat":{"SimplePrefix":{},"PartitionedPrefix":{}}} | Only one
+            {"TargetObjectKeyFormat":{"PartitionedPrefix":{"PartitionDateSource":"Other"}}} | PartitionDateSource
+            {"TargetObjectKeyFormat":{"SimplePrefix":{"unexpected":true}}} | extraneous key
+            {"DestinationBucketName":[]} | expected type: String
+            """)
+    void malformedLoggingDoesNotCreateOrChangeABucket(String logging, String reason) {
+        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket(
+                "{\"BucketName\":\"source\",\"LoggingConfiguration\":" + logging + "}"));
+        assertTrue(failure.getMessage().contains(reason), failure.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketLogging(anyString(), anyString());
     }
 
     @ParameterizedTest
