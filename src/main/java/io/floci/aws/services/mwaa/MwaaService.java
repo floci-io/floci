@@ -283,28 +283,36 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                     // Environments not reached yet stay as they are, which the next start restores.
                     break;
                 }
-                Environment environment = restoring.environment();
                 try {
-                    // Its startup script and requirements are read from its own account's S3.
-                    RequestScopes.runAs(restoring.accountId(), restoring.region(), () -> restoreEnvironment(restoring));
-                } catch (MwaaEnvironmentManager.ShuttingDownException e) {
-                    LOG.debugv("MWAA environment {0} not restored: {1}", environment.getName(), e.getMessage());
-                } catch (RuntimeException e) {
-                    RuntimeException restoreFailure = new IllegalStateException("Could not restore MWAA environment "
-                            + environment.getName() + " of account " + restoring.accountId(), e);
+                    runRestore(restoring);
+                } catch (RuntimeException restoreFailure) {
                     if (failure == null) {
                         failure = restoreFailure;
                     } else {
                         failure.addSuppressed(restoreFailure);
                     }
-                } finally {
-                    endRestore(restoring);
                 }
             }
             if (failure != null) {
                 throw failure;
             }
         });
+    }
+
+    /** Restores one environment as the account it belongs to, and ends its restore whatever comes of it. */
+    private void runRestore(RestoringEnvironment restoring) {
+        String name = restoring.environment().getName();
+        try {
+            // Its startup script and requirements are read from its own account's S3.
+            RequestScopes.runAs(restoring.accountId(), restoring.region(), () -> restoreEnvironment(restoring));
+        } catch (MwaaEnvironmentManager.ShuttingDownException e) {
+            LOG.debugv("MWAA environment {0} not restored: {1}", name, e.getMessage());
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Could not restore MWAA environment " + name + " of account "
+                    + restoring.accountId(), e);
+        } finally {
+            endRestore(restoring);
+        }
     }
 
     /**
@@ -486,6 +494,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (requirements != null) {
             requirementsEtagByEnvironment.put(environmentIdentity(environment), requirements.getETag());
             bootstrapInstallsToCheck.add(environmentIdentity(environment));
+        } else {
+            // The new container has none of the packages the one before it had, so a file that returns is installed.
+            requirementsEtagByEnvironment.remove(environmentIdentity(environment));
         }
         byte[] requirementsContent = requirements != null ? requirements.getData() : null;
         environmentManager.restartEnvironment(environment, environment.getAirflowVersion(), startupScriptContent,
@@ -506,11 +517,14 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
      * the URL names none, on a new one its URL then names.
      */
     private void startRestoredProxy(Environment environment) {
+        // The environment is the one its tokens were issued for, so those still unexpired keep working.
+        Map<String, Instant> webTokens = webTokensByEnvironment.computeIfAbsent(environmentIdentity(environment),
+                k -> new ConcurrentHashMap<>());
         int recorded = environment.getProxyPort();
         if (recorded > 0) {
             try {
                 environment.setWebserverUrl(buildWebserverUrl(recorded));
-                startWebProxy(environment);
+                startWebProxy(environment, webTokens);
                 return;
             } catch (RuntimeException e) {
                 LOG.warnv("MWAA environment {0} gets a new webserver URL: its web proxy cannot listen on port {1} "
@@ -524,7 +538,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setProxyPort(proxyPort);
         environment.setWebserverUrl(buildWebserverUrl(proxyPort));
         try {
-            startWebProxy(environment);
+            startWebProxy(environment, webTokens);
         } catch (RuntimeException e) {
             portAllocator.release(proxyPort);
             environment.setProxyPort(0);
@@ -687,7 +701,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                         config.services().mwaa().proxyBasePort(), config.services().mwaa().proxyMaxPort());
                 environment.setProxyPort(proxyPort);
                 environment.setWebserverUrl(buildWebserverUrl(proxyPort));
-                startWebProxy(environment);
+                Map<String, Instant> webTokens = new ConcurrentHashMap<>();
+                webTokensByEnvironment.put(environmentIdentity(environment), webTokens);
+                startWebProxy(environment, webTokens);
                 putRuntime(environment);
                 provisioned = true;
             } catch (Exception e) {
@@ -704,15 +720,14 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         return environment;
     }
 
-    /** Starts the web proxy that serves the environment's webserver URL, on the port the environment holds. */
-    private void startWebProxy(Environment environment) {
+    /**
+     * Starts the web proxy that serves the environment's webserver URL, on the port the environment holds. The proxy
+     * reads {@code webTokens}, the environment's own token map, not whatever the name maps to later: a token issued
+     * while an earlier environment of this name was being deleted lands in that one's map, not in this.
+     */
+    private void startWebProxy(Environment environment, Map<String, Instant> webTokens) {
         String airflowContainerId = environment.getAirflowContainerId();
         String version = environment.getAirflowVersion();
-        // The proxy reads this environment's own token map, not whatever the name maps to later: a token
-        // issued while an earlier environment of this name was being deleted lands in that one's map, not
-        // in this.
-        Map<String, Instant> webTokens = new ConcurrentHashMap<>();
-        webTokensByEnvironment.put(environmentIdentity(environment), webTokens);
         proxyManager.startProxy(environmentIdentity(environment), environment.getProxyPort(),
                 environment.getAirflowInternalHost(), environment.getAirflowInternalPort(),
                 this::isValidCliToken,
@@ -1171,8 +1186,14 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     // without waiting on the scheduled executor.
     void checkReadiness(Environment environment) {
         EnvironmentStatus status = environment.getStatus();
-        if (status != EnvironmentStatus.CREATING && status != EnvironmentStatus.MAINTENANCE
-                || restoringEnvironments.contains(restoringKey(environment))) {
+        if (restoringEnvironments.contains(restoringKey(environment))) {
+            return;
+        }
+        if (status == EnvironmentStatus.AVAILABLE) {
+            restartIfContainerExited(environment);
+            return;
+        }
+        if (status != EnvironmentStatus.CREATING && status != EnvironmentStatus.MAINTENANCE) {
             return;
         }
         boolean ready = environmentManager.isReady(environment);
@@ -1203,6 +1224,38 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             environment.setStatus(failed);
             putEnvironment(environment);
         }
+    }
+
+    /**
+     * Brings back an available environment whose Postgres or Airflow container died, out of memory for one, as Amazon
+     * MWAA replaces a failed component: it reports {@code MAINTENANCE} while its containers start again on the volumes
+     * and secrets it kept, off the poller, then {@code AVAILABLE}, or {@code UNAVAILABLE} when they do not come back.
+     */
+    private void restartIfContainerExited(Environment environment) {
+        if (environmentManager.isShuttingDown() || !environmentManager.hasAnyContainerExited(environment)) {
+            return;
+        }
+        StoredEnvironment stored = new StoredEnvironment(environmentAccount(environment),
+                environmentRegion(environment), environment.getName());
+        RestoringEnvironment restoring;
+        synchronized (storedEnvironmentLock(stored.accountId(), environmentKey(stored.region(), stored.name()))) {
+            // Deleted, or recreated under its name, while Docker was asked.
+            boolean current = getStoredEnvironment(stored.accountId(), stored.region(), stored.name())
+                    .filter(found -> Objects.equals(found.getCreatedAt(), environment.getCreatedAt()))
+                    .filter(found -> found.getStatus() == EnvironmentStatus.AVAILABLE)
+                    .isPresent();
+            restoring = current ? prepareRestore(stored, Set.of()) : null;
+        }
+        if (restoring == null) {
+            return;
+        }
+        LOG.warnv("MWAA environment {0}''s Postgres or Airflow container exited; starting them again",
+                environment.getName());
+        proxyManager.stopProxy(environmentIdentity(environment));
+        CompletableFuture.runAsync(() -> runRestore(restoring)).exceptionally(failure -> {
+            LOG.errorv(failure, "Could not start MWAA environment {0} again", environment.getName());
+            return null;
+        });
     }
 
     private void startDagSyncPoller() {
@@ -1267,7 +1320,15 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             for (String relative : environmentManager.listDagFiles(environment)) {
                 previous.put(relative, "");
             }
-            dagSyncState.put(environmentIdentity, previous);
+            synchronized (storedEnvironmentLock(environmentAccount(environment),
+                    environmentKey(environmentRegion(environment), environment.getName()))) {
+                // Its containers are being replaced since this pass began: what it copied may go with them, so the
+                // first pass once they are back compares everything again.
+                if (restoringEnvironments.contains(restoringKey(environment))) {
+                    return;
+                }
+                dagSyncState.put(environmentIdentity, previous);
+            }
         }
         for (Map.Entry<String, String> entry : currentByKey.entrySet()) {
             String relative = entry.getKey();
@@ -1346,10 +1407,16 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     private void reinstallRequirements(Environment environment, String environmentIdentity, S3Object requirements) {
+        String containerId = environment.getAirflowContainerId();
         try {
             environmentManager.installRequirements(environment, requirements.getData());
-            if (environment.getStatus() == EnvironmentStatus.AVAILABLE) {
-                requirementsEtagByEnvironment.put(environmentIdentity, requirements.getETag());
+            synchronized (storedEnvironmentLock(environmentAccount(environment),
+                    environmentKey(environmentRegion(environment), environment.getName()))) {
+                // A container that replaced this one during the install has none of its packages.
+                if (environment.getStatus() == EnvironmentStatus.AVAILABLE
+                        && Objects.equals(containerId, environment.getAirflowContainerId())) {
+                    requirementsEtagByEnvironment.put(environmentIdentity, requirements.getETag());
+                }
             }
         } finally {
             requirementsInstallsInFlight.remove(environmentIdentity);

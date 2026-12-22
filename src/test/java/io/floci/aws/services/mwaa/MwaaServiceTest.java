@@ -49,6 +49,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -952,6 +953,26 @@ class MwaaServiceTest {
         }
 
         @Test
+        void anInstallInAContainerReplacedMeanwhileIsRepeatedInTheNewOne() {
+            Environment environment = createWithRequirements("req-replaced-env",
+                    "boto3==1.35.0\n".getBytes(StandardCharsets.UTF_8));
+            environment.setAirflowContainerId("old-container");
+            byte[] changed = "boto3==1.36.0\n".getBytes(StandardCharsets.UTF_8);
+            when(s3Service.getObject("my-bucket", "requirements.txt"))
+                    .thenReturn(new S3Object("my-bucket", "requirements.txt", changed, "text/plain"));
+            Mockito.doAnswer(invocation -> {
+                environment.setAirflowContainerId("new-container");
+                return null;
+            }).when(environmentManager).installRequirements(environment, changed);
+
+            realModeService.syncDags(environment);
+            queuedInstalls.removeFirst().run();
+            realModeService.syncDags(environment);
+
+            assertEquals(1, queuedInstalls.size());
+        }
+
+        @Test
         void anS3FaultReadingRequirementsFailsTheEnvironment() {
             when(s3Service.getObject("my-bucket", "requirements.txt")).thenThrow(new AwsException("InternalError",
                     "We encountered an internal error. Please try again.", 500));
@@ -1016,7 +1037,7 @@ class MwaaServiceTest {
         }
 
         @Test
-        void checkReadinessIgnoresEnvironmentsNotInCreatingStatus() {
+        void checkReadinessLeavesAnAvailableEnvironmentWhoseContainersRunAlone() {
             Environment environment = realModeService.createEnvironment("available-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
             environment.setStatus(EnvironmentStatus.AVAILABLE);
@@ -1025,7 +1046,85 @@ class MwaaServiceTest {
 
             assertEquals(EnvironmentStatus.AVAILABLE, environment.getStatus());
             verify(environmentManager, Mockito.never()).isReady(any());
-            verify(environmentManager, Mockito.never()).hasAnyContainerExited(any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
+        }
+
+        @Test
+        void anAvailableEnvironmentWhoseContainerExitedComesBackOnItsOwnProxyPort() {
+            Environment stored = storedEnvironment("killed-env", EnvironmentStatus.AVAILABLE);
+            storedSecrets(stored);
+            String token = (String) realModeService.createWebLoginToken("killed-env").get("WebToken");
+            when(environmentManager.hasAnyContainerExited(any())).thenReturn(true);
+
+            realModeService.checkReadiness(stored);
+
+            assertEquals(EnvironmentStatus.MAINTENANCE, stored("killed-env").getStatus());
+            verify(proxyManager).stopProxy(realModeService.environmentIdentity(stored));
+            verify(environmentManager, Mockito.timeout(10_000)).restartEnvironment(any(), eq("2.10.5"), isNull(),
+                    isNull());
+            ArgumentCaptor<MwaaWebProxy.TokenValidator> webTokens =
+                    ArgumentCaptor.forClass(MwaaWebProxy.TokenValidator.class);
+            verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), eq(8705), any(), anyInt(), any(), any(),
+                    webTokens.capture(), any());
+            assertTrue(webTokens.getValue().isValid(realModeService.environmentIdentity(stored), token));
+        }
+
+        @Test
+        void anAvailableEnvironmentWhoseContainersDoNotComeBackIsUnavailable() {
+            Environment stored = storedEnvironment("lost-env", EnvironmentStatus.AVAILABLE);
+            storedSecrets(stored);
+            when(environmentManager.hasAnyContainerExited(any())).thenReturn(true);
+            Mockito.doThrow(new IllegalStateException("no such image"))
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+
+            realModeService.checkReadiness(stored);
+
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> stored("lost-env").getStatus() == EnvironmentStatus.UNAVAILABLE);
+        }
+
+        @Test
+        void aFirstSyncOverlappingARecoveryCopiesNothingAndLeavesItsDagsToTheNextSync() {
+            Environment stored = storedEnvironment("overlap-env", EnvironmentStatus.AVAILABLE);
+            storedSecrets(stored);
+            byte[] content = "dag".getBytes(StandardCharsets.UTF_8);
+            S3Object dag = new S3Object("my-bucket", "dags/dag.py", content, "text/x-python");
+            when(s3Service.listObjectsWithPrefixes("my-bucket", "dags/", null, 1000, null, null))
+                    .thenReturn(new S3Service.ListObjectsResult(List.of(dag), List.of(), false, null));
+            when(s3Service.getObject("my-bucket", "dags/dag.py")).thenReturn(dag);
+            when(environmentManager.hasAnyContainerExited(any())).thenReturn(true);
+            CountDownLatch release = new CountDownLatch(1);
+            Mockito.doAnswer(invocation -> release.await(10, TimeUnit.SECONDS))
+                    .when(environmentManager).restartEnvironment(any(), any(), any(), any());
+            when(environmentManager.listDagFiles(stored)).thenAnswer(invocation -> {
+                realModeService.checkReadiness(stored);
+                return List.of();
+            }).thenReturn(List.of());
+
+            realModeService.syncDags(stored);
+
+            verify(environmentManager, Mockito.never()).copyDagFile(any(), any(), any());
+            release.countDown();
+            verify(proxyManager, Mockito.timeout(10_000)).startProxy(any(), anyInt(), any(), anyInt(), any(), any(),
+                    any(), any());
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
+                realModeService.syncDags(stored);
+                verify(environmentManager).copyDagFile(stored, "dag.py", content);
+            });
+        }
+
+        @Test
+        void anEnvironmentDeletedWhileItsContainersAreCheckedIsNotStartedAgain() {
+            Environment stored = storedEnvironment("deleted-env", EnvironmentStatus.AVAILABLE);
+            when(environmentManager.hasAnyContainerExited(any())).thenAnswer(invocation -> {
+                environmentStore.deleteForAccount("000000000000", "us-east-1/deleted-env");
+                return true;
+            });
+
+            realModeService.checkReadiness(stored);
+
+            verify(proxyManager, Mockito.never()).stopProxy(any());
+            verify(environmentManager, Mockito.never()).restartEnvironment(any(), any(), any(), any());
         }
 
         @Test
@@ -1232,6 +1331,33 @@ class MwaaServiceTest {
 
             verify(environmentManager).restartEnvironment(any(), eq("2.10.5"), isNull(), eq(requirements));
             assertTrue(queuedInstalls.isEmpty());
+        }
+
+        @Test
+        void requirementsMissingFromTheBucketDuringARecoveryAreInstalledOnceTheyReturnUnchanged() {
+            S3Object requirements = new S3Object("my-bucket", "requirements.txt",
+                    "boto3==1.35.0\n".getBytes(StandardCharsets.UTF_8), "text/plain");
+            when(s3Service.getObject("my-bucket", "requirements.txt")).thenReturn(requirements);
+            when(environmentManager.lastRequirementsInstallExitCode(any())).thenReturn(0);
+            Environment stored = storedEnvironment("req-gone-env", EnvironmentStatus.AVAILABLE);
+            stored.setRequirementsS3Path("requirements.txt");
+            storedSecrets(stored);
+            realModeService.restorePersistedRuntime().join();
+            stored.setStatus(EnvironmentStatus.AVAILABLE);
+            Mockito.doThrow(new AwsException("NoSuchKey", "The specified key does not exist.", 404))
+                    .when(s3Service).getObject("my-bucket", "requirements.txt");
+            when(environmentManager.hasAnyContainerExited(any())).thenReturn(true);
+
+            realModeService.checkReadiness(stored);
+            verify(proxyManager, Mockito.timeout(10_000).times(2)).startProxy(any(), anyInt(), any(), anyInt(), any(),
+                    any(), any(), any());
+            Mockito.doReturn(requirements).when(s3Service).getObject("my-bucket", "requirements.txt");
+
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
+                stored.setStatus(EnvironmentStatus.AVAILABLE);
+                realModeService.syncDags(stored);
+                assertEquals(1, queuedInstalls.size());
+            });
         }
 
         @Test

@@ -513,12 +513,12 @@ class MwaaEnvironmentManagerTest {
         assertTrue(script.contains("airflow db migrate"));
         assertTrue(script.contains("airflow users create"));
         assertTrue(script.contains("(while true; do airflow triggerer; "));
-        assertTrue(script.contains("airflow scheduler &"));
+        assertTrue(script.contains("(while true; do airflow scheduler; "));
         assertTrue(script.contains("exec airflow webserver"));
         // migrate/user-create must precede the background triggerer and scheduler, not run inside
         // their background chain.
         assertTrue(script.indexOf("airflow db migrate") < script.indexOf("airflow triggerer"));
-        assertTrue(script.indexOf("airflow db migrate") < script.indexOf("airflow scheduler &"));
+        assertTrue(script.indexOf("airflow db migrate") < script.indexOf("airflow scheduler; "));
     }
 
     @Test
@@ -720,7 +720,8 @@ class MwaaEnvironmentManagerTest {
     void airflow3RunsItsApiServerAndADagProcessorInsteadOfTheWebserver() {
         String script = MwaaEnvironmentManager.airflowBootstrapScript("3.3.1");
 
-        assertTrue(script.endsWith("airflow scheduler & exec airflow api-server"), script);
+        assertTrue(script.endsWith("& exec airflow api-server"), script);
+        assertTrue(script.contains("(while true; do airflow scheduler; "));
         assertTrue(script.contains("(while true; do airflow triggerer; "));
         assertTrue(script.contains("(while true; do airflow dag-processor; "));
         assertTrue(script.indexOf("airflow users create") < script.indexOf("airflow dag-processor"));
@@ -1242,6 +1243,27 @@ class MwaaEnvironmentManagerTest {
 
             assertEquals(List.of(legacy(dbName())), createdSpec().mounts().stream().map(Mount::getSource).toList());
             verify(lifecycleManager).ensureVolume(legacy(dbName()));
+        }
+
+        @Test
+        void aRestartGivesBackTheVpcAddressOfAContainerRemovedFromOutside() {
+            withSavedSecrets();
+            airflowContainerStarts();
+            subnetInVpc("subnet-a", "vpc-1");
+            when(ec2Service.allocateVpcPrivateIp("000000000000", "us-east-1", "subnet-a"))
+                    .thenReturn(Optional.of("172.31.0.25"));
+            when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-a",
+                    "airflow-container-id", "172.31.0.25")).thenReturn(Optional.of("floci-vpc-1"));
+            environment.setAccountId("000000000000");
+            environment.setNetworkConfiguration(environmentInSubnets("subnet-a").getNetworkConfiguration());
+            manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "saved-db-pw", null, null);
+            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+
+            assertThrows(IllegalStateException.class,
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+
+            verify(ec2Service).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.25");
+            assertFalse(manager.holdsSubnet("000000000000", "us-east-1", "subnet-a"));
         }
 
         @Test

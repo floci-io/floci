@@ -214,6 +214,8 @@ public class MwaaEnvironmentManager {
         }
         requireNotShuttingDown(environment);
         removeSurvivingContainers(environment);
+        // One removed from outside Floci is not found by its name, and still holds its VPC address.
+        releaseVpcLeaseIfGone(environment.getAirflowContainerId());
         launch(environment, keptVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
     }
 
@@ -1171,8 +1173,8 @@ public class MwaaEnvironmentManager {
         // Same order as real MWAA: the startup script, then requirements.txt, then Airflow. The
         // exported environment is saved for the DAG-sync reinstall. A failing install is logged and
         // Airflow still starts; the first DAG-sync pass reads its exit code and installs again.
-        // The triggerer and the DAG processor are restarted if they exit, since nothing else would
-        // bring them back.
+        // The triggerer, the scheduler and the DAG processor are restarted if they exit, since nothing else
+        // would bring them back.
         return snapshot
                 + "if [ -f /startup.sh ]; then . /startup.sh || exit 1; fi\n"
                 + restore
@@ -1185,7 +1187,7 @@ public class MwaaEnvironmentManager {
                 + "--role Admin --email admin@example.com || true); "
                 + restartedInBackground("triggerer")
                 + (airflow3 ? restartedInBackground("dag-processor") : "")
-                + "airflow scheduler & "
+                + restartedInBackground("scheduler")
                 + "exec airflow " + (airflow3 ? "api-server" : "webserver");
     }
 
