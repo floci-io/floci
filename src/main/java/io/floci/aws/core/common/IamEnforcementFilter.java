@@ -2682,7 +2682,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * Refuses the request with {@code refusal}, recording an IAM, STS or CloudTrail API call as the CloudTrail
-     * management event that service records for the calls it runs, with what the refusal answers with.
+     * management event that service records for the calls it runs, with what the refusal answers with. A
+     * CloudTrail call is named after the operation called, not the permission it lacked: a {@code CreateTrail}
+     * refused on {@code cloudtrail:AddTags} is a refused {@code CreateTrail}.
      */
     private void abortIamAware(ContainerRequestContext ctx, Response refusal, String akid, String action,
                                String credentialScope, String region) {
@@ -2698,9 +2700,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     cloudTrailService.emitManagementEvent(event);
                 }
             } else if ("cloudtrail".equals(credentialScope)) {
+                String operation = resolvedOperation(ctx) != null ? resolvedOperation(ctx) : action;
                 cloudTrailService.emitManagementEvent(CloudTrailApiEvents.denied(
-                        action.substring(action.indexOf(':') + 1), akid, region, currentVertxRequest.getCurrent(),
-                        refusal));
+                        operation.substring(operation.indexOf(':') + 1), akid, region,
+                        currentVertxRequest.getCurrent(), refusal));
             }
         } catch (RuntimeException e) {
             // The request is refused either way; a record that could not be written is logged, not raised.

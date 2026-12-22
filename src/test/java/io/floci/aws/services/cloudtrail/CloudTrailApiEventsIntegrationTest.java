@@ -200,6 +200,30 @@ class CloudTrailApiEventsIntegrationTest {
                 .extract().path("IsLogging"), equalTo(true));
     }
 
+    @Test
+    void aCreateTrailRefusedOnItsTagsIsRecordedAsCreateTrail() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String audit = "ct-tags-audit-" + suffix;
+        String logs = "ct-tags-audit-logs-" + suffix;
+        startTrail(audit, logs);
+        String userName = "ct-untagger-" + suffix;
+        UserCredentials untagger = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"),
+                userName);
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), userName, "create-only",
+                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "cloudtrail:CreateTrail", "*")));
+        String refused = "ct-tagged-" + suffix;
+
+        cloudTrail(untagger.accessKeyId(), "CreateTrail", "{\"Name\":\"" + refused + "\",\"S3BucketName\":\"" + logs
+                + "\",\"TagsList\":[{\"Key\":\"team\",\"Value\":\"audit\"}]}").statusCode(400);
+
+        List<JsonNode> records = cloudTrailRecords(logs, suffix).stream()
+                .filter(record -> untagger.accessKeyId().equals(record.path("userIdentity").path("accessKeyId").asString()))
+                .toList();
+        assertThat(records, hasSize(1));
+        assertThat(records.getFirst().path("eventName").asString(), equalTo("CreateTrail"));
+        assertThat(records.getFirst().path("errorCode").asString(), equalTo("AccessDenied"));
+    }
+
     private void createBucket(String bucket) {
         given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3"))
                 .when().put("/" + bucket).then().statusCode(200);
