@@ -11,7 +11,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -940,7 +939,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Executions ────────────────────────────
 
     public Execution startExecution(String stateMachineArn, String name, String input, String region) {
-        validateStartRequest(stateMachineArn, name);
+        checkStartRequest("StartExecution", stateMachineArn, name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         if (hasInvalidExecutionNameCharacter(name) || hasNonXmlCharacter(name)) {
             describeStateMachine(unqualifiedStateMachineArn(selection.stateMachineArn()));
@@ -1061,7 +1060,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      */
     Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
                                  Consumer<EncryptionKey> keyCheck) {
-        validateStartRequest(stateMachineArn, name);
+        checkStartRequest("StartSyncExecution", stateMachineArn, name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         if (selection.testCaseName() != null) {
             // Matches Step Functions Local, which rejects a test case suffix here.
@@ -2586,7 +2585,6 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     private static final int MAX_DEFINITION_LENGTH = 1_048_576;
     private static final int MAX_ARN_LENGTH = 256;
-    private static final int MAX_EXECUTION_NAME_LENGTH = 80;
     private static final int MAX_VERSION_DESCRIPTION_LENGTH = 256;
     private static final int MAX_VERSIONS_PER_STATE_MACHINE = 1000;
     private static final int MAX_ALIASES_PER_STATE_MACHINE = 100;
@@ -2754,27 +2752,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
     }
 
-    private static void validateStartRequest(String stateMachineArn, String name) {
-        List<String> violations = new ArrayList<>();
-        if (name != null) {
-            addIfPresent(violations,
-                    SmithyValidationErrors.lengthOutOfRange("name", name, 1, MAX_EXECUTION_NAME_LENGTH));
-        }
-        if (stateMachineArn == null) {
-            violations.add(SmithyValidationErrors.notNull("stateMachineArn"));
-        } else {
-            addIfPresent(violations,
-                    SmithyValidationErrors.lengthOutOfRange("stateMachineArn", stateMachineArn, 1, MAX_ARN_LENGTH));
-        }
-        if (!violations.isEmpty()) {
-            throw SmithyValidationErrors.validationException(violations);
-        }
-    }
-
-    private static void addIfPresent(List<String> violations, String violation) {
-        if (violation != null) {
-            violations.add(violation);
-        }
+    private void checkStartRequest(String operation, String stateMachineArn, String name) {
+        ObjectNode request = objectMapper.createObjectNode();
+        request.put("stateMachineArn", stateMachineArn);
+        request.put("name", name);
+        StepFunctionsRequestShapes.checkStart(operation, request);
     }
 
     private static boolean hasInvalidExecutionNameCharacter(String name) {
