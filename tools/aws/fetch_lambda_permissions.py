@@ -48,12 +48,12 @@ checked on: each request's item is paired with the one action whose resource its
 specific runtime version" names the runtime version). A sentence asking for permission to call an API in any other
 wording, an action's item that gives no resource, an action no request is paired with, or a request naming the
 resource of no action or of two, is refused, so a reworded page fails rather than dropping a check. Each row of the
-policies page's table is copied with the operations its first cell names, each with the action its permission names
-where it names one (the page lists operations whose action is not their name), and the resources its second cell names, "N/A" naming none; a table whose head or rows changed shape is
-refused. The paragraph naming the two members is copied as it stands, with the member each names; a page giving it in
-any other wording, or not once, is refused. Nothing in the output is written
-by hand, and the generators read it against the Service Reference's authorized actions and resource types and
-botocore's requests.
+policies page's table is copied with the operations its first cell names, each with the permission the row names for
+it where it names one (the page lists operations whose action is not their name), and the resources its second cell
+names, "N/A" naming none; a table whose head or rows changed shape is refused. The paragraph naming the two members
+is copied as it stands, with the member each names; a page giving it in any other wording, or not once, is refused.
+Nothing in the output is written by hand, and the generators read it against the Service Reference's authorized
+actions and resource types and botocore's requests.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_lambda_permissions.py           # rewrite the vendored file
@@ -102,7 +102,7 @@ ROW_RE = re.compile(r"<tr\b[^>]*>(?P<row>.*?)</tr>", re.S)
 CELL_RE = re.compile(r"<t[dh]\b[^>]*>(?P<cell>.*?)</t[dh]>", re.S)
 PARAGRAPH_RE = re.compile(r"<p\b[^>]*>(?P<paragraph>.*?)</p>", re.S)
 TABLE_HEAD = ["Action", "Resource", "Condition"]
-# An operation of the first cell, and the action its permission names where that is not its own.
+# An operation of the first cell, and the permission the row names for it, where it names one.
 OPERATION_RE = re.compile(r"^(?P<operation>[A-Z][A-Za-z]+)"
                           rf"(?: \(Permission: (?P<action>{NAMESPACE}:[A-Z][A-Za-z]+)\))?$")
 RESOURCE_RE = re.compile(r"^(?:N/A|Function(?: [a-z]+)*)$")
@@ -255,9 +255,9 @@ def build(page: str, runtimes: str, policies: str) -> dict:
                     "action the customer-managed runtimes page lists, copied as its item stands, with the resource "
                     "it names and each request the page checks it on, copied as its item stands with the operations "
                     "it names; and each row of the policies page's table of the actions a function, version or "
-                    "alias ARN restricts, copied as it stands with the operations, the action each is checked as and "
-                    "the resources it names; and the policies page's paragraph naming the members a request gives a "
-                    "version or alias in, copied as it stands with each member.",
+                    "alias ARN restricts, copied as it stands with the operations, the permission it names for each "
+                    "it names one for, and the resources it names; and the policies page's paragraph naming the "
+                    "members a request gives a version or alias in, copied as it stands with each member.",
         },
         "apiPermissions": read_permissions(page) + read_runtime_permissions(runtimes),
         "qualifiedResources": read_qualified_resources(policies),

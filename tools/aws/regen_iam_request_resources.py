@@ -6506,8 +6506,8 @@ def _arn_shape_paths(models: dict[str, dict], operation: str, kind: str) -> list
 
 
 def _qualified_kinds(operation: str, action: str, source: dict | None = None) -> set[str]:
-    """The types the namespace's vendored guide restricts an operation checked as the action to by a version or alias
-    (`qualifiedResources`): those of each row listing the operation, as `api_permission_resources` reads
+    """The types the operation's namespace's vendored guide restricts an operation checked as the action to by a version
+    or alias (`qualifiedResources`): those of each row listing the operation, as `api_permission_resources` reads
     `operations`, or naming the action as an operation's permission (Invoke's `lambda:InvokeFunction`, which
     InvokeWithResponseStream is checked as too)."""
     namespace, name = operation.split(":", 1)
@@ -6520,18 +6520,18 @@ def _qualified_kinds(operation: str, action: str, source: dict | None = None) ->
 
 def qualified_resources(operation: str, checked_as: str, resources: list[dict], source: dict, formats: dict[str, str],
                         members: dict[str, str], models: dict[str, dict]) -> list[dict]:
-    """The resources of an operation checked as an action the namespace's vendored guide restricts to a version or
-    alias (`qualifiedResources`, by the operation a row lists or the permission it names, `_qualified_kinds`), named by the request's member documented as naming them, as an
-    action the Service Reference gives them is (`with_qualifier`: Lambda's `Qualifier`, "Specify a version or alias to
-    invoke a published version of the function"): the rules' function, named only when the request leaves that member
-    out, then each type the row lists, named only when the request gives it. The resources as they are for any other
-    operation, and for a request no member of which botocore documents as naming them the way `with_qualifier` reads
-    it, its first sentence opening with the version or alias (ListDurableExecutionJobs' `Qualifier`, "Return only the
-    jobs that you started for this function version", against ListDurableExecutionsByFunction's "The function version
-    to filter executions by"). The members must be
-    the two the guide names a version or alias by (`qualifiedBy`), which `unqualified_types` reads. Deviation: a
-    malformed `Qualifier` (`a b`) names a version or alias here too, which nothing in the table can tell from a valid
-    one, where Lambda refuses it with 400 before authorizing (docs/services/lambda.md)."""
+    """The resources of an operation checked as an action the namespace's vendored guide restricts to a version or alias
+    (`qualifiedResources`, by the operation a row lists or the permission it names, `_qualified_kinds`), named by the
+    request's member documented as naming them, as an action the Service Reference gives them is (`with_qualifier`:
+    Lambda's `Qualifier`, "Specify a version or alias to invoke a published version of the function"): the rules'
+    function, named only when the request leaves that member out, then each type the row lists, named only when the
+    request gives it. The resources as they are for any other operation, and for a request no member of which botocore
+    documents as naming them the way `with_qualifier` reads it, its first sentence opening with the version or alias
+    (ListDurableExecutionJobs' `Qualifier`, "Return only the jobs that you started for this function version", against
+    ListDurableExecutionsByFunction's "The function version to filter executions by"). The members must be the two the
+    guide names a version or alias by (`qualifiedBy`), which `unqualified_types` reads. Deviation: a malformed
+    `Qualifier` (`a b`) names a version or alias here too, which nothing in the table can tell from a valid one, where
+    Lambda refuses it with 400 before authorizing (docs/services/lambda.md)."""
     kinds = sorted(_qualified_kinds(operation, checked_as, source))
     qualified = with_qualifier([], kinds, formats, members, models, operation.split(":", 1)[1]) if kinds else []
     if not qualified:
