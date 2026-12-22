@@ -95,11 +95,25 @@ identities) or in that domain or one of its subdomains. Otherwise the email goes
 When `From` has a sender name, the captured message keeps it in `Source`, and its `ReturnPath`,
 which the SMTP relay uses as the envelope sender, is the bare address.
 
+A pool created or updated with `COGNITO_DEFAULT`, or with no `EmailSendingAccount` (its default),
+and a `SourceArn` must name an identity in one of the SES Regions the Amazon Cognito developer
+guide's Regions table gives the pool's Region.
+Where the table marks a second alternate Region, the guide's
+`arn:${Partition}:ses:*:${Account}:identity/${IdentityName}` form stands for the identity in each
+of them. Otherwise the request fails with `InvalidParameterException`, naming those Regions. With
+IAM enforcement on, the sending authorization policy of each identity must also allow the
+service principal the guide gives the pool's Region `ses:SendEmail` and `ses:SendRawEmail` for
+the pool (`aws:SourceArn`) and its account (`aws:SourceAccount`). That principal is
+`email.cognito-idp.amazonaws.com`, or `cognito-idp.<region>.amazonaws.com` in an alternate
+Region. Otherwise the request fails with `InvalidEmailRoleAccessPolicyException` and the pool is
+left as it was.
+
 Differences from AWS: Floci accepts an unverified `SourceArn` when a pool is created or updated,
-where AWS can fail with `InvalidEmailRoleAccessPolicyException`. It does not check the sending
-authorization policy that a custom FROM address needs with `COGNITO_DEFAULT`, sends in the user
-pool's Region rather than the `SourceArn` Region, and does not apply `ReplyToEmailAddress` or
-`ConfigurationSet`.
+where AWS fails with `InvalidParameterException`. It does not check the policy that an identity
+needs with `DEVELOPER` in an alternate Region. A policy that names any Region's
+`cognito-idp.<region>.amazonaws.com`, or `cognito-idp.amazonaws.com`, counts as naming the
+pool's alternate Region principal. Floci sends in the user pool's Region rather than the
+`SourceArn` Region, and does not apply `ReplyToEmailAddress` or `ConfigurationSet`.
 
 ### User Pool Tags
 

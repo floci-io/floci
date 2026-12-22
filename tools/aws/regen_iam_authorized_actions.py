@@ -409,6 +409,10 @@ SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.jso
 # tools/aws/fetch_elbv2_access_log_delivery.py copies them. The Regions are read by the names partitions.json gives.
 ELBV2_ACCESS_LOG_DELIVERY = REPO_ROOT / "tools/aws/sources/elbv2-access-log-delivery.json"
 PARTITIONS_FILE = REPO_ROOT / "src/main/resources/aws/partitions.json"
+# The Amazon Cognito developer guide's sentences on the sending authorization policy an SES identity a user pool sends
+# from needs, the statement each principal gets and its Regions table: tools/aws/fetch_cognito_ses_senders.py copies
+# them. The Regions are read by the names partitions.json gives.
+COGNITO_SES_SENDERS = REPO_ROOT / "tools/aws/sources/cognito-ses-senders.json"
 # The EventBridge user guide's pages on a Custom Event Bus subscriber's targets, with what its delivery role needs on
 # each and the call a delivery makes, and on what it needs on the dead-letter queue:
 # tools/aws/fetch_eventbridgev2_target_permissions.py copies them.
@@ -1437,6 +1441,13 @@ def load_ssm_secret_references(source: Path = SSM_SECRET_REFERENCES) -> dict:
 def load_elbv2_access_log_delivery(source: Path = ELBV2_ACCESS_LOG_DELIVERY) -> dict:
     """The vendored Application Load Balancers guide's access log bucket policies and legacy accounts. The file is
     required: without it a load balancer's access logs would be written whatever the bucket's policy says."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_cognito_ses_senders(source: Path = COGNITO_SES_SENDERS) -> dict:
+    """The vendored Amazon Cognito developer guide's sentences on the sending authorization policy a user pool's SES
+    identity needs. The file is required: without it a user pool would send as Cognito from any identity, whatever its
+    policy says."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -3633,6 +3644,94 @@ def load_balancer_log_delivery(documents: list[dict], source: dict, partitions: 
     return {"service": regional[0]["service"], "action": action, "legacyAccounts": dict(sorted(accounts.items()))}
 
 
+def cognito_ses_senders(documents: list[dict], source: dict, partitions: dict) -> dict:
+    """What the policy of the SES identity a user pool sends from must allow Amazon Cognito, by the user pool's Region,
+    as the Amazon Cognito developer guide gives it (`source`, `load_cognito_ses_senders`): the member and value a user
+    pool sets to send as Cognito from that identity ("Complete this step only if you ... set EmailSendingAccount to
+    COGNITO_DEFAULT"), and for each Region of its Regions table, the service principal the policy must allow, the
+    actions it must allow it and the Regions the identity may be in. A Region one of whose SES Regions is its own gets
+    the global principal and its statement ("If your User pool Region matches at least one value in Amazon SES Region,
+    configure your sending authorization policy with the global service principal"); one marked with the Region option
+    the guide gives the Regional principal for gets that principal, the example Region of its statement replaced with
+    the Region's ID ("Replace the example Region identifier me-central-1 with the required Region ID"), and that
+    statement. A Region whose row marks one of its SES Regions with the table's footnote also takes, as `anyRegion`,
+    the Region element of the ARN format the footnote gives a custom FROM address in ("Used in user pools with the
+    default email configuration. ... To use a custom FROM address, configure EmailConfiguration with a SourceArn
+    parameter in the format arn:${Partition}:ses:*:${Account}:identity/${IdentityName}"), and the section names the
+    member and the structure it is in (`sourceArn`, `configuration`). Under `other`, the same for a user pool sending with its own SES configuration, in each Region marked
+    as the guide's example of it is ("With the Amazon SES email configuration of DEVELOPER in these Regions, you must
+    use a verified identity in the first listed Region and configure it to trust the Amazon Cognito service principal
+    in the user pool Region. For example, in a user pool in Middle East (UAE), configure a verified identity in Europe
+    (Frankfurt) to trust cognito-idp.me-central-1.amazonaws.com."): the Regional principal and its statement, the
+    identity in the SES Region at the place the example's is. Each action is spelled as the reference lists it; none
+    when the reference gives no document of SES. A Region the guide names that partitions.json does not, a row the
+    guide gives no principal for, or an example that is not the Regional principal of its user pool's Region fails
+    the generation."""
+    by_name = {document.get("Name"): document for document in documents}
+    page = source["_source"]["page"]
+    codes = {_unaccented(region["description"]): region["id"] for partition in partitions["partitions"]
+             for region in partition["regions"] if region.get("description")}
+
+    def code(name: str) -> str:
+        if _unaccented(name) not in codes:
+            raise ValueError(f"{page} names the Region {name!r}, which partitions.json does not")
+        return codes[_unaccented(name)]
+
+    def principal(statement: dict, which: str) -> str:
+        if len(statement["principals"]) != 1:
+            raise ValueError(f"{page} gives the {which} statement {len(statement['principals'])} principals, not one")
+        return statement["principals"][0]
+
+    global_principal = principal(source["global"]["statement"], "global")
+    global_actions = _granted_actions(by_name, source["global"]["statement"]["actions"], page)
+    regional = source["regional"]
+    template = principal(regional["statement"], "Regional")
+    regional_actions = _granted_actions(by_name, regional["statement"]["actions"], page)
+    if global_actions is None or regional_actions is None:
+        return {}
+    if template.count(regional["example"]) != 1:
+        raise ValueError(f"{page} gives the Regional principal {template}, which does not name its example Region "
+                         f"{regional['example']} once")
+    note = source["footnote"]
+    any_region = note["format"].split(":")[3] if note["format"].count(":") >= 5 else ""
+    if not any_region:
+        raise ValueError(f"{page}'s footnote gives the format {note['format']}, which is no ARN")
+    rows = {code(row["region"]): row for row in source["regions"]}
+    regions = {}
+    for region, row in rows.items():
+        ses = [code(each) for each in row["ses"]]
+        if region in ses:
+            regions[region] = {"principal": global_principal, "actions": global_actions, "ses": ses}
+        elif row["option"] == regional["option"]:
+            regions[region] = {"principal": template.replace(regional["example"], region),
+                               "actions": regional_actions, "ses": ses}
+        else:
+            raise ValueError(f"{page} gives the user pool Region {row['region']} no service principal: its SES Regions "
+                             f"leave it out and it is not marked {regional['option']}")
+        if row["marked"]:
+            regions[region]["anyRegion"] = any_region
+    example = source["other"]["example"]
+    pool = code(example["pool"])
+    if pool not in rows or example["ses"] not in rows[pool]["ses"]:
+        raise ValueError(f"{page}'s example of a user pool in {example['pool']} using an identity in {example['ses']} "
+                         f"is not a row of its Regions table")
+    if example["principal"] != template.replace(regional["example"], pool):
+        raise ValueError(f"{page}'s example of a user pool in {example['pool']} trusts {example['principal']}, not "
+                         f"the Regional principal of its Region")
+    place = rows[pool]["ses"].index(example["ses"])
+    marked = {region: row for region, row in rows.items() if row["option"] == rows[pool]["option"]}
+    short = [row["region"] for row in marked.values() if len(row["ses"]) <= place]
+    if short:
+        raise ValueError(f"{page} lists fewer SES Regions for {short} than its example of a user pool in "
+                         f"{example['pool']} picks from")
+    other = {region: {"principal": template.replace(regional["example"], region), "actions": regional_actions,
+                      "ses": [code(row["ses"][place])]} for region, row in marked.items()}
+    return {"member": source["when"]["member"], "value": source["when"]["value"],
+            "configuration": note["configuration"], "sourceArn": note["member"],
+            "regions": dict(sorted(regions.items())),
+            "other": {"value": source["other"]["value"], "regions": dict(sorted(other.items()))}}
+
+
 # The sentence of a target's page saying what the delivery role needs on the target, as against what it also needs on a
 # key encrypting it ("If the queue is encrypted with a customer managed key, the role also needs ...").
 TARGET_GRANT_RE = re.compile(r"^The role needs ")
@@ -5007,6 +5106,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
                                                               load_partitions()),
+        "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
@@ -5328,6 +5428,28 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                             and re.fullmatch(r"\d{12}", str(account))
                                             for region, account in delivery["legacyAccounts"].items())):
         problems.append("loadBalancerLogDelivery is not a service principal, an action and an account by Region")
+    senders = document.get("cognitoSesSenders")
+
+    def senders_by_region(regions) -> bool:
+        return isinstance(regions, dict) and bool(regions) and all(
+            re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", str(region)) and isinstance(sender, dict)
+            and set(sender) - {"anyRegion"} == {"principal", "actions", "ses"}
+            and sender.get("anyRegion", "*") != ""
+            and re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", str(sender["principal"]))
+            and isinstance(sender["actions"], list) and sender["actions"]
+            and all(ACTION_RE.match(str(action)) for action in sender["actions"])
+            and isinstance(sender["ses"], list) and sender["ses"]
+            and all(re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", str(each)) for each in sender["ses"])
+            for region, sender in regions.items())
+    if senders and (not isinstance(senders, dict)
+                    or set(senders) != {"member", "value", "configuration", "sourceArn", "regions", "other"}
+                    or not all(NAME_RE.match(str(senders.get(key))) for key in ("member", "configuration", "sourceArn"))
+                    or not senders.get("value")
+                    or not senders_by_region(senders.get("regions"))
+                    or not isinstance(senders.get("other"), dict) or set(senders["other"]) != {"value", "regions"}
+                    or not senders["other"].get("value") or not senders_by_region(senders["other"].get("regions"))):
+        problems.append("cognitoSesSenders is not a sending account with the principal, actions and SES Regions of "
+                        "each user pool Region")
     for namespace, operations in (document.get("settingHeaders") or {}).items():
         if not isinstance(operations, dict) or not all(
                 NAME_RE.match(str(operation)) and isinstance(entries, list) and entries and all(
@@ -6025,6 +6147,14 @@ def main(argv: list[str] | None = None) -> int:
                           f"tools/aws/fetch_elbv2_access_log_delivery.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_cognito_ses_senders
+                if fetch_cognito_ses_senders.stale(load_cognito_ses_senders(),
+                                                   fetch_cognito_ses_senders.fetch_url(fetch_cognito_ses_senders.PAGE)):
+                    print(f"error: {COGNITO_SES_SENDERS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_cognito_ses_senders.PAGE} does (run tools/aws/fetch_cognito_ses_senders.py)",
+                          file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_eventbridgev2_target_permissions
                 if fetch_eventbridgev2_target_permissions.stale(load_eventbridgev2_target_permissions()):
                     print(f"error: {EVENTBRIDGEV2_TARGET_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
@@ -6225,6 +6355,7 @@ def main(argv: list[str] | None = None) -> int:
                     "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(
                         documents, load_elbv2_access_log_delivery(), load_partitions()),
+                    "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(
                         documents, load_eventbridgev2_target_permissions(), upstream),
                     "executionRole": execution_role(documents, stepfunctions_permissions),

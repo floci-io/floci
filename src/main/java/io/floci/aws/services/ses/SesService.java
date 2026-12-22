@@ -353,8 +353,10 @@ public class SesService {
     }
 
     // Sending authorization: an ARN naming another account's identity puts the address under that
-    // account's identity and policy. Floci evaluates neither, so it lets the delegate through. An
-    // ARN of the caller's own account, or one that names no SES identity, changes nothing.
+    // account's identity and policy. The policy is judged by IAM enforcement, before the send gets
+    // here (SesResourcePolicyProvider); whether the identity is verified in that account is not looked
+    // up, so the delegate passes. An ARN of the caller's own account, or one that names no SES
+    // identity, changes nothing.
     private static boolean isAnotherAccountsIdentity(String identityArn, String accountId) {
         return AwsArnUtils.resourceIfArnFor(identityArn, "ses")
                 .filter(resource -> resource.startsWith("identity/"))
@@ -368,13 +370,15 @@ public class SesService {
     // source ARN also covers the From and return-path addresses that have no ARN of their own ("If
     // you only specify the SourceArn, Amazon SES sets the "From" address and the "Return Path"
     // addresses to the identity that you specified in SourceArn"). AWS names no ARN for the Sender.
+    // X-SES-RETURN-PATH-ARN is v1's alone (EmailContent.Raw#readsReturnPathArnHeader).
     // Whether AWS still checks a Return-Path header that the request's return path overrides has
     // not been probed; every address present is checked.
     private static List<SendingAddress> rawSendingAddresses(SendEmailRequest request, EmailContent.Raw raw,
                                                             SesRawMessage.Headers headers) {
         String sourceArn = firstNonBlank(request.sourceArn(), headers.sourceArn());
         String fromArn = firstNonBlank(request.fromArn(), headers.fromArn(), sourceArn);
-        String returnPathArn = firstNonBlank(request.returnPathArn(), headers.returnPathArn(), sourceArn);
+        String returnPathArn = firstNonBlank(request.returnPathArn(),
+                raw.readsReturnPathArnHeader() ? headers.returnPathArn() : null, sourceArn);
         List<SendingAddress> senders = new ArrayList<>();
         senders.add(new SendingAddress(request.source(), sourceArn));
         if (raw.checksFromHeader(request.hasSource())) {

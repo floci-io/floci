@@ -2801,6 +2801,95 @@ def test_a_load_balancer_log_delivery_the_tables_cannot_read_is_refused():
                                      LOG_DELIVERY_PARTITIONS)
 
 
+def cognito_statement(principal: str) -> dict:
+    return {"principals": [principal], "actions": ["SES:SendEmail", "SES:SendRawEmail"],
+            "resources": ["arn:aws:ses:us-east-1:111122223333:identity/support@example.com"],
+            "sourceArns": ["arn:aws:cognito-idp:us-east-1:111122223333:userpool/us-east-1_EXAMPLE"],
+            "sourceAccounts": ["111122223333"]}
+
+
+COGNITO_SENDERS_SOURCE = {
+    "_source": {"page": "https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-email.html"},
+    "when": {"member": "EmailSendingAccount", "value": "COGNITO_DEFAULT", "sentence": "Complete this step only if ..."},
+    "global": {"pool": "User pool Region", "ses": "Amazon SES Region", "sentence": "If your User pool Region ...",
+               "statement": cognito_statement("email.cognito-idp")},
+    "regional": {"option": "Alternate Region", "example": "me-central-1", "sentence": "If your Region is marked ...",
+                 "exampleSentence": "Replace the example Region identifier ...",
+                 "statement": cognito_statement("cognito-idp.me-central-1")},
+    "other": {"value": "DEVELOPER", "sentence": "With the Amazon SES email configuration of DEVELOPER ...",
+              "example": {"pool": "Middle East (UAE)", "ses": "Europe (Frankfurt)",
+                          "principal": "cognito-idp.me-central-1", "sentence": "For example, ..."}},
+    "regions": [
+        {"region": "US East (N. Virginia)", "option": "Backwards compatible",
+         "ses": ["US East (N. Virginia)", "Europe (Ireland)"], "marked": []},
+        {"region": "South America (São Paulo)", "option": "In-Region only", "ses": ["South America (São Paulo)"],
+         "marked": []},
+        {"region": "Middle East (UAE)", "option": "Alternate Region", "ses": ["Europe (Frankfurt)", "Europe (Ireland)"],
+         "marked": ["Europe (Ireland)"]},
+        {"region": "Europe (Zurich)", "option": "Alternate Region", "ses": ["Europe (Ireland)", "Europe (Frankfurt)"],
+         "marked": []},
+    ],
+    "footnote": {"sentence": "Used in user pools with the default email configuration.",
+                 "configuration": "EmailConfiguration", "member": "SourceArn",
+                 "format": "arn:${Partition}:ses:*:${Account}:identity/${IdentityName}", "formatSentence": "..."}}
+COGNITO_SENDERS_PARTITIONS = {"partitions": [{"regions": [
+    {"id": "us-east-1", "description": "US East (N. Virginia)"}, {"id": "eu-west-1", "description": "Europe (Ireland)"},
+    {"id": "sa-east-1", "description": "South America (Sao Paulo)"},
+    {"id": "me-central-1", "description": "Middle East (UAE)"},
+    {"id": "eu-central-1", "description": "Europe (Frankfurt)"},
+    {"id": "eu-central-2", "description": "Europe (Zurich)"}]}]}
+COGNITO_SENDERS_DOCUMENTS = [{"Name": "ses", "Actions": [{"Name": "SendEmail"}, {"Name": "SendRawEmail"}]}]
+
+
+def test_each_user_pool_region_gets_the_cognito_principal_its_row_of_the_regions_table_reads():
+    senders = r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, COGNITO_SENDERS_SOURCE, COGNITO_SENDERS_PARTITIONS)
+    actions = ["ses:SendEmail", "ses:SendRawEmail"]
+    assert senders["member"] == "EmailSendingAccount"
+    assert senders["value"] == "COGNITO_DEFAULT"
+    assert (senders["configuration"], senders["sourceArn"]) == ("EmailConfiguration", "SourceArn")
+    # A Region among its own SES Regions gets the global principal; one marked Alternate Region its Regional one,
+    # the example Region of the statement replaced with its own.
+    assert senders["regions"] == {
+        "eu-central-2": {"principal": "cognito-idp.eu-central-2", "actions": actions,
+                         "ses": ["eu-west-1", "eu-central-1"]},
+        # A row marking one of its SES Regions with the footnote takes a SourceArn in the footnote's format.
+        "me-central-1": {"principal": "cognito-idp.me-central-1", "actions": actions,
+                         "ses": ["eu-central-1", "eu-west-1"], "anyRegion": "*"},
+        "sa-east-1": {"principal": "email.cognito-idp", "actions": actions, "ses": ["sa-east-1"]},
+        "us-east-1": {"principal": "email.cognito-idp", "actions": actions, "ses": ["us-east-1", "eu-west-1"]}}
+    # Sending with its own SES configuration, each Region marked as the example's is uses the identity at the place
+    # the example's is in its row: the first.
+    assert senders["other"] == {"value": "DEVELOPER", "regions": {
+        "eu-central-2": {"principal": "cognito-idp.eu-central-2", "actions": actions, "ses": ["eu-west-1"]},
+        "me-central-1": {"principal": "cognito-idp.me-central-1", "actions": actions, "ses": ["eu-central-1"]}}}
+    document = anchored()
+    document["cognitoSesSenders"] = senders
+    assert r.validate(document, []) == []
+    document["cognitoSesSenders"] = {**senders, "regions": {"Middle East (UAE)": senders["regions"]["me-central-1"]}}
+    assert any("cognitoSesSenders" in problem for problem in r.validate(document, []))
+    assert r.cognito_ses_senders([], COGNITO_SENDERS_SOURCE, COGNITO_SENDERS_PARTITIONS) == {}
+
+
+def test_cognito_senders_the_tables_cannot_read_are_refused():
+    with pytest.raises(ValueError, match="which partitions.json does not"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, COGNITO_SENDERS_SOURCE, {"partitions": [{"regions": []}]})
+    with pytest.raises(ValueError, match="no service principal"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, {**COGNITO_SENDERS_SOURCE, "regions": [
+            {"region": "US East (N. Virginia)", "option": "In-Region only", "ses": ["Europe (Ireland)"]},
+            *COGNITO_SENDERS_SOURCE["regions"][2:]]}, COGNITO_SENDERS_PARTITIONS)
+    with pytest.raises(ValueError, match="not the Regional principal of its Region"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, {**COGNITO_SENDERS_SOURCE, "other": {
+            **COGNITO_SENDERS_SOURCE["other"], "example": {
+                **COGNITO_SENDERS_SOURCE["other"]["example"], "principal": "email.cognito-idp"}}},
+                              COGNITO_SENDERS_PARTITIONS)
+    with pytest.raises(ValueError, match="which the reference does not list"):
+        r.cognito_ses_senders([{"Name": "ses", "Actions": [{"Name": "SendEmail"}]}], COGNITO_SENDERS_SOURCE,
+                              COGNITO_SENDERS_PARTITIONS)
+    with pytest.raises(ValueError, match="which is no ARN"):
+        r.cognito_ses_senders(COGNITO_SENDERS_DOCUMENTS, {**COGNITO_SENDERS_SOURCE, "footnote": {
+            **COGNITO_SENDERS_SOURCE["footnote"], "format": "ses:*"}}, COGNITO_SENDERS_PARTITIONS)
+
+
 MISSING_OBJECT_PERMISSIONS = {"missingObjectPermissions": [
     {"operation": "GetObject", "sentence": "If the object that you request doesn't exist, ...",
      "resourceSentence": "If you have the s3:ListBucket permission on the bucket, ...", "action": "s3:ListBucket",

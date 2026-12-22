@@ -29,6 +29,7 @@ import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The IAM action AWS checks for an operation whose action is not the operation's own name, read once
@@ -133,8 +134,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<SettingHeaders>> settingHeaders, Map<String, List<Forwarded>> forwarded,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
-                 LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
-                 Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
+                 LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
+                 SubscriberDelivery subscriberDelivery, Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
                  List<String> postObject, String postObjectFields,
                  Map<String, Map<String, List<String>>> serviceGrants,
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
@@ -187,6 +188,46 @@ public final class IamAuthorizedActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives no load balancer log delivery");
         }
         return delivery;
+    }
+
+    /**
+     * What the policy of the SES identity a user pool sends from must allow Amazon Cognito, as the Amazon Cognito
+     * developer guide gives it: the member of the {@code configuration} structure and its {@code value} a user pool
+     * sends as Cognito with ("Complete this step only if you ... set EmailSendingAccount to COGNITO_DEFAULT"), the
+     * member naming the identity ({@code sourceArn}), and by the user pool's Region, what its identity's policy must
+     * allow ({@code regions}); under {@code otherValue} and {@code otherRegions}, the same for a user pool sending with
+     * its own SES configuration in the Regions the guide says it needs one ("With the Amazon SES email configuration
+     * of DEVELOPER in these Regions, you must use a verified identity in the first listed Region and configure it to
+     * trust the Amazon Cognito service principal in the user pool Region").
+     */
+    public record CognitoSesSenders(String member, String value, String configuration, String sourceArn,
+                                    Map<String, CognitoSesSender> regions, String otherValue,
+                                    Map<String, CognitoSesSender> otherRegions) {
+
+        /** What the identity of a user pool in {@code region} sending as Cognito must allow; empty in any other. */
+        public Optional<CognitoSesSender> sender(String region) {
+            return Optional.ofNullable(region == null ? null : regions.get(region));
+        }
+    }
+
+    /**
+     * What one user pool Region's SES identity must allow Cognito: the service principal its policy must allow
+     * ("configure your sending authorization policy with the global service principal", or "with the Regional service
+     * principal"), the actions, and the SES Regions the identity may be in. {@code anyRegion} is the Region element of
+     * an identity ARN standing for the identity in each of them ("To use a custom FROM address, configure
+     * EmailConfiguration with a SourceArn parameter in the format
+     * arn:${Partition}:ses:*:${Account}:identity/${IdentityName}"), or null where the guide gives none.
+     */
+    public record CognitoSesSender(String principal, List<String> actions, List<String> ses, String anyRegion) {
+    }
+
+    /** What the SES identity a user pool sends from must allow Amazon Cognito. */
+    public static CognitoSesSenders cognitoSesSenders() {
+        CognitoSesSenders senders = Holder.TABLE.cognitoSesSenders();
+        if (senders == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no Amazon Cognito senders");
+        }
+        return senders;
     }
 
     /**
@@ -1476,6 +1517,7 @@ public final class IamAuthorizedActions {
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
+                cognitoSesSenders(document.path("cognitoSesSenders")),
                 subscriberDelivery(document.path("subscriberDelivery")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
@@ -1654,6 +1696,42 @@ public final class IamAuthorizedActions {
                     + " that is not a service principal, an action and an account by Region");
         }
         return new LoadBalancerLogDelivery(service, action, Map.copyOf(accounts));
+    }
+
+    /** What the SES identity a user pool sends from must allow Amazon Cognito; null where the file gives none. */
+    private static CognitoSesSenders cognitoSesSenders(JsonNode senders) {
+        if (senders.isMissingNode()) {
+            return null;
+        }
+        List<String> names = Stream.of("member", "value", "configuration", "sourceArn")
+                .map(name -> JsonNodes.asText(senders.path(name), "")).toList();
+        String otherValue = JsonNodes.asText(senders.path("other").path("value"), "");
+        Map<String, CognitoSesSender> regions = cognitoSesSenderRegions(senders.path("regions"));
+        Map<String, CognitoSesSender> otherRegions = cognitoSesSenderRegions(senders.path("other").path("regions"));
+        if (names.contains("") || otherValue.isEmpty() || regions.isEmpty() || otherRegions.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives Amazon Cognito senders " + senders
+                    + " that are not a sending account with what its identity must allow by Region");
+        }
+        return new CognitoSesSenders(names.get(0), names.get(1), names.get(2), names.get(3), regions, otherValue,
+                otherRegions);
+    }
+
+    private static Map<String, CognitoSesSender> cognitoSesSenderRegions(JsonNode regions) {
+        Map<String, CognitoSesSender> found = new LinkedHashMap<>();
+        regions.properties().forEach(region -> {
+            JsonNode sender = region.getValue();
+            String principal = JsonNodes.asText(sender.path("principal"), "");
+            List<String> actions = texts(sender.path("actions"));
+            List<String> ses = texts(sender.path("ses"));
+            String anyRegion = sender.has("anyRegion") ? JsonNodes.asText(sender.path("anyRegion"), "") : null;
+            if (principal.isEmpty() || actions.isEmpty() || actions.stream().anyMatch(action -> action.indexOf(':') <= 0)
+                    || ses.isEmpty() || "".equals(anyRegion)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives the Amazon Cognito sender of "
+                        + region.getKey() + " " + sender + ", which is not a principal, actions and SES Regions");
+            }
+            found.put(region.getKey(), new CognitoSesSender(principal, actions, ses, anyRegion));
+        });
+        return Map.copyOf(found);
     }
 
     /** What each operation reading a parameter that references another service's resource needs on it. */

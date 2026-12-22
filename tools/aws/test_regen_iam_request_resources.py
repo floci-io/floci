@@ -1003,6 +1003,50 @@ def test_a_member_documented_as_stored_as_a_lowercase_string_fills_its_variable_
     assert r.validate(document) == ["lowercasedVariables names no ARN variables for svc:group"]
 
 
+def test_an_arn_member_a_raw_message_header_stands_in_for_names_the_header_and_the_member_holding_it(isolated,
+                                                                                                    tmp_path):
+    # SES's SendRawEmail documents SourceArn as one an X-header of the raw message stands in for, and RawMessage.Data
+    # as the raw message that may carry X-headers; v2's SendEmail documents FromEmailAddressIdentityArn as overriding
+    # two, and Content.Raw.Data as the raw email message.
+    formats = {"thing": FORMATS["thing"]}
+    api = model({"SendThing": {"SourceArn": "String", "RawMessage": "RawMessage"}, "GetThing": {"ThingArn": "String"},
+                 "SendOther": {"FromIdArn": "String", "Content": "Content"}}, protocol="query")
+    api["shapes"]["Blob"] = {"type": "blob"}
+    api["shapes"]["Content"] = {"type": "structure", "members": {"Raw": {"shape": "RawContent"}}}
+    api["shapes"]["RawContent"] = {"type": "structure", "members": {"Data": {"shape": "Blob", "documentation": (
+        "<p>The raw email message. The message has to meet the following criteria:</p>")}}}
+    api["shapes"]["SendOtherIn"]["members"]["FromIdArn"]["documentation"] = (
+        "<p>This parameter is used only for sending authorization. For Raw emails, the <code>FromIdArn</code> value "
+        "overrides the X-SVC-SOURCE-ARN and X-SVC-FROM-ARN headers specified in raw email message content.</p>")
+    api["shapes"]["RawMessage"] = {"type": "structure", "members": {"Data": {"shape": "Blob", "documentation": (
+        "<p>If you are using <code>SendRawEmail</code> with sending authorization, you can include X-headers in the "
+        "raw message to specify the \"Source,\" \"From,\" and \"Return-Path\" addresses.</p>")}}}
+    sentence = ("<p>Instead of using this parameter, you can use the X-header <code>X-SVC-SOURCE-ARN</code> in the raw "
+                "message of the email. If you use both the <code>{0}</code> parameter and the corresponding X-header, "
+                "Amazon SES uses the value of the <code>{0}</code> parameter.</p>")
+    api["shapes"]["SendThingIn"]["members"]["SourceArn"]["documentation"] = sentence.format("SourceArn")
+    # A sentence naming another member is no stand-in for this one.
+    api["shapes"]["GetThingIn"]["members"]["ThingArn"]["documentation"] = sentence.format("SourceArn")
+    write_models(tmp_path, {"svc": api})
+    document = r.build([reference("svc", {"SendThing": ["thing"], "GetThing": ["thing"], "SendOther": ["thing"]},
+                                  formats)], "test", tmp_path, "botocore test")
+    assert document["headerArns"] == {
+        "svc:SendOther": [{"member": "FromIdArn", "header": "X-SVC-SOURCE-ARN", "in": "Content.Raw.Data"},
+                          {"member": "FromIdArn", "header": "X-SVC-FROM-ARN", "in": "Content.Raw.Data"}],
+        "svc:SendThing": [{"member": "SourceArn", "header": "X-SVC-SOURCE-ARN", "in": "RawMessage.Data"}]}
+    assert r.derive(document, tmp_path) == []
+    document["headerArns"] = {}
+    assert any("headerArns differ from botocore" in problem for problem in r.derive(document, tmp_path))
+    document["headerArns"] = {"svc:SendThing": [{"member": "ThingName", "header": "X-SVC-SOURCE-ARN",
+                                                 "in": "RawMessage.Data"}]}
+    assert any(problem.startswith("headerArns is not") for problem in r.validate(document))
+    # A request holding the raw message in two members, or in none, could not have the header read.
+    api["shapes"]["SendThingIn"]["members"]["Other"] = {"shape": "RawMessage"}
+    write_models(tmp_path / "two", {"svc": api})
+    with pytest.raises(ValueError, match="2 members of its request hold, not one"):
+        r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path / "two", "botocore test")
+
+
 def test_a_member_whose_documented_example_arn_drops_the_ids_leading_slash_fills_its_variable_without_it(isolated,
                                                                                                         tmp_path):
     # SSM's SettingId gives an example ARN and lists the same setting's id with one more leading slash.

@@ -261,6 +261,12 @@ whose variable holds an id it lists with that `/` (SSM's `SettingId`: the exampl
 `/ssm/parameter-store/high-throughput-enabled`). `lowercasedVariables` records the variables whose member's botocore
 documentation says the value is stored as a lowercase string (RDS's `DBSubnetGroupName`), which a request's name fills
 in lower case, as the service finds the resource it stored; a whole ARN a request gives keeps its spelling.
+`headerArns` records the ARN members a header of the request's raw message stands in for when the request leaves the
+member out, as the member's botocore documentation says (SES's SendRawEmail: "Instead of using this parameter, you can
+use the X-header X-SES-SOURCE-ARN in the raw message of the email"; v2's SendEmail: "For Raw emails, the
+FromEmailAddressIdentityArn value overrides the X-SES-SOURCE-ARN and X-SES-FROM-ARN headers"), with the blob the
+documentation names the raw message (`RawMessage.Data`, `Content.Raw.Data`); the reader takes each header's first
+instance.
 What a request names, this file alone says. A service only looks up what it holds where an entry asks it to
 (`StoredResourceArns`): the resource the members a `find` gives name, the ones a `through` member reaches, the
 resource its handler uses for a member left out (Athena's `primary` workgroup, EventBridge's `default` bus, ECS's
@@ -9053,6 +9059,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "integerVariables": integer_variables(operations, namespaces, data),
         "withoutLeadingSlash": without_leading_slash(operations, namespaces, data, formats),
         "lowercasedVariables": lowercased_variables(operations, namespaces, data, formats),
+        "headerArns": header_arns(operations, namespaces, data),
         "alternateFormats": alternates,
         "narrowerFormats": narrower_formats(formats, path_formats, alternates),
         "tagParents": tag_parents(formats, path_formats),
@@ -9117,6 +9124,82 @@ def without_leading_slash(operations: dict[str, dict], namespaces: dict[str, lis
                     found.setdefault(namespace, {}).setdefault(resource["type"], set()).add(variable)
     return {namespace: {kind: sorted(variables) for kind, variables in sorted(types.items())}
             for namespace, types in sorted(found.items())}
+
+
+# The wording botocore gives an ARN member a header of the request's raw message stands in for, the member winning:
+# SES's SendRawEmail `SourceArn`, "Instead of using this parameter, you can use the X-header X-SES-SOURCE-ARN in the
+# raw message of the email. If you use both the SourceArn parameter and the corresponding X-header, Amazon SES uses
+# the value of the SourceArn parameter."
+HEADER_ARN_RE = re.compile(r"\bInstead of using this parameter, you can use the X-header (?P<header>[A-Za-z0-9-]+) "
+                           r"in the raw message of the email\. If you use both the (?P<member>\w+) parameter and the "
+                           r"corresponding X-header, Amazon SES uses the value of the (?P=member) parameter\.")
+# The wording botocore gives an ARN member several headers of the request's raw message stand in for, the member
+# overriding them: SES v2's SendEmail `FromEmailAddressIdentityArn`, "For Raw emails, the FromEmailAddressIdentityArn
+# value overrides the X-SES-SOURCE-ARN and X-SES-FROM-ARN headers specified in raw email message content."
+HEADERS_OVERRIDDEN_RE = re.compile(r"\bFor Raw emails, the (?P<member>\w+) value overrides the (?P<headers>[A-Za-z0-9-]+"
+                                   r"(?:, [A-Za-z0-9-]+)*,? and [A-Za-z0-9-]+) headers specified in raw email message "
+                                   r"content\.")
+# The wording botocore gives the blob holding the raw message those headers are in: v1 SendRawEmail's
+# `RawMessage.Data`, "you can include X-headers in the raw message", and v2 SendEmail's `Content.Raw.Data`, "The raw
+# email message".
+RAW_MESSAGE_RE = re.compile(r"\b[Tt]he raw (?:email )?message\b")
+
+
+def _raw_message_members(models: dict[str, dict], operation: str) -> list[str]:
+    """The paths of the operation's request, two levels down at most, of the blobs whose botocore documentation names
+    them the raw message (`RAW_MESSAGE_RE`)."""
+    found: list[str] = []
+
+    def walk(shapes: dict, shape_name: str, prefix: str, depth: int) -> None:
+        for name, held in shapes[shape_name].get("members", {}).items():
+            text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", held.get("documentation") or ""))
+            if shapes[held["shape"]].get("type") == "blob":
+                if RAW_MESSAGE_RE.search(text) and prefix + name not in found:
+                    found.append(prefix + name)
+            elif depth < 2 and shapes[held["shape"]].get("type") == "structure":
+                walk(shapes, held["shape"], f"{prefix}{name}.", depth + 1)
+
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec and "input" in spec:
+            walk(model["shapes"], spec["input"]["shape"], "", 0)
+    return found
+
+
+def header_arns(operations: dict[str, dict], namespaces: dict[str, list[str]],
+                data: Path) -> dict[str, list[dict[str, str]]]:
+    """By operation, each top-level member an ARN is read from that a header of the request's raw message stands in
+    for when the request leaves the member out, as the member's botocore documentation says (`HEADER_ARN_RE`, or
+    several headers `HEADERS_OVERRIDDEN_RE`): the member, the header, and the member holding the raw message, the blob
+    whose documentation names it so (`RAW_MESSAGE_RE`). SES's SendRawEmail reads `X-SES-SOURCE-ARN` for `SourceArn`,
+    `X-SES-FROM-ARN` for `FromArn` and `X-SES-RETURN-PATH-ARN` for `ReturnPathArn`, from `RawMessage.Data`; v2's
+    SendEmail reads `X-SES-SOURCE-ARN` and `X-SES-FROM-ARN` for `FromEmailAddressIdentityArn`, from `Content.Raw.Data`.
+    An operation whose request holds no such blob, or several, fails the generation: the header could not be read."""
+    found: dict[str, list[dict[str, str]]] = {}
+    loaded: dict[str, dict[str, dict]] = {}
+    for operation, entry in sorted(operations.items()):
+        namespace, name = operation.split(":", 1)
+        for member in [resource["arn"] for resource in entry["resources"]
+                       if re.fullmatch(r"\w+", resource.get("arn", ""))]:
+            if namespace not in loaded:
+                loaded[namespace] = load_models(data, set(namespaces[namespace]))
+            text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _member_documentation(
+                loaded[namespace], name, member) or ""))
+            headers = [match.group("header") for match in HEADER_ARN_RE.finditer(text)
+                       if match.group("member") == member]
+            headers += [header for match in HEADERS_OVERRIDDEN_RE.finditer(text) if match.group("member") == member
+                        for header in re.split(r",? and |, ", match.group("headers"))]
+            if not headers:
+                continue
+            raw = _raw_message_members(loaded[namespace], name)
+            if len(raw) != 1:
+                raise ValueError(f"{operation}'s {member} stands for the headers {headers} of a raw message, which "
+                                 f"{len(raw)} members of its request hold, not one")
+            for header in headers:
+                spec = {"member": member, "header": header, "in": raw[0]}
+                if spec not in found.setdefault(operation, []):
+                    found[operation].append(spec)
+    return found
 
 
 def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path,
@@ -9313,7 +9396,7 @@ def render(document: dict) -> str:
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "unqualified",
                 "mintedIds", "mintedSuffixes",
-                "integerVariables", "withoutLeadingSlash", "lowercasedVariables",
+                "integerVariables", "withoutLeadingSlash", "lowercasedVariables", "headerArns",
                 "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
@@ -9416,6 +9499,16 @@ def validate(document: dict) -> list[str]:
             for operation, actions in unread.items()):
         problems.append("unreadActions is not, for operations the file reads in order, the sorted actions of their "
                         "namespace beside the ones they are checked as, each required or listed")
+    headers = document.get("headerArns", {})
+    if not isinstance(headers, dict) or not all(
+            operation in operations and isinstance(specs, list) and specs and all(
+                isinstance(spec, dict) and set(spec) == {"member", "header", "in"}
+                and any(resource.get("arn") == spec["member"] for resource in operations[operation]["resources"])
+                and re.fullmatch(r"[A-Za-z0-9-]+", str(spec["header"]))
+                and re.fullmatch(r"\w+(?:\.\w+)*", str(spec["in"])) for spec in specs)
+            for operation, specs in headers.items()):
+        problems.append("headerArns is not, by operation the file reads, the ARN members a raw message's header "
+                        "stands in for, each with the header and the member holding the message")
     for section in ("integerVariables", "withoutLeadingSlash", "lowercasedVariables"):
         named = document.get(section, {})
         if not isinstance(named, dict):
@@ -9917,6 +10010,9 @@ def derive(document: dict, data: Path) -> list[str]:
     lowered = lowercased_variables(document["operations"], document["namespaces"], data, document["arnFormats"])
     if document.get("lowercasedVariables", {}) != lowered:
         problems.append(f"lowercasedVariables differs from botocore: expected {json.dumps(lowered)}")
+    headers = header_arns(document["operations"], document["namespaces"], data)
+    if document.get("headerArns", {}) != headers:
+        problems.append(f"headerArns differ from botocore: expected {json.dumps(headers)}")
     alternates = alternate_formats(document["arnFormats"])
     if document.get("alternateFormats", {}) != alternates:
         problems.append(f"alternateFormats differ from the ARN format sources: expected {json.dumps(alternates)}")

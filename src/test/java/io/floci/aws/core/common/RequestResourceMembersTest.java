@@ -21,6 +21,7 @@ import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1733,6 +1734,79 @@ class RequestResourceMembersTest {
                 .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, ses, "SendEmail", null));
         assertEquals(Set.of(a, b), Set.copyOf(RequestResources.of("ses:SendEmail", other, "aws", "us-east-1",
                 "000000000000")));
+    }
+
+    /**
+     * SES's v1 {@code SendRawEmail} reads the identity a request leaves {@code SourceArn} out of from the first
+     * {@code X-SES-SOURCE-ARN} header of its raw message, as botocore says ("Instead of using this parameter, you can
+     * use the X-header X-SES-SOURCE-ARN in the raw message of the email. If you use both the SourceArn parameter and
+     * the corresponding X-header, Amazon SES uses the value of the SourceArn parameter"), base64-encoded or not; the
+     * member wins when both are given, and a message with no such header names nothing. A member given only a blank
+     * value or a JSON null is left out, as the send reads it, so the header names the identity then.
+     */
+    @Test
+    void aRawMessageHeaderNamesTheIdentityARequestLeavesItsMemberOutOf() {
+        String header = "arn:aws:ses:us-east-1:000000000000:identity/header.example.com";
+        String second = "arn:aws:ses:us-east-1:000000000000:identity/second.example.com";
+        String member = "arn:aws:ses:us-east-1:000000000000:identity/member.example.com";
+        String message = "From: a@header.example.com\r\nx-ses-source-arn: " + header + "\r\nX-SES-SOURCE-ARN: " + second
+                + "\r\nSubject: s\r\n\r\nbody";
+        String encoded = Base64.getEncoder().encodeToString(message.getBytes(StandardCharsets.UTF_8));
+        for (String data : List.of(encoded, message)) {
+            assertEquals(List.of(header), RequestResources.of("ses:SendRawEmail",
+                    rawEmail("&RawMessage.Data=" + encoded(data)), "aws", "us-east-1", "000000000000"));
+        }
+        assertEquals(List.of(member), RequestResources.of("ses:SendRawEmail",
+                rawEmail("&SourceArn=" + encoded(member) + "&RawMessage.Data=" + encoded(encoded)),
+                "aws", "us-east-1", "000000000000"));
+        assertEquals(List.of(header), RequestResources.of("ses:SendRawEmail",
+                rawEmail("&SourceArn=" + encoded(" ") + "&RawMessage.Data=" + encoded(encoded)),
+                "aws", "us-east-1", "000000000000"));
+        assertEquals(List.of(header), RequestResources.of("ses:SendEmail",
+                json("{\"FromEmailAddressIdentityArn\": null, \"Content\": {\"Raw\": {\"Data\": \"" + encoded
+                        + "\"}}}"), "aws", "us-east-1", "000000000000"));
+        String plain = Base64.getEncoder().encodeToString("From: a@example.com\r\n\r\nbody"
+                .getBytes(StandardCharsets.UTF_8));
+        assertEquals(List.of(), RequestResources.of("ses:SendRawEmail",
+                rawEmail("&RawMessage.Data=" + encoded(plain)), "aws", "us-east-1", "000000000000"));
+    }
+
+    /**
+     * The table gives each header of a raw message standing in for a member the operation reads an ARN from, and
+     * refuses one for a member it reads none from, which could never be read.
+     */
+    @Test
+    void aRawMessageHeaderIsGivenOnlyForAMemberAnArnIsReadFrom() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"ses": ["ses"]},
+                  "arnFormats": {"ses": {"identity": "arn:${Partition}:ses:${Region}:${Account}:identity/${IdentityName}"}},
+                  "headerArns": {"ses:SendRawEmail": [
+                    {"member": "SourceArn", "header": "X-SES-SOURCE-ARN", "in": "RawMessage.Data"}]},
+                  "operations": {"ses:SendRawEmail": {"types": ["identity"],
+                    "resources": [{"types": ["identity"], "arn": "SourceArn"}]}}
+                }
+                """);
+        assertEquals(List.of(new RequestResourceMembers.HeaderArn(new Member("SourceArn", false), "X-SES-SOURCE-ARN",
+                        new Member("RawMessage", false, new Member("Data", false), false))),
+                parse(document.toString()).headerArns().get("ses:SendRawEmail"));
+        for (String refused : List.of(
+                "{\"member\": \"FromArn\", \"header\": \"X-SES-FROM-ARN\", \"in\": \"RawMessage.Data\"}",
+                "{\"member\": \"SourceArn\", \"header\": \"\", \"in\": \"RawMessage.Data\"}",
+                "{\"member\": \"SourceArn\", \"header\": \"X-SES-SOURCE-ARN\", \"in\": \"\"}")) {
+            ObjectNode changed = document.deepCopy();
+            ((ArrayNode) changed.path("headerArns").path("ses:SendRawEmail")).set(0, MAPPER.readTree(refused));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), refused);
+        }
+    }
+
+    private static ContainerRequestContext rawEmail(String members) {
+        ContainerRequestContext request = form("Action=SendRawEmail&Version=2010-12-01" + members);
+        ServiceDescriptor ses = new ServiceDescriptor("ses", "ses", true, true, null, null, 0L, null,
+                ServiceProtocol.QUERY, Set.of(ServiceProtocol.QUERY), Set.of(), Set.of(), Set.of(), Set.of(), Set.of());
+        when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
+                .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, ses, "SendRawEmail", null));
+        return request;
     }
 
     /**
