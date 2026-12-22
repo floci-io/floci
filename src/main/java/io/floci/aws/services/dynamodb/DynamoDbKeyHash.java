@@ -36,6 +36,13 @@ final class DynamoDbKeyHash {
      * not hold, partition key first, as one concatenation.
      */
     static Comparator<JsonNode> indexTieOrder(TableDefinition table, DynamoDbAccessPath accessPath) {
+        List<String> hashed = indexTieKeyNames(table, accessPath);
+        Map<JsonNode, byte[]> hashes = new IdentityHashMap<>();
+        return Comparator.comparing(item -> hashes.computeIfAbsent(item, ignored -> of(item, hashed)),
+                Arrays::compareUnsigned);
+    }
+
+    static List<String> indexTieKeyNames(TableDefinition table, DynamoDbAccessPath accessPath) {
         List<String> hashed = new ArrayList<>();
         Set<String> indexKeys = accessPath.keyAttributeNames();
         if (!indexKeys.contains(table.getPartitionKeyName())) {
@@ -44,9 +51,7 @@ final class DynamoDbKeyHash {
         if (table.getSortKeyName() != null && !indexKeys.contains(table.getSortKeyName())) {
             hashed.add(table.getSortKeyName());
         }
-        Map<JsonNode, byte[]> hashes = new IdentityHashMap<>();
-        return Comparator.comparing(item -> hashes.computeIfAbsent(item, ignored -> of(item, hashed)),
-                Arrays::compareUnsigned);
+        return hashed;
     }
 
     /** DynamoDB gives an on-demand table and its indexes 4 partitions, and a table provisioned at 1 unit 1. */

@@ -813,6 +813,10 @@ final class ExpressionEvaluator {
         return evaluate(parse(expression), item, exprAttrNames, exprAttrValues);
     }
 
+    static boolean startsWith(byte[] bytes, byte[] prefix) {
+        return prefix.length <= bytes.length && Arrays.equals(bytes, 0, prefix.length, prefix, 0, prefix.length);
+    }
+
     // ── Comparison evaluation ──
 
     private static boolean evaluateComparison(CompareExpr cmp, JsonNode item,
@@ -888,13 +892,7 @@ final class ExpressionEvaluator {
                 JsonNode prefixNode = resolveAttributeValue(func.args().get(1), item, exprAttrNames, exprAttrValues);
                 if (attrNode == null || prefixNode == null) yield false;
                 if (attrNode.has("B") && prefixNode.has("B")) {
-                    byte[] attrBytes = decodeBinary(attrNode);
-                    byte[] prefixBytes = decodeBinary(prefixNode);
-                    if (prefixBytes.length > attrBytes.length) yield false;
-                    for (int bi = 0; bi < prefixBytes.length; bi++) {
-                        if (attrBytes[bi] != prefixBytes[bi]) yield false;
-                    }
-                    yield true;
+                    yield startsWith(decodeBinary(attrNode), decodeBinary(prefixNode));
                 }
                 yield attrNode.has("S") && prefixNode.has("S")
                         && JsonNodes.asText(attrNode.get("S")).startsWith(JsonNodes.asText(prefixNode.get("S")));
