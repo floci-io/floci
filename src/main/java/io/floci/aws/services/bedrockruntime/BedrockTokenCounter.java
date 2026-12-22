@@ -1,7 +1,6 @@
 package io.floci.aws.services.bedrockruntime;
 
 import io.floci.aws.services.bedrockruntime.backend.GuardContentBlocks;
-
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
