@@ -515,6 +515,130 @@ class RolesAnywhereServiceTest {
                 ex.getMessage());
     }
 
+    @Test
+    void concurrentNotificationUpdatesAndTagWithUpdatePreserveBothChanges() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < 20; i++) {
+                TrustAnchor anchor = service.createTrustAnchor(trustAnchorRequest("notif-anchor-" + i), REGION);
+                int caThreshold = 10 + i;
+                int eeThreshold = 20 + i;
+                CountDownLatch notifStart = new CountDownLatch(1);
+                Future<?> fCa = pool.submit(() -> {
+                    await(notifStart);
+                    ObjectNode req = MAPPER.createObjectNode().put("trustAnchorId", anchor.getTrustAnchorId());
+                    req.putArray("notificationSettings").addObject()
+                            .put("enabled", true)
+                            .put("event", "CA_CERTIFICATE_EXPIRY")
+                            .put("threshold", caThreshold);
+                    service.putNotificationSettings(req, REGION);
+                });
+                Future<?> fEe = pool.submit(() -> {
+                    await(notifStart);
+                    ObjectNode req = MAPPER.createObjectNode().put("trustAnchorId", anchor.getTrustAnchorId());
+                    req.putArray("notificationSettings").addObject()
+                            .put("enabled", true)
+                            .put("event", "END_ENTITY_CERTIFICATE_EXPIRY")
+                            .put("threshold", eeThreshold);
+                    service.putNotificationSettings(req, REGION);
+                });
+                notifStart.countDown();
+                fCa.get();
+                fEe.get();
+
+                TrustAnchor afterNotif = service.getTrustAnchor(anchor.getTrustAnchorId(), REGION);
+                int actualCa = afterNotif.getNotificationSettings().stream()
+                        .filter(s -> "CA_CERTIFICATE_EXPIRY".equals(s.getEvent()))
+                        .findFirst().orElseThrow().getThreshold();
+                int actualEe = afterNotif.getNotificationSettings().stream()
+                        .filter(s -> "END_ENTITY_CERTIFICATE_EXPIRY".equals(s.getEvent()))
+                        .findFirst().orElseThrow().getThreshold();
+                assertEquals(caThreshold, actualCa);
+                assertEquals(eeThreshold, actualEe);
+
+                CountDownLatch updateStart = new CountDownLatch(1);
+                String renamed = "renamed-" + i;
+                Future<?> fUpdate = pool.submit(() -> {
+                    await(updateStart);
+                    service.updateTrustAnchor(anchor.getTrustAnchorId(),
+                            MAPPER.createObjectNode().put("name", renamed), REGION);
+                });
+                Future<?> fTag = pool.submit(() -> {
+                    await(updateStart);
+                    ArrayNode tags = MAPPER.createArrayNode();
+                    tags.addObject().put("key", "env").put("value", "prod-" + renamed);
+                    service.tagResource(anchor.getTrustAnchorArn(), tags);
+                });
+                updateStart.countDown();
+                fUpdate.get();
+                fTag.get();
+
+                assertEquals(renamed, service.getTrustAnchor(anchor.getTrustAnchorId(), REGION).getName());
+                assertEquals(Map.of("env", "prod-" + renamed),
+                        service.listTagsForResource(anchor.getTrustAnchorArn()));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentAttributeMappingsAndUpdateWithEnablePreserveBothChanges() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < 20; i++) {
+                ObjectNode profileReq = MAPPER.createObjectNode().put("name", "concurrent-profile-" + i);
+                profileReq.putArray("roleArns").add("arn:aws:iam::000000000000:role/Demo");
+                Profile profile = service.createProfile(profileReq, REGION);
+
+                CountDownLatch mapStart = new CountDownLatch(1);
+                Future<?> fSubject = pool.submit(() -> {
+                    await(mapStart);
+                    ObjectNode req = MAPPER.createObjectNode().put("certificateField", "x509Subject");
+                    req.putArray("mappingRules").addObject().put("specifier", "CN");
+                    service.putAttributeMapping(profile.getProfileId(), req, REGION);
+                });
+                Future<?> fIssuer = pool.submit(() -> {
+                    await(mapStart);
+                    ObjectNode req = MAPPER.createObjectNode().put("certificateField", "x509Issuer");
+                    req.putArray("mappingRules").addObject().put("specifier", "OU");
+                    service.putAttributeMapping(profile.getProfileId(), req, REGION);
+                });
+                mapStart.countDown();
+                fSubject.get();
+                fIssuer.get();
+
+                Profile afterMap = service.getProfile(profile.getProfileId(), REGION);
+                assertEquals(2, afterMap.getAttributeMappings().size());
+                assertTrue(afterMap.getAttributeMappings().stream()
+                        .anyMatch(m -> "x509Subject".equals(m.getCertificateField())));
+                assertTrue(afterMap.getAttributeMappings().stream()
+                        .anyMatch(m -> "x509Issuer".equals(m.getCertificateField())));
+
+                CountDownLatch updateStart = new CountDownLatch(1);
+                String renamed = "updated-profile-" + i;
+                Future<?> fUpdate = pool.submit(() -> {
+                    await(updateStart);
+                    service.updateProfile(profile.getProfileId(),
+                            MAPPER.createObjectNode().put("name", renamed), REGION);
+                });
+                Future<?> fEnable = pool.submit(() -> {
+                    await(updateStart);
+                    service.enableProfile(profile.getProfileId(), REGION);
+                });
+                updateStart.countDown();
+                fUpdate.get();
+                fEnable.get();
+
+                Profile afterUpdate = service.getProfile(profile.getProfileId(), REGION);
+                assertEquals(renamed, afterUpdate.getName());
+                assertTrue(afterUpdate.isEnabled());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     private ObjectNode trustAnchorRequest(String name) {
         ObjectNode req = MAPPER.createObjectNode().put("name", name);
         ObjectNode source = req.putObject("source");

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.rolesanywhere.model.AttributeMapping;
@@ -64,7 +65,7 @@ public class RolesAnywhereService implements Resettable {
     private static final int MIN_THRESHOLD = 1;
     private static final int MAX_THRESHOLD = 360;
     private static final int DEFAULT_PAGE_SIZE = 100;
-    private static final int TAG_LOCK_STRIPES = 64;
+    private static final int RESOURCE_LOCK_STRIPES = 64;
     private static final int MAX_NEXT_TOKEN_LENGTH = 10000;
     private static final int MAX_ALIAS_NAME_LENGTH = 256;
     private static final String DEFAULT_CHANNEL = "ALL";
@@ -91,7 +92,7 @@ public class RolesAnywhereService implements Resettable {
     private final AccountAwareStorageBackend<Crl> crls;
     private final AccountAwareStorageBackend<Subject> subjects;
     private final RegionResolver regionResolver;
-    private final Object[] tagLocks = createTagLocks();
+    private final StripedLocks resourceLocks = new StripedLocks(RESOURCE_LOCK_STRIPES);
 
     @Inject
     public RolesAnywhereService(StorageFactory storageFactory, RegionResolver regionResolver) {
@@ -168,56 +169,64 @@ public class RolesAnywhereService implements Resettable {
     }
 
     public TrustAnchor updateTrustAnchor(String trustAnchorId, JsonNode request, String region) {
-        TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
-        requireObject(request, "Request body");
-        String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
-        Source newSource = hasNonNull(request, "source") ? parseAndValidateSource(request.get("source")) : null;
-        boolean hasAliasName = hasNonNull(request, "aliasName");
-        String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
-        String previousAliasName = null;
-        Boolean newCrlDpRevocationEnabled = hasNonNull(request, "crlDpRevocationEnabled")
-                ? request.get("crlDpRevocationEnabled").asBoolean()
-                : null;
+        synchronized (resourceLock(region, "trust-anchor", trustAnchorId)) {
+            TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
+            requireObject(request, "Request body");
+            String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
+            Source newSource = hasNonNull(request, "source") ? parseAndValidateSource(request.get("source")) : null;
+            boolean hasAliasName = hasNonNull(request, "aliasName");
+            String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
+            String previousAliasName = null;
+            Boolean newCrlDpRevocationEnabled = hasNonNull(request, "crlDpRevocationEnabled")
+                    ? request.get("crlDpRevocationEnabled").asBoolean()
+                    : null;
 
-        if (newName != null) {
-            anchor.setName(newName);
+            if (newName != null) {
+                anchor.setName(newName);
+            }
+            if (hasAliasName) {
+                previousAliasName = previousAlias(anchor.getAliasName(), newAliasName);
+                anchor.setAliasName(newAliasName);
+                anchor.setAliasArn(aliasArn(region, "trust-anchor", newAliasName));
+            }
+            if (newCrlDpRevocationEnabled != null) {
+                anchor.setCrlDpRevocationEnabled(newCrlDpRevocationEnabled);
+            }
+            if (newSource != null) {
+                anchor.setSource(newSource);
+            }
+            anchor.setUpdatedAt(Instant.now().toString());
+            trustAnchors.put(key(region, trustAnchorId), anchor);
+            return withPreviousAlias(anchor, TrustAnchor.class, previousAliasName, TrustAnchor::setPreviousAliasName);
         }
-        if (hasAliasName) {
-            previousAliasName = previousAlias(anchor.getAliasName(), newAliasName);
-            anchor.setAliasName(newAliasName);
-            anchor.setAliasArn(aliasArn(region, "trust-anchor", newAliasName));
-        }
-        if (newCrlDpRevocationEnabled != null) {
-            anchor.setCrlDpRevocationEnabled(newCrlDpRevocationEnabled);
-        }
-        if (newSource != null) {
-            anchor.setSource(newSource);
-        }
-        anchor.setUpdatedAt(Instant.now().toString());
-        trustAnchors.put(key(region, trustAnchorId), anchor);
-        return withPreviousAlias(anchor, TrustAnchor.class, previousAliasName, TrustAnchor::setPreviousAliasName);
     }
 
     public TrustAnchor deleteTrustAnchor(String trustAnchorId, String region) {
-        TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
-        trustAnchors.delete(key(region, trustAnchorId));
-        return anchor;
+        synchronized (resourceLock(region, "trust-anchor", trustAnchorId)) {
+            TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
+            trustAnchors.delete(key(region, trustAnchorId));
+            return anchor;
+        }
     }
 
     public TrustAnchor enableTrustAnchor(String trustAnchorId, String region) {
-        TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
-        anchor.setEnabled(true);
-        anchor.setUpdatedAt(Instant.now().toString());
-        trustAnchors.put(key(region, trustAnchorId), anchor);
-        return anchor;
+        synchronized (resourceLock(region, "trust-anchor", trustAnchorId)) {
+            TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
+            anchor.setEnabled(true);
+            anchor.setUpdatedAt(Instant.now().toString());
+            trustAnchors.put(key(region, trustAnchorId), anchor);
+            return anchor;
+        }
     }
 
     public TrustAnchor disableTrustAnchor(String trustAnchorId, String region) {
-        TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
-        anchor.setEnabled(false);
-        anchor.setUpdatedAt(Instant.now().toString());
-        trustAnchors.put(key(region, trustAnchorId), anchor);
-        return anchor;
+        synchronized (resourceLock(region, "trust-anchor", trustAnchorId)) {
+            TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
+            anchor.setEnabled(false);
+            anchor.setUpdatedAt(Instant.now().toString());
+            trustAnchors.put(key(region, trustAnchorId), anchor);
+            return anchor;
+        }
     }
 
     public Page<TrustAnchor> listTrustAnchors(String region, Integer pageSize, String nextToken) {
@@ -229,39 +238,43 @@ public class RolesAnywhereService implements Resettable {
     public TrustAnchor putNotificationSettings(JsonNode request, String region) {
         requireObject(request, "Request body");
         String trustAnchorId = requiredText(request, "trustAnchorId");
-        TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
-        if (!request.has("notificationSettings") || !request.get("notificationSettings").isArray()) {
-            throw validation("notificationSettings is required");
+        synchronized (resourceLock(region, "trust-anchor", trustAnchorId)) {
+            TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
+            if (!request.has("notificationSettings") || !request.get("notificationSettings").isArray()) {
+                throw validation("notificationSettings is required");
+            }
+            List<NotificationSettingDetail> settings = new ArrayList<>(anchor.getNotificationSettings());
+            applyNotificationSettings(settings, request.get("notificationSettings"), regionResolver.getAccountId());
+            anchor.setNotificationSettings(settings);
+            anchor.setUpdatedAt(Instant.now().toString());
+            trustAnchors.put(key(region, trustAnchorId), anchor);
+            return anchor;
         }
-        List<NotificationSettingDetail> settings = new ArrayList<>(anchor.getNotificationSettings());
-        applyNotificationSettings(settings, request.get("notificationSettings"), regionResolver.getAccountId());
-        anchor.setNotificationSettings(settings);
-        anchor.setUpdatedAt(Instant.now().toString());
-        trustAnchors.put(key(region, trustAnchorId), anchor);
-        return anchor;
     }
 
     public TrustAnchor resetNotificationSettings(JsonNode request, String region) {
         requireObject(request, "Request body");
         String trustAnchorId = requiredText(request, "trustAnchorId");
-        TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
-        if (!request.has("notificationSettingKeys") || !request.get("notificationSettingKeys").isArray()) {
-            throw validation("notificationSettingKeys is required");
+        synchronized (resourceLock(region, "trust-anchor", trustAnchorId)) {
+            TrustAnchor anchor = requireTrustAnchor(trustAnchorId, region);
+            if (!request.has("notificationSettingKeys") || !request.get("notificationSettingKeys").isArray()) {
+                throw validation("notificationSettingKeys is required");
+            }
+            List<NotificationSettingDetail> settings = new ArrayList<>(anchor.getNotificationSettings());
+            String defaultConfiguredBy = ServicePrincipals.of(SERVICE);
+            for (JsonNode keyNode : request.get("notificationSettingKeys")) {
+                String event = validateEvent(requiredText(keyNode, "event"));
+                String channel = hasNonNull(keyNode, "channel")
+                        ? validateChannel(keyNode.get("channel").asString())
+                        : DEFAULT_CHANNEL;
+                upsertNotificationSetting(settings, new NotificationSettingDetail(
+                        true, event, DEFAULT_NOTIFICATION_THRESHOLD, channel, defaultConfiguredBy));
+            }
+            anchor.setNotificationSettings(settings);
+            anchor.setUpdatedAt(Instant.now().toString());
+            trustAnchors.put(key(region, trustAnchorId), anchor);
+            return anchor;
         }
-        List<NotificationSettingDetail> settings = new ArrayList<>(anchor.getNotificationSettings());
-        String defaultConfiguredBy = ServicePrincipals.of(SERVICE);
-        for (JsonNode keyNode : request.get("notificationSettingKeys")) {
-            String event = validateEvent(requiredText(keyNode, "event"));
-            String channel = hasNonNull(keyNode, "channel")
-                    ? validateChannel(keyNode.get("channel").asString())
-                    : DEFAULT_CHANNEL;
-            upsertNotificationSetting(settings, new NotificationSettingDetail(
-                    true, event, DEFAULT_NOTIFICATION_THRESHOLD, channel, defaultConfiguredBy));
-        }
-        anchor.setNotificationSettings(settings);
-        anchor.setUpdatedAt(Instant.now().toString());
-        trustAnchors.put(key(region, trustAnchorId), anchor);
-        return anchor;
     }
 
     // -------------------------------------------------------------- profiles
@@ -322,84 +335,92 @@ public class RolesAnywhereService implements Resettable {
     }
 
     public Profile updateProfile(String profileId, JsonNode request, String region) {
-        Profile profile = requireProfile(profileId, region);
-        requireObject(request, "Request body");
-        // Validate all fields before mutating the stored profile so a failed update leaves state unchanged.
-        String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
-        boolean hasSessionPolicy = request.has("sessionPolicy");
-        String newSessionPolicy = hasSessionPolicy && !request.get("sessionPolicy").isNull()
-                ? request.get("sessionPolicy").asString()
-                : null;
-        List<String> newRoleArns = hasNonNull(request, "roleArns")
-                ? parseArnList(request, "roleArns", false, MAX_ROLE_ARNS, "role")
-                : null;
-        List<String> newManagedPolicyArns = hasNonNull(request, "managedPolicyArns")
-                ? parseArnList(request, "managedPolicyArns", false, MAX_MANAGED_POLICIES, "policy")
-                : null;
-        Integer newDuration = hasNonNull(request, "durationSeconds")
-                ? validateDuration(request.get("durationSeconds").asInt())
-                : null;
-        Boolean newAcceptRoleSessionName = hasNonNull(request, "acceptRoleSessionName")
-                ? request.get("acceptRoleSessionName").asBoolean()
-                : null;
-        boolean hasAliasName = hasNonNull(request, "aliasName");
-        String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
-        String previousAliasName = null;
-        TipConfiguration newTipConfig = hasNonNull(request, "tipConfiguration")
-                ? parseAndValidateTipConfiguration(request.get("tipConfiguration"))
-                : null;
+        synchronized (resourceLock(region, "profile", profileId)) {
+            Profile profile = requireProfile(profileId, region);
+            requireObject(request, "Request body");
+            // Validate all fields before mutating the stored profile so a failed update leaves state unchanged.
+            String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
+            boolean hasSessionPolicy = request.has("sessionPolicy");
+            String newSessionPolicy = hasSessionPolicy && !request.get("sessionPolicy").isNull()
+                    ? request.get("sessionPolicy").asString()
+                    : null;
+            List<String> newRoleArns = hasNonNull(request, "roleArns")
+                    ? parseArnList(request, "roleArns", false, MAX_ROLE_ARNS, "role")
+                    : null;
+            List<String> newManagedPolicyArns = hasNonNull(request, "managedPolicyArns")
+                    ? parseArnList(request, "managedPolicyArns", false, MAX_MANAGED_POLICIES, "policy")
+                    : null;
+            Integer newDuration = hasNonNull(request, "durationSeconds")
+                    ? validateDuration(request.get("durationSeconds").asInt())
+                    : null;
+            Boolean newAcceptRoleSessionName = hasNonNull(request, "acceptRoleSessionName")
+                    ? request.get("acceptRoleSessionName").asBoolean()
+                    : null;
+            boolean hasAliasName = hasNonNull(request, "aliasName");
+            String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
+            String previousAliasName = null;
+            TipConfiguration newTipConfig = hasNonNull(request, "tipConfiguration")
+                    ? parseAndValidateTipConfiguration(request.get("tipConfiguration"))
+                    : null;
 
-        if (newName != null) {
-            profile.setName(newName);
+            if (newName != null) {
+                profile.setName(newName);
+            }
+            if (hasSessionPolicy) {
+                profile.setSessionPolicy(newSessionPolicy);
+            }
+            if (newRoleArns != null) {
+                profile.setRoleArns(newRoleArns);
+            }
+            if (newManagedPolicyArns != null) {
+                profile.setManagedPolicyArns(newManagedPolicyArns);
+            }
+            if (newDuration != null) {
+                profile.setDurationSeconds(newDuration);
+            }
+            if (newAcceptRoleSessionName != null) {
+                profile.setAcceptRoleSessionName(newAcceptRoleSessionName);
+            }
+            if (hasAliasName) {
+                previousAliasName = previousAlias(profile.getAliasName(), newAliasName);
+                profile.setAliasName(newAliasName);
+                profile.setAliasArn(aliasArn(region, "profile", newAliasName));
+            }
+            if (newTipConfig != null) {
+                profile.setTipConfiguration(newTipConfig);
+            }
+            profile.setUpdatedAt(Instant.now().toString());
+            profiles.put(key(region, profileId), profile);
+            return withPreviousAlias(profile, Profile.class, previousAliasName, Profile::setPreviousAliasName);
         }
-        if (hasSessionPolicy) {
-            profile.setSessionPolicy(newSessionPolicy);
-        }
-        if (newRoleArns != null) {
-            profile.setRoleArns(newRoleArns);
-        }
-        if (newManagedPolicyArns != null) {
-            profile.setManagedPolicyArns(newManagedPolicyArns);
-        }
-        if (newDuration != null) {
-            profile.setDurationSeconds(newDuration);
-        }
-        if (newAcceptRoleSessionName != null) {
-            profile.setAcceptRoleSessionName(newAcceptRoleSessionName);
-        }
-        if (hasAliasName) {
-            previousAliasName = previousAlias(profile.getAliasName(), newAliasName);
-            profile.setAliasName(newAliasName);
-            profile.setAliasArn(aliasArn(region, "profile", newAliasName));
-        }
-        if (newTipConfig != null) {
-            profile.setTipConfiguration(newTipConfig);
-        }
-        profile.setUpdatedAt(Instant.now().toString());
-        profiles.put(key(region, profileId), profile);
-        return withPreviousAlias(profile, Profile.class, previousAliasName, Profile::setPreviousAliasName);
     }
 
     public Profile deleteProfile(String profileId, String region) {
-        Profile profile = requireProfile(profileId, region);
-        profiles.delete(key(region, profileId));
-        return profile;
+        synchronized (resourceLock(region, "profile", profileId)) {
+            Profile profile = requireProfile(profileId, region);
+            profiles.delete(key(region, profileId));
+            return profile;
+        }
     }
 
     public Profile enableProfile(String profileId, String region) {
-        Profile profile = requireProfile(profileId, region);
-        profile.setEnabled(true);
-        profile.setUpdatedAt(Instant.now().toString());
-        profiles.put(key(region, profileId), profile);
-        return profile;
+        synchronized (resourceLock(region, "profile", profileId)) {
+            Profile profile = requireProfile(profileId, region);
+            profile.setEnabled(true);
+            profile.setUpdatedAt(Instant.now().toString());
+            profiles.put(key(region, profileId), profile);
+            return profile;
+        }
     }
 
     public Profile disableProfile(String profileId, String region) {
-        Profile profile = requireProfile(profileId, region);
-        profile.setEnabled(false);
-        profile.setUpdatedAt(Instant.now().toString());
-        profiles.put(key(region, profileId), profile);
-        return profile;
+        synchronized (resourceLock(region, "profile", profileId)) {
+            Profile profile = requireProfile(profileId, region);
+            profile.setEnabled(false);
+            profile.setUpdatedAt(Instant.now().toString());
+            profiles.put(key(region, profileId), profile);
+            return profile;
+        }
     }
 
     public Page<Profile> listProfiles(String region, Integer pageSize, String nextToken) {
@@ -408,62 +429,66 @@ public class RolesAnywhereService implements Resettable {
     }
 
     public Profile putAttributeMapping(String profileId, JsonNode request, String region) {
-        Profile profile = requireProfile(profileId, region);
-        requireObject(request, "Request body");
-        String certificateField = validateCertificateField(requiredText(request, "certificateField"));
-        if (!request.has("mappingRules") || !request.get("mappingRules").isArray()
-                || request.get("mappingRules").isEmpty()) {
-            throw validation("mappingRules must be a non-empty array");
-        }
-        List<MappingRule> rules = new ArrayList<>();
-        for (JsonNode ruleNode : request.get("mappingRules")) {
-            String specifier = mappingSpecifier(certificateField, requiredText(ruleNode, "specifier"));
-            rules.add(new MappingRule(specifier));
-        }
+        synchronized (resourceLock(region, "profile", profileId)) {
+            Profile profile = requireProfile(profileId, region);
+            requireObject(request, "Request body");
+            String certificateField = validateCertificateField(requiredText(request, "certificateField"));
+            if (!request.has("mappingRules") || !request.get("mappingRules").isArray()
+                    || request.get("mappingRules").isEmpty()) {
+                throw validation("mappingRules must be a non-empty array");
+            }
+            List<MappingRule> rules = new ArrayList<>();
+            for (JsonNode ruleNode : request.get("mappingRules")) {
+                String specifier = mappingSpecifier(certificateField, requiredText(ruleNode, "specifier"));
+                rules.add(new MappingRule(specifier));
+            }
 
-        List<AttributeMapping> mappings = new ArrayList<>(profile.getAttributeMappings());
-        mappings.removeIf(m -> certificateField.equals(m.getCertificateField()));
-        mappings.add(new AttributeMapping(certificateField, rules));
-        profile.setAttributeMappings(mappings);
-        profile.setUpdatedAt(Instant.now().toString());
-        profiles.put(key(region, profileId), profile);
-        return profile;
+            List<AttributeMapping> mappings = new ArrayList<>(profile.getAttributeMappings());
+            mappings.removeIf(m -> certificateField.equals(m.getCertificateField()));
+            mappings.add(new AttributeMapping(certificateField, rules));
+            profile.setAttributeMappings(mappings);
+            profile.setUpdatedAt(Instant.now().toString());
+            profiles.put(key(region, profileId), profile);
+            return profile;
+        }
     }
 
     public Profile deleteAttributeMapping(String profileId, String certificateField,
                                           List<String> specifiers, String region) {
-        Profile profile = requireProfile(profileId, region);
-        String field = validateCertificateField(certificateField);
-        List<AttributeMapping> mappings = new ArrayList<>(profile.getAttributeMappings());
-        if (specifiers == null || specifiers.isEmpty()) {
-            mappings.removeIf(m -> field.equals(m.getCertificateField()));
-        } else {
-            Set<String> toRemove = new LinkedHashSet<>();
-            for (String specifier : specifiers) {
-                toRemove.add(normalizedSpecifier(field, specifier));
-            }
-            List<AttributeMapping> updated = new ArrayList<>();
-            for (AttributeMapping mapping : mappings) {
-                if (!field.equals(mapping.getCertificateField())) {
-                    updated.add(mapping);
-                    continue;
+        synchronized (resourceLock(region, "profile", profileId)) {
+            Profile profile = requireProfile(profileId, region);
+            String field = validateCertificateField(certificateField);
+            List<AttributeMapping> mappings = new ArrayList<>(profile.getAttributeMappings());
+            if (specifiers == null || specifiers.isEmpty()) {
+                mappings.removeIf(m -> field.equals(m.getCertificateField()));
+            } else {
+                Set<String> toRemove = new LinkedHashSet<>();
+                for (String specifier : specifiers) {
+                    toRemove.add(normalizedSpecifier(field, specifier));
                 }
-                List<MappingRule> remaining = new ArrayList<>();
-                for (MappingRule rule : mapping.getMappingRules()) {
-                    if (!toRemove.contains(rule.getSpecifier())) {
-                        remaining.add(rule);
+                List<AttributeMapping> updated = new ArrayList<>();
+                for (AttributeMapping mapping : mappings) {
+                    if (!field.equals(mapping.getCertificateField())) {
+                        updated.add(mapping);
+                        continue;
+                    }
+                    List<MappingRule> remaining = new ArrayList<>();
+                    for (MappingRule rule : mapping.getMappingRules()) {
+                        if (!toRemove.contains(rule.getSpecifier())) {
+                            remaining.add(rule);
+                        }
+                    }
+                    if (!remaining.isEmpty()) {
+                        updated.add(new AttributeMapping(field, remaining));
                     }
                 }
-                if (!remaining.isEmpty()) {
-                    updated.add(new AttributeMapping(field, remaining));
-                }
+                mappings = updated;
             }
-            mappings = updated;
+            profile.setAttributeMappings(mappings);
+            profile.setUpdatedAt(Instant.now().toString());
+            profiles.put(key(region, profileId), profile);
+            return profile;
         }
-        profile.setAttributeMappings(mappings);
-        profile.setUpdatedAt(Instant.now().toString());
-        profiles.put(key(region, profileId), profile);
-        return profile;
     }
 
     // ------------------------------------------------------------------ crls
@@ -506,52 +531,60 @@ public class RolesAnywhereService implements Resettable {
     }
 
     public Crl updateCrl(String crlId, JsonNode request, String region) {
-        Crl crl = requireCrl(crlId, region);
-        requireObject(request, "Request body");
-        String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
-        String newCrlData = hasNonNull(request, "crlData")
-                ? validateBase64(request.get("crlData").asString(), "crlData")
-                : null;
-        boolean hasAliasName = hasNonNull(request, "aliasName");
-        String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
-        String previousAliasName = null;
+        synchronized (resourceLock(region, "crl", crlId)) {
+            Crl crl = requireCrl(crlId, region);
+            requireObject(request, "Request body");
+            String newName = hasNonNull(request, "name") ? validateName(request.get("name").asString()) : null;
+            String newCrlData = hasNonNull(request, "crlData")
+                    ? validateBase64(request.get("crlData").asString(), "crlData")
+                    : null;
+            boolean hasAliasName = hasNonNull(request, "aliasName");
+            String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
+            String previousAliasName = null;
 
-        if (newName != null) {
-            crl.setName(newName);
+            if (newName != null) {
+                crl.setName(newName);
+            }
+            if (hasAliasName) {
+                previousAliasName = previousAlias(crl.getAliasName(), newAliasName);
+                crl.setAliasName(newAliasName);
+                crl.setAliasArn(aliasArn(region, "crl", newAliasName));
+            }
+            if (newCrlData != null) {
+                crl.setCrlData(newCrlData);
+            }
+            crl.setUpdatedAt(Instant.now().toString());
+            crls.put(key(region, crlId), crl);
+            return withPreviousAlias(crl, Crl.class, previousAliasName, Crl::setPreviousAliasName);
         }
-        if (hasAliasName) {
-            previousAliasName = previousAlias(crl.getAliasName(), newAliasName);
-            crl.setAliasName(newAliasName);
-            crl.setAliasArn(aliasArn(region, "crl", newAliasName));
-        }
-        if (newCrlData != null) {
-            crl.setCrlData(newCrlData);
-        }
-        crl.setUpdatedAt(Instant.now().toString());
-        crls.put(key(region, crlId), crl);
-        return withPreviousAlias(crl, Crl.class, previousAliasName, Crl::setPreviousAliasName);
     }
 
     public Crl deleteCrl(String crlId, String region) {
-        Crl crl = requireCrl(crlId, region);
-        crls.delete(key(region, crlId));
-        return crl;
+        synchronized (resourceLock(region, "crl", crlId)) {
+            Crl crl = requireCrl(crlId, region);
+            crls.delete(key(region, crlId));
+            return crl;
+        }
     }
 
     public Crl enableCrl(String crlId, String region) {
-        Crl crl = requireCrl(crlId, region);
-        crl.setEnabled(true);
-        crl.setUpdatedAt(Instant.now().toString());
-        crls.put(key(region, crlId), crl);
-        return crl;
+        synchronized (resourceLock(region, "crl", crlId)) {
+            Crl crl = requireCrl(crlId, region);
+            crl.setEnabled(true);
+            crl.setUpdatedAt(Instant.now().toString());
+            crls.put(key(region, crlId), crl);
+            return crl;
+        }
     }
 
     public Crl disableCrl(String crlId, String region) {
-        Crl crl = requireCrl(crlId, region);
-        crl.setEnabled(false);
-        crl.setUpdatedAt(Instant.now().toString());
-        crls.put(key(region, crlId), crl);
-        return crl;
+        synchronized (resourceLock(region, "crl", crlId)) {
+            Crl crl = requireCrl(crlId, region);
+            crl.setEnabled(false);
+            crl.setUpdatedAt(Instant.now().toString());
+            crls.put(key(region, crlId), crl);
+            return crl;
+        }
     }
 
     public Page<Crl> listCrls(String region, Integer pageSize, String nextToken) {
@@ -575,11 +608,9 @@ public class RolesAnywhereService implements Resettable {
 
     public void tagResource(String resourceArn, JsonNode tagsNode) {
         Map<String, String> incoming = parseAndValidateTags(tagsNode);
-        if (resourceArn == null || resourceArn.isBlank()) {
-            throw notFound("Resource " + resourceArn + " not found.");
-        }
-        synchronized (tagLock(resourceArn)) {
-            TaggedResource target = requireTaggedResource(resourceArn);
+        AwsArnUtils.Arn parsed = requireServiceArn(resourceArn);
+        synchronized (resourceLock(parsed.region(), parsed.resourceType(), parsed.resourceId())) {
+            TaggedResource target = requireTaggedResource(resourceArn, parsed);
             Map<String, String> merged = new LinkedHashMap<>(target.tags());
             merged.putAll(incoming);
             if (merged.size() > MAX_TAGS) {
@@ -590,11 +621,9 @@ public class RolesAnywhereService implements Resettable {
     }
 
     public void untagResource(String resourceArn, List<String> tagKeys) {
-        if (resourceArn == null || resourceArn.isBlank()) {
-            throw notFound("Resource " + resourceArn + " not found.");
-        }
-        synchronized (tagLock(resourceArn)) {
-            TaggedResource target = requireTaggedResource(resourceArn);
+        AwsArnUtils.Arn parsed = requireServiceArn(resourceArn);
+        synchronized (resourceLock(parsed.region(), parsed.resourceType(), parsed.resourceId())) {
+            TaggedResource target = requireTaggedResource(resourceArn, parsed);
             if (tagKeys == null || tagKeys.isEmpty()) {
                 return;
             }
@@ -632,11 +661,18 @@ public class RolesAnywhereService implements Resettable {
         void save(Map<String, String> updated);
     }
 
-    private TaggedResource requireTaggedResource(String resourceArn) {
+    private AwsArnUtils.Arn requireServiceArn(String resourceArn) {
         if (resourceArn == null || resourceArn.isBlank() || !AwsArnUtils.isArnFor(resourceArn, SERVICE)) {
             throw notFound("Resource " + resourceArn + " not found.");
         }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(resourceArn);
+        return AwsArnUtils.parse(resourceArn);
+    }
+
+    private TaggedResource requireTaggedResource(String resourceArn) {
+        return requireTaggedResource(resourceArn, requireServiceArn(resourceArn));
+    }
+
+    private TaggedResource requireTaggedResource(String resourceArn, AwsArnUtils.Arn parsed) {
         return findTaggedResource(resourceArn, regionResolver.getAccountId(), parsed.region(), false)
                 .orElseThrow(() -> notFound("Resource " + resourceArn + " not found."));
     }
@@ -723,16 +759,9 @@ public class RolesAnywhereService implements Resettable {
         return regionResolver.inRegionPartition(parsed);
     }
 
-    private Object tagLock(String resourceArn) {
-        return tagLocks[Math.floorMod(resourceArn.hashCode(), TAG_LOCK_STRIPES)];
-    }
-
-    private static Object[] createTagLocks() {
-        Object[] locks = new Object[TAG_LOCK_STRIPES];
-        for (int i = 0; i < locks.length; i++) {
-            locks[i] = new Object();
-        }
-        return locks;
+    private Object resourceLock(String region, String resourceType, String resourceId) {
+        return resourceLocks.lockFor(
+                regionResolver.getAccountId() + ":" + region + ":" + resourceType + ":" + resourceId);
     }
 
     private TrustAnchor requireTrustAnchor(String trustAnchorId, String region) {
