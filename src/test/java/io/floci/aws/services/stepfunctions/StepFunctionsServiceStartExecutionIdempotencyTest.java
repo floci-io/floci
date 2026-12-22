@@ -94,6 +94,15 @@ class StepFunctionsServiceStartExecutionIdempotencyTest {
     }
 
     @Test
+    void anExecutionSavedWithoutAnInputMatchesARepeatedStartWithoutOne() {
+        StepFunctionsService service = buildService("STANDARD");
+        seedExecution("run", null, "RUNNING");
+
+        assertEquals(1234567.0, service.startExecution(SM_ARN, "run", null, REGION).getStartDate());
+        assertEquals(1234567.0, service.startExecution(SM_ARN, "run", "{}", REGION).getStartDate());
+    }
+
+    @Test
     void sameNameDifferentInputConflicts() {
         StepFunctionsService service = buildService("STANDARD");
         seedExecution("run", "{\"a\":1}", "RUNNING");

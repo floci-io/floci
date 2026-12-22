@@ -552,10 +552,13 @@ it ran, or else from the state machine as it is now, which may have changed sinc
 ## Execution input
 
 `StartExecution` and `StartSyncExecution` refuse an `input` that is not valid JSON with a 400
-`InvalidExecutionInput` and start nothing. Any JSON value is accepted, not only an object. The message
-is the API reference's description of the error; AWS's own wording is not documented, so match on
-the code. An empty input and text after the JSON value are refused too. Floci does not check the
-input's size.
+`InvalidExecutionInput` and start nothing. Any JSON value is accepted, not only an object. As on AWS,
+the input is read with Jackson 2's limits up to the end of its first value, so text after that value
+is accepted, and a state that reads the input sees only that value. The message quotes Jackson 2's
+reason, as in "Invalid State Machine Execution Input: 'Unrecognized token 'x': ...'", and an empty
+input or one past a limit says "Invalid execution input.". `StartExecution` reads the input after
+the state machine and the name and before a version or alias, and `StartSyncExecution` before the
+state machine. An absent input is stored as `{}`. Floci does not check the input's size.
 
 ## Execution names
 
