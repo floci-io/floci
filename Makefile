@@ -14,6 +14,8 @@
 # published partition metadata (plus two CDK region rules) by tools/aws/regen_partitions.py.
 # src/main/resources/aws/dynamodb-request-shapes.json is generated from botocore's DynamoDB
 # model by tools/aws/regen_dynamodb_shapes.py.
+# src/main/resources/aws/dynamodbstreams-request-shapes.json is generated from botocore's DynamoDB Streams
+# model by tools/aws/regen_dynamodbstreams_shapes.py.
 # src/main/resources/aws/redshift-serverless-request-shapes.json is generated from botocore's Redshift
 # Serverless model by tools/aws/regen_redshift_serverless_shapes.py.
 # API Gateway integration types come from the public service model via tools/aws/regen_apigateway_types.py.
@@ -453,6 +455,7 @@ aws-data-sync: ## Regenerate src/main/resources/aws/*.json and the IAM managed-p
 aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, so a bump picks up nothing from the other local/aws sources
 	$(PYTHON) tools/aws/regen_partitions.py --carry-region-flags
 	$(PYTHON) tools/aws/regen_dynamodb_shapes.py
+	$(PYTHON) tools/aws/regen_dynamodbstreams_shapes.py
 	$(PYTHON) tools/aws/regen_redshift_serverless_shapes.py
 	$(PYTHON) tools/aws/regen_resource_groups_shapes.py
 	$(PYTHON) tools/aws/regen_logs_delivery_shapes.py
@@ -548,6 +551,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(PYTHON) tools/aws/regen_dynamodb_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/dynamodb-request-shapes.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_dynamodbstreams_shapes.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/dynamodbstreams-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}
