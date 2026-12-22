@@ -4,6 +4,7 @@ import com.google.re2j.Pattern;
 import com.google.re2j.PatternSyntaxException;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.msk.MskBrokerAddresses;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.MskCluster;
 import org.yaml.snakeyaml.nodes.MappingNode;
@@ -104,9 +105,7 @@ final class KafkaExporter {
         if (!iamEnabled(cluster)) {
             return unmet(clusterArn, "must have IAM authentication enabled.");
         }
-        String instanceType = cluster.getBrokerNodeGroupInfo() == null
-                ? null : cluster.getBrokerNodeGroupInfo().getInstanceType();
-        if (instanceType != null && instanceType.startsWith("express.")) {
+        if (MskBrokerAddresses.expressBrokers(cluster)) {
             return unmet(clusterArn, "has Express brokers; the managed Kafka exporter supports Standard brokers.");
         }
         String version = cluster.getCurrentBrokerSoftwareInfo() == null

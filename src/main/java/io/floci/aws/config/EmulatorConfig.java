@@ -2026,6 +2026,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("redpandadata/redpanda:v26.3.1")
         String defaultImage();
 
+        /**
+         * The Prometheus node exporter a cluster's brokers run on port 11002 when its open monitoring enables
+         * {@code nodeExporter}, as MSK's Open Monitoring does. Env: FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
+         */
+        @WithDefault("prom/node-exporter:v1.13.1")
+        String nodeExporterImage();
+
         @WithDefault("9300")
         int kafkaHostPortBase();
 

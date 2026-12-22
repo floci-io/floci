@@ -24,6 +24,7 @@ import io.floci.aws.services.msk.model.EncryptionInTransit;
 import io.floci.aws.services.msk.model.EncryptionInfo;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.msk.model.MskConfiguration;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -48,7 +49,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 @ApplicationScoped
-public class MskService implements ResourceProvider {
+public class MskService implements ResourceProvider, Resettable {
 
     private static final Logger LOG = Logger.getLogger(MskService.class);
     private static final String DEFAULT_KAFKA_VERSION = "3.6.0";
@@ -79,18 +80,21 @@ public class MskService implements ResourceProvider {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final RedpandaManager redpandaManager;
+    private final MskBrokerAddresses brokerAddresses;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     private final Object configurationUpdateLock = new Object();
 
     @Inject
     public MskService(StorageFactory storageFactory, EmulatorConfig config,
-                      RegionResolver regionResolver, RedpandaManager redpandaManager) {
+                      RegionResolver regionResolver, RedpandaManager redpandaManager,
+                      MskBrokerAddresses brokerAddresses) {
         this.storage = storageFactory.create("msk", "msk-clusters.json", new TypeReference<Map<String, MskCluster>>() {});
         this.configurationStorage = storageFactory.create("msk", "msk-configurations.json",
                 new TypeReference<Map<String, MskConfiguration>>() {});
         this.config = config;
         this.regionResolver = regionResolver;
         this.redpandaManager = redpandaManager;
+        this.brokerAddresses = brokerAddresses;
     }
 
     @PostConstruct
@@ -101,11 +105,21 @@ public class MskService implements ResourceProvider {
     @PreDestroy
     public void shutdown() {
         poller.shutdown();
-        if (!config.services().msk().mock()) {
-            for (MskCluster cluster : allClusters()) {
-                redpandaManager.stopContainer(cluster);
-            }
-        }
+        stopClusterContainers();
+    }
+
+    /**
+     * Stops every cluster's broker, its node exporter first, as a reset is about to wipe the records that name their
+     * containers: one left running would be no cluster's, with nothing left to remove it by.
+     */
+    @Override
+    public void beforeReset() {
+        stopClusterContainers();
+    }
+
+    /** Nothing beyond the clusters' storage, which the reset wipes. */
+    @Override
+    public void clear() {
     }
 
     public MskCluster createCluster(String clusterName) {
@@ -224,6 +238,28 @@ public class MskService implements ResourceProvider {
                     + "until a daemon appears.", cluster.getClusterName());
             cluster.setState(ClusterState.ACTIVE);
             cluster.setBootstrapBrokers("localhost:9092");
+        } else if (MskBrokerAddresses.runsNodeExporter(cluster)) {
+            startOpenMonitoring(cluster);
+        }
+    }
+
+    /**
+     * Runs the node exporter the cluster's open monitoring asks for beside its broker and serves its brokers in their
+     * VPC, where a scraper reaches them by name. A failure leaves the cluster without it, logged: its broker serves
+     * Kafka all the same.
+     */
+    private void startOpenMonitoring(MskCluster cluster) {
+        try {
+            cluster.setNodeExporterContainerId(redpandaManager.startNodeExporter(cluster));
+            if (brokerAddresses.inVpc(cluster)) {
+                redpandaManager.siblingBroker(cluster).ifPresentOrElse(
+                        broker -> brokerAddresses.serve(cluster, broker.address()),
+                        () -> LOG.warnv("The brokers of MSK cluster {0} are not served in their VPC: its broker has "
+                                + "no address on Floci''s network", cluster.getClusterName()));
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "MSK cluster {0} runs without its open monitoring node exporter",
+                    cluster.getClusterName());
         }
     }
 
@@ -411,10 +447,38 @@ public class MskService implements ResourceProvider {
 
         cluster.setState(ClusterState.DELETING);
         if (!config.services().msk().mock()) {
+            brokerAddresses.discard(cluster);
             redpandaManager.stopContainer(cluster);
             redpandaManager.removeClusterStorage(cluster);
         }
         storage.delete(clusterArn);
+    }
+
+    /**
+     * ListNodes: the cluster's brokers, by broker id, a page of them. A serverless cluster has none to list, and is
+     * refused as the v1 API refuses it ({@link #describeClusterV1}).
+     */
+    public PaginatedResult<BrokerNode> listNodes(String clusterArn, Integer maxResults, String nextToken) {
+        MskCluster cluster = describeClusterV1(clusterArn);
+        List<BrokerNode> nodes = MskBrokerAddresses.brokerIds(cluster).stream()
+                .map(brokerId -> new BrokerNode(cluster, brokerId,
+                        MskBrokerAddresses.subnetOf(cluster, brokerId),
+                        MskBrokerAddresses.brokerHost(cluster, brokerId),
+                        brokerAddresses.address(cluster, brokerId).orElse(null)))
+                .toList();
+        return Pagination.paginate(nodes, node -> String.format("%05d", node.brokerId()), maxResults, nextToken,
+                MAX_PAGE, "BadRequestException");
+    }
+
+    /**
+     * A broker of {@code cluster}, as ListNodes reports it.
+     *
+     * @param clientSubnet the client subnet it is in, null for a cluster that names none
+     * @param endpoint     its DNS name
+     * @param address      its address in its subnet, null while it is not served there
+     */
+    public record BrokerNode(MskCluster cluster, int brokerId, String clientSubnet, String endpoint,
+                             String address) {
     }
 
     public String getBootstrapBrokers(String clusterArn) {
@@ -670,6 +734,14 @@ public class MskService implements ResourceProvider {
                 LOG.error("Error in MSK readiness poller", e);
             }
         }, 1, 2, TimeUnit.SECONDS);
+    }
+
+    private void stopClusterContainers() {
+        if (!config.services().msk().mock()) {
+            for (MskCluster cluster : allClusters()) {
+                redpandaManager.stopContainer(cluster);
+            }
+        }
     }
 
     private List<MskCluster> allClusters() {

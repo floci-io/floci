@@ -70,6 +70,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "Kinesis Analytics runtime",
                 "Kinesis pollers",
                 "Lambda durable executions",
+                "MSK broker relays",
                 "MWAA runtime",
                 "MemoryDB runtime",
                 "Neptune runtime",

@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.secretsmanager.model.CreateSecretResponse
 import software.amazon.awssdk.services.secretsmanager.model.ResourceNotFoundException;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -160,6 +161,25 @@ class MskTest {
             assertThat(kafka.listClustersV2(ListClustersV2Request.builder().build()).clusterInfoList())
                     .anyMatch(c -> c.provisioned() != null
                             && c.clusterName().equals(v2ClusterName));
+
+            // ListNodes, a page a broker, followed through nextToken as the SDK's paginator reads it.
+            List<NodeInfo> nodes = kafka.listNodesPaginator(ListNodesRequest.builder()
+                    .clusterArn(v2ClusterArn)
+                    .maxResults(1)
+                    .build()).nodeInfoList().stream().toList();
+            assertThat(nodes).hasSize(2);
+            assertThat(nodes).extracting(node -> node.brokerNodeInfo().brokerId()).containsExactly(1.0, 2.0);
+            assertThat(nodes).allSatisfy(node -> {
+                assertThat(node.nodeType()).isEqualTo(NodeType.BROKER);
+                assertThat(node.instanceType()).isEqualTo("kafka.m5.large");
+                assertThat(node.addedToClusterTime()).isNotBlank();
+                assertThat(node.brokerNodeInfo().clientSubnet()).isEqualTo("subnet-12345");
+                assertThat(node.brokerNodeInfo().brokerNodeType()).isEqualTo(BrokerNodeType.STANDARD);
+                assertThat(node.brokerNodeInfo().currentBrokerSoftwareInfo().kafkaVersion()).isEqualTo("3.6.1");
+            });
+            assertThat(nodes.get(1).brokerNodeInfo().endpoints()).singleElement().asString()
+                    .startsWith("b-2." + v2ClusterName + ".")
+                    .contains(".c1.kafka.");
         } finally {
             if (v2ClusterArn != null) {
                 try {

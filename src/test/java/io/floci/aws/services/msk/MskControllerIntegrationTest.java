@@ -20,6 +20,8 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class MskControllerIntegrationTest {
@@ -1394,5 +1396,65 @@ class MskControllerIntegrationTest {
         .then()
             .statusCode(200)
             .body("unprocessedScramSecrets", empty());
+    }
+
+    // Catches: ListNodes unrouted, or brokers reported in a shape the SDK cannot read.
+    @Test
+    void listNodesReportsTheClustersBrokersAPageAtATime() {
+        String clusterArn = given()
+            .contentType("application/json")
+            .body("""
+                {"clusterName": "list-nodes-test", "kafkaVersion": "3.6.0", "numberOfBrokerNodes": 2,
+                 "brokerNodeGroupInfo": {"instanceType": "kafka.m5.large",
+                                         "clientSubnets": ["subnet-aaa", "subnet-bbb"]}}
+                """)
+        .when()
+            .post("/v1/clusters")
+        .then()
+            .statusCode(200)
+            .extract().path("clusterArn");
+
+        JsonPath nodes = given()
+        .when()
+            .get("/v1/clusters/{clusterArn}/nodes", clusterArn)
+        .then()
+            .statusCode(200)
+            .body("nodeInfoList", hasSize(2))
+            .body("nodeInfoList.nodeType", equalTo(List.of("BROKER", "BROKER")))
+            .body("nodeInfoList.instanceType", equalTo(List.of("kafka.m5.large", "kafka.m5.large")))
+            .body("nodeInfoList.brokerNodeInfo.clientSubnet", equalTo(List.of("subnet-aaa", "subnet-bbb")))
+            .body("nodeInfoList.brokerNodeInfo.brokerNodeType", equalTo(List.of("STANDARD", "STANDARD")))
+            .body("nodeInfoList.brokerNodeInfo.currentBrokerSoftwareInfo.kafkaVersion",
+                    equalTo(List.of("3.6.0", "3.6.0")))
+            .body("nextToken", equalTo(null))
+            .extract().jsonPath();
+        assertEquals(List.of(1, 2), nodes.getList("nodeInfoList.brokerNodeInfo.brokerId", Integer.class));
+        String endpoint = nodes.getString("nodeInfoList[1].brokerNodeInfo.endpoints[0]");
+        assertTrue(endpoint.matches("b-2\\.list-nodes-test\\.[a-z0-9]{6}\\.c1\\.kafka\\.us-east-1\\.amazonaws\\.com"),
+                endpoint);
+        assertTrue(nodes.getString("nodeInfoList[0].addedToClusterTime").endsWith("Z"));
+
+        String token = given()
+            .queryParam("maxResults", 1)
+        .when()
+            .get("/v1/clusters/{clusterArn}/nodes", clusterArn)
+        .then()
+            .statusCode(200)
+            .body("nodeInfoList.brokerNodeInfo.brokerId", equalTo(List.of(1)))
+            .extract().path("nextToken");
+        given()
+            .queryParam("maxResults", 1)
+            .queryParam("nextToken", token)
+        .when()
+            .get("/v1/clusters/{clusterArn}/nodes", clusterArn)
+        .then()
+            .statusCode(200)
+            .body("nodeInfoList.brokerNodeInfo.brokerId", equalTo(List.of(2)));
+        given()
+            .queryParam("maxResults", 0)
+        .when()
+            .get("/v1/clusters/{clusterArn}/nodes", clusterArn)
+        .then()
+            .statusCode(400);
     }
 }

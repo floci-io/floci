@@ -25,6 +25,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.nio.charset.StandardCharsets;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -106,6 +107,21 @@ public class MskController {
     public Response getBootstrapBrokers(@PathParam("clusterArn") String clusterArn) {
         String bootstrapBrokers = mskService.getBootstrapBrokers(clusterArn);
         return Response.ok(Map.of("bootstrapBrokerString", bootstrapBrokers)).build();
+    }
+
+    @GET
+    @Path("/v1/clusters/{clusterArn}/nodes")
+    public Response listNodes(@PathParam("clusterArn") String clusterArn,
+                              @QueryParam("maxResults") String maxResults,
+                              @QueryParam("nextToken") String nextToken) {
+        PaginatedResult<MskService.BrokerNode> result = mskService.listNodes(clusterArn,
+                Pagination.parseMaxResults(maxResults, "BadRequestException"), nextToken);
+        Map<String, Object> response = new HashMap<>();
+        response.put("nodeInfoList", result.items().stream().map(this::toNodeInfo).toList());
+        if (result.nextToken() != null) {
+            response.put("nextToken", result.nextToken());
+        }
+        return Response.ok(response).build();
     }
 
     @POST
@@ -300,6 +316,25 @@ public class MskController {
         putIfPresent(view, "storageMode", cluster.getStorageMode());
         putIfPresent(view, "rebalancing", cluster.getRebalancing());
         return view;
+    }
+
+    // A NodeInfo of a broker. ListNodes publishes no format for nodeARN, and Floci gives a broker no elastic network
+    // interface of its own, so neither nodeARN nor attachedENIId is reported; both are optional in the shape.
+    private Map<String, Object> toNodeInfo(MskService.BrokerNode node) {
+        MskCluster cluster = node.cluster();
+        Map<String, Object> broker = new HashMap<>();
+        broker.put("brokerId", node.brokerId());
+        putIfPresent(broker, "clientSubnet", node.clientSubnet());
+        putIfPresent(broker, "clientVpcIpAddress", node.address());
+        broker.put("endpoints", List.of(node.endpoint()));
+        putIfPresent(broker, "currentBrokerSoftwareInfo", cluster.getCurrentBrokerSoftwareInfo());
+        broker.put("brokerNodeType", MskBrokerAddresses.expressBrokers(cluster) ? "EXPRESS" : "STANDARD");
+        Map<String, Object> info = new HashMap<>();
+        info.put("addedToClusterTime", DateTimeFormatter.ISO_INSTANT.format(cluster.getCreationTime()));
+        info.put("brokerNodeInfo", broker);
+        putIfPresent(info, "instanceType", MskBrokerAddresses.instanceType(cluster));
+        info.put("nodeType", "BROKER");
+        return info;
     }
 
     private void putIfPresent(Map<String, Object> view, String key, Object value) {
