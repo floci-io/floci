@@ -1,26 +1,39 @@
 #!/usr/bin/env python3
 """Regenerate src/main/resources/aws/aps-prometheus-apis.json, the Prometheus-compatible APIs of Amazon Managed Service
-for Prometheus, from the AMP user guide's "Prometheus-compatible APIs" page and the page of each API it lists.
+for Prometheus, from the AMP user guide's table of contents and the page of each API it lists.
 
 The APIs are not in botocore: AMP serves them on a workspace's prometheusEndpoint, and the user guide documents each
-on a page of its own, which the index page lists under its Topics:
+on a page of its own. Its table of contents lists every page of the guide:
 
-    https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html
+    https://docs.aws.amazon.com/prometheus/latest/userguide/toc-contents.json
 
-Each API's page gives the methods and the URIs it is served on:
+and a page documenting an API gives the methods it is served on, and most the URIs:
 
     Valid HTTP verbs:  GET, POST
     Valid URIs:        /workspaces/workspaceId/api/v1/query  This URI evaluates an instant query ...
                        /workspaces/workspaceId/api/v1/query_range  This URI evaluates an instant query ...
 
+Every page the table of contents lists is read, and each giving its HTTP verbs is an API, named as the table lists
+it: the sixteen the "Prometheus-compatible APIs" page lists under its Topics, and PreviewAnomalyDetector, which the
+guide documents with anomaly detection. A page titled other than that name, or that name followed by "API", is
+refused, as is an API the Topics list that the table of contents does not list by the same name:
+
+    https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html
+
 A URI's placeholders are marked up as replaceable text and are copied as {name}. ListAlerts' page alone writes the
 workspace id as plain text, which reads as the same placeholder. A URI the page restricts ("This URI supports only GET
-requests.") is copied with those methods; any other wording about methods next to a URI is refused, as is a page
-whose title is not the API the index links it as, so a reworded page fails rather than widening or dropping a route.
-Nothing in the output is written by hand.
+requests.") is copied with those methods; any other wording about methods next to a URI is refused. A page giving no
+URI gives its route by its sample request, on each of its verbs: PreviewAnomalyDetector's
 
-Every API the index lists is read, so a new one is picked up by the next run. The pages are live rather than a pinned
-dependency, so `--check` is offline and reads the vendored file's shape, and `--verify` reads the pages again.
+    POST /workspaces/workspace-id/anomalydetectors/preview
+
+whose workspace is marked up as the user's input, copied as {workspaceId} as every other page names it. A sample
+request of a method the page does not list, or giving any other input, is refused. So a reworded page fails rather than
+widening or dropping a route. Nothing in the output is written by hand.
+
+Every page the table of contents lists is read, so a new API is picked up by the next run. The pages are live rather
+than a pinned dependency, so `--check` is offline and reads the vendored file's shape, and `--verify` reads the pages
+again.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_aps_prometheus_apis.py           # rewrite the vendored file (online)
@@ -42,15 +55,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/aps-prometheus-apis.json"
 GUIDE = "https://docs.aws.amazon.com/prometheus/latest/userguide/"
 INDEX_PAGE = GUIDE + "AMP-APIReference-Prometheus-Compatible-Apis.html"
+CONTENTS_PAGE = GUIDE + "toc-contents.json"
 FETCH_TIMEOUT_SECONDS = 60
 
 API_NAME_RE = re.compile(r"^[A-Z][A-Za-z0-9]+$")
 API_LINK_RE = re.compile(r'<a href="\./(?P<page>AMP-APIReference-[A-Za-z0-9-]+\.html)">(?P<name>[^<]+)</a>')
-PAGE_RE = re.compile(r"^" + re.escape(GUIDE) + r"AMP-APIReference-[A-Za-z0-9-]+\.html$")
+PAGE_RE = re.compile(r"^" + re.escape(GUIDE) + r"[A-Za-z0-9_.-]+\.html$")
+# A page the table of contents links, relative to the guide.
+CONTENTS_HREF_RE = re.compile(r"^[A-Za-z0-9_.-]+\.html$")
 # A path as the file gives it: under a workspace, a literal or a {placeholder} to a segment.
 PATH_RE = re.compile(r"^/workspaces/\{workspaceId\}(?:/(?:[A-Za-z0-9_.-]+|\{[A-Za-z][A-Za-z0-9-]*\}))+$")
-VERBS_TERM_RE = re.compile(r"^Valid HTTP verbs?:$")
-URIS_TERM_RE = re.compile(r"^Valid URIs?:$")
+VERBS_TERM_RE = re.compile(r"^Valid HTTP verbs?:?$")
+URIS_TERM_RE = re.compile(r"^Valid URIs?:?$")
+# The term marking a page as an API's, as `terms` reads it.
+VERBS_RE = re.compile(r'<dt><span class="term">\s*Valid HTTP verbs?:?\s*</span></dt>')
 # A method as the pages write one, an uppercase token.
 METHOD_RE = re.compile(r"^[A-Z]+$")
 ONE_METHOD_RE = re.compile(r'^<code class="code">(?P<method>[A-Z]+)</code>$')
@@ -58,6 +76,11 @@ REPLACEABLE_RE = re.compile(r'<code class="replaceable">(?P<name>[^<]+)</code>')
 # A URI paragraph: the URI, one code span holding replaceable spans, then what the page says of it.
 URI_PARAGRAPH_RE = re.compile(r'^<code class="code">(?P<uri>(?:[^<]|<code class="replaceable">[^<]+</code>)+)</code>'
                               r'(?P<note>.*)$', re.S)
+USER_INPUT_RE = re.compile(r'<code class="userinput">(?P<value>[^<]+)</code>')
+SAMPLE_RE = re.compile(r'<p>\s*<b>Sample request</b>\s*</p>\s*<pre class="programlisting">(?P<code>.*?)</pre>', re.S)
+REQUEST_LINE_RE = re.compile(r"^(?P<method>[A-Z]+) (?P<path>/[^\s?]*)(?:\?\S*)?(?: HTTP/1\.1)?$")
+# The sample request's workspace, the one input it gives, as read: its first path segment after /workspaces.
+SAMPLE_WORKSPACE_RE = re.compile(r"^/workspaces/\{input\}(?=/)")
 ONLY_RE = re.compile(r"^This URI supports only (?P<methods>[A-Z]+(?:(?:, | and | or )[A-Z]+)*) requests?\.$")
 
 
@@ -93,6 +116,40 @@ def read_index(page: str) -> list[tuple[str, str]]:
     if len(set(names)) != len(names):
         raise ValueError(f"{INDEX_PAGE} lists an API twice: its layout changed")
     return listed
+
+
+def read_contents(contents: str) -> list[tuple[str, str]]:
+    """Each page the table of contents lists, as its title there and its URL, in the order listed. A link to another
+    site is no page of the guide."""
+    try:
+        entries = json.loads(contents)["contents"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"{CONTENTS_PAGE} is no table of contents: its layout changed ({e})") from e
+    listed: list[tuple[str, str]] = []
+
+    def walk(entry) -> None:
+        if not isinstance(entry, dict) or not isinstance(entry.get("contents", []), list):
+            raise ValueError(f"{CONTENTS_PAGE} lists '{entry}', which is not an entry: its layout changed")
+        href = entry.get("href")
+        if isinstance(href, str) and "://" not in href:
+            if not CONTENTS_HREF_RE.match(href) or not isinstance(entry.get("title"), str):
+                raise ValueError(f"{CONTENTS_PAGE} lists '{href}', which is not a page of the guide with its title: "
+                                 f"its layout changed")
+            if all(url != GUIDE + href for _, url in listed):
+                listed.append((text(entry["title"]), GUIDE + href))
+        for child in entry.get("contents", []):
+            walk(child)
+
+    for entry in entries if isinstance(entries, list) else [entries]:
+        walk(entry)
+    if not listed:
+        raise ValueError(f"{CONTENTS_PAGE} lists no page: its layout changed")
+    return listed
+
+
+def is_api(page: str, url: str) -> bool:
+    """Whether the page documents an API: gives the HTTP verbs it is served on."""
+    return VERBS_RE.search(body(page, url)) is not None
 
 
 def terms(markup: str, url: str) -> dict[str, str]:
@@ -148,15 +205,38 @@ def read_uri(paragraph: str, methods: list[str], url: str) -> tuple[str, list[st
     return path, list(methods)
 
 
+def read_sample(markup: str, methods: list[str], url: str) -> str:
+    """The path of the page's one sample request, its workspace, the one input it gives, as {workspaceId}."""
+    samples = SAMPLE_RE.findall(markup)
+    if len(samples) != 1:
+        raise ValueError(f"{url} gives no URI and not one sample request: its layout changed")
+    inputs = USER_INPUT_RE.findall(samples[0])
+    code = html.unescape(re.sub(r"<[^>]+>", "", USER_INPUT_RE.sub("{input}", samples[0])))
+    line = next((line.strip() for line in code.splitlines() if line.strip()), "")
+    request = REQUEST_LINE_RE.match(line)
+    if request is None or request.group("method") not in methods:
+        raise ValueError(f"{url} gives '{line}' as its sample request, which is no request of the methods it lists "
+                         f"{methods}: its layout changed")
+    path = SAMPLE_WORKSPACE_RE.sub("/workspaces/{workspaceId}", request.group("path"))
+    if len(inputs) != 1 or "{input}" in path or not PATH_RE.match(path):
+        raise ValueError(f"{url} gives {request.group('path')} as its sample request's path, with the input "
+                         f"{inputs}, which is no path under the workspace it names: its layout changed")
+    return path
+
+
 def read_api(name: str, url: str, page: str) -> dict:
-    """An API's routes, a method and path to a route, from its page."""
+    """An API's routes, a method and path to a route, from its page: each URI it gives, or, giving none, its sample
+    request's path, on each of its verbs."""
     markup = body(page, url)
     title = re.search(r'<h1 class="topictitle"[^>]*>(.*?)</h1>', markup, re.S)
-    if title is None or text(title.group(1)) != name:
-        raise ValueError(f"{url} is titled '{text(title.group(1)) if title else ''}', not {name} as the index links "
-                         f"it: its layout changed")
+    if title is None or text(title.group(1)) not in (name, name + " API"):
+        raise ValueError(f"{url} is titled '{text(title.group(1)) if title else ''}', not {name} as the table of "
+                         f"contents lists it: its layout changed")
     defined = terms(markup, url)
     methods = read_methods(one(defined, VERBS_TERM_RE, "HTTP verbs", url), url)
+    if not any(URIS_TERM_RE.match(term) for term in defined):
+        return {"name": name, "page": url,
+                "routes": [{"method": method, "path": read_sample(markup, methods, url)} for method in methods]}
     paragraphs = re.findall(r"<p>(.*?)</p>", one(defined, URIS_TERM_RE, "URIs", url), re.S)
     if not paragraphs:
         raise ValueError(f"{url} lists no URI: its layout changed")
@@ -167,19 +247,34 @@ def read_api(name: str, url: str, page: str) -> dict:
     return {"name": name, "page": url, "routes": routes}
 
 
-def build(index: str, pages: dict[str, str]) -> dict:
-    apis = [read_api(name, url, pages[url]) for name, url in read_index(index)]
+def build(contents: str, index: str, pages: dict[str, str]) -> dict:
+    apis = []
+    for name, url in read_contents(contents):
+        if is_api(pages[url], url):
+            if not API_NAME_RE.match(name):
+                raise ValueError(f"{CONTENTS_PAGE} lists the API page {url} as '{name}', which is not an API's name: "
+                                 f"its layout changed")
+            apis.append(read_api(name, url, pages[url]))
+    found = {api["page"]: api["name"] for api in apis}
+    for name, url in read_index(index):
+        if found.get(url) != name:
+            raise ValueError(f"{INDEX_PAGE} lists {name}, which the table of contents does not list as an API by that "
+                             f"name: its layout changed")
+    names = [api["name"] for api in apis]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{CONTENTS_PAGE} lists an API twice: its layout changed")
     problems = duplicate_routes(apis)
     if problems:
-        raise ValueError(f"{INDEX_PAGE}'s APIs share a route: {problems[0]}")
+        raise ValueError(f"the AMP user guide's APIs share a route: {problems[0]}")
     return {
         "_source": {
-            "page": INDEX_PAGE,
+            "page": CONTENTS_PAGE,
             "generator": "tools/aws/regen_aps_prometheus_apis.py",
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "Each Prometheus-compatible API the index page lists, in its order, with the page it is "
-                    "documented on and its routes: each URI the page gives, its placeholders as {name}, with each "
-                    "method the page serves it on, copied as the pages give them.",
+            "note": "Each API the user guide's table of contents lists a page for, a page giving its HTTP verbs, in "
+                    "its order, with the page and its routes: each URI the page gives, its placeholders as {name}, "
+                    "or, giving none, its sample request's path, with each method the page serves it on, copied as "
+                    "the pages give them.",
         },
         "apis": apis,
     }
@@ -222,9 +317,9 @@ def check(vendored: dict) -> list[str]:
     return problems + duplicate_routes(apis)
 
 
-def stale(vendored: dict, index: str, pages: dict[str, str]) -> bool:
+def stale(vendored: dict, contents: str, index: str, pages: dict[str, str]) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
-    built = build(index, pages)
+    built = build(contents, index, pages)
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
 
 
@@ -244,10 +339,10 @@ def fetch_url(url: str) -> str:
         return response.read().decode("utf-8")
 
 
-def fetch_all(fetch) -> tuple[str, dict[str, str]]:
-    """The index page and the page of each API it lists."""
-    index = fetch(INDEX_PAGE)
-    return index, {url: fetch(url) for _, url in read_index(index)}
+def fetch_all(fetch) -> tuple[str, str, dict[str, str]]:
+    """The table of contents, the Prometheus-compatible APIs' index page, and every page the table lists."""
+    contents = fetch(CONTENTS_PAGE)
+    return contents, fetch(INDEX_PAGE), {url: fetch(url) for _, url in read_contents(contents)}
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
@@ -266,16 +361,16 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
                 return 1
             print(f"{args.output.name}: {len(vendored['apis'])} APIs are well formed")
             return 0
-        index, pages = fetch_all(fetch)
+        contents, index, pages = fetch_all(fetch)
         if args.verify:
             vendored = json.loads(args.output.read_text(encoding="utf-8"))
-            if stale(vendored, index, pages):
+            if stale(vendored, contents, index, pages):
                 print(f"error: {args.output.name} no longer says what the AMP user guide does: run "
                       f"make aps-prometheus-apis-sync", file=sys.stderr)
                 return 1
             print(f"{args.output.name} matches the AMP user guide")
             return 0
-        built = build(index, pages)
+        built = build(contents, index, pages)
     except OSError as e:
         print(f"error: could not read a source ({e})", file=sys.stderr)
         return 2
@@ -285,7 +380,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     args.output.write_text(render(built), encoding="utf-8")
     shown = args.output.relative_to(REPO_ROOT) if args.output.is_relative_to(REPO_ROOT) else args.output
     routes = sum(len(api["routes"]) for api in built["apis"])
-    print(f"wrote {shown} ({len(built['apis'])} APIs, {routes} routes) from {INDEX_PAGE} and the pages it lists")
+    print(f"wrote {shown} ({len(built['apis'])} APIs, {routes} routes) from {CONTENTS_PAGE} and the pages it lists")
     return 0
 
 

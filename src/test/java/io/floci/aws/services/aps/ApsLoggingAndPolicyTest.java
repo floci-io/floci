@@ -20,6 +20,7 @@ import org.mockito.Mockito;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -228,6 +229,22 @@ class ApsLoggingAndPolicyTest {
         WorkspacePolicy described = service.describeResourcePolicy(US_EAST_1, workspaceId);
         assertEquals("{}", described.getPolicyDocument());
         assertEquals(second.getRevisionId(), described.getRevisionId());
+    }
+
+    @Test
+    void iamReadsTheWorkspacesPolicyInTheAccountAndRegionItsArnNames() {
+        String arn = service.describeWorkspace(US_EAST_1, workspaceId).getArn();
+        assertTrue(service.resourcePolicyOf(arn).isEmpty());
+
+        service.putResourcePolicy(US_EAST_1, workspaceId, "{\"Version\":\"2012-10-17\"}", null, null);
+
+        assertEquals(Optional.of("{\"Version\":\"2012-10-17\"}"), service.resourcePolicyOf(arn));
+        // The same workspace ID in another Region or account, and an ARN of another type, name no workspace here.
+        assertTrue(service.resourcePolicyOf(arn.replace(US_EAST_1, "eu-west-1")).isEmpty());
+        assertTrue(service.resourcePolicyOf(arn.replace(ACCOUNT, "111122223333")).isEmpty());
+        assertTrue(service.resourcePolicyOf(arn.replace(":workspace/", ":rulegroupsnamespace/") + "/rules").isEmpty());
+        service.deleteResourcePolicy(US_EAST_1, workspaceId, null, null);
+        assertTrue(service.resourcePolicyOf(arn).isEmpty());
     }
 
     @Test

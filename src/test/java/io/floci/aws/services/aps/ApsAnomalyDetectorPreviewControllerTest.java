@@ -22,7 +22,6 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -155,13 +154,17 @@ class ApsAnomalyDetectorPreviewControllerTest {
     }
 
     @Test
-    void thePreviewsPathIsOneTheRouteFilterMoves() {
-        assertTrue(ApsAnomalyDetectorPreviewController.PATH.matcher("/workspaces/" + ID
-                + "/anomalydetectors/preview").matches());
-        assertFalse(ApsAnomalyDetectorPreviewController.PATH.matcher("/workspaces/" + ID
-                + "/anomalydetectors/ad-1").matches());
-        assertFalse(ApsAnomalyDetectorPreviewController.PATH.matcher("/workspaces/../anomalydetectors/preview")
-                .matches());
+    void thePreviewsRouteIsTheVendoredTablesSoTheRouteFilterMovesIt() {
+        ApsPrometheusApis apis = ApsPrometheusApis.table();
+
+        for (String method : List.of("GET", "POST")) {
+            ApsPrometheusApis.Route route = apis.route(method, "/workspaces/" + ID + "/anomalydetectors/preview")
+                    .orElseThrow();
+            assertEquals("PreviewAnomalyDetector", route.api());
+            assertEquals(ApsAnomalyDetectorPreviewController.ROUTE, route.path());
+        }
+        assertFalse(apis.servesPath("/workspaces/" + ID + "/anomalydetectors/ad-1"));
+        assertFalse(apis.servesPath("/workspaces/../anomalydetectors/preview"));
     }
 
     private void answer(int status, String body) {

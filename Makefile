@@ -1127,7 +1127,9 @@ DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/reg
 	tools/aws/test_fetch_bedrock_responses_routes.py tools/aws/fetch_bedrock_guardrail_conditions.py \
 	tools/aws/fetch_bedrock_reranking_permissions.py tools/aws/sources/bedrock-managed-agents-routes.json \
 	tools/aws/fetch_bedrock_managed_agents_routes.py tools/aws/test_fetch_bedrock_managed_agents_routes.py \
-	tools/aws/fetch_required_resource_types.py
+	tools/aws/fetch_required_resource_types.py tools/aws/sources/aps-prometheus-routes.json \
+	tools/aws/fetch_aps_prometheus_routes.py tools/aws/test_fetch_aps_prometheus_routes.py \
+	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \
 	$(SERVED_NAMESPACES_PATHS) \
 	tools/aws/regen_iam_request_resources.py $(IAM_PASSED_ROLES_GENERATOR) \
@@ -1194,7 +1196,9 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/fetch_bedrock_responses_routes.py tools/aws/test_fetch_bedrock_responses_routes.py \
 	tools/aws/fetch_bedrock_guardrail_conditions.py tools/aws/fetch_bedrock_reranking_permissions.py \
 	tools/aws/sources/bedrock-managed-agents-routes.json tools/aws/fetch_bedrock_managed_agents_routes.py \
-	tools/aws/test_fetch_bedrock_managed_agents_routes.py
+	tools/aws/test_fetch_bedrock_managed_agents_routes.py tools/aws/sources/aps-prometheus-routes.json \
+	tools/aws/fetch_aps_prometheus_routes.py tools/aws/test_fetch_aps_prometheus_routes.py \
+	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py
 CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-events.json \
 	tools/aws/sources/cloudtrail-s3-data-events.json tools/aws/fetch_cloudtrail_s3_data_events.py \
 	tools/aws/test_fetch_cloudtrail_s3_data_events.py tools/aws/regen_cloudtrail_s3_data_events.py \
@@ -1263,10 +1267,11 @@ SLR_REFUSALS_PATHS := src/main/resources/iam/service-linked-role-refusals.json t
 	tools/aws/test_fetch_iam_slr_refusals.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/request_shapes.py tools/aws/regen_partitions.py tools/aws/requirements.txt
 # The fetcher grants a resource type only where the request resources table gives it an ARN format, so that table is
-# its source too.
+# its source too, and reads the actions a workspace policy gives through the documented routes, so are they.
 RESOURCE_POLICY_REQUIREMENTS_PATHS := src/main/resources/aws/resource-policy-requirements.json \
 	tools/aws/fetch_resource_policy_requirements.py tools/aws/test_fetch_resource_policy_requirements.py \
-	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py src/main/resources/aws/iam-request-resources.json
+	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py src/main/resources/aws/iam-request-resources.json \
+	$(DOCUMENTED_ROUTES_PATHS)
 IAM_ACCESS_DENIED_MESSAGES_PATHS := src/main/resources/aws/iam-access-denied-messages.json \
 	tools/aws/fetch_iam_access_denied_messages.py tools/aws/test_fetch_iam_access_denied_messages.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
@@ -1727,6 +1732,7 @@ documented-routes-verify: ## CI gate (online): the vendored documented and legac
 	$(PYTHON) tools/aws/fetch_glue_catalog_arns.py --verify || status=1; \
 	$(PYTHON) tools/aws/fetch_bedrock_responses_routes.py --verify || status=1; \
 	$(PYTHON) tools/aws/fetch_bedrock_managed_agents_routes.py --verify || status=1; \
+	$(PYTHON) tools/aws/fetch_aps_prometheus_routes.py --verify || status=1; \
 	$(PYTHON) tools/aws/regen_rest_routes.py --verify || status=1; \
 	exit $$status
 
