@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.UUID;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -478,5 +480,119 @@ class EfsIntegrationTest {
         .then()
             .statusCode(200)
             .body("FileSystems", hasSize(0));
+    }
+
+    @Test
+    @Order(42)
+    void aFileSystemIsReplicatedToAnExistingOneAndTheConfigurationEnds() {
+        String source = newFileSystem("replication-source-" + UUID.randomUUID());
+        String target = newFileSystem("replication-target-" + UUID.randomUUID());
+        given().contentType("application/json").body("{\"ReplicationOverwriteProtection\": \"DISABLED\"}")
+        .when().put("/2015-02-01/file-systems/" + target + "/protection")
+        .then().statusCode(200);
+
+        given()
+            .contentType("application/json")
+            .body("{\"Destinations\": [{\"FileSystemId\": \"" + target + "\"}]}")
+        .when()
+            .post("/2015-02-01/file-systems/" + source + "/replication-configuration")
+        .then()
+            .statusCode(200)
+            .body("SourceFileSystemId", equalTo(source))
+            .body("Destinations.size()", equalTo(1))
+            .body("Destinations[0].FileSystemId", equalTo(target))
+            .body("Destinations[0].Status", equalTo("ENABLED"));
+
+        given().queryParam("FileSystemId", target)
+        .when().get("/2015-02-01/file-systems/replication-configurations")
+        .then().statusCode(200)
+            .body("Replications.size()", equalTo(1))
+            .body("Replications[0].SourceFileSystemId", equalTo(source));
+        given().queryParam("FileSystemId", target)
+        .when().get("/2015-02-01/file-systems")
+        .then().statusCode(200)
+            .body("FileSystems[0].FileSystemProtection.ReplicationOverwriteProtection", equalTo("REPLICATING"));
+
+        given().when().delete("/2015-02-01/file-systems/" + source + "/replication-configuration")
+        .then().statusCode(204);
+
+        given().queryParam("FileSystemId", target)
+        .when().get("/2015-02-01/file-systems/replication-configurations")
+        .then().statusCode(404);
+        given().queryParam("FileSystemId", target)
+        .when().get("/2015-02-01/file-systems")
+        .then().statusCode(200)
+            .body("FileSystems[0].FileSystemProtection.ReplicationOverwriteProtection", equalTo("ENABLED"));
+    }
+
+    @Test
+    @Order(43)
+    void aDestinationWithItsProtectionOnIsRefused() {
+        String source = newFileSystem("replication-source-2-" + UUID.randomUUID());
+        String target = newFileSystem("replication-target-2-" + UUID.randomUUID());
+
+        given()
+            .contentType("application/json")
+            .body("{\"Destinations\": [{\"FileSystemId\": \"" + target + "\"}]}")
+        .when()
+            .post("/2015-02-01/file-systems/" + source + "/replication-configuration")
+        .then()
+            .statusCode(400);
+    }
+
+    @Test
+    @Order(44)
+    void aFileSystemArnNamesTheSourceOfAReplicationConfigurationAndAnArnFromElsewhereIsNotFound() {
+        String source = newFileSystem("replication-arn-source-" + UUID.randomUUID());
+        String target = newFileSystem("replication-arn-target-" + UUID.randomUUID());
+        given().contentType("application/json").body("{\"ReplicationOverwriteProtection\": \"DISABLED\"}")
+        .when().put("/2015-02-01/file-systems/" + target + "/protection")
+        .then().statusCode(200);
+        String sourceArn = given().queryParam("FileSystemId", source)
+                .when().get("/2015-02-01/file-systems")
+                .then().statusCode(200).extract().path("FileSystems[0].FileSystemArn");
+        String foreignArn = sourceArn.replaceFirst(":\\d{12}:", ":999999999999:");
+
+        given()
+            .contentType("application/json")
+            .body("{\"Destinations\": [{\"FileSystemId\": \"" + target + "\"}]}")
+            .pathParam("source", foreignArn)
+        .when()
+            .post("/2015-02-01/file-systems/{source}/replication-configuration")
+        .then()
+            .statusCode(404)
+            .body(containsString("FileSystemNotFound"));
+
+        given()
+            .contentType("application/json")
+            .body("{\"Destinations\": [{\"FileSystemId\": \"" + target + "\"}]}")
+            .pathParam("source", sourceArn)
+        .when()
+            .post("/2015-02-01/file-systems/{source}/replication-configuration")
+        .then()
+            .statusCode(200)
+            .body("SourceFileSystemId", equalTo(source));
+
+        given().queryParam("FileSystemId", foreignArn)
+        .when().get("/2015-02-01/file-systems/replication-configurations")
+        .then().statusCode(404).body(containsString("FileSystemNotFound"));
+        given().queryParam("FileSystemId", sourceArn)
+        .when().get("/2015-02-01/file-systems/replication-configurations")
+        .then().statusCode(200).body("Replications[0].SourceFileSystemId", equalTo(source));
+
+        given().pathParam("source", sourceArn)
+        .when().delete("/2015-02-01/file-systems/{source}/replication-configuration")
+        .then().statusCode(204);
+    }
+
+    private static String newFileSystem(String token) {
+        return given()
+            .contentType("application/json")
+            .body("{\"CreationToken\": \"" + token + "\"}")
+        .when()
+            .post("/2015-02-01/file-systems")
+        .then()
+            .statusCode(201)
+            .extract().jsonPath().getString("FileSystemId");
     }
 }

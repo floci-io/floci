@@ -8,6 +8,7 @@ import io.floci.aws.services.efs.model.BackupPolicy;
 import io.floci.aws.services.efs.model.CreateAccessPointRequest;
 import io.floci.aws.services.efs.model.CreateFileSystemRequest;
 import io.floci.aws.services.efs.model.CreateMountTargetRequest;
+import io.floci.aws.services.efs.model.CreateReplicationConfigurationRequest;
 import io.floci.aws.services.efs.model.CreateTagsRequest;
 import io.floci.aws.services.efs.model.DeleteTagsRequest;
 import io.floci.aws.services.efs.model.DescribeFileSystemPolicyResponse;
@@ -15,6 +16,7 @@ import io.floci.aws.services.efs.model.DescribeFileSystemsRequest;
 import io.floci.aws.services.efs.model.DescribeFileSystemsResponse;
 import io.floci.aws.services.efs.model.DescribeMountTargetsRequest;
 import io.floci.aws.services.efs.model.DescribeMountTargetsResponse;
+import io.floci.aws.services.efs.model.DescribeReplicationConfigurationsRequest;
 import io.floci.aws.services.efs.model.DescribeTagsRequest;
 import io.floci.aws.services.efs.model.DescribeTagsResponse;
 import io.floci.aws.services.efs.model.FileSystem;
@@ -27,6 +29,7 @@ import io.floci.aws.services.efs.model.PutFileSystemPolicyRequest;
 import io.floci.aws.services.efs.model.PutFileSystemPolicyResponse;
 import io.floci.aws.services.efs.model.PutLifecycleConfigurationRequest;
 import io.floci.aws.services.efs.model.PutLifecycleConfigurationResponse;
+import io.floci.aws.services.efs.model.ReplicationConfigurationDescription;
 import io.floci.aws.services.efs.model.Tag;
 import io.floci.aws.services.efs.model.TagResourceRequest;
 import io.floci.aws.services.efs.model.UntagResourceRequest;
@@ -254,6 +257,39 @@ public class EfsController {
     public Response deleteAccessPoint(@Context HttpHeaders headers, @PathParam("AccessPointId") String accessPointId) {
         String region = regionResolver.resolveRegion(headers);
         efsService.deleteAccessPoint(region, accessPointId);
+        return Response.noContent().build();
+    }
+
+    // --- Replication ---
+
+    @POST
+    @Path("/file-systems/{SourceFileSystemId}/replication-configuration")
+    public Response createReplicationConfiguration(@Context HttpHeaders headers,
+            @PathParam("SourceFileSystemId") String sourceFileSystemId, CreateReplicationConfigurationRequest request) {
+        String region = regionResolver.resolveRegion(headers);
+        ReplicationConfigurationDescription config = efsService.createReplicationConfiguration(region, sourceFileSystemId, request);
+        return Response.ok(config).build();
+    }
+
+    @GET
+    @Path("/file-systems/replication-configurations")
+    public Response describeReplicationConfigurations(@Context HttpHeaders headers,
+            @QueryParam("FileSystemId") String fileSystemId, @QueryParam("MaxResults") String maxResults,
+            @QueryParam("NextToken") String nextToken) {
+        String region = regionResolver.resolveRegion(headers);
+        DescribeReplicationConfigurationsRequest request = new DescribeReplicationConfigurationsRequest();
+        request.setFileSystemId(fileSystemId);
+        request.setMaxResults(parseMaxResults(maxResults));
+        request.setNextToken(nextToken);
+        return Response.ok(efsService.describeReplicationConfigurations(region, request)).build();
+    }
+
+    @DELETE
+    @Path("/file-systems/{SourceFileSystemId}/replication-configuration")
+    public Response deleteReplicationConfiguration(@Context HttpHeaders headers,
+            @PathParam("SourceFileSystemId") String sourceFileSystemId) {
+        String region = regionResolver.resolveRegion(headers);
+        efsService.deleteReplicationConfiguration(region, sourceFileSystemId);
         return Response.noContent().build();
     }
 
