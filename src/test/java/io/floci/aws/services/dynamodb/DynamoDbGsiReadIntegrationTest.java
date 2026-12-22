@@ -8,8 +8,10 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.AttributeAction;
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValueUpdate;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.ComparisonOperator;
 import software.amazon.awssdk.services.dynamodb.model.Condition;
@@ -284,16 +286,80 @@ class DynamoDbGsiReadIntegrationTest {
     }
 
     @Test
+    void keyConditionsWithNamePlaceholdersStartAtTheirBound() {
+        for (int i = 0; i < 6; i++) {
+            put("i" + i, "g1", i);
+        }
+        Map<String, List<String>> expected = Map.of(
+                "#g = :g AND #n > :v", List.of("i4", "i5"),
+                ":v >= #n AND :g = #g", List.of("i0", "i1", "i2", "i3"),
+                "#g = :g AND #n BETWEEN :v AND :v", List.of("i3"));
+
+        expected.forEach((condition, ids) -> {
+            Consumer<QueryRequest.Builder> request = r -> r.keyConditionExpression(condition)
+                    .expressionAttributeNames(Map.of("#g", "g", "#n", "n"))
+                    .expressionAttributeValues(Map.of(":g", s("g1"), ":v", n("3")));
+            assertEquals(ids, pages(request, true, 2), condition);
+            assertEquals(ids.reversed(), pages(request, false, 2), condition);
+        });
+    }
+
+    @Test
+    void legacyAttributeUpdatesMoveTheItem() {
+        put("a", "g1", 1);
+        put("b", "g1", 2);
+        assertEquals(List.of("a", "b"), query("g1"));
+
+        updateLegacy("a", Map.of("n", AttributeValueUpdate.builder().action(AttributeAction.ADD).value(n("5")).build()));
+        assertEquals(List.of("b", "a"), query("g1"));
+        updateLegacy("a", Map.of("g", AttributeValueUpdate.builder().action(AttributeAction.PUT).value(s("g2")).build()));
+        assertEquals(List.of("b"), query("g1"));
+        assertEquals(List.of("a"), query("g2"));
+        updateLegacy("b", Map.of("n", AttributeValueUpdate.builder().action(AttributeAction.DELETE).build()));
+        assertEquals(List.of(), query("g1"));
+        assertEquals(List.of("a"), scan(null, null));
+    }
+
+    @Test
+    void aRestoredTableReadsTheBackedUpItemsApartFromItsSource() {
+        put("a", "g1", 2);
+        put("b", "g1", 1);
+        assertEquals(List.of("b", "a"), query("g1"));
+        String backup = client.createBackup(r -> r.tableName(table).backupName("gsi-read")).backupDetails().backupArn();
+        put("a", "g2", 2);
+        String target = table + "-restored";
+        try {
+            client.restoreTableFromBackup(r -> r.backupArn(backup).targetTableName(target));
+            client.waiter().waitUntilTableExists(r -> r.tableName(target));
+
+            QueryRequest restored = request("g1", null, null).toBuilder().tableName(target).build();
+            assertEquals(List.of("b", "a"), ids(client.query(restored).items()));
+            client.putItem(r -> r.tableName(target).item(item("c", "g1", 0)));
+            assertEquals(List.of("c", "b", "a"), ids(client.query(restored).items()));
+            assertEquals(List.of("b"), query("g1"));
+        } finally {
+            client.deleteBackup(r -> r.backupArn(backup));
+            client.deleteTable(r -> r.tableName(target));
+        }
+    }
+
+    @Test
     void indexesWithTheSameKeyReturnTheirOwnProjection() {
         client.deleteTable(r -> r.tableName(table));
         GlobalSecondaryIndex keysOnly = index("keysOnly", "g", "n").toBuilder()
                 .projection(p -> p.projectionType(ProjectionType.KEYS_ONLY)).build();
-        createTable(index(INDEX, "g", "n"), keysOnly);
-        put("a", "g1", 1);
+        GlobalSecondaryIndex included = index("included", "g", "n").toBuilder()
+                .projection(p -> p.projectionType(ProjectionType.INCLUDE).nonKeyAttributes("odd")).build();
+        createTable(index(INDEX, "g", "n"), keysOnly, included);
+        Map<String, AttributeValue> item = new HashMap<>(item("a", "g1", 1));
+        item.put("color", s("red"));
+        client.putItem(r -> r.tableName(table).item(item));
 
         Map<String, AttributeValue> key = Map.of("id", s("a"), "g", s("g1"), "n", n("1"));
         for (int read = 0; read < 2; read++) {
-            assertEquals(item("a", "g1", 1), client.query(request("g1", null, null)).items().getFirst());
+            assertEquals(item, client.query(request("g1", null, null)).items().getFirst());
+            assertEquals(item("a", "g1", 1), client.query(request("g1", null, null).toBuilder()
+                    .indexName("included").build()).items().getFirst());
             assertEquals(key, client.query(request("g1", null, null).toBuilder().indexName("keysOnly").build())
                     .items().getFirst());
         }
@@ -313,6 +379,10 @@ class DynamoDbGsiReadIntegrationTest {
     private void update(String id, String expression, Map<String, AttributeValue> values) {
         client.updateItem(r -> r.tableName(table).key(Map.of("id", s(id))).updateExpression(expression)
                 .expressionAttributeValues(values));
+    }
+
+    private void updateLegacy(String id, Map<String, AttributeValueUpdate> updates) {
+        client.updateItem(r -> r.tableName(table).key(Map.of("id", s(id))).attributeUpdates(updates));
     }
 
     private QueryRequest request(String group, Integer limit, Map<String, AttributeValue> start) {
