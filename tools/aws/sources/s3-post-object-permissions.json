@@ -6,7 +6,7 @@
     ],
     "fetcher": "tools/aws/fetch_s3_post_object_permissions.py",
     "retrieved": "2026-12-22",
-    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, and each ACL permission with the access policy permissions it maps to on a bucket and on an object."
+    "note": "The ACL permission the POST Object page says adding an object needs and what it is needed on, the operation whose request headers its form fields are, each ACL permission with the access policy permissions it maps to on a bucket and on an object, and the grant that lets its grantee create new objects only."
   },
   "postObject": {
     "permission": "WRITE",
@@ -67,5 +67,10 @@
         "s3:PutObjectVersionAcl"
       ]
     }
+  },
+  "newObjectsOnly": {
+    "permission": "WRITE",
+    "on": "bucket",
+    "sentence": "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing objects, also allows deletions and overwrites of those objects"
   }
 }

@@ -1,15 +1,20 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
- * Supplies S3 bucket policies to the IAM policy evaluation pipeline.
+ * Supplies S3 bucket policies to the IAM policy evaluation pipeline, and the accounts the ACLs of buckets and objects
+ * grant.
  */
 @ApplicationScoped
 public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
@@ -62,6 +67,34 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
             return resourceArn;
         }
         return AwsArnUtils.Arn.global(s3Service.bucketPartition(bucketName), "s3", "", arn.resource()).toString();
+    }
+
+    /**
+     * The caller's account, when the ACL of the bucket or object {@code resourceArn} names grants it a permission the
+     * S3 user guide's ACL overview maps to {@code action} ({@link S3Service#aclGrantsAccount}). An ACL grants accounts
+     * and groups, "the grantee cannot be an IAM user", and "the AWS accounts can delegate their permissions to users
+     * under their accounts", so a grant decides the request as a policy naming the caller's account does: the
+     * account's root is allowed, and its users and roles still need their own policies. An explicit Deny still
+     * refuses it. A request naming a version is decided by that version's ACL.
+     */
+    @Override
+    public List<String> grantees(String resourceArn, String action, Map<String, List<String>> context,
+                                 Supplier<JsonNode> request) {
+        AwsArnUtils.Arn arn = s3Arn(resourceArn);
+        String account = IamConditionContextResolver.principalAccount(context);
+        if (arn == null || account == null || S3ControlArnUtils.regionalBucketForm(arn)) {
+            return List.of();
+        }
+        String bucketName = extractBucketName(arn);
+        int slash = arn.resource().indexOf('/');
+        String key = slash < 0 ? null : arn.resource().substring(slash + 1);
+        if (bucketName.isEmpty() || "*".equals(bucketName) || key != null && key.isEmpty()) {
+            return List.of();
+        }
+        List<String> versions = IamConditionContextResolver.conditionValues(context,
+                IamConditionContextResolver.VERSION_ID);
+        String versionId = versions.isEmpty() ? null : versions.getFirst();
+        return s3Service.aclGrantsAccount(bucketName, key, versionId, action, account) ? List.of(account) : List.of();
     }
 
     /** The Region the bucket of {@code resourceArn} lives in ({@link S3Service#findBucketRegion}); null for none. */

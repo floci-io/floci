@@ -246,6 +246,25 @@ class TagOnCreateMembersTest {
         }
     }
 
+    /**
+     * The Service Reference gives {@code sts:TagSession} an AssumeRole's {@code sts:TransitiveTagKeys}, so the table
+     * names that key of the request for it, and a malformed list fails to load.
+     */
+    @Test
+    void theKeysOfTheRequestATaggingActionTakesAreRead() throws Exception {
+        assertEquals(Map.of("sts:TagSession", List.of("sts:RequestContextProviders", "sts:TransitiveTagKeys")),
+                TagOnCreateMembers.of("sts:AssumeRole").sharedKeys());
+        assertEquals(Map.of(), TagOnCreateMembers.of("sqs:CreateQueue").sharedKeys());
+        Entry parsed = parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],\"sharedKeys\":{\"a:T\":[\"a:K\"]},"
+                + "\"tags\":[{\"member\":\"Tags{}\"}]}}}").entries().get("a:B");
+        assertEquals(Map.of("a:T", List.of("a:K")), parsed.sharedKeys());
+        for (String shared : List.of("{}", "[\"a:K\"]", "{\"a:T\":[]}", "{\"a:T\":\"a:K\"}", "{\"a:T\":[\"K\"]}",
+                "{\"a:T\":[\"a:K/${TagKey}\"]}", "{\"a:T\":[\"a:K/<key>\"]}")) {
+            assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
+                    + "\"sharedKeys\":" + shared + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), shared);
+        }
+    }
+
     @Test
     void aMalformedListOfTagKeysFailsToLoad() {
         // The keys of the tags removed are read for an operation whose own action takes them.

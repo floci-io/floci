@@ -1183,6 +1183,58 @@ def post_object_fields(documents: list[dict], source: dict | None) -> str | None
     return f"s3:{operation}"
 
 
+def _acl_grants_well_formed(grants) -> bool:
+    """Whether `grants` is each ACL permission's actions on a bucket and on an object, and a non-empty list of actions
+    that create new objects only, every action one of the permissions maps to."""
+    if not isinstance(grants, dict) or set(grants) != {"permissions", "newObjectsOnly"}:
+        return False
+    permissions, new_objects_only = grants["permissions"], grants["newObjectsOnly"]
+    if not isinstance(permissions, dict) or not permissions or not isinstance(new_objects_only, list) \
+            or not new_objects_only:
+        return False
+    mapped = set()
+    for permission, columns in permissions.items():
+        if not re.fullmatch(r"[A-Z][A-Z_]*", str(permission)) or not isinstance(columns, dict) \
+                or set(columns) != {"bucket", "object"}:
+            return False
+        for actions in columns.values():
+            if not isinstance(actions, list) or not all(ACTION_RE.match(str(action)) for action in actions):
+                return False
+            mapped.update(actions)
+    return all(action in mapped for action in new_objects_only)
+
+
+def acl_grants(documents: list[dict], source: dict | None) -> dict:
+    """What an ACL grant admits its grantee to, from the S3 user guide's ACL overview: the actions each ACL permission
+    maps to when granted on a bucket and on an object (`permissions`), spelled as the reference lists them, and those
+    the grantee may take only to create new objects (`newObjectsOnly`), the actions of the grant the overview says
+    "Allows grantee to create new objects in the bucket. For the bucket and object owners of existing objects, also
+    allows deletions and overwrites of those objects" (WRITE on a bucket). Empty where the reference gives no document
+    of their namespace; an action the reference does not list fails the generation, and so does a create-only grant
+    mapped to no action."""
+    if not source:
+        return {}
+    documents_by_name = {document.get("Name"): document for document in documents}
+    permissions: dict[str, dict[str, list[str]]] = {}
+    for permission, columns in sorted(source["aclPermissions"].items()):
+        permissions[permission] = {}
+        for on in ("bucket", "object"):
+            actions = []
+            for action in columns.get(on) or []:
+                namespace = action.split(":", 1)[0]
+                if namespace not in documents_by_name:
+                    return {}
+                listed = _listed_action(documents_by_name[namespace], namespace, action, "the S3 ACL overview")
+                actions.append(f"{namespace}:{listed['Name']}")
+            permissions[permission][on] = sorted(actions)
+    grant = source["newObjectsOnly"]
+    new_objects_only = (permissions.get(grant["permission"]) or {}).get(grant["on"]) or []
+    if not new_objects_only:
+        raise ValueError(f"the S3 ACL overview says a {grant['permission']} grant on a {grant['on']} creates new "
+                         f"objects only, which its mapping table maps to no action")
+    return {"permissions": permissions, "newObjectsOnly": new_objects_only}
+
+
 def load_service_principal_grants(source: Path = SERVICE_PRINCIPAL_GRANTS) -> dict | None:
     """The vendored statements letting a service act on a resource, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
@@ -5066,6 +5118,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_object_permissions = load_s3_post_object_permissions()
     post = post_object(documents, post_object_permissions)
     post_fields = post_object_fields(documents, post_object_permissions)
+    grants = acl_grants(documents, post_object_permissions)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
@@ -5100,6 +5153,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "neededOn": needed_on(documents),
         **({"postObject": post} if post else {}),
         **({"postObjectFields": post_fields} if post_fields else {}),
+        **({"aclGrants": grants} if grants else {}),
         "serviceGrants": service_grants(documents, load_service_principal_grants()),
         "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
@@ -5409,6 +5463,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if post_fields is not None and not (isinstance(post_fields, str) and ACTION_RE.match(post_fields)
                                         and post_fields.startswith("s3:")):
         problems.append("postObjectFields is not the S3 operation a browser POST upload is served as")
+    grants = document.get("aclGrants")
+    if grants is not None and not _acl_grants_well_formed(grants):
+        problems.append("aclGrants is not the actions each ACL permission admits on a bucket and on an object, and "
+                        "those that create new objects only")
     for namespace, operations in (document.get("neededOn") or {}).items():
         for name, members in (operations.items() if isinstance(operations, dict) else [(None, None)]):
             if not NAMESPACE_RE.match(namespace) or not isinstance(members, dict) or not members \
@@ -6324,6 +6382,7 @@ def main(argv: list[str] | None = None) -> int:
             # The reference no longer lists the operation the vendored POST page names: the file's claim is untrue.
             print(f"error: {e}", file=sys.stderr)
             return 1
+        grants = acl_grants(documents, post_object_permissions)
         sections = {**named,
                     "companions": vendored_companions(documents, source_identity, None, session_tags, page,
                                                       upstream),
@@ -6349,6 +6408,7 @@ def main(argv: list[str] | None = None) -> int:
                     "neededOn": needed_on(documents),
                     **({"postObject": post} if post else {}),
                     **({"postObjectFields": post_fields} if post_fields else {}),
+                    **({"aclGrants": grants} if grants else {}),
                     "serviceGrants": service_grants(documents, load_service_principal_grants()),
                     "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),

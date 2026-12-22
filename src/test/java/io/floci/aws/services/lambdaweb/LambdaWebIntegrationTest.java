@@ -591,8 +591,9 @@ class LambdaWebIntegrationTest {
             assertEquals("000000000000", supplied.getFirst().ownerAccountId());
             assertTrue(supplied.getFirst().policyDocument().contains("lambda:InvokeWebFunctionEndpoint"));
         }
-        assertTrue(policyProvider.getResourcePolicies("lambda", ARN.replace(":000000000000:", ":111122223333:"))
-                .isEmpty());
+        // Another account's function is that account's, with no policy here to grant anything.
+        assertEquals(List.of(new ResourcePolicy(null, "111122223333")),
+                policyProvider.getResourcePolicies("lambda", ARN.replace(":000000000000:", ":111122223333:")));
 
         given().contentType("application/json")
                 .body(Map.of("Policy", policy, "RevisionId", "00000000-0000-0000-0000-000000000000"))

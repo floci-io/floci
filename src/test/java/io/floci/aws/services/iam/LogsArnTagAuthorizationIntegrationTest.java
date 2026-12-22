@@ -112,9 +112,9 @@ class LogsArnTagAuthorizationIntegrationTest {
             default -> throw new IllegalArgumentException(dimension);
         };
         ValidatableResponse response = invoke(caller, action, foreign);
-        // Another account's log group is that account's to grant on, and it grants nothing, so a user's allow of its
-        // own does not reach it; the account's root user is not checked, and Logs finds no such group.
-        response.statusCode(400).body(containsString("account".equals(dimension) && !root
+        // Another account's log group is that account's to grant on, and it grants nothing, so neither a user's allow
+        // of its own nor the account's root reaches it; in another Region or partition Logs finds no such group.
+        response.statusCode(400).body(containsString("account".equals(dimension)
                 ? "AccessDeniedException" : "ResourceNotFoundException"));
         if (action.equals("ListTagsForResource")) {
             Map<String, String> returned = response.extract().path("tags");

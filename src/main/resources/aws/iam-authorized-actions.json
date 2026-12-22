@@ -4484,6 +4484,66 @@
     "s3:PutObject"
   ],
   "postObjectFields": "s3:PutObject",
+  "aclGrants": {
+    "permissions": {
+      "FULL_CONTROL": {
+        "bucket": [
+          "s3:GetBucketAcl",
+          "s3:ListBucket",
+          "s3:ListBucketMultipartUploads",
+          "s3:ListBucketVersions",
+          "s3:PutBucketAcl",
+          "s3:PutObject"
+        ],
+        "object": [
+          "s3:GetObject",
+          "s3:GetObjectAcl",
+          "s3:GetObjectVersion",
+          "s3:GetObjectVersionAcl",
+          "s3:PutObjectAcl",
+          "s3:PutObjectVersionAcl"
+        ]
+      },
+      "READ": {
+        "bucket": [
+          "s3:ListBucket",
+          "s3:ListBucketMultipartUploads",
+          "s3:ListBucketVersions"
+        ],
+        "object": [
+          "s3:GetObject",
+          "s3:GetObjectVersion"
+        ]
+      },
+      "READ_ACP": {
+        "bucket": [
+          "s3:GetBucketAcl"
+        ],
+        "object": [
+          "s3:GetObjectAcl",
+          "s3:GetObjectVersionAcl"
+        ]
+      },
+      "WRITE": {
+        "bucket": [
+          "s3:PutObject"
+        ],
+        "object": []
+      },
+      "WRITE_ACP": {
+        "bucket": [
+          "s3:PutBucketAcl"
+        ],
+        "object": [
+          "s3:PutObjectAcl",
+          "s3:PutObjectVersionAcl"
+        ]
+      }
+    },
+    "newObjectsOnly": [
+      "s3:PutObject"
+    ]
+  },
   "serviceGrants": {
     "aps": {
       "kms": [
