@@ -1,5 +1,6 @@
 package io.floci.aws.services.rolesanywhere.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -23,6 +24,7 @@ public class TrustAnchor {
     private Map<String, String> tags = new LinkedHashMap<>();
     private String aliasName;
     private String aliasArn;
+    @JsonIgnore
     private String previousAliasName;
     private Boolean crlDpRevocationEnabled;
 

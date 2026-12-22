@@ -471,6 +471,13 @@ class RolesAnywhereServiceTest {
                 MAPPER.createObjectNode().put("name", "renamed-anchor"), REGION);
         assertEquals("team/anchor-v2", untouched.getAliasName());
         assertEquals(Boolean.FALSE, untouched.getCrlDpRevocationEnabled());
+        assertNull(untouched.getPreviousAliasName());
+        TrustAnchor anchorRemoved = service.updateTrustAnchor(anchor.getTrustAnchorId(),
+                MAPPER.createObjectNode().put("aliasName", ""), REGION);
+        assertNull(anchorRemoved.getAliasName());
+        assertNull(anchorRemoved.getAliasArn());
+        assertEquals("team/anchor-v2", anchorRemoved.getPreviousAliasName());
+        assertNull(service.getTrustAnchor(anchor.getTrustAnchorId(), REGION).getPreviousAliasName());
 
         ObjectNode crlReq = MAPPER.createObjectNode().put("name", "alias-crl")
                 .put("crlData", "AAAA").put("trustAnchorArn", anchor.getTrustAnchorArn())
@@ -481,6 +488,11 @@ class RolesAnywhereServiceTest {
         Crl renamed = service.updateCrl(crl.getCrlId(), MAPPER.createObjectNode().put("aliasName", "team/crl-v2"), REGION);
         assertEquals("team/crl-v2", renamed.getAliasName());
         assertEquals("team/crl-v1", renamed.getPreviousAliasName());
+        assertNull(service.getCrl(crl.getCrlId(), REGION).getPreviousAliasName());
+        Crl crlRemoved = service.updateCrl(crl.getCrlId(), MAPPER.createObjectNode().put("aliasName", ""), REGION);
+        assertNull(crlRemoved.getAliasName());
+        assertNull(crlRemoved.getAliasArn());
+        assertEquals("team/crl-v2", crlRemoved.getPreviousAliasName());
     }
 
     @Test

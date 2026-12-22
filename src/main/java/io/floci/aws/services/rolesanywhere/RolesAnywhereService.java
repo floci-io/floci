@@ -41,6 +41,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -73,7 +74,7 @@ public class RolesAnywhereService implements Resettable {
     private static final String UUID_REGEX = "[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}";
     private static final Pattern UUID_PATTERN = Pattern.compile(UUID_REGEX);
     private static final Pattern RESOURCE_NAME_PATTERN = Pattern.compile("[ a-zA-Z0-9-_]*");
-    private static final JsonMapper PROFILE_COPIER = JsonMapper.builder().build();
+    private static final JsonMapper RESOURCE_COPIER = JsonMapper.builder().build();
     private static final Pattern ALIAS_NAME_PATTERN =
             Pattern.compile("(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?");
     private static final Set<String> TRUST_ANCHOR_TYPES = Set.of(
@@ -173,6 +174,7 @@ public class RolesAnywhereService implements Resettable {
         Source newSource = hasNonNull(request, "source") ? parseAndValidateSource(request.get("source")) : null;
         boolean hasAliasName = hasNonNull(request, "aliasName");
         String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
+        String previousAliasName = null;
         Boolean newCrlDpRevocationEnabled = hasNonNull(request, "crlDpRevocationEnabled")
                 ? request.get("crlDpRevocationEnabled").asBoolean()
                 : null;
@@ -181,8 +183,7 @@ public class RolesAnywhereService implements Resettable {
             anchor.setName(newName);
         }
         if (hasAliasName) {
-            anchor.setPreviousAliasName(previousAlias(anchor.getAliasName(), newAliasName,
-                    anchor.getPreviousAliasName()));
+            previousAliasName = previousAlias(anchor.getAliasName(), newAliasName);
             anchor.setAliasName(newAliasName);
             anchor.setAliasArn(aliasArn(region, "trust-anchor", newAliasName));
         }
@@ -194,7 +195,7 @@ public class RolesAnywhereService implements Resettable {
         }
         anchor.setUpdatedAt(Instant.now().toString());
         trustAnchors.put(key(region, trustAnchorId), anchor);
-        return anchor;
+        return withPreviousAlias(anchor, TrustAnchor.class, previousAliasName, TrustAnchor::setPreviousAliasName);
     }
 
     public TrustAnchor deleteTrustAnchor(String trustAnchorId, String region) {
@@ -283,7 +284,7 @@ public class RolesAnywhereService implements Resettable {
         String aliasName = hasNonNull(request, "aliasName")
                 ? validateAliasName(request.get("aliasName").asString())
                 : null;
-        String aliasArn = aliasArn(region, aliasName);
+        String aliasArn = aliasArn(region, "profile", aliasName);
         TipConfiguration tipConfiguration = hasNonNull(request, "tipConfiguration")
                 ? parseAndValidateTipConfiguration(request.get("tipConfiguration"))
                 : null;
@@ -343,6 +344,7 @@ public class RolesAnywhereService implements Resettable {
                 : null;
         boolean hasAliasName = hasNonNull(request, "aliasName");
         String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
+        String previousAliasName = null;
         TipConfiguration newTipConfig = hasNonNull(request, "tipConfiguration")
                 ? parseAndValidateTipConfiguration(request.get("tipConfiguration"))
                 : null;
@@ -365,23 +367,17 @@ public class RolesAnywhereService implements Resettable {
         if (newAcceptRoleSessionName != null) {
             profile.setAcceptRoleSessionName(newAcceptRoleSessionName);
         }
-        String previousAliasName = null;
         if (hasAliasName) {
             previousAliasName = previousAlias(profile.getAliasName(), newAliasName);
             profile.setAliasName(newAliasName);
-            profile.setAliasArn(aliasArn(region, newAliasName));
+            profile.setAliasArn(aliasArn(region, "profile", newAliasName));
         }
         if (newTipConfig != null) {
             profile.setTipConfiguration(newTipConfig);
         }
         profile.setUpdatedAt(Instant.now().toString());
         profiles.put(key(region, profileId), profile);
-        if (previousAliasName == null) {
-            return profile;
-        }
-        Profile response = PROFILE_COPIER.convertValue(profile, Profile.class);
-        response.setPreviousAliasName(previousAliasName);
-        return response;
+        return withPreviousAlias(profile, Profile.class, previousAliasName, Profile::setPreviousAliasName);
     }
 
     public Profile deleteProfile(String profileId, String region) {
@@ -518,12 +514,13 @@ public class RolesAnywhereService implements Resettable {
                 : null;
         boolean hasAliasName = hasNonNull(request, "aliasName");
         String newAliasName = hasAliasName ? validateAliasName(request.get("aliasName").asString()) : null;
+        String previousAliasName = null;
 
         if (newName != null) {
             crl.setName(newName);
         }
         if (hasAliasName) {
-            crl.setPreviousAliasName(previousAlias(crl.getAliasName(), newAliasName, crl.getPreviousAliasName()));
+            previousAliasName = previousAlias(crl.getAliasName(), newAliasName);
             crl.setAliasName(newAliasName);
             crl.setAliasArn(aliasArn(region, "crl", newAliasName));
         }
@@ -532,7 +529,7 @@ public class RolesAnywhereService implements Resettable {
         }
         crl.setUpdatedAt(Instant.now().toString());
         crls.put(key(region, crlId), crl);
-        return crl;
+        return withPreviousAlias(crl, Crl.class, previousAliasName, Crl::setPreviousAliasName);
     }
 
     public Crl deleteCrl(String crlId, String region) {
@@ -962,9 +959,18 @@ public class RolesAnywhereService implements Resettable {
                 : regionResolver.buildArn(SERVICE, region, "alias/" + resourceType + "/" + aliasName);
     }
 
-    /** The alias a resource had before this change, which an update to a different name keeps. */
-    private static String previousAlias(String current, String updated, String previous) {
-        return current != null && !current.isEmpty() && !current.equals(updated) ? current : previous;
+    /** The alias a resource had before this change, or null when an update leaves the alias as it was. */
+    private static String previousAlias(String current, String updated) {
+        return current != null && !current.equals(updated) ? current : null;
+    }
+
+    private <T> T withPreviousAlias(T stored, Class<T> type, String previousAliasName, BiConsumer<T, String> setter) {
+        if (previousAliasName == null) {
+            return stored;
+        }
+        T response = RESOURCE_COPIER.convertValue(stored, type);
+        setter.accept(response, previousAliasName);
+        return response;
     }
 
     private String validateAliasName(String aliasName) {
@@ -972,14 +978,6 @@ public class RolesAnywhereService implements Resettable {
             throw validation("Invalid aliasName: " + aliasName);
         }
         return aliasName.isEmpty() ? null : aliasName;
-    }
-
-    private String aliasArn(String region, String aliasName) {
-        return aliasName == null ? null : regionResolver.buildArn(SERVICE, region, "alias/profile/" + aliasName);
-    }
-
-    private static String previousAlias(String current, String updated) {
-        return current != null && !current.equals(updated) ? current : null;
     }
 
     private int validateDuration(int duration) {
