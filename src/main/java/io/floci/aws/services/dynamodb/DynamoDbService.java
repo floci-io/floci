@@ -3474,6 +3474,7 @@ public class DynamoDbService {
 
         for (String indexName : gsiDeletes) {
             table.getGlobalSecondaryIndexes().removeIf(g -> indexName.equals(g.getIndexName()));
+            table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.endsWith("/" + indexName));
             pendingWindows.remove(indexWindowKey(storageKey, indexName));
         }
         DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));

@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -11,9 +12,11 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * DescribeGlobalTableSettings and UpdateGlobalTableSettings, the per replica settings of a version 2017.11.29
@@ -24,6 +27,7 @@ import java.util.Map;
 final class DynamoDbGlobalTableSettings {
 
     private static final String PAY_PER_REQUEST = "PAY_PER_REQUEST";
+    private static final List<String> TABLE_CLASSES = List.of("STANDARD", "STANDARD_INFREQUENT_ACCESS");
 
     private final DynamoDbReplicaAutoScalingService autoScaling;
     private final ObjectMapper objectMapper;
@@ -81,22 +85,74 @@ final class DynamoDbGlobalTableSettings {
         return response;
     }
 
-    /** Refuses a replica or index the global table does not have, and capacity a replica could not be given. */
+    /** Refuses a replica or index the global table does not have, and settings a replica could not be given. */
     void validate(JsonNode request, TableDefinition table) {
-        for (JsonNode index : request.path("GlobalTableGlobalSecondaryIndexSettingsUpdate")) {
-            requireIndex(table, index);
+        if ("CREATING".equals(table.getTableStatus()) || "DELETING".equals(table.getTableStatus())) {
+            throw new AwsException("ResourceInUseException",
+                    "Attempt to change a resource which is still in use: Table: " + table.getTableName(), 400);
         }
         boolean onDemand = PAY_PER_REQUEST.equals(billingModeAfter(request, table));
+        requireUsableCapacity(request.path("GlobalTableProvisionedWriteCapacityUnits"),
+                "globalTableProvisionedWriteCapacityUnits", onDemand);
+        for (JsonNode index : request.path("GlobalTableGlobalSecondaryIndexSettingsUpdate")) {
+            requireIndex(table, index);
+            requireUsableCapacity(index.path("ProvisionedWriteCapacityUnits"), "provisionedWriteCapacityUnits",
+                    onDemand);
+        }
         List<String> regions = replicaRegions(table);
         for (JsonNode replica : request.path("ReplicaSettingsUpdate")) {
             String region = JsonNodes.asText(replica.path("RegionName"), null);
             if (region == null || !regions.contains(region)) {
                 throw new AwsException("ReplicaNotFoundException", "Replica not found in region " + region + ".", 400);
             }
-            requireUsableRead(replica.path("ReplicaProvisionedReadCapacityUnits"), onDemand);
+            JsonNode read = replica.path("ReplicaProvisionedReadCapacityUnits");
+            requireUsableCapacity(read, "replicaProvisionedReadCapacityUnits", onDemand);
+            if (read.isNumber()) {
+                DynamoDbCapacityQuotas.requireWithinTableQuota(read.asLong(), null, region);
+            }
+            requireKnownTableClass(replica.path("ReplicaTableClass"));
             for (JsonNode index : replica.path("ReplicaGlobalSecondaryIndexSettingsUpdate")) {
                 requireIndex(table, index);
-                requireUsableRead(index.path("ProvisionedReadCapacityUnits"), onDemand);
+                JsonNode indexRead = index.path("ProvisionedReadCapacityUnits");
+                requireUsableCapacity(indexRead, "provisionedReadCapacityUnits", onDemand);
+                if (indexRead.isNumber()) {
+                    DynamoDbCapacityQuotas.requireWithinIndexQuota(JsonNodes.asText(index.path("IndexName")),
+                            indexRead.asLong(), null, region);
+                }
+            }
+        }
+        if (!onDemand && PAY_PER_REQUEST.equals(table.getBillingMode())) {
+            requireCapacityToProvision(request, table);
+        }
+    }
+
+    /**
+     * Before the home region's settings change, gives every other replica without settings of its own the values it
+     * shows now, so that the change stays in the home region.
+     */
+    void seedReplicaValues(JsonNode request, TableDefinition table) {
+        boolean changesHome = false;
+        for (JsonNode replica : request.path("ReplicaSettingsUpdate")) {
+            changesHome |= JsonNodes.asText(replica.path("RegionName"), "").equals(table.getGlobalTableHomeRegion());
+        }
+        if (!changesHome) {
+            return;
+        }
+        long read = table.getProvisionedThroughput().getReadCapacityUnits();
+        String tableClass = table.getTableClass() != null ? table.getTableClass() : "STANDARD";
+        for (String region : replicaRegions(table)) {
+            if (region.equals(table.getGlobalTableHomeRegion())) {
+                continue;
+            }
+            table.getReplicaTableClasses().putIfAbsent(region, tableClass);
+            if (read > 0) {
+                table.getReplicaReadCapacity().putIfAbsent(region, read);
+            }
+            for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
+                long indexRead = gsi.getProvisionedThroughput().getReadCapacityUnits();
+                if (indexRead > 0) {
+                    table.getReplicaIndexReadCapacity().putIfAbsent(region + "/" + gsi.getIndexName(), indexRead);
+                }
             }
         }
     }
@@ -238,16 +294,64 @@ final class DynamoDbGlobalTableSettings {
         }
     }
 
-    private static void requireUsableRead(JsonNode units, boolean onDemand) {
-        if (!units.isNumber()) {
+    private static void requireUsableCapacity(JsonNode units, String path, boolean onDemand) {
+        if (units.isMissingNode() || units.isNull()) {
             return;
+        }
+        if (!units.isNumber()) {
+            throw new AwsException("SerializationException", path + " must be a number", 400);
         }
         if (onDemand) {
             throw new AwsException("ValidationException",
                     "Provisioned capacity cannot be specified when BillingMode is PAY_PER_REQUEST", 400);
         }
         if (units.asLong() < 1) {
-            throw new AwsException("ValidationException", "Provisioned capacity units must be at least 1", 400);
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.valueTooSmall(path, units.asString(), 1));
+        }
+    }
+
+    private static void requireKnownTableClass(JsonNode tableClass) {
+        if (!tableClass.isMissingNode() && !tableClass.isNull()
+                && !TABLE_CLASSES.contains(tableClass.asString(""))) {
+            throw new AwsException("ValidationException",
+                    "ReplicaTableClass must be one of " + TABLE_CLASSES, 400);
+        }
+    }
+
+    /**
+     * An on-demand table holds no capacity to fall back on, so provisioning it takes a write and a home read,
+     * for the table and for each of its indexes.
+     */
+    private static void requireCapacityToProvision(JsonNode request, TableDefinition table) {
+        boolean homeRead = false;
+        Set<String> indexReads = new HashSet<>();
+        for (JsonNode replica : request.path("ReplicaSettingsUpdate")) {
+            if (!JsonNodes.asText(replica.path("RegionName"), "").equals(table.getGlobalTableHomeRegion())) {
+                continue;
+            }
+            homeRead |= replica.path("ReplicaProvisionedReadCapacityUnits").isNumber();
+            for (JsonNode index : replica.path("ReplicaGlobalSecondaryIndexSettingsUpdate")) {
+                if (index.path("ProvisionedReadCapacityUnits").isNumber()) {
+                    indexReads.add(JsonNodes.asText(index.path("IndexName")));
+                }
+            }
+        }
+        if (!homeRead || !request.path("GlobalTableProvisionedWriteCapacityUnits").isNumber()) {
+            throw new AwsException("ValidationException",
+                    "ProvisionedThroughput must be specified when BillingMode is PROVISIONED", 400);
+        }
+        Set<String> indexWrites = new HashSet<>();
+        for (JsonNode index : request.path("GlobalTableGlobalSecondaryIndexSettingsUpdate")) {
+            if (index.path("ProvisionedWriteCapacityUnits").isNumber()) {
+                indexWrites.add(JsonNodes.asText(index.path("IndexName")));
+            }
+        }
+        for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
+            if (!indexReads.contains(gsi.getIndexName()) || !indexWrites.contains(gsi.getIndexName())) {
+                throw new AwsException("ValidationException",
+                        "ProvisionedThroughput must be specified for index: " + gsi.getIndexName(), 400);
+            }
         }
     }
 

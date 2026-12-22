@@ -574,16 +574,23 @@ public class NativeDynamoDbJsonHandler {
      */
     private Response handleUpdateGlobalTableSettings(JsonNode request, String region) {
         String name = JsonNodes.asText(request.path("GlobalTableName"));
-        TableDefinition table = dynamoDbService.describeGlobalTable(name, region);
-        globalTableSettings.validate(request, table);
-        ObjectNode autoScaling = globalTableSettings.autoScalingUpdate(request, table);
-        Runnable autoScalingChanges = autoScaling == null ? null : replicaAutoScaling.plan(autoScaling, region);
-        ObjectNode tableUpdate = globalTableSettings.tableUpdate(request, table);
-        if (tableUpdate != null) {
-            handleUpdateTable(tableUpdate, region);
+        TableDefinition updated;
+        Runnable autoScalingChanges;
+        // Held across the read, UpdateTable and the replica values, so no other change lands between them.
+        synchronized (dynamoDbService.tableControlLock(name, region)) {
+            TableDefinition table = dynamoDbService.describeGlobalTable(name, region);
+            globalTableSettings.validate(request, table);
+            ObjectNode autoScaling = globalTableSettings.autoScalingUpdate(request, table);
+            autoScalingChanges = autoScaling == null ? null : replicaAutoScaling.plan(autoScaling, region);
+            ObjectNode tableUpdate = globalTableSettings.tableUpdate(request, table);
+            if (tableUpdate != null) {
+                dynamoDbService.updateReplicaSettings(name, region,
+                        stored -> globalTableSettings.seedReplicaValues(request, stored));
+                handleUpdateTable(tableUpdate, region);
+            }
+            updated = dynamoDbService.updateReplicaSettings(name, region,
+                    stored -> globalTableSettings.keepReplicaValues(request, stored));
         }
-        TableDefinition updated = dynamoDbService.updateReplicaSettings(name, region,
-                stored -> globalTableSettings.keepReplicaValues(request, stored));
         if (autoScalingChanges != null) {
             autoScalingChanges.run();
         }
