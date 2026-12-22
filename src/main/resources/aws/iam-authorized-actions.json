@@ -4435,6 +4435,12 @@
   ],
   "postObjectFields": "s3:PutObject",
   "serviceGrants": {
+    "cognito-idp": {
+      "ses": [
+        "ses:SendEmail",
+        "ses:SendRawEmail"
+      ]
+    },
     "iam": {
       "sns": [
         "sns:Publish"
@@ -4458,6 +4464,7 @@
     "ses": {
       "kms": [
         "kms:Decrypt",
+        "kms:DescribeKey",
         "kms:GenerateDataKey",
         "kms:GenerateDataKeyPair",
         "kms:GenerateDataKeyPairWithoutPlaintext",
@@ -4467,7 +4474,16 @@
         "lambda:InvokeFunction"
       ],
       "s3": [
-        "s3:PutObject"
+        "s3:GetBucketLocation",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:PutObject",
+        "s3:PutObjectAcl",
+        "s3:PutObjectTagging"
+      ],
+      "secretsmanager": [
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:GetSecretValue"
       ],
       "sns": [
         "sns:Publish"
@@ -4483,6 +4499,262 @@
       "sqs": [
         "sqs:SendMessage"
       ]
+    }
+  },
+  "serviceShapeGrants": {
+    "ses": {
+      "LambdaAction": {
+        "kms": [
+          "kms:GenerateDataKey"
+        ],
+        "lambda": [
+          "lambda:InvokeFunction"
+        ],
+        "s3": [
+          "s3:PutObject"
+        ],
+        "sns": [
+          "sns:Publish"
+        ],
+        "sts": [
+          "sts:AssumeRole"
+        ]
+      },
+      "S3Action": {
+        "kms": [
+          "kms:GenerateDataKey"
+        ],
+        "lambda": [
+          "lambda:InvokeFunction"
+        ],
+        "s3": [
+          "s3:PutObject"
+        ],
+        "sns": [
+          "sns:Publish"
+        ],
+        "sts": [
+          "sts:AssumeRole"
+        ]
+      },
+      "SNSAction": {
+        "kms": [
+          "kms:GenerateDataKey"
+        ],
+        "lambda": [
+          "lambda:InvokeFunction"
+        ],
+        "s3": [
+          "s3:PutObject"
+        ],
+        "sns": [
+          "sns:Publish"
+        ],
+        "sts": [
+          "sts:AssumeRole"
+        ]
+      }
+    }
+  },
+  "topicKeyGrants": {
+    "cloudwatch": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "codecommit": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "dms": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "ds": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "dynamodb": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "events": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "events.rds": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "glacier": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "importexport": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "redshift": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "s3": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "ses": [
+      "kms:GenerateDataKey",
+      "kms:Decrypt"
+    ],
+    "ssm-contacts": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "ssm-incidents": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ]
+  },
+  "serviceRoleGrants": {
+    "ses": {
+      "configuration-set": {
+        "arnFormats": [
+          "arn:${Partition}:ses:${Region}:${Account}:configuration-set/${ConfigurationSetName}"
+        ],
+        "grants": {
+          "firehose": [
+            {
+              "type": "deliverystream",
+              "arnFormats": [
+                "arn:${Partition}:firehose:${Region}:${Account}:deliverystream/${DeliveryStreamName}"
+              ],
+              "actions": [
+                "firehose:PutRecordBatch"
+              ]
+            }
+          ]
+        }
+      },
+      "mailmanager-rule-set": {
+        "arnFormats": [
+          "arn:${Partition}:ses:${Region}:${Account}:mailmanager-rule-set/${RuleSetId}"
+        ],
+        "grants": {
+          "kms": [
+            {
+              "type": "key",
+              "arnFormats": [
+                "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"
+              ],
+              "actions": [
+                "kms:GenerateDataKey"
+              ]
+            }
+          ],
+          "lambda": [
+            {
+              "type": "function",
+              "arnFormats": [
+                "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"
+              ],
+              "actions": [
+                "lambda:InvokeFunction"
+              ]
+            }
+          ],
+          "s3": [
+            {
+              "type": "bucket",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}"
+              ],
+              "actions": [
+                "s3:ListBucket"
+              ]
+            },
+            {
+              "type": "object",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+              ],
+              "actions": [
+                "s3:PutObject"
+              ]
+            }
+          ],
+          "ses": [
+            {
+              "type": "identity",
+              "arnFormats": [
+                "arn:${Partition}:ses:${Region}:${Account}:identity/${IdentityName}"
+              ],
+              "actions": [
+                "ses:SendBounce"
+              ]
+            }
+          ],
+          "sns": [
+            {
+              "type": "topic",
+              "arnFormats": [
+                "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"
+              ],
+              "actions": [
+                "sns:Publish"
+              ]
+            }
+          ],
+          "workmail": [
+            {
+              "type": "organization",
+              "arnFormats": [
+                "arn:${Partition}:workmail:${Region}:${Account}:organization/${ResourceId}"
+              ],
+              "actions": [
+                "workmail:DeliverToMailbox"
+              ]
+            }
+          ]
+        }
+      }
     }
   },
   "loadBalancerLogDelivery": {

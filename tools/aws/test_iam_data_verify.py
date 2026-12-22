@@ -126,11 +126,14 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            # The Lambda permission outputs and SNS default topic policy fetchers walk their guides with the SNS
-            # source keys fetcher's helpers, so a change to that fetcher is a change to theirs too.
-            importers = (["lambda-permission-conditions-verify", "sns-default-topic-policy-verify"]
-                         if path == "tools/aws/fetch_sns_source_keys.py" else [])
-            self.assertEqual(["sns-source-owner-verify", *importers], calls, path)
+            # The Lambda permission outputs, SNS default topic policy and service principal grants fetchers walk their
+            # guides with the SNS source keys fetcher's helpers, so a change to that fetcher is a change to theirs too.
+            if path == "tools/aws/fetch_sns_source_keys.py":
+                for check in ("sns-source-owner-verify", "lambda-permission-conditions-verify",
+                              "sns-default-topic-policy-verify", "iam-authorized-actions-verify"):
+                    self.assertIn(check, calls, path)
+            else:
+                self.assertEqual(["sns-source-owner-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_lambda_permission_conditions_check_covers_its_files_and_each_starts_the_workflow(self):

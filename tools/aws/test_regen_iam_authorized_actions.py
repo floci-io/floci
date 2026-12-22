@@ -2855,8 +2855,8 @@ def test_the_vendored_post_object_source_serves_a_post_as_put_object():
 
 GRANT_DOCUMENTS = [
     {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}], "Operations": []},
-    {"Name": "kms", "Actions": [{"Name": "Decrypt"}, {"Name": "GenerateDataKey"}, {"Name": "GenerateDataKeyPair"},
-                                {"Name": "Encrypt"}], "Operations": []}]
+    {"Name": "kms", "Actions": [{"Name": "Decrypt"}, {"Name": "DescribeKey"}, {"Name": "GenerateDataKey"},
+                                {"Name": "GenerateDataKeyPair"}, {"Name": "Encrypt"}], "Operations": []}]
 GRANTS = {"grants": [
     {"page": "iam-page", "service": "iam", "actions": ["SNS:Publish"], "resources": ["arn:aws:sns:us-east-1:1:t"]},
     {"page": "ses-page", "service": "ses", "actions": ["sns:Publish"], "resources": []},
@@ -2886,6 +2886,143 @@ def test_the_vendored_grants_let_ses_and_iam_publish_to_a_topic():
     found = r.service_grants(GRANT_DOCUMENTS, r.load_service_principal_grants())
     assert found["iam"] == {"sns": ["sns:Publish"]}
     assert found["ses"]["sns"] == ["sns:Publish"]
+
+
+RECEIVING = "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html"
+SHAPE_DOCUMENTS = GRANT_DOCUMENTS + [
+    {"Name": "ses", "Actions": [{"Name": "CreateReceiptRule"}],
+     "Operations": [{"Name": "CreateReceiptRule", "SDK": [{"Name": "ses"}]}]},
+    {"Name": "s3", "Actions": [{"Name": "PutObject", "Resources": [{"Name": "object"}]},
+                               {"Name": "ListBucket", "Resources": [{"Name": "bucket"}]}],
+     "Resources": [{"Name": "bucket", "ARNFormats": ["arn:${Partition}:s3:::${BucketName}"]},
+                   {"Name": "object", "ARNFormats": ["arn:${Partition}:s3:::${BucketName}/${ObjectName}"]}],
+     "Operations": []},
+    {"Name": "firehose", "Actions": [{"Name": "PutRecordBatch", "Resources": [{"Name": "deliverystream"}]}],
+     "Resources": [{"Name": "deliverystream",
+                    "ARNFormats": ["arn:${Partition}:firehose:${Region}:${Account}:deliverystream/${DeliveryStreamName}"]}],
+     "Operations": []}]
+SHAPE_GRANTS = {"grants": [
+    {"page": RECEIVING, "service": "ses", "actions": ["s3:PutObject"], "resources": ["arn:aws:s3:::b/*"]},
+    {"page": RECEIVING, "service": "ses", "actions": ["kms:GenerateDataKey*"], "resources": ["*"]},
+    {"page": RECEIVING, "service": "ses", "actions": ["kms:GenerateDataKey", "kms:Decrypt"], "resources": ["*"]},
+    {"page": RECEIVING, "service": "sns", "actions": ["kms:Encrypt"], "resources": ["*"]},
+    {"page": "elsewhere", "service": "ses", "actions": ["sns:Publish"], "resources": []}]}
+SHAPE_MODELS = {"ses": {"shapes": {
+    "S3Action": {"type": "structure", "documentation": f'<p>See <a href="{RECEIVING}#s3">permissions</a>.</p>'},
+    "BounceAction": {"type": "structure", "documentation": "<p>No page.</p>"}}}}
+
+
+def test_what_a_shape_needs_a_resource_policy_to_allow_is_what_every_statement_of_its_linked_page_allows():
+    found = r.service_shape_grants(SHAPE_DOCUMENTS, SHAPE_GRANTS, SHAPE_MODELS)
+    assert found == {"ses": {"S3Action": {"kms": ["kms:GenerateDataKey"], "s3": ["s3:PutObject"]}}}
+    document = anchored()
+    document["serviceShapeGrants"] = found
+    assert r.validate(document, []) == []
+    for broken in ({"ses": {"S3Action": {"s3": []}}}, {"ses": {"S3Action": {"s3": ["kms:Decrypt"]}}}):
+        document["serviceShapeGrants"] = broken
+        assert any("serviceShapeGrants" in problem for problem in r.validate(document, []))
+
+
+def test_a_shape_whose_linked_statements_share_nothing_needs_nothing_there():
+    grants = {"grants": [{"page": RECEIVING, "service": "ses", "actions": ["kms:Decrypt"], "resources": ["*"]},
+                         {"page": RECEIVING, "service": "ses", "actions": ["kms:Encrypt"], "resources": ["*"]}]}
+    assert r.service_shape_grants(SHAPE_DOCUMENTS, grants, SHAPE_MODELS) == {}
+
+
+def test_the_vendored_grants_give_a_receipt_rule_s3_action_what_its_bucket_and_key_must_allow():
+    found = r.service_shape_grants(SHAPE_DOCUMENTS, r.load_service_principal_grants(), SHAPE_MODELS)
+    assert found["ses"]["S3Action"]["s3"] == ["s3:PutObject"]
+    assert found["ses"]["S3Action"]["kms"] == ["kms:GenerateDataKey"]
+
+
+TOPIC_KEYS = {
+    "grants": [{"page": "ses-sns-page", "service": "ses", "actions": ["kms:GenerateDataKey", "kms:Decrypt"],
+                "resources": ["*"]}],
+    "topicKeys": {"page": "sns-page#keys", "actions": ["kms:GenerateDataKey*", "kms:Decrypt"],
+                  "sources": [{"principals": ["ses"], "page": "ses-sns-page"},
+                              {"principals": ["glacier"], "page": "glacier-page"}]}}
+
+
+def test_what_a_topic_key_must_allow_a_service_is_the_sns_guides_statement_narrowed_by_the_services_page():
+    found = r.topic_key_grants(GRANT_DOCUMENTS, TOPIC_KEYS)
+    assert found == {"glacier": ["kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:Decrypt"],
+                     "ses": ["kms:GenerateDataKey", "kms:Decrypt"]}
+    document = anchored()
+    document["topicKeyGrants"] = found
+    assert r.validate(document, []) == []
+    document["topicKeyGrants"] = {"ses": ["kms:Decrypt", "sns:Publish"]}
+    assert any("topicKeyGrants" in problem for problem in r.validate(document, []))
+    assert r.topic_key_grants(GRANT_DOCUMENTS, {"grants": []}) == {}
+
+
+def test_the_vendored_sns_guide_has_ses_need_generate_data_key_and_decrypt_on_a_topic_key():
+    assert r.topic_key_grants(GRANT_DOCUMENTS, r.load_service_principal_grants())["ses"] == [
+        "kms:GenerateDataKey", "kms:Decrypt"]
+
+
+SET_SOURCE = "arn:aws:ses:delivery-region:111122223333:configuration-set/configuration-set-name"
+RULE_SET_SOURCE = "arn:aws:ses:us-east-1:888888888888:mailmanager-rule-set/*"
+ROLE_POLICIES = {"grants": [], "rolePolicies": [
+    {"page": "firehose-page", "service": "ses", "actions": ["firehose:PutRecordBatch"],
+     "resources": ["arn:aws:firehose:us-east-1:111122223333:deliverystream/delivery-stream-name"],
+     "sources": [SET_SOURCE]},
+    {"page": "rules-page", "service": "ses", "actions": ["s3:ListBucket"], "resources": ["arn:aws:s3:::b"],
+     "sources": [RULE_SET_SOURCE]},
+    {"page": "rules-page", "service": "ses", "actions": ["s3:PutObject"], "resources": ["arn:aws:s3:::b/*"],
+     "sources": [RULE_SET_SOURCE]},
+    {"page": "rules-page", "service": "ses", "actions": ["s3:PutObject"], "resources": ["*"],
+     "sources": [RULE_SET_SOURCE]},
+    # A trust naming no source, or one several types' formats describe, ties its role to nothing.
+    {"page": "untied-page", "service": "ses", "actions": ["s3:GetObject"], "resources": ["arn:aws:s3:::b/*"],
+     "sources": []},
+    {"page": "receiving-page", "service": "ses", "actions": ["s3:DeleteObject"], "resources": ["arn:aws:s3:::b/*"],
+     "sources": ["arn:aws:ses:region:111122223333:receipt-rule-set/rule_set_name:receipt-rule/receipt_rule_name"]}]}
+ROLE_DOCUMENTS = [document for document in SHAPE_DOCUMENTS if document["Name"] != "ses"] + [
+    {"Name": "ses", "Actions": [{"Name": "CreateReceiptRule"}], "Resources": [
+        {"Name": "configuration-set",
+         "ARNFormats": ["arn:${Partition}:ses:${Region}:${Account}:configuration-set/${ConfigurationSetName}"]},
+        {"Name": "mailmanager-rule-set",
+         "ARNFormats": ["arn:${Partition}:ses:${Region}:${Account}:mailmanager-rule-set/${RuleSetId}"]},
+        {"Name": "receipt-rule-set",
+         "ARNFormats": ["arn:${Partition}:ses:${Region}:${Account}:receipt-rule-set/${ReceiptRuleSetName}"]},
+        {"Name": "receipt-rule", "ARNFormats": [
+            "arn:${Partition}:ses:${Region}:${Account}:receipt-rule-set/${ReceiptRuleSetName}:receipt-rule/"
+            "${ReceiptRuleName}"]}]}]
+
+
+def test_what_a_role_a_service_assumes_needs_is_by_its_trusts_source_and_the_types_its_resources_fit():
+    found = r.service_role_grants(ROLE_DOCUMENTS, ROLE_POLICIES)
+    assert found == {"ses": {
+        "configuration-set": {
+            "arnFormats": ["arn:${Partition}:ses:${Region}:${Account}:configuration-set/${ConfigurationSetName}"],
+            "grants": {"firehose": [{"type": "deliverystream", "arnFormats": [
+                "arn:${Partition}:firehose:${Region}:${Account}:deliverystream/${DeliveryStreamName}"],
+                "actions": ["firehose:PutRecordBatch"]}]}},
+        "mailmanager-rule-set": {
+            "arnFormats": ["arn:${Partition}:ses:${Region}:${Account}:mailmanager-rule-set/${RuleSetId}"],
+            "grants": {"s3": [
+                {"type": "bucket", "arnFormats": ["arn:${Partition}:s3:::${BucketName}"], "actions": ["s3:ListBucket"]},
+                {"type": "object", "arnFormats": ["arn:${Partition}:s3:::${BucketName}/${ObjectName}"],
+                 "actions": ["s3:PutObject"]}]}}}}
+    document = anchored()
+    document["serviceRoleGrants"] = found
+    assert r.validate(document, []) == []
+    document["serviceRoleGrants"] = {"ses": {"configuration-set": {"arnFormats": ["arn:aws:ses:::x"], "grants": {
+        "s3": [{"type": "bucket", "arnFormats": ["arn:aws:s3:::b"], "actions": []}]}}}}
+    assert any("serviceRoleGrants" in problem for problem in r.validate(document, []))
+    document["serviceRoleGrants"] = {"ses": {"s3": [{"type": "bucket", "arnFormats": ["arn:aws:s3:::b"],
+                                                     "actions": ["s3:ListBucket"]}]}}
+    assert any("serviceRoleGrants" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_firehose_destination_role_is_trusted_for_a_configuration_set_and_may_put_record_batches():
+    documents = [document for document in ROLE_DOCUMENTS if document["Name"] in ("firehose", "ses")]
+    vendored = r.load_service_principal_grants()
+    firehose = [policy for policy in vendored["rolePolicies"] if policy["page"].endswith("-firehose.html")]
+    assert firehose and all(policy["sources"] for policy in firehose)
+    found = r.service_role_grants(documents, dict(vendored, rolePolicies=firehose))
+    assert [kind["actions"] for kind in found["ses"]["configuration-set"]["grants"]["firehose"]
+            if kind["type"] == "deliverystream"] == [["firehose:PutRecordBatch"]]
 
 
 def test_the_actions_needed_on_what_a_member_names_are_read_from_the_pinned_models():

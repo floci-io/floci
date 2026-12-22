@@ -46,7 +46,8 @@ final class SesV2Json {
     static AwsException remapV1Exception(AwsException e) {
         return switch (e.getErrorCode()) {
             case "InvalidParameterValue", "InvalidTemplate", "ValidationError",
-                 "InvalidRenderingParameter", "MissingRenderingAttribute", "InvalidSNSDestination" ->
+                 "InvalidRenderingParameter", "MissingRenderingAttribute", "InvalidSNSDestination",
+                 "InvalidFirehoseDestination" ->
                     new AwsException("BadRequestException", e.getMessage(), 400);
             case "TemplateDoesNotExist", "ConfigurationSetDoesNotExist", "FromEmailAddressNotVerified" ->
                     new AwsException("NotFoundException", e.getMessage(), 404);

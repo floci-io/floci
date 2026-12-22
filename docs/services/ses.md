@@ -328,7 +328,7 @@ curl $AWS_ENDPOINT_URL/_aws/ses
 - `SendEmail` stores the text body or the HTML body as the captured message body.
 - `SetIdentityNotificationTopic` publishes to the configured topic on a Bounce/Complaint/Delivery event (triggered via the mailbox simulator addresses or the suppression list), independent of any configuration set. The payload uses the legacy format (`notificationType`, no `mail.tags`, headers only when `SetIdentityHeadersInNotificationsEnabled` is on). The topic is checked when it is set: one that does not exist in the identity's region, or whose policy does not let SES publish under IAM enforcement, is refused with `InvalidParameterValue`. A topic of another account that exists in Floci and grants SES is accepted.
 - Identity (sending authorization) policies are stored and returned as metadata: the policy document, the per-identity limit of 20, and the create/update/delete error shapes match AWS, but Floci does not evaluate policy authorization (Principal-account existence, Resource-ARN match) or gate sending on it. A send naming another account's identity ARN skips the verified-sender check for the addresses it covers, without looking that identity up or reading its policy.
-- Receipt rule sets and receipt rules are stored inertly: Floci has no inbound-mail endpoint, so stored rules route no mail and their actions never execute, but the management API round-trips with AWS ordering, validation, and error semantics (probe-verified). Action targets are validated against the local emulator with the AWS error codes: an SNS `TopicArn`, S3 `BucketName`, or Lambda `FunctionArn` must reference an existing local resource, and a `BounceAction` `Sender` must be a verified identity. Deviations: S3 bucket write permissions, KMS keys, and `ConnectAction` role assumability are not verified (AWS checks these); `WorkmailAction` gets no resource validation (neither does AWS). Receipt IP filters are stored the same way, with the probed AWS validation and the 100-filter limit, but no inbound connection is ever filtered. `ReorderReceiptRuleSet` requires an exact permutation of the set's rules; `CloneReceiptRuleSet` copies them under a new creation timestamp, leaving the active flag behind.
+- Receipt rule sets and receipt rules are stored inertly: Floci has no inbound-mail endpoint, so stored rules route no mail and their actions never execute, but the management API round-trips with AWS ordering, validation, and error semantics (probe-verified). Action targets are validated against the local emulator with the AWS error codes: an SNS `TopicArn`, S3 `BucketName`, or Lambda `FunctionArn` must reference an existing local resource, and a `BounceAction` `Sender` must be a verified identity. Under IAM enforcement the bucket's, key's and function's policies are checked as well (see IAM enforcement below). Deviation: `ConnectAction` role assumability is not verified (AWS checks it), nor is an `S3Action` `IamRoleArn`; `WorkmailAction` gets no resource validation (neither does AWS). Receipt IP filters are stored the same way, with the probed AWS validation and the 100-filter limit, but no inbound connection is ever filtered. `ReorderReceiptRuleSet` requires an exact permutation of the set's rules; `CloneReceiptRuleSet` copies them under a new creation timestamp, leaving the active flag behind.
 - Custom verification email templates are stored and returned; `Create`/`Update` require the `FromEmailAddress` to be a verified identity (or a verified domain) and reject an invalid redirection URL, matching AWS. `SendCustomVerificationEmail` renders the template into the `/_aws/ses` inspection mailbox (and the SMTP relay, when configured) and registers the recipient as a pending-verification identity, matching AWS. The template body has no placeholder that AWS substitutes, so it is passed through verbatim with the same fixed disclaimer AWS always appends; the unique verification link AWS appends is not reproduced because Floci has no verification-click flow. The `SuccessRedirectionURL` / `FailureRedirectionURL` are stored and returned by Get/List but are the post-click redirect targets, so they are not used at send time.
 - For the REST JSON API see [SES v2](#v2) below.
 
@@ -451,7 +451,7 @@ Alongside the classic Query API, Floci implements a subset of the SES v2 REST JS
 
 Floci models no leased dedicated IPs: `GetDedicatedIps` is empty and IP-targeted operations return `NotFoundException`, as real AWS does for an account with no leased IPs, with required request members validated first (`BadRequestException`). `PutDedicatedIpPoolScalingAttributes` rejects downgrading a `MANAGED` pool to `STANDARD`, and `PutAccountDedicatedIpWarmupAttributes` stores the flag behind `GetAccount.DedicatedIpAutoWarmupEnabled` (default `true`).
 
-Configuration set event destinations are stored as configuration. An `SnsDestination` topic is checked when the destination is created or updated: a value that is not an SNS topic ARN, a topic of another region, one that does not exist, or one whose policy does not let SES publish under IAM enforcement is refused with `InvalidSNSDestination` (v1) or `BadRequestException` (v2). AWS answers a topic of an unknown account with its own message; Floci reports it as not found. The other destination types are not validated for existence; missing targets cause Floci to log a warning and skip that destination. Each event destination must specify exactly one destination type and at least one matching event type. A CloudWatch destination requires a non-empty dimension configuration list, and a Pinpoint destination requires an application ARN.
+Configuration set event destinations are stored as configuration. An `SnsDestination` topic is checked when the destination is created or updated: a value that is not an SNS topic ARN, a topic of another region, one that does not exist, or one whose policy does not let SES publish under IAM enforcement is refused with `InvalidSNSDestination` (v1) or `BadRequestException` (v2). AWS answers a topic of an unknown account with its own message; Floci reports it as not found. A `KinesisFirehoseDestination` is checked the same way, in the order SES checks it: a role SES cannot assume for the configuration set is refused with `Could not assume IAM role <arn>.`, one whose policies do not let it put records to the stream with `Could not access Kinesis Firehose Stream <stream> using IAM role <role>`, and a stream that does not exist with `Kinesis Firehose Stream <stream> not found.`, each `InvalidFirehoseDestination` (v1) or `BadRequestException` (v2); the role checks apply under IAM enforcement, the stream's existence always. The other destination types are not validated for existence; missing targets cause Floci to log a warning and skip that destination. Each event destination must specify exactly one destination type and at least one matching event type. A CloudWatch destination requires a non-empty dimension configuration list, and a Pinpoint destination requires an application ARN.
 
 A configuration set's `MessageSecurityOptions`, set with `CreateConfigurationSet` or the partial update [`UpdateConfigurationSet`](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_UpdateConfigurationSet.html) and read back by `GetConfigurationSet`, is stored as configuration only: Floci never adds an S/MIME signature to a message. Where the API reference is silent, Floci follows what real SES answered (probed 2026-10-04): an empty `SigningScheme` resets the set to `DefaultScheme`, a request naming both union members stores `SmimeScheme`, and an `SmimeScheme` without a `SignatureFormat` stores `DETACHED`.
 
@@ -622,7 +622,34 @@ while a delivery setting stays. A topic that is gone counts with enforcement off
 the change, which Floci does not. Floci delivers only to topics in the sending account, so a
 notification another account's topic allows is not delivered either.
 
+A topic encrypted with a KMS key (its `KmsMasterKeyId`) also needs the key's policy to let SES use it,
+for the actions the [Amazon SNS Developer Guide](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html#compatibility-with-aws-services)
+gives AWS services publishing to an encrypted topic, narrowed by the SES page its table links:
+`kms:GenerateDataKey` and `kms:Decrypt`, with the same `aws:SourceArn` and `aws:SourceAccount`. An
+event destination on such a topic is refused with `Access denied to KMS key for SNS topic <arn>`, a
+notification topic with `InvalidParameterValue`, and an event is not delivered. An AWS managed key's
+policy lets only the account's own principals use it through SNS, so a topic under `alias/aws/sns`
+refuses SES, as on AWS.
+
+A Firehose event destination's role must trust `ses.amazonaws.com` for the configuration set (its ARN
+as `aws:SourceArn`), and its policies must allow what the SES Developer Guide's policy for that role
+gives on the stream, `firehose:PutRecordBatch`. Floci checks it when the destination is set and again
+when SES delivers an event.
+
 `CreateReceiptRule` and `UpdateReceiptRule` check the same way: an action whose `TopicArn` names a
-topic whose policy does not let SES publish for that rule is refused with `InvalidSnsTopic`, as a
-topic that does not exist is, the rule's ARN being the `aws:SourceArn`. The rules still route no
-mail.
+topic whose policy, or whose key's, does not let SES publish for that rule is refused with
+`InvalidSnsTopic`, as a topic that does not exist is, the rule's ARN being the `aws:SourceArn`. An
+`S3Action` needs the bucket's policy to grant SES `s3:PutObject` on the setup notification SES writes
+under its `ObjectKeyPrefix` when it stores the rule (`<prefix>AMAZON_SES_SETUP_NOTIFICATION`; Floci
+checks the grant but writes no such object), and its `KmsKeyArn`, when that names a customer managed key, needs the key's policy to
+grant SES `kms:GenerateDataKey`; either refusal is `InvalidS3Configuration` `Could not write to bucket:
+<bucket>`, apart from a missing bucket's `No such bucket`. SES's own AWS managed key `alias/aws/ses` needs no
+statement, as botocore's documentation of `KmsKeyArn` says; another service's AWS managed key is read like
+any other key, and its policy does not let SES use it. An `S3Action` that names an `IamRoleArn` is
+written through that role alone, as botocore documents, so none of those policies is consulted for it;
+Floci does not check the role itself, since what SES answers for a role it cannot use is not documented.
+A `LambdaAction` needs the function's policy to grant SES `lambda:InvokeFunction` for the rule, refused
+with `InvalidLambdaFunction`. These
+actions are the ones the pages botocore's documentation of each action links give SES, from
+[Giving permissions to Amazon SES for email receiving](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html).
+The rules still route no mail.
