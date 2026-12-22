@@ -36,13 +36,17 @@ class IamServiceLinkedRoleCfnProvisionerTest {
     void removingTheDescriptionClearsItOnTheSameRole() {
         IamRole role = new IamRole();
         role.setRoleName("AWSServiceRoleForAutoScaling");
-        when(iam.updateRoleDescription(role.getRoleName(), "")).thenReturn(role);
+        role.setRoleId("original-id");
+        role.setDescription("old");
+        when(iam.createServiceLinkedRole("autoscaling.amazonaws.com", null, "old")).thenReturn(role);
+        when(iam.getRole(role.getRoleName())).thenReturn(role);
         JsonNode prior = JacksonConfig.jsonMapper().createObjectNode()
                 .put("AWSServiceName", "autoscaling.amazonaws.com").put("Description", "old");
 
+        provisioner.provision(scaling, prior, ctx());
         provisioner.provision(scaling, props, ctx(role.getRoleName(), prior));
 
         assertEquals(role.getRoleName(), scaling.getPhysicalId());
-        verify(iam).updateRoleDescription(role.getRoleName(), "");
+        verify(iam).updateRole(role.getRoleName(), "", 0, role.getRoleId());
     }
 }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,6 +12,7 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.iam.model.Role;
 
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -47,6 +49,12 @@ class CloudFormationIamServiceLinkedRoleIntegrationTest {
                 CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE");
                 assertEquals("changed", iam.getRole(r -> r.roleName(name)).role().description());
 
+                cfn.updateStack(r -> r.stackName(stackName).templateBody(template(suffix + "new", "trial", true))
+                        .capabilitiesWithStrings("CAPABILITY_IAM"));
+                CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(original.roleId(), iam.getRole(r -> r.roleName(name)).role().roleId());
+                assertThrows(NoSuchEntityException.class, () -> iam.getRole(r -> r.roleName(replacement)));
+
                 cfn.updateStack(r -> r.stackName(stackName).templateBody(template(suffix + "new", "replacement", false))
                         .capabilitiesWithStrings("CAPABILITY_IAM"));
                 Stack replaced = CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
@@ -61,7 +69,74 @@ class CloudFormationIamServiceLinkedRoleIntegrationTest {
         }
     }
 
-    private String template(String suffix, String description, boolean failAfterRole) {
+    @Test
+    void rollbackRestoresAnImportedDescription() {
+        String suffix = UUID.randomUUID().toString().substring(0, 12);
+        String producer = "description-" + suffix;
+        String stackName = "consumer-" + suffix;
+        String name = "AWSServiceRoleForAutoScaling_" + suffix;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(producer).templateBody("""
+                    {"Resources":{"Queue":{"Type":"AWS::SQS::Queue"}},
+                     "Outputs":{"Text":{"Value":"imported","Export":{"Name":"%s"}}}}
+                    """.formatted(producer)));
+            try {
+                CfnStackWaits.awaitStatus(cfn, producer, "CREATE_COMPLETE");
+                String imported = template(suffix, Map.of("Fn::ImportValue", producer), false);
+                cfn.createStack(r -> r.stackName(stackName).templateBody(imported)
+                        .capabilitiesWithStrings("CAPABILITY_IAM"));
+                try {
+                    CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+                    assertEquals("imported", iam.getRole(r -> r.roleName(name)).role().description());
+                    cfn.updateStack(r -> r.stackName(stackName).templateBody(template(suffix, "temporary", true))
+                            .capabilitiesWithStrings("CAPABILITY_IAM"));
+                    CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE");
+                    assertEquals("imported", iam.getRole(r -> r.roleName(name)).role().description());
+                } finally {
+                    CfnStackWaits.deleteStack(cfn, stackName);
+                }
+            } finally {
+                CfnStackWaits.deleteStack(cfn, producer);
+            }
+        }
+    }
+
+    @Test
+    void stackCannotModifyOrDeleteAnotherRoleWithTheSameName() {
+        String suffix = UUID.randomUUID().toString().substring(0, 12);
+        String stackName = "recreated-" + suffix;
+        String name = "AWSServiceRoleForAutoScaling_" + suffix;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(stackName).templateBody(template(suffix, "original", false))
+                    .capabilitiesWithStrings("CAPABILITY_IAM"));
+            try {
+                Role other;
+                try {
+                    CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+                    iam.deleteServiceLinkedRole(r -> r.roleName(name));
+                    other = iam.createServiceLinkedRole(r -> r.awsServiceName("autoscaling.amazonaws.com")
+                            .customSuffix(suffix).description("external")).role();
+                    cfn.updateStack(r -> r.stackName(stackName).templateBody(template(suffix, "overwrite", false))
+                            .capabilitiesWithStrings("CAPABILITY_IAM"));
+                    CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE");
+                    assertEquals("external", iam.getRole(r -> r.roleName(name)).role().description());
+                } finally {
+                    CfnStackWaits.deleteStack(cfn, stackName);
+                }
+                assertEquals(other.roleId(), iam.getRole(r -> r.roleName(name)).role().roleId());
+            } finally {
+                try {
+                    iam.deleteServiceLinkedRole(r -> r.roleName(name));
+                } catch (NoSuchEntityException ignored) {
+                    // Cleanup also runs when the stack already removed the role.
+                }
+            }
+        }
+    }
+
+    private String template(String suffix, Object description, boolean failAfterRole) {
         return """
                 {
                   "Resources": {
@@ -70,7 +145,7 @@ class CloudFormationIamServiceLinkedRoleIntegrationTest {
                       "Properties": {
                         "AWSServiceName": "autoscaling.amazonaws.com",
                         "CustomSuffix": "%s",
-                        "Description": "%s"
+                        "Description": %s
                       }
                     }%s
                   },
@@ -79,6 +154,7 @@ class CloudFormationIamServiceLinkedRoleIntegrationTest {
                     "Attribute": {"Value": {"Fn::GetAtt": ["Scaling", "RoleName"]}}
                   }
                 }
-                """.formatted(suffix, description, failAfterRole ? CfnStackWaits.failingResourceAfter("Scaling") : "");
+                """.formatted(suffix, JacksonConfig.jsonMapper().writeValueAsString(description),
+                        failAfterRole ? CfnStackWaits.failingResourceAfter("Scaling") : "");
     }
 }
