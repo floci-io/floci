@@ -27,6 +27,19 @@ class Ec2DescribeVolumesFilterTest {
     }
 
     @Test
+    void aVolumeMadeFromNoSnapshotMatchesAWildcardOrAnEmptySnapshotId() {
+        // As measured on AWS: * and "" both return a volume made from no snapshot.
+        String bare = createVolume("gp3", "3");
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", bare), "snapshotId", null);
+        String restored = XmlParser.extractFirst(ok(handler, "CreateVolume", "AvailabilityZone", "us-east-1a",
+                "SnapshotId", snapshot), "volumeId", null);
+
+        assertEquals(sorted(bare, restored), describedVolumeIds("snapshot-id", "*"));
+        assertEquals(List.of(bare), describedVolumeIds("snapshot-id", ""));
+        assertEquals(List.of(restored), describedVolumeIds("snapshot-id", "snap-*"));
+    }
+
+    @Test
     void theSizeFilterKeepsOnlyTheVolumesOfThatSize() {
         String small = createVolume("gp3", "3");
         createVolume("gp3", "5");
@@ -51,6 +64,10 @@ class Ec2DescribeVolumesFilterTest {
             params.addAll(List.of("Iops", "100"));
         }
         return XmlParser.extractFirst(ok(handler, "CreateVolume", params.toArray(String[]::new)), "volumeId", null);
+    }
+
+    private static List<String> sorted(String... ids) {
+        return List.of(ids).stream().sorted().toList();
     }
 
     private List<String> describedVolumeIds(String filter, String value) {
