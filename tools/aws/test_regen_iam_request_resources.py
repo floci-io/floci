@@ -7797,10 +7797,11 @@ def test_a_qualified_reading_beside_no_single_row_of_the_function_is_refused(res
 
 
 def test_the_vendored_lambda_guide_restricts_invoke_to_its_version_and_alias():
-    assert r._qualified_kinds("lambda", "lambda:InvokeFunction") == {"function version", "function alias"}
-    assert r._qualified_kinds("lambda", "lambda:GetFunctionUrlConfig") == {"function alias"}
-    assert r._qualified_kinds("lambda", "lambda:GetFunction") == set()
-    assert r._qualified_kinds("kms", "kms:Decrypt") == set()
+    for operation in ("lambda:Invoke", "lambda:InvokeWithResponseStream"):
+        assert r._qualified_kinds(operation, "lambda:InvokeFunction") == {"function version", "function alias"}
+    assert r._qualified_kinds("lambda:GetFunctionUrlConfig", "lambda:GetFunctionUrlConfig") == {"function alias"}
+    assert r._qualified_kinds("lambda:GetFunction", "lambda:GetFunction") == set()
+    assert r._qualified_kinds("kms:Decrypt", "kms:Decrypt") == set()
 
 
 def test_the_members_the_guide_names_a_version_or_alias_by_are_the_ones_botocore_reads_them_from():

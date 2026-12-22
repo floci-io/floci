@@ -48,8 +48,8 @@ checked on: each request's item is paired with the one action whose resource its
 specific runtime version" names the runtime version). A sentence asking for permission to call an API in any other
 wording, an action's item that gives no resource, an action no request is paired with, or a request naming the
 resource of no action or of two, is refused, so a reworded page fails rather than dropping a check. Each row of the
-policies page's table is copied with the operations its first cell names, each with the action its permission names or
-its own, and the resources its second cell names, "N/A" naming none; a table whose head or rows changed shape is
+policies page's table is copied with the operations its first cell names, each with the action its permission names
+where it names one (the page lists operations whose action is not their name), and the resources its second cell names, "N/A" naming none; a table whose head or rows changed shape is
 refused. The paragraph naming the two members is copied as it stands, with the member each names; a page giving it in
 any other wording, or not once, is refused. Nothing in the output is written
 by hand, and the generators read it against the Service Reference's authorized actions and resource types and
@@ -199,8 +199,8 @@ def read_runtime_permissions(page: str) -> list[dict]:
 
 def read_qualified_resources(page: str) -> list[dict]:
     """Each row of the policies page's table of the actions a function, version or alias ARN restricts, as it stands,
-    with each operation its first cell names, the action it is checked as, and the resources its second cell
-    names."""
+    with each operation its first cell names, the action its permission names where it names one, and the resources
+    its second cell names."""
     tables = [table.group("table") for table in TABLE_RE.finditer(body(page))
               if (head := HEAD_RE.search(table.group("table"))) is not None
               and [text(cell.group("cell")) for cell in CELL_RE.finditer(head.group("head"))] == TABLE_HEAD]
@@ -224,7 +224,7 @@ def read_qualified_resources(page: str) -> list[dict]:
                              f"wording changed")
         found.append({"row": text(row.group("row")),
                       "operations": [{"operation": matched.group("operation"),
-                                      "action": matched.group("action") or f"{NAMESPACE}:{matched.group('operation')}"}
+                                      **({"action": matched.group("action")} if matched.group("action") else {})}
                                      for matched in operations],
                       "resources": [said for said in resources if said != "N/A"]})
     if not found:
