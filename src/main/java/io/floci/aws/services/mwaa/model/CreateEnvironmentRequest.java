@@ -60,6 +60,15 @@ public class CreateEnvironmentRequest {
     @JsonProperty("Schedulers")
     private Integer schedulers;
 
+    @JsonProperty("MinWebservers")
+    private Integer minWebservers;
+
+    @JsonProperty("MaxWebservers")
+    private Integer maxWebservers;
+
+    @JsonProperty("WeeklyMaintenanceWindowStart")
+    private String weeklyMaintenanceWindowStart;
+
     @JsonProperty("Tags")
     private Map<String, String> tags;
 
@@ -112,6 +121,15 @@ public class CreateEnvironmentRequest {
 
     public Integer getSchedulers() { return schedulers; }
     public void setSchedulers(Integer schedulers) { this.schedulers = schedulers; }
+
+    public Integer getMinWebservers() { return minWebservers; }
+    public void setMinWebservers(Integer minWebservers) { this.minWebservers = minWebservers; }
+
+    public Integer getMaxWebservers() { return maxWebservers; }
+    public void setMaxWebservers(Integer maxWebservers) { this.maxWebservers = maxWebservers; }
+
+    public String getWeeklyMaintenanceWindowStart() { return weeklyMaintenanceWindowStart; }
+    public void setWeeklyMaintenanceWindowStart(String weeklyMaintenanceWindowStart) { this.weeklyMaintenanceWindowStart = weeklyMaintenanceWindowStart; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }

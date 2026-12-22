@@ -503,6 +503,50 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * What a receipt rule's actions need a resource's policy to allow SES, as the page botocore's documentation of
+     * each action links gives it, the actions every statement of the page on that namespace has.
+     */
+    @Test
+    void theFileGivesWhatAShapeOfARequestNeedsAResourcePolicyToAllowTheService() {
+        assertEquals(List.of("s3:PutObject"), IamAuthorizedActions.grantedFor("ses", "S3Action", "s3"));
+        assertEquals(List.of("kms:GenerateDataKey"), IamAuthorizedActions.grantedFor("ses", "S3Action", "kms"));
+        assertEquals(List.of("lambda:InvokeFunction"), IamAuthorizedActions.grantedFor("ses", "LambdaAction", "lambda"));
+        assertEquals(List.of("sns:Publish"), IamAuthorizedActions.grantedFor("ses", "SNSAction", "sns"));
+        assertEquals(List.of(), IamAuthorizedActions.grantedFor("ses", "S3Action", "sqs"));
+        assertEquals(List.of(), IamAuthorizedActions.grantedFor("ses", "BounceAction", "s3"));
+    }
+
+    /** What the key of an encrypted topic must allow SES, as the SES page the SNS guide's table links gives it. */
+    @Test
+    void theFileGivesWhatTheKeyOfAnEncryptedTopicMustAllowAPublishingService() {
+        assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"), IamAuthorizedActions.topicKeyGrantedTo("ses"));
+        assertEquals(List.of(), IamAuthorizedActions.topicKeyGrantedTo("sqs"));
+    }
+
+    /**
+     * What a role SES assumes needs on a resource, by what its trust names SES assuming it for and the resource's type,
+     * as the SES guide gives the role's policy.
+     */
+    @Test
+    void theFileGivesWhatARoleAServiceAssumesForASourceNeedsOnAResourceOfEachType() {
+        String set = "arn:aws:ses:us-east-1:111122223333:configuration-set/events";
+        String stream = "arn:aws:firehose:us-east-1:111122223333:deliverystream/ses-events";
+        assertEquals(List.of("firehose:PutRecordBatch"), IamAuthorizedActions.roleGrantedOn("ses", set, stream));
+        // Mail Manager's rule action roles are trusted for a rule set, not a configuration set: theirs stay theirs.
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantedOn("ses", set, "arn:aws:s3:::inbox"));
+        assertEquals(List.of("s3:ListBucket"), IamAuthorizedActions.roleGrantedOn("ses",
+                "arn:aws:ses:us-east-1:111122223333:mailmanager-rule-set/rs-1", "arn:aws:s3:::inbox"));
+        // The bucket's format describes an object's ARN too, so it is of no one type the guide gives the role.
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantedOn("ses",
+                "arn:aws:ses:us-east-1:111122223333:mailmanager-rule-set/rs-1", "arn:aws:s3:::inbox/mail/1"));
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantedOn("ses", set,
+                "arn:aws:firehose:us-east-1:111122223333:deliverystream/"));
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantedOn("ses",
+                "arn:aws:ses:us-east-1:111122223333:identity/a@example.com", stream));
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantedOn("ses", "not-an-arn", stream));
+    }
+
+    /**
      * The action the S3 API reference says tells a read of a missing object apart: "If you have the s3:ListBucket
      * permission on the bucket, Amazon S3 returns an HTTP status code 404 Not Found error."
      */
@@ -511,6 +555,58 @@ class IamAuthorizedActionsTest {
         assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "GetObject"));
         assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "HeadObject"));
         assertEquals(Optional.empty(), IamAuthorizedActions.missingObject("s3", "PutObject"));
+    }
+
+    /**
+     * The read a copy needs on its source, as the S3 user guide's table gives it: "Required if you want to copy an
+     * object from the source bucket without specifying versionId in the request", and the version's counterpart.
+     */
+    @Test
+    void theFileGivesTheReadACopyNeedsOnItsSource() {
+        for (String operation : List.of("CopyObject", "UploadPartCopy")) {
+            IamAuthorizedActions.CopySource source = IamAuthorizedActions.copySource("s3", operation).orElseThrow();
+            assertEquals("s3:GetObject", source.forVersion(null));
+            assertEquals("s3:GetObjectVersion", source.forVersion("3HL4kqtJlcpXroDTDmJ"));
+        }
+        assertEquals(Optional.empty(), IamAuthorizedActions.copySource("s3", "PutObject"));
+    }
+
+    /**
+     * The operations botocore's S3 model says only an identity in the bucket owner's account may call, the 405 Method
+     * Not Allowed a caller outside it holding the permission gets, and the owner's root calling them past its bucket
+     * policy.
+     */
+    @Test
+    void theFileGivesTheOperationsOnlyTheBucketOwnersAccountMayCall() {
+        for (String operation : List.of("GetBucketPolicy", "PutBucketPolicy", "DeleteBucketPolicy")) {
+            assertEquals(Optional.of(new IamAuthorizedActions.OwnerAccount(operation, 405, "MethodNotAllowed", true)),
+                    IamAuthorizedActions.ownerAccountOnly("s3:" + operation));
+        }
+        assertEquals(Optional.empty(), IamAuthorizedActions.ownerAccountOnly("s3:GetBucketTagging"));
+    }
+
+    /** The operations botocore's S3 model says refuse every anonymous request. */
+    @Test
+    void theFileGivesTheOperationsRefusingEveryAnonymousRequest() {
+        assertTrue(IamAuthorizedActions.anonymousRefused("s3", "SelectObjectContent"));
+        assertTrue(IamAuthorizedActions.anonymousRefused("s3", "CreateBucket"));
+        assertFalse(IamAuthorizedActions.anonymousRefused("s3", "GetObject"));
+    }
+
+    /**
+     * The key the S3 user guide says a write naming none is encrypted with, as its alias in the uploading account. A
+     * namespace the file gives none, or a blank one, is a defect of the file rather than a write left unchecked.
+     */
+    @Test
+    void theFileGivesTheKeyAWriteNamingNoneIsEncryptedWith() {
+        assertEquals("alias/aws/s3", IamAuthorizedActions.defaultKmsKey("s3"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.defaultKmsKey("dynamodb"));
+        IllegalStateException blank = assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json("""
+                        {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                         "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "defaultKmsKey": {"s3": " "}}
+                        """)));
+        assertTrue(blank.getMessage().contains("defaultKmsKey.s3"), blank.getMessage());
     }
 
     /**

@@ -430,13 +430,101 @@ class MwaaServiceTest {
     }
 
     @Test
-    void aMicroEnvironmentHasOneSchedulerByDefaultAndAnyOtherTwo() {
+    void aMicroEnvironmentDefaultsToOneSchedulerAndWebServerAndAnyOtherToTwo() {
         CreateEnvironmentRequest micro = createRequest("arn:aws:s3:::my-bucket", "dags");
         micro.setEnvironmentClass("mw1.micro");
 
-        assertEquals(1, mwaaService.createEnvironment("micro-env", micro).getSchedulers());
-        assertEquals(2, mwaaService.createEnvironment("small-env",
-                createRequest("arn:aws:s3:::my-bucket", "dags")).getSchedulers());
+        Environment one = mwaaService.createEnvironment("micro-env", micro);
+        Environment two = mwaaService.createEnvironment("small-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+
+        assertEquals(List.of(1, 1, 1), serverCounts(one));
+        assertEquals(List.of(2, 2, 2), serverCounts(two));
+    }
+
+    private static List<Integer> serverCounts(Environment environment) {
+        return List.of(environment.getSchedulers(), environment.getMinWebservers(), environment.getMaxWebservers());
+    }
+
+    @Test
+    void aChangeToOrFromMicroGivesTheCountsTheRequestOmitsTheNewClassDefaults() {
+        CreateEnvironmentRequest micro = createRequest("arn:aws:s3:::my-bucket", "dags");
+        micro.setEnvironmentClass("mw1.micro");
+        mwaaService.createEnvironment("resized-env", micro);
+
+        UpdateEnvironmentRequest toSmall = new UpdateEnvironmentRequest();
+        toSmall.setEnvironmentClass("mw1.small");
+        toSmall.setMaxWebservers(4);
+        assertEquals(List.of(2, 2, 4), serverCounts(mwaaService.updateEnvironment("resized-env", toSmall)));
+
+        UpdateEnvironmentRequest toMedium = new UpdateEnvironmentRequest();
+        toMedium.setEnvironmentClass("mw1.medium");
+        assertEquals(List.of(2, 2, 4), serverCounts(mwaaService.updateEnvironment("resized-env", toMedium)));
+
+        UpdateEnvironmentRequest toMicro = new UpdateEnvironmentRequest();
+        toMicro.setEnvironmentClass("mw1.micro");
+        assertEquals(List.of(1, 1, 1), serverCounts(mwaaService.updateEnvironment("resized-env", toMicro)));
+    }
+
+    @Test
+    void aMinimumOfWebServersAboveTheMaximumIsRefused() {
+        CreateEnvironmentRequest crossed = createRequest("arn:aws:s3:::my-bucket", "dags");
+        crossed.setMinWebservers(5);
+        crossed.setMaxWebservers(2);
+        AwsException create = assertThrows(AwsException.class,
+                () -> mwaaService.createEnvironment("crossed-env", crossed));
+        mwaaService.createEnvironment("uncrossed-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+        UpdateEnvironmentRequest aboveStored = new UpdateEnvironmentRequest();
+        aboveStored.setMinWebservers(3);
+        AwsException update = assertThrows(AwsException.class,
+                () -> mwaaService.updateEnvironment("uncrossed-env", aboveStored));
+
+        assertEquals("ValidationException", create.getErrorCode());
+        assertEquals("ValidationException", update.getErrorCode());
+        assertEquals(List.of(2, 2, 2), serverCounts(mwaaService.getEnvironment("uncrossed-env")));
+    }
+
+    @Test
+    void anEnvironmentStoredWithoutWebServerCountsHasTheDefaults() {
+        Environment stored = mwaaService.createEnvironment("older-env",
+                createRequest("arn:aws:s3:::my-bucket", "dags"));
+        stored.setSchedulers(4);
+        stored.setMinWebservers(null);
+        stored.setMaxWebservers(null);
+
+        assertEquals(List.of(4, 2, 2), serverCounts(mwaaService.getEnvironment("older-env")));
+    }
+
+    @Test
+    void aServerCountOutsideTwoToFiveIsRefusedAndChangesNothing() {
+        CreateEnvironmentRequest tooMany = createRequest("arn:aws:s3:::my-bucket", "dags");
+        tooMany.setMaxWebservers(6);
+        AwsException create = assertThrows(AwsException.class,
+                () -> mwaaService.createEnvironment("too-many-env", tooMany));
+        mwaaService.createEnvironment("counts-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+        UpdateEnvironmentRequest tooFew = new UpdateEnvironmentRequest();
+        tooFew.setMaxWorkers(7);
+        tooFew.setMinWebservers(1);
+        AwsException update = assertThrows(AwsException.class,
+                () -> mwaaService.updateEnvironment("counts-env", tooFew));
+
+        assertEquals("ValidationException", create.getErrorCode());
+        assertTrue(create.getMessage().startsWith("MaxWebservers "), create.getMessage());
+        assertTrue(update.getMessage().startsWith("MinWebservers "), update.getMessage());
+        assertEquals(10, mwaaService.getEnvironment("counts-env").getMaxWorkers());
+    }
+
+    @Test
+    void theOptionsAmazonMwaaDoesNotSupportAreRefused() {
+        for (String option : List.of("core.multi_team", "triggerer.queues_enabled")) {
+            CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+            request.setAirflowVersion("3.3.1");
+            request.setAirflowConfigurationOptions(Map.of(option, "True"));
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> serviceSupporting(List.of("3.3.1")).createEnvironment("unsupported-option-env", request));
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertTrue(refused.getMessage().contains(option), refused.getMessage());
+        }
     }
 
     @Test
@@ -609,9 +697,10 @@ class MwaaServiceTest {
     void createWebLoginTokenReturnsTokenAndHostname() {
         mwaaService.createEnvironment("web-token-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
 
-        Map<String, Object> response = mwaaService.createWebLoginToken("web-token-env");
+        Map<String, Object> response = mwaaService.createWebLoginToken("web-token-env", "root");
         assertNotNull(response.get("WebToken"));
         assertNotNull(response.get("WebServerHostname"));
+        assertEquals("root", response.get("IamIdentity"));
         assertEquals("admin", response.get("AirflowIdentity"));
     }
 
@@ -619,7 +708,7 @@ class MwaaServiceTest {
     void webLoginTokenIsValidForSixtySecondsAndOnlyForItsEnvironment() {
         mwaaService.createEnvironment("web-login-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("web-login-env"));
-        String token = (String) mwaaService.createWebLoginToken("web-login-env").get("WebToken");
+        String token = (String) mwaaService.createWebLoginToken("web-login-env", "root").get("WebToken");
 
         assertTrue(mwaaService.isValidWebToken(identity, token));
         assertFalse(mwaaService.isValidWebToken("other-env", token));
@@ -635,7 +724,7 @@ class MwaaServiceTest {
         mwaaService.createEnvironment("two-tokens-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("two-tokens-env"));
         String cliToken = (String) mwaaService.createCliToken("two-tokens-env").get("CliToken");
-        String webToken = (String) mwaaService.createWebLoginToken("two-tokens-env").get("WebToken");
+        String webToken = (String) mwaaService.createWebLoginToken("two-tokens-env", "root").get("WebToken");
 
         assertFalse(mwaaService.isValidWebToken(identity, cliToken));
         assertFalse(mwaaService.isValidCliToken(identity, webToken));
@@ -645,7 +734,7 @@ class MwaaServiceTest {
     void deletingAnEnvironmentDropsItsWebLoginTokens() {
         mwaaService.createEnvironment("deleted-web-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
         String identity = mwaaService.environmentIdentity(mwaaService.getEnvironment("deleted-web-env"));
-        String token = (String) mwaaService.createWebLoginToken("deleted-web-env").get("WebToken");
+        String token = (String) mwaaService.createWebLoginToken("deleted-web-env", "root").get("WebToken");
 
         mwaaService.deleteEnvironment("deleted-web-env");
 
@@ -822,7 +911,7 @@ class MwaaServiceTest {
 
             Environment environment = realModeService.createEnvironment("login-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
-            String token = (String) realModeService.createWebLoginToken("login-env").get("WebToken");
+            String token = (String) realModeService.createWebLoginToken("login-env", "root").get("WebToken");
 
             ArgumentCaptor<MwaaWebProxy.TokenValidator> webTokenValidator =
                     ArgumentCaptor.forClass(MwaaWebProxy.TokenValidator.class);
@@ -842,10 +931,10 @@ class MwaaServiceTest {
             Environment first = realModeService.createEnvironment("reused-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
             String identity = realModeService.environmentIdentity(first);
-            String firstToken = (String) realModeService.createWebLoginToken("reused-env").get("WebToken");
+            String firstToken = (String) realModeService.createWebLoginToken("reused-env", "root").get("WebToken");
             realModeService.deleteEnvironment("reused-env");
             realModeService.createEnvironment("reused-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
-            String secondToken = (String) realModeService.createWebLoginToken("reused-env").get("WebToken");
+            String secondToken = (String) realModeService.createWebLoginToken("reused-env", "root").get("WebToken");
 
             verify(proxyManager, Mockito.times(2)).startProxy(any(), anyInt(), any(), anyInt(), any(), any(),
                     validators.capture(), any());
@@ -1062,7 +1151,7 @@ class MwaaServiceTest {
         void anAvailableEnvironmentWhoseContainerExitedComesBackOnItsOwnProxyPort() {
             Environment stored = storedEnvironment("killed-env", EnvironmentStatus.AVAILABLE);
             storedSecrets(stored);
-            String token = (String) realModeService.createWebLoginToken("killed-env").get("WebToken");
+            String token = (String) realModeService.createWebLoginToken("killed-env", "root").get("WebToken");
             when(environmentManager.hasAnyContainerExited(any())).thenReturn(true);
 
             realModeService.checkReadiness(stored);

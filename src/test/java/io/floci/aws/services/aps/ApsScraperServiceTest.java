@@ -24,8 +24,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -61,6 +63,9 @@ class ApsScraperServiceTest {
     private static final String KAFKA_CLUSTER = "arn:aws:kafka:us-east-1:000000000000:cluster/orders/abcd-1";
     private static final String KAFKA_CONFIGURATION = Base64.getEncoder().encodeToString(
             "scrape_configs:\n  - job_name: kafka-exporter\n".getBytes(StandardCharsets.UTF_8));
+    private static final String DOMAIN = "arn:aws:es:us-east-1:000000000000:domain/logs";
+    private static final String OPENSEARCH_CONFIGURATION = Base64.getEncoder().encodeToString(
+            "scrape_configs:\n  - job_name: opensearch-exporter\n".getBytes(StandardCharsets.UTF_8));
     private static final String CONFIGURATION = Base64.getEncoder().encodeToString(
             "global:\n  scrape_interval: 30s\nscrape_configs: []\n".getBytes(StandardCharsets.UTF_8));
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
@@ -455,18 +460,33 @@ class ApsScraperServiceTest {
         assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
     }
 
+    // Catches: a scraper accepted with an OpenSearch exporter its configuration never scrapes: "A configuration that
+    // does not contain a job named opensearch-exporter is rejected".
     @Test
-    void anUpdateFlociCannotRunStopsTheCollectorItReplaces() {
-        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
-        ObjectNode update = JSON.createObjectNode();
-        update.putArray("exporters").addObject().putObject("openSearchConfiguration")
-                .put("domainArn", "arn:aws:es:" + REGION + ":000000000000:domain/metrics");
+    void anOpenSearchExporterWithoutItsJobIsRejected() {
+        ObjectNode withoutJob = openSearchRequest(CONFIGURATION);
 
-        service.updateScraper(REGION, scraperId, update);
+        AwsException refused = assertThrows(AwsException.class, () -> service.createScraper(REGION, withoutJob));
 
-        assertEquals("UPDATE_FAILED", service.describeScraper(REGION, scraperId).getStatus());
-        assertEquals(List.of(scraperId), collectors.stopped);
-        assertTrue(collectors.running.isEmpty());
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("The scrape configuration must have a scrape_configs job named opensearch-exporter for the "
+                + "managed OpenSearch exporter.", refused.getMessage());
+        assertTrue(collectors.started.isEmpty());
+    }
+
+    // Catches: an update that keeps the domain resolved before it, so a recreated domain is never collected from,
+    // where the guide says to "update the existing one with UpdateScraper to collect from it".
+    @Test
+    void anUpdateResolvesTheOpenSearchDomainAnew() {
+        String scraperId = service.createScraper(REGION, openSearchRequest(OPENSEARCH_CONFIGURATION)).getScraperId();
+        assertEquals(Instant.EPOCH.plusSeconds(1),
+                service.describeScraper(REGION, scraperId).getOpenSearchDomainCreatedAt());
+
+        service.updateScraper(REGION, scraperId, JSON.createObjectNode().put("alias", "renamed"));
+
+        assertEquals(Arrays.asList(null, null), collectors.domainsAtStart);
+        assertEquals(Instant.EPOCH.plusSeconds(2),
+                service.describeScraper(REGION, scraperId).getOpenSearchDomainCreatedAt());
     }
 
     @Test
@@ -628,6 +648,17 @@ class ApsScraperServiceTest {
         }
     }
 
+    /** A scraper of a VPC source with a managed OpenSearch exporter of {@link #DOMAIN}. */
+    private static ObjectNode openSearchRequest(String configurationBlob) {
+        ObjectNode request = request(CLUSTER, WORKSPACE, null);
+        request.putObject("scrapeConfiguration").put("configurationBlob", configurationBlob);
+        ObjectNode vpc = request.putObject("source").putObject("vpcConfiguration");
+        vpc.putArray("subnetIds").add("subnet-1").add("subnet-2");
+        vpc.putArray("securityGroupIds").add("sg-1");
+        request.putArray("exporters").addObject().putObject("openSearchConfiguration").put("domainArn", DOMAIN);
+        return request;
+    }
+
     /** A scraper of a VPC source with a managed Kafka exporter of {@link #KAFKA_CLUSTER}. */
     private static ObjectNode kafkaRequest(String configurationBlob, String topicFilter) {
         ObjectNode request = request(CLUSTER, WORKSPACE, null);
@@ -684,6 +715,8 @@ class ApsScraperServiceTest {
         final List<String> started = new ArrayList<>();
         final List<String> stopped = new ArrayList<>();
         final Set<String> running = new HashSet<>();
+        /** The OpenSearch domain each start was given as resolved, by its creation time; null to resolve anew. */
+        final List<Instant> domainsAtStart = new ArrayList<>();
         /** Why the next start fails, or null for a start that succeeds. */
         String failure;
         /** Runs while a collector starts, as a request racing the start does. */
@@ -708,6 +741,14 @@ class ApsScraperServiceTest {
             }
             running.add(scraper.getArn());
             scraper.setCollectorSubnetId("subnet-1");
+            if (ManagedExporter.of(scraper.getExporters()) != null && ManagedExporter.of(scraper.getExporters()).kind()
+                    == ManagedExporter.Kind.OPENSEARCH) {
+                domainsAtStart.add(scraper.getOpenSearchDomainCreatedAt());
+                if (scraper.getOpenSearchDomainCreatedAt() == null) {
+                    // As the manager resolves it: once per create or update.
+                    scraper.setOpenSearchDomainCreatedAt(Instant.EPOCH.plusSeconds(domainsAtStart.size()));
+                }
+            }
             return Optional.empty();
         }
 

@@ -7245,23 +7245,26 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private void ensureAliasAvailable(UserPool pool, CognitoUser currentUser,
                                       String attributeName, String value) {
+        if (isAliasTaken(pool, currentUser, attributeName, value)) {
+            throw new AwsException("AliasExistsException",
+                    "An account with the given " + attributeName + " already exists", 400);
+        }
+    }
+
+    private boolean isAliasTaken(UserPool pool, CognitoUser currentUser, String attributeName, String value) {
         boolean aliasAttribute = pool.getAliasAttributes().contains(attributeName);
         boolean usernameAttribute = pool.getUsernameAttributes().contains(attributeName);
         if (!aliasAttribute && !usernameAttribute) {
-            return;
+            return false;
         }
 
         String prefix = pool.getId() + "::";
-        boolean conflict = userStore.scan(key -> key.startsWith(prefix)).stream()
+        return userStore.scan(key -> key.startsWith(prefix)).stream()
                 .filter(candidate -> !candidate.getUsername().equals(currentUser.getUsername()))
                 .filter(candidate -> matchesSignInAttribute(pool, attributeName, value,
                         candidate.getAttributes().get(attributeName)))
                 .anyMatch(candidate -> !aliasAttribute
                         || isActiveAliasAttribute(candidate, attributeName));
-        if (conflict) {
-            throw new AwsException("AliasExistsException",
-                    "An account with the given " + attributeName + " already exists", 400);
-        }
     }
 
     private void ensureVerificationWiring() {
@@ -7372,6 +7375,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         String code;
         try {
             code = verificationCodeService.issue(pool.getId(), user.getUsername(), purpose, Duration.ofMinutes(5));
+            verificationCodeService.bindDestination(pool.getId(), user.getUsername(), purpose, destination);
             if (!sendThroughCustomEmailSender(pool, client.getClientId(), user, deliveryMedium,
                     "CustomEmailSender_Authentication", purpose, code, null)) {
                 messageDispatcher.dispatch(pool, user, purpose, code, List.of(deliveryMedium), customMessageResponse);
@@ -7400,11 +7404,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return details;
     }
 
-    /** Consumes a USER_AUTH EMAIL_OTP/SMS_OTP code, translating a wrong/expired code to the AWS shape. */
-    void consumeSignInOtp(String userPoolId, String username, VerificationCode.Purpose purpose, String code) {
+    /**
+     * Consumes a USER_AUTH EMAIL_OTP/SMS_OTP or message MFA code, translating a wrong/expired code to the
+     * AWS shape, and returns the address or number the code was sent to.
+     */
+    String consumeSignInOtp(String userPoolId, String username, VerificationCode.Purpose purpose, String code) {
         ensureVerificationWiring();
         try {
-            verificationCodeService.consume(userPoolId, username, purpose, code);
+            return verificationCodeService.consume(userPoolId, username, purpose, code);
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         }
@@ -7786,11 +7793,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    /** After an SMS or email MFA code, AWS marks the attribute it went to as verified. */
-    void markAttributeVerified(String poolId, String username, String attributeName) {
+    /**
+     * After an SMS or email code, for MFA or passwordless sign-in, AWS marks its attribute as verified.
+     * The flag is set only while the attribute still holds the value the code was sent to, and not when
+     * another user already signs in with that value.
+     */
+    void markAttributeVerified(String poolId, String username, String attributeName, String destination) {
         synchronized (userLock(poolId, username)) {
             CognitoUser user = adminGetUser(poolId, username);
-            if (!"true".equals(user.getAttributes().get(attributeName + "_verified"))) {
+            if (destination != null && destination.equals(user.getAttributes().get(attributeName))
+                    && !"true".equals(user.getAttributes().get(attributeName + "_verified"))
+                    && !isAliasTaken(describeUserPool(poolId), user, attributeName, destination)) {
                 user.getAttributes().put(attributeName + "_verified", "true");
                 user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
                 userStore.put(userKey(poolId, user.getUsername()), user);

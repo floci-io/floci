@@ -212,7 +212,17 @@ class KmsKeyOfAccountTest {
                 through.path("Condition").path("StringEquals").path("kms:ViaService").asString());
         assertEquals(fresh.findKeyPolicy(managed).orElseThrow(),
                 fresh.getKeyPolicy(managed, REGION).get("Policy"));
-        // Another account's reserved alias is not seeded for it, so it names no key here.
-        assertEquals(Optional.empty(), fresh.findKeyArnOfAccount("alias/aws/redshift", CALLER, REGION));
+        // Another account's reserved alias names that account's own AWS managed key, there though no request of it
+        // read KMS before, kept in that account, and admitting that account's principals, not this one's.
+        String others = fresh.findKeyArnOfAccount("alias/aws/redshift", CALLER, REGION).orElseThrow();
+        assertNotEquals(managed, others);
+        assertThat(others, containsString(":" + CALLER + ":key/"));
+        assertTrue(fresh.isAwsManagedKey(others));
+        assertTrue(AccountAwareStorageBackend.getInAccount(keys, CALLER,
+                REGION + "::" + others.substring(others.indexOf(":key/") + ":key/".length())).isPresent());
+        JsonNode othersThrough = JacksonConfig.jsonMapper().readTree(fresh.findKeyPolicy(others).orElseThrow())
+                .path("Statement").get(1);
+        assertEquals(CALLER, othersThrough.path("Condition").path("StringEquals").path("kms:CallerAccount").asString());
+        assertEquals(Optional.of(others), fresh.findKeyArnOfAccount("alias/aws/redshift", CALLER, REGION));
     }
 }

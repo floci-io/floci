@@ -55,6 +55,15 @@ public class UpdateEnvironmentRequest {
     @JsonProperty("Schedulers")
     private Integer schedulers;
 
+    @JsonProperty("MinWebservers")
+    private Integer minWebservers;
+
+    @JsonProperty("MaxWebservers")
+    private Integer maxWebservers;
+
+    @JsonProperty("WeeklyMaintenanceWindowStart")
+    private String weeklyMaintenanceWindowStart;
+
     public UpdateEnvironmentRequest() {}
 
     public String getExecutionRoleArn() { return executionRoleArn; }
@@ -101,4 +110,13 @@ public class UpdateEnvironmentRequest {
 
     public Integer getSchedulers() { return schedulers; }
     public void setSchedulers(Integer schedulers) { this.schedulers = schedulers; }
+
+    public Integer getMinWebservers() { return minWebservers; }
+    public void setMinWebservers(Integer minWebservers) { this.minWebservers = minWebservers; }
+
+    public Integer getMaxWebservers() { return maxWebservers; }
+    public void setMaxWebservers(Integer maxWebservers) { this.maxWebservers = maxWebservers; }
+
+    public String getWeeklyMaintenanceWindowStart() { return weeklyMaintenanceWindowStart; }
+    public void setWeeklyMaintenanceWindowStart(String weeklyMaintenanceWindowStart) { this.weeklyMaintenanceWindowStart = weeklyMaintenanceWindowStart; }
 }

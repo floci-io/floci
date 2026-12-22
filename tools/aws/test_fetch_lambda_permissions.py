@@ -2,6 +2,8 @@
 """Tests for fetch_lambda_permissions.py, on pages in the AWS Lambda Developer Guide's markup."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import fetch_lambda_permissions as f
@@ -23,6 +25,29 @@ ON_VERSION = ('<li class="listitem">\n <p><code class="code">PutRuntimeManagemen
               'specific runtime version</p>\n </li>')
 ACCOUNTS = ('<li class="listitem"><p><b>Same account</b> \u2013 If the function and the runtime are in the same '
             'account, either policy must allow the actions.</p></li>')
+
+
+REFERENCING = ('<p>When making Lambda API calls, users can specify a version or alias by passing a version ARN or '
+               'alias ARN in the\n <a href="#">GetFunction</a> <code class="code">FunctionName</code> parameter, or '
+               'by setting a value in the <a href="#">GetFunction</a>\n <code class="code">Qualifier</code> '
+               'parameter.</p>')
+INVOKE = ('<tr>\n <td tabindex="-1">\n <p><a href="#">AddPermission</a></p>\n <p><a href="#">Invoke</a> (<b>Permission:'
+          '</b>\n <code class="code">lambda:InvokeFunction</code>)</p>\n </td>\n <td tabindex="-1">\n <p>Function '
+          'version</p>\n <p>Function alias</p>\n </td>\n <td tabindex="-1">\n <p>N/A</p>\n </td>\n </tr>')
+CONFIGURATION = ('<tr>\n <td tabindex="-1">\n <p><a href="#">UpdateFunctionConfiguration</a></p>\n </td>\n <td '
+                 'tabindex="-1">\n <p>N/A</p>\n </td>\n <td tabindex="-1">\n <p><code class="code">'
+                 'lambda:CodeSigningConfigArn</code></p>\n </td>\n </tr>')
+EXCEPTIONS = ('<table id="d0e1"><thead><tr><th>API action</th><th>IAM action</th></tr></thead><tr><td><a href="#">'
+              'Invoke</a></td><td><code class="code">lambda:InvokeFunction</code></td></tr></table>')
+
+
+def policies(rows: tuple[str, ...] = (INVOKE, CONFIGURATION)) -> str:
+    return ('<div id="main-col-body"><h1>Fine-tuning policies</h1>'
+            f'<h2 id="function-resources">Referencing functions</h2>{REFERENCING}'
+            f'<h2 id="permissions-resources">Supported IAM actions</h2>{EXCEPTIONS}'
+            '<div class="table-container"><div class="table-contents"><table id="d0e2"><thead>\n <tr>\n '
+            '<th>Action</th>\n <th>Resource</th>\n <th>Condition</th>\n </tr>\n </thead>'
+            f'{"".join(rows)}</table></div></div></div><div class="prev-next"></div>')
 
 
 def page(*paragraphs: str) -> str:
@@ -48,7 +73,7 @@ def runtimes(actions: tuple[str, ...] = (ALIAS, VERSION), requests: tuple[str, .
 
 
 def test_the_sentence_asking_for_permission_to_call_an_api_is_read_with_its_action_and_resource():
-    built = f.build(page(ASKS), runtimes())
+    built = f.build(page(ASKS), runtimes(), policies())
     assert built["apiPermissions"][0] == {
         "paragraph": "Make sure that you have permission to call the GetLayerVersion API on the layer version. For "
                      "Event Functions in your AWS account, you must have this permission in your user policy. To use "
@@ -59,7 +84,7 @@ def test_the_sentence_asking_for_permission_to_call_an_api_is_read_with_its_acti
 
 
 def test_each_runtime_action_is_read_with_its_resource_and_the_requests_naming_it():
-    built = f.build(page(ASKS), runtimes())
+    built = f.build(page(ASKS), runtimes(), policies())
     assert built["apiPermissions"][1:] == [
         {"paragraph": "lambda:AssociateRuntimeAlias \u2013 Lets the caller configure a function to use a runtime "
                       "alias. The resource is the alias ARN.",
@@ -76,15 +101,16 @@ def test_each_runtime_action_is_read_with_its_resource_and_the_requests_naming_i
 
 def test_an_item_whose_tag_changed_is_still_read():
     changed = runtimes(actions=(ALIAS, VERSION.replace('<li class="listitem">', '<li class="listitem" id="v">')))
-    assert f.build(page(ASKS), changed)["apiPermissions"] == f.build(page(ASKS), runtimes())["apiPermissions"]
+    assert (f.build(page(ASKS), changed, policies())["apiPermissions"]
+            == f.build(page(ASKS), runtimes(), policies())["apiPermissions"])
 
 
 def test_a_page_whose_layout_or_wording_changed_is_refused():
     with pytest.raises(ValueError, match="asks for permission to call no API"):
-        f.build(page("<p>Layers are versioned.</p>"), runtimes())
+        f.build(page("<p>Layers are versioned.</p>"), runtimes(), policies())
     # A sentence asking for an API AWS rewords is refused rather than dropping its action.
     with pytest.raises(ValueError, match="in no wording it used"):
-        f.build(page(ASKS.replace("Make sure that you have", "You need")), runtimes())
+        f.build(page(ASKS.replace("Make sure that you have", "You need")), runtimes(), policies())
 
 
 @pytest.mark.parametrize("changed, message", [
@@ -105,19 +131,20 @@ def test_a_page_whose_layout_or_wording_changed_is_refused():
 ])
 def test_a_runtimes_page_whose_layout_or_wording_changed_is_refused(changed, message):
     with pytest.raises(ValueError, match=message):
-        f.build(page(ASKS), changed)
+        f.build(page(ASKS), changed, policies())
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
-    vendored = f.build(page(ASKS), runtimes())
-    assert not f.stale(vendored, page(ASKS), runtimes())
-    assert f.stale(vendored, page(ASKS.replace("on the\n layer version", "on the\n layer")), runtimes())
+    vendored = f.build(page(ASKS), runtimes(), policies())
+    assert not f.stale(vendored, page(ASKS), runtimes(), policies())
+    assert f.stale(vendored, page(ASKS.replace("on the\n layer version", "on the\n layer")), runtimes(), policies())
     renamed = ON_VERSION.replace("PutRuntimeManagementConfig", "PutRuntimeVersionConfig")
-    assert f.stale(vendored, page(ASKS), runtimes(requests=(ON_ALIAS, renamed)))
+    assert f.stale(vendored, page(ASKS), runtimes(requests=(ON_ALIAS, renamed)), policies())
+    assert f.stale(vendored, page(ASKS), runtimes(), policies(rows=(INVOKE.replace("Function alias", "Function"),)))
 
 
-def test_verify_reads_both_pages(tmp_path, monkeypatch, capsys):
-    pages = {f.PAGE: page(ASKS), f.RUNTIMES_PAGE: runtimes()}
+def test_verify_reads_every_page(tmp_path, monkeypatch, capsys):
+    pages = {f.PAGE: page(ASKS), f.RUNTIMES_PAGE: runtimes(), f.POLICIES_PAGE: policies()}
     output = tmp_path / "lambda-permissions.json"
     monkeypatch.setattr(f, "OUTPUT", output)
     monkeypatch.setattr(f.vendored_sources, "REPO_ROOT", tmp_path)
@@ -132,3 +159,48 @@ def test_verify_reads_both_pages(tmp_path, monkeypatch, capsys):
         raise OSError("unreachable")
     assert f.main(["--verify"], fetch=unreachable) == 2
     assert "could not read the AWS Lambda Developer Guide" in capsys.readouterr().err
+
+
+def test_each_row_of_the_table_is_read_with_its_operations_the_permissions_it_names_and_resources():
+    # The table names a permission for Invoke alone (lambda:InvokeFunction), and the page lists operations whose
+    # permission is not their name (GetLayerVersionByArn is lambda:GetLayerVersion), so an operation the row names no
+    # permission for is vendored without one.
+    built = f.build(page(ASKS), runtimes(), policies())
+    assert built["qualifiedResources"] == [
+        {"row": "AddPermission Invoke (Permission: lambda:InvokeFunction) Function version Function alias N/A",
+         "operations": [{"operation": "AddPermission"}, {"operation": "Invoke", "action": "lambda:InvokeFunction"}],
+         "resources": ["Function version", "Function alias"]},
+        {"row": "UpdateFunctionConfiguration N/A lambda:CodeSigningConfigArn",
+         "operations": [{"operation": "UpdateFunctionConfiguration"}], "resources": []}]
+
+
+def test_the_vendored_table_gives_an_operation_a_permission_only_where_its_row_names_one():
+    vendored = json.loads(f.OUTPUT.read_text())
+    for row in vendored["qualifiedResources"]:
+        for listed in row["operations"]:
+            named = f"{listed['operation']} (Permission: {listed['action']})" if "action" in listed else None
+            assert (named in row["row"]) if named else f"{listed['operation']} (Permission:" not in row["row"], listed
+
+
+def test_the_paragraph_naming_the_members_a_request_gives_a_version_or_alias_in_is_read_with_them():
+    assert f.build(page(ASKS), runtimes(), policies())["qualifiedBy"] == {
+        "paragraph": "When making Lambda API calls, users can specify a version or alias by passing a version ARN or "
+                     "alias ARN in the GetFunction FunctionName parameter, or by setting a value in the GetFunction "
+                     "Qualifier parameter.",
+        "named": "FunctionName", "qualifier": "Qualifier"}
+
+
+@pytest.mark.parametrize("changed, message", [
+    (policies().replace("<th>Condition</th>", "<th>Conditions</th>"), "tables headed"),
+    (policies().replace(REFERENCING, ""), "in 0 times"),
+    (policies().replace(REFERENCING, REFERENCING * 2), "in 2 times"),
+    (policies().replace("or by setting", "and by setting"), "in 0 times"),
+    (policies(rows=()), "a table of no rows"),
+    (policies(rows=(INVOKE.replace("<p>N/A</p>\n </td>\n ", ""),)), "a row of 2 cells"),
+    (policies(rows=(INVOKE.replace("(<b>Permission:", "(<b>Requires:"),)), "in no wording it used"),
+    (policies(rows=(INVOKE.replace("Function alias", "Alias"),)), "in no wording it used"),
+    (policies(rows=(INVOKE.replace("<p>Function alias</p>", "Function alias"),)), "text outside its paragraphs"),
+])
+def test_a_policies_page_whose_layout_or_wording_changed_is_refused(changed, message):
+    with pytest.raises(ValueError, match=message):
+        f.build(page(ASKS), runtimes(), changed)

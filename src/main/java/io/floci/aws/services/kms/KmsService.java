@@ -1635,48 +1635,75 @@ public class KmsService implements ResourceProvider {
      * reserved) counts as missing and is re-pointed.
      */
     private void ensureAwsManagedKeys(String region) {
+        ensureAwsManagedKeys(regionResolver.getAccountId(), region);
+    }
+
+    /**
+     * As {@link #ensureAwsManagedKeys(String)}, in {@code account}, the caller's or another's: every account has its
+     * AWS managed keys, so the key another account's resource is encrypted under, or the one a browser POST's form
+     * credential's account writes under, is there to be read whether a request of that account read it before or
+     * not. Nothing is minted for another account in a store that keeps no accounts apart, which holds the caller's
+     * alone.
+     */
+    private void ensureAwsManagedKeys(String account, String region) {
+        StorageBackend<String, KmsKey> keys = inAccount(keyStore, account);
+        StorageBackend<String, KmsAlias> aliases = inAccount(aliasStore, account);
+        if (keys == null || aliases == null) {
+            return;
+        }
         synchronized (awsManagedKeyLock) {
             Map<String, KmsKey> newKeys = new LinkedHashMap<>();
             Map<String, KmsAlias> newAliases = new LinkedHashMap<>();
             Map<String, KmsKey> orphans = null;
             for (AwsManagedKeys.AwsManagedKeyDef def : AwsManagedKeys.KEYS) {
                 String aliasStorageKey = region + "::" + def.aliasName();
-                if (resolvesToAnAwsManagedKey(aliasStore.get(aliasStorageKey), region)) {
+                if (resolvesToAnAwsManagedKey(keys, aliases.get(aliasStorageKey), region)) {
                     continue;
                 }
                 if (orphans == null) {
-                    orphans = unaliasedAwsManagedKeysByDescription(region);
+                    orphans = unaliasedAwsManagedKeysByDescription(keys, aliases, region);
                 }
                 KmsKey orphan = orphans.remove(def.description());
                 if (orphan != null) {
                     newAliases.put(aliasStorageKey, new KmsAlias(def.aliasName(),
-                            regionResolver.buildArn("kms", region, def.aliasName()), orphan.getKeyId()));
+                            regionResolver.buildArn("kms", region, account, def.aliasName()), orphan.getKeyId()));
                     continue;
                 }
                 String keyId = UUID.randomUUID().toString();
                 KmsKey key = new KmsKey();
                 key.setTrackingStartDate(key.getCreationDate());
                 key.setKeyId(keyId);
-                key.setArn(regionResolver.buildArn("kms", region, "key/" + keyId));
+                key.setArn(regionResolver.buildArn("kms", region, account, "key/" + keyId));
                 key.setDescription(def.description());
                 key.setKeyManager(AWS_KEY_MANAGER);
-                key.setPolicy(awsManagedKeyPolicy(def.aliasName(), regionResolver.getAccountId(), region));
+                key.setPolicy(awsManagedKeyPolicy(def.aliasName(), account, region));
                 // AWS rotates its own keys yearly and the customer cannot turn that off, so
                 // GetKeyRotationStatus reports true for every AWS managed key.
                 key.setKeyRotationEnabled(true);
                 generateKeyMaterial(key, region);
                 newKeys.put(region + "::" + keyId, key);
                 newAliases.put(aliasStorageKey, new KmsAlias(def.aliasName(),
-                        regionResolver.buildArn("kms", region, def.aliasName()), keyId));
+                        regionResolver.buildArn("kms", region, account, def.aliasName()), keyId));
             }
             if (newAliases.isEmpty()) {
                 return;
             }
-            aliasStore.putAll(newAliases);
-            newAliases.values().forEach(alias -> forgetAliasRead(region, alias.getAliasName()));
-            keyStore.putAll(newKeys);
-            LOG.debugv("Minted {0} AWS managed keys in {1}", newKeys.size(), region);
+            aliases.putAll(newAliases);
+            newAliases.values().forEach(alias -> KmsAliasReads.forget(account, region, alias.getAliasName()));
+            keys.putAll(newKeys);
+            LOG.debugv("Minted {0} AWS managed keys in {1} of {2}", newKeys.size(), region, account);
         }
+    }
+
+    /**
+     * {@code store} as {@code account} holds it: the store itself for the caller's, else its view of that account;
+     * null for another account in a store that keeps no accounts apart, which holds the caller's alone.
+     */
+    private <V> StorageBackend<String, V> inAccount(StorageBackend<String, V> store, String account) {
+        if (holdsAlone(account)) {
+            return store;
+        }
+        return store instanceof AccountAwareStorageBackend<V> accounts ? accounts.in(account) : null;
     }
 
     /**
@@ -1685,9 +1712,10 @@ public class KmsService implements ResourceProvider {
      * {@code alias/aws/s3} on their own key, and a store persisted then would otherwise keep that
      * customer key behind a reserved alias, where the AWS managed key guards do not apply.
      */
-    private boolean resolvesToAnAwsManagedKey(Optional<KmsAlias> alias, String region) {
+    private boolean resolvesToAnAwsManagedKey(StorageBackend<String, KmsKey> keys, Optional<KmsAlias> alias,
+                                              String region) {
         return alias.filter(a -> a.getTargetKeyId() != null)
-                .flatMap(a -> keyStore.get(region + "::" + a.getTargetKeyId()))
+                .flatMap(a -> keys.get(region + "::" + a.getTargetKeyId()))
                 .map(k -> AWS_KEY_MANAGER.equals(k.getKeyManager()))
                 .orElse(false);
     }
@@ -1698,14 +1726,16 @@ public class KmsService implements ResourceProvider {
      * bound to them decryptable through the alias and keeps ListKeys free of duplicates. The
      * catalog's descriptions are unique per service, which is what makes them usable as the key.
      */
-    private Map<String, KmsKey> unaliasedAwsManagedKeysByDescription(String region) {
+    private Map<String, KmsKey> unaliasedAwsManagedKeysByDescription(StorageBackend<String, KmsKey> keys,
+                                                                     StorageBackend<String, KmsAlias> aliases,
+                                                                     String region) {
         String prefix = region + "::";
         Set<String> aliased = new HashSet<>();
-        for (KmsAlias a : aliasStore.scan(k -> k.startsWith(prefix + AwsManagedKeys.RESERVED_ALIAS_PREFIX))) {
+        for (KmsAlias a : aliases.scan(k -> k.startsWith(prefix + AwsManagedKeys.RESERVED_ALIAS_PREFIX))) {
             aliased.add(a.getTargetKeyId());
         }
         Map<String, KmsKey> byDescription = new HashMap<>();
-        for (KmsKey k : keyStore.scan(key -> key.startsWith(prefix))) {
+        for (KmsKey k : keys.scan(key -> key.startsWith(prefix))) {
             if (AWS_KEY_MANAGER.equals(k.getKeyManager()) && !aliased.contains(k.getKeyId())) {
                 byDescription.putIfAbsent(k.getDescription(), k);
             }
@@ -2761,9 +2791,9 @@ public class KmsService implements ResourceProvider {
      * The stored ARN of the key {@code keyIdOrArn} names in {@code accountId}'s {@code region}, whoever is calling: a
      * key id or an alias name resolved in that account, or a key or alias ARN read in the account and Region it names.
      * The enforcement filter reads this for a key another service's resource records, which may be another account's
-     * (a shared snapshot's). A reserved {@code alias/aws/<service>} of the caller's account names AWS's managed key
-     * of that service, which every account has whether anything read it before or not. Empty when that account holds
-     * no such key.
+     * (a shared snapshot's). A reserved {@code alias/aws/<service>} names AWS's managed key of that service in the
+     * account, the caller's or another's, which every account has whether anything read it before or not. Empty when
+     * that account holds no such key.
      */
     public Optional<String> findKeyArnOfAccount(String keyIdOrArn, String accountId, String region) {
         if (keyIdOrArn == null || keyIdOrArn.isBlank() || accountId == null || region == null) {
@@ -2779,9 +2809,9 @@ public class KmsService implements ResourceProvider {
             id = arn.resource();
         }
         if (id.startsWith("alias/")) {
-            if (AwsManagedKeys.isReservedAlias(id) && account.equals(regionResolver.getAccountId())) {
+            if (AwsManagedKeys.isReservedAlias(id)) {
                 // AWS's own key under alias/aws/<service> is in every account, read or not, as listKeys finds it.
-                ensureAwsManagedKeys(inRegion);
+                ensureAwsManagedKeys(account, inRegion);
             }
             String owner = account;
             String aliasStorageKey = inRegion + "::" + id;
@@ -2806,6 +2836,20 @@ public class KmsService implements ResourceProvider {
      */
     public boolean isAwsManagedKey(String keyArn) {
         return keyAt(keyArn).map(key -> AWS_KEY_MANAGER.equals(key.getKeyManager())).orElse(false);
+    }
+
+    /**
+     * Whether the key {@code keyArn} names is the AWS managed key of {@code service}: one AWS manages that the alias the
+     * KMS developer guide reserves for the service's key ({@code alias/aws/<service>}) names in the key's account and
+     * Region.
+     */
+    public boolean isAwsManagedKeyOf(String keyArn, String service) {
+        if (!isAwsManagedKey(keyArn)) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        String alias = "alias/" + KmsRequestShapes.managedKeyPolicy().aliasPrefix() + service;
+        return findKeyArnOfAccount(alias, arn.accountId(), arn.region()).filter(keyArn::equals).isPresent();
     }
 
     /**

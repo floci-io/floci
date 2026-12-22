@@ -1,0 +1,263 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amp.html",
+    "also": [
+      "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-compatible-APIs.html",
+      "src/main/resources/aws/aps-prometheus-apis.json"
+    ],
+    "fetcher": "tools/aws/fetch_aps_prometheus_routes.py",
+    "retrieved": "2026-12-22",
+    "note": "The endpoint prefix, signing name and base path the user guide's awscurl examples give the Prometheus-compatible APIs' endpoint; each action the Service Authorization Reference links to a page of the user guide, with that page; each API the vendored table lists with its routes and the action whose link is its page; and the APIs whose page no action links to, with their routes, and the actions whose link is no API's page."
+  },
+  "endpoint": {
+    "sentence": "API requests for Amazon Managed Service for Prometheus must be signed with SigV4.",
+    "endpointPrefix": "aps-workspaces",
+    "signingName": "aps",
+    "path": "",
+    "exampleRoute": "/workspaces/{workspaceId}/api/v1/query"
+  },
+  "links": {
+    "aps:CreateAlertManagerAlerts": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-CreateAlertManagerAlerts.html",
+    "aps:DeleteAlertManagerSilence": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-DeleteAlertManagerSilence.html",
+    "aps:GetAlertManagerSilence": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetAlertManagerSilence.html",
+    "aps:GetAlertManagerStatus": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetAlertManagerStatus.html",
+    "aps:GetLabels": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetLabels.html",
+    "aps:GetMetricMetadata": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetMetricMetadata.html",
+    "aps:GetSeries": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetSeries.html",
+    "aps:ListAlertManagerAlertGroups": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListAlertManagerAlertGroups.html",
+    "aps:ListAlertManagerAlerts": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListAlertManagerAlerts.html",
+    "aps:ListAlertManagerReceivers": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListAlertManagerReceivers.html",
+    "aps:ListAlertManagerSilences": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListAlertManagerSilences.html",
+    "aps:ListAlerts": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListAlerts.html",
+    "aps:ListRules": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListRules.html",
+    "aps:PreviewAnomalyDetector": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-PreviewAnomalyDetector.html",
+    "aps:PutAlertManagerSilences": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-PutAlertManagerSilences.html",
+    "aps:QueryMetrics": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-QueryMetrics.html",
+    "aps:RemoteWrite": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-RemoteWrite.html"
+  },
+  "authorized": {
+    "apis": [
+      {
+        "name": "CreateAlertManagerAlerts",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-CreateAlertManagerAlerts.html",
+        "action": "aps:CreateAlertManagerAlerts",
+        "routes": [
+          {
+            "method": "POST",
+            "path": "/workspaces/{workspaceId}/alertmanager/api/v2/alerts"
+          }
+        ]
+      },
+      {
+        "name": "GetAlertManagerStatus",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetAlertManagerStatus.html",
+        "action": "aps:GetAlertManagerStatus",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/alertmanager/api/v2/status"
+          }
+        ]
+      },
+      {
+        "name": "GetAlertManagerSilence",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetAlertManagerSilence.html",
+        "action": "aps:GetAlertManagerSilence",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}"
+          }
+        ]
+      },
+      {
+        "name": "GetLabels",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetLabels.html",
+        "action": "aps:GetLabels",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/api/v1/labels"
+          },
+          {
+            "method": "POST",
+            "path": "/workspaces/{workspaceId}/api/v1/labels"
+          },
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/api/v1/label/{label-name}/values"
+          }
+        ]
+      },
+      {
+        "name": "GetMetricMetadata",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetMetricMetadata.html",
+        "action": "aps:GetMetricMetadata",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/api/v1/metadata"
+          }
+        ]
+      },
+      {
+        "name": "GetSeries",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-GetSeries.html",
+        "action": "aps:GetSeries",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/api/v1/series"
+          },
+          {
+            "method": "POST",
+            "path": "/workspaces/{workspaceId}/api/v1/series"
+          }
+        ]
+      },
+      {
+        "name": "ListAlerts",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListAlerts.html",
+        "action": "aps:ListAlerts",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/api/v1/alerts"
+          }
+        ]
+      },
+      {
+        "name": "ListAlertManagerAlerts",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListAlertManagerAlerts.html",
+        "action": "aps:ListAlertManagerAlerts",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/alertmanager/api/v2/alerts"
+          }
+        ]
+      },
+      {
+        "name": "ListAlertManagerAlertGroups",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListAlertManagerAlertGroups.html",
+        "action": "aps:ListAlertManagerAlertGroups",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/alertmanager/api/v2/alerts/groups"
+          }
+        ]
+      },
+      {
+        "name": "ListAlertManagerReceivers",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListAlertManagerReceivers.html",
+        "action": "aps:ListAlertManagerReceivers",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/alertmanager/api/v2/receivers"
+          }
+        ]
+      },
+      {
+        "name": "ListAlertManagerSilences",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListAlertManagerSilences.html",
+        "action": "aps:ListAlertManagerSilences",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/alertmanager/api/v2/silences"
+          }
+        ]
+      },
+      {
+        "name": "ListRules",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-ListRules.html",
+        "action": "aps:ListRules",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/api/v1/rules"
+          }
+        ]
+      },
+      {
+        "name": "PutAlertManagerSilences",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-PutAlertManagerSilences.html",
+        "action": "aps:PutAlertManagerSilences",
+        "routes": [
+          {
+            "method": "POST",
+            "path": "/workspaces/{workspaceId}/alertmanager/api/v2/silences"
+          }
+        ]
+      },
+      {
+        "name": "QueryMetrics",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-QueryMetrics.html",
+        "action": "aps:QueryMetrics",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/api/v1/query"
+          },
+          {
+            "method": "POST",
+            "path": "/workspaces/{workspaceId}/api/v1/query"
+          },
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/api/v1/query_range"
+          },
+          {
+            "method": "POST",
+            "path": "/workspaces/{workspaceId}/api/v1/query_range"
+          }
+        ]
+      },
+      {
+        "name": "RemoteWrite",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-RemoteWrite.html",
+        "action": "aps:RemoteWrite",
+        "routes": [
+          {
+            "method": "POST",
+            "path": "/workspaces/{workspaceId}/api/v1/remote_write"
+          }
+        ]
+      }
+    ]
+  },
+  "unlinked": {
+    "apis": [
+      {
+        "name": "PreviewAnomalyDetector",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/anomaly-detection-api.html",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/workspaces/{workspaceId}/anomalydetectors/preview"
+          },
+          {
+            "method": "POST",
+            "path": "/workspaces/{workspaceId}/anomalydetectors/preview"
+          }
+        ]
+      },
+      {
+        "name": "DeleteAlertManagerSilence",
+        "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-DeleteSilence.html",
+        "routes": [
+          {
+            "method": "DELETE",
+            "path": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}"
+          }
+        ]
+      }
+    ],
+    "actions": {
+      "aps:DeleteAlertManagerSilence": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-DeleteAlertManagerSilence.html",
+      "aps:PreviewAnomalyDetector": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-PreviewAnomalyDetector.html"
+    }
+  }
+}

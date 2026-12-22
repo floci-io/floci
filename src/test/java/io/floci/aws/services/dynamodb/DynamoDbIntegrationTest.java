@@ -344,17 +344,17 @@ class DynamoDbIntegrationTest {
     }
 
     @Test
-    void createTableWithAes256SseOmitsKmsMasterKeyArn() {
+    void createTableWithKmsSseTypeReportsKmsMasterKeyArn() {
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
                 {
-                    "TableName": "Aes256SseTable",
+                    "TableName": "KmsSseTypeTable",
                     "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
                     "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
                     "BillingMode": "PAY_PER_REQUEST",
-                    "SSESpecification": {"Enabled": true, "SSEType": "AES256"}
+                    "SSESpecification": {"Enabled": true, "SSEType": "KMS"}
                 }
                 """)
         .when()
@@ -362,28 +362,28 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(200)
             .body("TableDescription.SSEDescription.Status", equalTo("ENABLED"))
-            .body("TableDescription.SSEDescription.SSEType", equalTo("AES256"))
-            .body("TableDescription.SSEDescription.KMSMasterKeyArn", nullValue());
+            .body("TableDescription.SSEDescription.SSEType", equalTo("KMS"))
+            .body("TableDescription.SSEDescription.KMSMasterKeyArn", notNullValue());
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
-                {"TableName": "Aes256SseTable"}
+                {"TableName": "KmsSseTypeTable"}
                 """)
         .when()
             .post("/")
         .then()
             .statusCode(200)
             .body("Table.SSEDescription.Status", equalTo("ENABLED"))
-            .body("Table.SSEDescription.SSEType", equalTo("AES256"))
-            .body("Table.SSEDescription.KMSMasterKeyArn", nullValue());
+            .body("Table.SSEDescription.SSEType", equalTo("KMS"))
+            .body("Table.SSEDescription.KMSMasterKeyArn", notNullValue());
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DeleteTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
-                {"TableName": "Aes256SseTable"}
+                {"TableName": "KmsSseTypeTable"}
                 """)
         .when()
             .post("/")

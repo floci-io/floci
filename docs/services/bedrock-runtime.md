@@ -475,6 +475,22 @@ backend that accepts it. A backend rejection is returned as `ModelErrorException
 Malformed or unrecognized effort values produce a
 `400 ValidationException` before contacting the backend.
 
+### Prompt content through the proxy
+
+For `Converse` and `ConverseStream`, the proxy forwards `guardContent.text.text`
+as ordinary text in messages and system prompts, even without `guardrailConfig`.
+With a guardrail, the [input check](#guardrails-on-converse-and-conversestream) runs first. The proxy receives
+the masked text if the guardrail masks it. The proxy skips `cachePoint` markers
+in system prompts and messages. It forwards the surrounding text without
+requesting prompt caching.
+
+The proxy accepts text and guarded text in system prompts. Messages can also
+contain inline images, tool calls and tool results. If a block cannot be
+translated, such as a document, video or guarded image, Floci returns
+`400 ValidationException` before it contacts the model. This limit applies to
+the proxy. [Bedrock messages](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html)
+can include documents with user text.
+
 ### Inline images through the proxy
 
 Both `Converse` and `ConverseStream` forward inline `image` blocks as OpenAI

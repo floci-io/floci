@@ -92,6 +92,11 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private static final int MAX_REST_API_PATH_LENGTH = 64;
     private static final List<String> REST_API_METHODS = List.of("GET", "PUT", "POST", "PATCH", "DELETE");
 
+    private static final String MICRO_CLASS = "mw1.micro";
+
+    /** The options Amazon MWAA does not let an environment set, which Airflow has since 3.2. */
+    private static final List<String> UNSUPPORTED_OPTIONS = List.of("core.multi_team", "triggerer.queues_enabled");
+
     /** The states of an environment whose containers the startup restore brings back. */
     private static final Set<EnvironmentStatus> RESTORED_STATUSES = Set.of(EnvironmentStatus.CREATING,
             EnvironmentStatus.AVAILABLE, EnvironmentStatus.MAINTENANCE, EnvironmentStatus.UNAVAILABLE);
@@ -652,6 +657,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         }
 
         String version = resolveAirflowVersion(request.getAirflowVersion());
+        refuseUnsupportedOptions(version, request.getAirflowConfigurationOptions());
+        String environmentClass = request.getEnvironmentClass() != null ? request.getEnvironmentClass() : "mw1.small";
+        ServerCounts serverCounts = serverCounts(environmentClass, request.getSchedulers(), request.getMinWebservers(),
+                request.getMaxWebservers(), ServerCounts.defaultsOf(environmentClass));
 
         String arn = AwsArnUtils.Arn.of("airflow", region, accountId, "environment/" + name).toString();
 
@@ -672,13 +681,13 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         environment.setLoggingConfiguration(request.getLoggingConfiguration());
         environment.setAirflowConfigurationOptions(request.getAirflowConfigurationOptions() != null
                 ? new HashMap<>(request.getAirflowConfigurationOptions()) : new HashMap<>());
-        environment.setEnvironmentClass(request.getEnvironmentClass() != null ? request.getEnvironmentClass() : "mw1.small");
+        environment.setEnvironmentClass(environmentClass);
         environment.setWebserverAccessMode(request.getWebserverAccessMode() != null
                 ? request.getWebserverAccessMode() : "PUBLIC_ONLY");
         environment.setMaxWorkers(request.getMaxWorkers() != null ? request.getMaxWorkers() : 10);
         environment.setMinWorkers(request.getMinWorkers() != null ? request.getMinWorkers() : 1);
-        environment.setSchedulers(request.getSchedulers() != null
-                ? request.getSchedulers() : defaultSchedulers(environment.getEnvironmentClass()));
+        serverCounts.setOn(environment);
+        environment.setWeeklyMaintenanceWindowStart(request.getWeeklyMaintenanceWindowStart());
         environment.setTags(request.getTags() != null ? new HashMap<>(request.getTags()) : new HashMap<>());
 
         if (config.services().mwaa().mock()) {
@@ -802,9 +811,12 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     public Environment getEnvironment(String name) {
-        return getStoredEnvironment(regionResolver.getAccountId(), regionResolver.getRegion(), name)
+        Environment environment = getStoredEnvironment(regionResolver.getAccountId(), regionResolver.getRegion(), name)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "No environment found for name: " + name, 404));
+        // One stored before Floci kept the web server counts has none.
+        ServerCounts.of(environment).setOn(environment);
+        return environment;
     }
 
     /** One page of the names, in name order. */
@@ -858,6 +870,15 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                             + "container. Delete and recreate the environment instead.", 400);
         }
 
+        String environmentClass = request.getEnvironmentClass() != null
+                ? request.getEnvironmentClass() : environment.getEnvironmentClass();
+        // The counts of mw1.micro and of the larger classes do not fit each other.
+        boolean countsFitClass = MICRO_CLASS.equals(environmentClass)
+                == MICRO_CLASS.equals(environment.getEnvironmentClass());
+        ServerCounts serverCounts = serverCounts(environmentClass, request.getSchedulers(), request.getMinWebservers(),
+                request.getMaxWebservers(),
+                countsFitClass ? ServerCounts.of(environment) : ServerCounts.defaultsOf(environmentClass));
+
         if (request.getExecutionRoleArn() != null) {
             environment.setExecutionRoleArn(request.getExecutionRoleArn());
         }
@@ -894,8 +915,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (request.getMinWorkers() != null) {
             environment.setMinWorkers(request.getMinWorkers());
         }
-        if (request.getSchedulers() != null) {
-            environment.setSchedulers(request.getSchedulers());
+        serverCounts.setOn(environment);
+        if (request.getWeeklyMaintenanceWindowStart() != null) {
+            environment.setWeeklyMaintenanceWindowStart(request.getWeeklyMaintenanceWindowStart());
         }
 
         environment.setLastUpdate(new Environment.LastUpdate("SUCCESS", Instant.now()));
@@ -941,13 +963,13 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         bootstrapInstallsToCheck.remove(environmentIdentity);
     }
 
-    public Map<String, Object> createWebLoginToken(String name) {
+    public Map<String, Object> createWebLoginToken(String name, String iamIdentity) {
         Environment environment = getEnvironment(name);
         String token = mintToken(webTokensByEnvironment, environment);
         return Map.of(
                 "WebToken", token,
                 "WebServerHostname", hostnameFromUrl(environment.getWebserverUrl()),
-                "IamIdentity", "assumed-role/floci-local/user",
+                "IamIdentity", iamIdentity,
                 "AirflowIdentity", MwaaEnvironmentManager.AIRFLOW_ADMIN_USER);
     }
 
@@ -985,9 +1007,58 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         return tokens != null && isUnexpired(tokens, token);
     }
 
-    /** "Defaults to 2 for all environment sizes except mw1.micro, which defaults to 1" (CreateEnvironment). */
-    private static int defaultSchedulers(String environmentClass) {
-        return "mw1.micro".equals(environmentClass) ? 1 : 2;
+    /** An environment's schedulers, and its web servers at least and at most. */
+    private record ServerCounts(int schedulers, int minWebservers, int maxWebservers) {
+
+        /** "Defaults to 2 for all environment sizes except mw1.micro, which defaults to 1" (CreateEnvironment). */
+        static ServerCounts defaultsOf(String environmentClass) {
+            int count = MICRO_CLASS.equals(environmentClass) ? 1 : 2;
+            return new ServerCounts(count, count, count);
+        }
+
+        /** The counts {@code environment} holds, with its class's default for one it does not. */
+        static ServerCounts of(Environment environment) {
+            return defaultsOf(environment.getEnvironmentClass()).with(environment.getSchedulers(),
+                    environment.getMinWebservers(), environment.getMaxWebservers());
+        }
+
+        ServerCounts with(Integer schedulers, Integer minWebservers, Integer maxWebservers) {
+            return new ServerCounts(schedulers != null ? schedulers : this.schedulers,
+                    minWebservers != null ? minWebservers : this.minWebservers,
+                    maxWebservers != null ? maxWebservers : this.maxWebservers);
+        }
+
+        void setOn(Environment environment) {
+            environment.setSchedulers(schedulers);
+            environment.setMinWebservers(minWebservers);
+            environment.setMaxWebservers(maxWebservers);
+        }
+    }
+
+    /**
+     * The counts a request leaves an environment with, {@code omitted} holding those it does not name. "For
+     * environments larger than mw1.micro, accepts values from 2 to 5" (CreateEnvironment), for each count.
+     */
+    private static ServerCounts serverCounts(String environmentClass, Integer schedulers, Integer minWebservers,
+                                             Integer maxWebservers, ServerCounts omitted) {
+        if (!MICRO_CLASS.equals(environmentClass)) {
+            checkServerCount("Schedulers", schedulers, environmentClass);
+            checkServerCount("MinWebservers", minWebservers, environmentClass);
+            checkServerCount("MaxWebservers", maxWebservers, environmentClass);
+        }
+        ServerCounts counts = omitted.with(schedulers, minWebservers, maxWebservers);
+        if (counts.minWebservers() > counts.maxWebservers()) {
+            throw new AwsException("ValidationException", "MinWebservers (" + counts.minWebservers()
+                    + ") must not be greater than MaxWebservers (" + counts.maxWebservers() + ").", 400);
+        }
+        return counts;
+    }
+
+    private static void checkServerCount(String member, Integer count, String environmentClass) {
+        if (count != null && (count < 2 || count > 5)) {
+            throw new AwsException("ValidationException", member + " must be from 2 to 5 for an environment of class "
+                    + environmentClass + ".", 400);
+        }
     }
 
     /**
@@ -1046,6 +1117,19 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         JsonNode queryParameters = request.queryParameters();
         if (queryParameters != null && !queryParameters.isNull() && !queryParameters.isObject()) {
             throw new AwsException("ValidationException", "QueryParameters must be a JSON object", 400);
+        }
+    }
+
+    /** "You cannot set or override these options using the Amazon MWAA console or API" (user guide). */
+    private static void refuseUnsupportedOptions(String airflowVersion, Map<String, String> options) {
+        if (options == null || !MwaaEnvironmentManager.isAtLeast(airflowVersion, 3, 2)) {
+            return;
+        }
+        for (String option : UNSUPPORTED_OPTIONS) {
+            if (options.containsKey(option)) {
+                throw new AwsException("ValidationException", "The Apache Airflow configuration option " + option
+                        + " is not available in Amazon MWAA.", 400);
+            }
         }
     }
 

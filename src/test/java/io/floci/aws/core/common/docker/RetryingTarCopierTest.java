@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -403,6 +404,18 @@ class RetryingTarCopierTest {
             assertEquals(0600, entry.getMode() & 07777, "an ssh key copied world-readable is a defect");
             assertEquals(new String(content, StandardCharsets.UTF_8),
                     new String(in.readAllBytes(), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void symlinkTarHoldsOneLinkToItsTarget() throws Exception {
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(
+                RetryingTarCopier.symlinkTar("airflow", "/opt/airflow")))) {
+            TarArchiveEntry entry = tar.getNextEntry();
+            assertEquals("airflow", entry.getName());
+            assertTrue(entry.isSymbolicLink());
+            assertEquals("/opt/airflow", entry.getLinkName());
+            assertNull(tar.getNextEntry());
         }
     }
 }

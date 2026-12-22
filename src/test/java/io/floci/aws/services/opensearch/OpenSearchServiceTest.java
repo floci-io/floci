@@ -852,6 +852,21 @@ class OpenSearchServiceTest {
     }
 
     /** A domain stored in {@code account} and {@code region} whose record names the container it ran on. */
+    // Catches: a lookup outside a request that reads the request's account instead of the one it is given, so an AMP
+    // scraper of one account would collect from another's domain, or miss its own.
+    @Test
+    void aDomainIsFoundByItsArnInTheAccountGivenRatherThanTheRequests() {
+        Domain home = storedDomain("logs", ACCOUNT, US_EAST_1);
+        Domain away = storedDomain("logs", OTHER_ACCOUNT, US_EAST_1);
+
+        assertEquals(OTHER_ACCOUNT, service.findDomainForAccount(OTHER_ACCOUNT, away.getArn()).orElseThrow()
+                .getAccountId());
+        assertEquals(ACCOUNT, service.findDomainForAccount(ACCOUNT, home.getArn()).orElseThrow().getAccountId());
+        assertTrue(service.findDomainForAccount(ACCOUNT, away.getArn()).isEmpty(), "another account's ARN");
+        assertTrue(service.findDomainForAccount(OTHER_ACCOUNT, home.getArn()).isEmpty(), "another account's ARN");
+        assertTrue(service.findDomainByArn(away.getArn()).isEmpty(), "the request's account is " + ACCOUNT);
+    }
+
     private Domain storedDomain(String name, String account, String region) {
         Domain domain = new Domain();
         domain.setDomainName(name);

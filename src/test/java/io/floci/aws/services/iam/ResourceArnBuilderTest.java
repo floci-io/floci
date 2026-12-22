@@ -2469,8 +2469,9 @@ class ResourceArnBuilderTest {
     }
 
     /**
-     * A version or alias written into the function's name is part of the name it is checked on; the Qualifier member
-     * names nothing for an action the Service Reference gives the function alone.
+     * A version or alias written into the function's name is part of the name it is checked on. The Qualifier member
+     * names the version or alias an invoke is checked on, as measured on AWS (#11687), and nothing for another action
+     * the Service Reference gives the function alone.
      */
     @Test
     void aQualifierInTheNameIsPartOfTheFunctionItNames() {
@@ -2479,10 +2480,58 @@ class ResourceArnBuilderTest {
         assertEquals(Set.of(OTHER_FUNCTION + ":live", FUNCTION + ":live"), Set.copyOf(lambda("POST",
                 "/2015-03-31/functions/" + OTHER_FUNCTION + ":live/invocations", "Invoke")));
         queryParams.putSingle("Qualifier", "1");
-        assertEquals(List.of(FUNCTION), lambda("POST", "/2015-03-31/functions/my-function/invocations", "Invoke"));
+        assertEquals(List.of(FUNCTION + ":1"), lambda("POST", "/2015-03-31/functions/my-function/invocations",
+                "Invoke"));
         assertEquals(List.of(FUNCTION), lambda("GET", "/2015-03-31/functions/my-function", "GetFunction"));
-        assertEquals(List.of(FUNCTION), lambda("POST",
+        assertEquals(List.of(FUNCTION + ":1"), lambda("POST",
                 "/2021-11-15/functions/my-function/response-streaming-invocations", "InvokeWithResponseStream"));
+    }
+
+    /**
+     * A function name that already names a version or alias is checked on it, whatever {@code Qualifier} gives. AWS
+     * checks a name and a {@code Qualifier} that agree once, on the alias (#11687, round 10). A pair that disagrees is
+     * checked on the name's, as on {@code main}, and the handler then refuses it with 400; AWS refuses it with that
+     * 400 before authorizing.
+     */
+    @Test
+    void aQualifierPastOneInTheNameIsCheckedOnTheName() {
+        for (String operation : List.of("Invoke", "InvokeWithResponseStream")) {
+            String path = operation.equals("Invoke") ? "/2015-03-31/functions/%s/invocations"
+                    : "/2021-11-15/functions/%s/response-streaming-invocations";
+            for (String name : List.of("my-function:live", FUNCTION + ":live")) {
+                for (String qualifier : List.of("live", "1")) {
+                    queryParams.putSingle("Qualifier", qualifier);
+                    assertEquals(List.of(FUNCTION + ":live"), lambda("POST", path.formatted(name), operation),
+                            operation + " " + name + " Qualifier=" + qualifier);
+                }
+            }
+        }
+    }
+
+    /**
+     * The Lambda Developer Guide's table of actions a version or alias restricts ("Supported IAM actions and function
+     * behaviors") lists these beside the invokes: each is checked on the version or alias its {@code Qualifier} names,
+     * and on the function when it gives none. Paths as botocore's Lambda model gives them.
+     */
+    @Test
+    void theOtherOperationsTheGuideRestrictsAreCheckedOnTheVersionOrAliasTheirQualifierNames() {
+        Map<String, String[]> operations = Map.of(
+                "AddPermission", new String[] {"POST", "/2015-03-31/functions/my-function/policy"},
+                "RemovePermission", new String[] {"DELETE", "/2015-03-31/functions/my-function/policy/s1"},
+                "CreateFunctionUrlConfig", new String[] {"POST", "/2021-10-31/functions/my-function/url"},
+                "GetFunctionUrlConfig", new String[] {"GET", "/2021-10-31/functions/my-function/url"},
+                "UpdateFunctionUrlConfig", new String[] {"PUT", "/2021-10-31/functions/my-function/url"},
+                "DeleteFunctionUrlConfig", new String[] {"DELETE", "/2021-10-31/functions/my-function/url"},
+                "ListDurableExecutionsByFunction",
+                new String[] {"GET", "/2025-12-01/functions/my-function/durable-executions"},
+                "StopDurableExecutionsByFunction",
+                new String[] {"POST", "/2025-12-01/functions/my-function/durable-executions/stop"});
+        operations.forEach((operation, route) -> {
+            queryParams.remove("Qualifier");
+            assertEquals(List.of(FUNCTION), lambda(route[0], route[1], operation), operation + " without Qualifier");
+            queryParams.putSingle("Qualifier", "1");
+            assertEquals(List.of(FUNCTION + ":1"), lambda(route[0], route[1], operation), operation + " Qualifier=1");
+        });
     }
 
     /** Provisioned concurrency acts on the alias or version its Qualifier names, of the function it names. */

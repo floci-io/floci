@@ -20,11 +20,13 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
@@ -156,9 +158,10 @@ class LambdaCrossAccountInvokeIntegrationTest {
         invoke(caller, functionArn + ":live").statusCode(200);
         invoke(caller, functionArn).statusCode(403);
         invoke(caller, functionArn + ":1").statusCode(403);
-        // The Service Reference gives InvokeFunction the function alone, so a Qualifier names nothing for it: the
-        // call is checked on the function as named, which the alias grant does not cover.
-        invoke(caller, functionArn, "live").statusCode(403);
+        // A Qualifier names the alias as the name does: AWS allows Qualifier=live under an alias grant (#11687, and
+        // AWS's suite check check_invoke_unqualified_under_an_alias_only_resource_policy_denied). Measured in one
+        // account; across accounts unmeasured, AWS's refusals naming function:<name>:<qualifier> either way.
+        invoke(caller, functionArn, "live").statusCode(200);
     }
 
     @Test
@@ -197,6 +200,69 @@ class LambdaCrossAccountInvokeIntegrationTest {
         addPermission(OWNER, functionArn, null, Map.of("Principal", "arn:aws:iam::" + OWNER + ":user/" + userName));
 
         invoke(user, functionArn).statusCode(200);
+    }
+
+    /**
+     * An invoke is checked on the function, version or alias its {@code Qualifier} names, {@code $LATEST} included,
+     * as one naming it in the function name is, so a grant on the function covers none of them. Measured on AWS in
+     * one account (#11687): each is refused on {@code function:<name>:<qualifier>}.
+     */
+    @Test
+    void aFunctionGrantDoesNotCoverAnInvokeNamingAQualifier() {
+        String name = "plain-grant-" + suffix();
+        String functionArn = createFunction(OWNER, name);
+        publishVersionAndAlias(OWNER, name, "live");
+        String caller = grantedRoleSession(functionArn, null);
+
+        invoke(caller, name).statusCode(200);
+        for (String qualifier : List.of("$LATEST", "live", "1")) {
+            refused(invoke(caller, name, qualifier), functionArn + ":" + qualifier);
+        }
+        refused(invoke(caller, name + ":$LATEST"), functionArn + ":$LATEST");
+    }
+
+    /**
+     * A grant on an alias covers an invoke naming that alias by {@code Qualifier}, or by the function name and
+     * {@code Qualifier} both, and not one naming {@code $LATEST}. Measured on AWS in one account (#11687, round 10 for
+     * both).
+     */
+    @Test
+    void anAliasGrantCoversAnInvokeNamingTheAliasByQualifier() {
+        String name = "alias-grant-" + suffix();
+        String functionArn = createFunction(OWNER, name);
+        publishVersionAndAlias(OWNER, name, "live");
+        String caller = grantedRoleSession(functionArn, "live");
+
+        invoke(caller, name, "live").statusCode(200);
+        invoke(caller, name + ":live", "live").statusCode(200);
+        invoke(caller, functionArn + ":live", "live").statusCode(200);
+        refused(invoke(caller, name, "$LATEST"), functionArn + ":$LATEST");
+        refused(invoke(caller, name + ":$LATEST"), functionArn + ":$LATEST");
+    }
+
+    /**
+     * An explicit Deny on an alias refuses an invoke naming it by the function name, by {@code Qualifier} or by both,
+     * on the alias, while one naming {@code $LATEST} or the version is allowed. Measured on AWS in one account
+     * (#11687, round 10).
+     */
+    @Test
+    void aDenyOnAnAliasRefusesAnInvokeNamingItEitherWay() {
+        String name = "alias-deny-" + suffix();
+        String functionArn = createFunction(OWNER, name);
+        publishVersionAndAlias(OWNER, name, "live");
+        String role = "alias-denied-" + suffix();
+        createRole(OWNER, role, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"},
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s:live"}]}""".formatted(functionArn));
+        String caller = assumeRole(OWNER, role);
+
+        invoke(caller, name).statusCode(200);
+        deniedExplicitly(invoke(caller, name + ":live"), functionArn + ":live");
+        deniedExplicitly(invoke(caller, name, "live"), functionArn + ":live");
+        deniedExplicitly(invoke(caller, name + ":live", "live"), functionArn + ":live");
+        invoke(caller, name, "$LATEST").statusCode(200);
+        invoke(caller, name, "1").statusCode(200);
     }
 
     /**
@@ -362,6 +428,32 @@ class LambdaCrossAccountInvokeIntegrationTest {
 
     private static ArgumentMatcher<LambdaFunction> isFunction(String functionArn) {
         return fn -> fn != null && functionArn.equals(fn.getFunctionArn());
+    }
+
+    /**
+     * A session of a role in the function's account whose own policy allows no Lambda action, granted by the function
+     * policy on the function or the {@code qualifier}, so that grant alone decides.
+     */
+    private String grantedRoleSession(String functionArn, String qualifier) {
+        String role = "granted-" + suffix();
+        createRole(OWNER, role, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:ListAllMyBuckets","Resource":"*"}]}""");
+        addPermission(OWNER, functionArn, qualifier, Map.of("Principal", "arn:aws:iam::" + OWNER + ":role/" + role));
+        return assumeRole(OWNER, role);
+    }
+
+    /** AWS's refusal, naming the resource the invoke was checked on. */
+    private static void refused(ValidatableResponse response, String resource) {
+        response.statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString("on resource: " + resource + " "));
+    }
+
+    /** AWS's refusal under an explicit Deny, naming the resource the invoke was checked on. */
+    private static void deniedExplicitly(ValidatableResponse response, String resource) {
+        refused(response, resource);
+        response.body("message", containsString("with an explicit deny in an identity-based policy"));
     }
 
     private String createFunction(String account, String name) {

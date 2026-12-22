@@ -1505,6 +1505,21 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     /**
+     * The resource policy of the workspace {@code workspaceArn} names, read in the account and Region the ARN names, as
+     * PutResourcePolicy stored it; none when the workspace does not exist there or has none. IAM reads it for a
+     * request on the workspace from that account or another.
+     */
+    public Optional<String> resourcePolicyOf(String workspaceArn) {
+        if (!workspaceExists(workspaceArn)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(workspaceArn);
+        return AccountAwareStorageBackend.readInAccount(policyStorage, parsed.accountId(),
+                        key(parsed.region(), resourceIds(parsed.resource()).getFirst()))
+                .map(WorkspacePolicy::getPolicyDocument);
+    }
+
+    /**
      * The tags of the workspace or the rule groups namespace whose ARN is {@code arn}, read in place under its key in
      * the Region the ARN names, in the request's account, where the handlers read: an ARN of another account names
      * none. A tag change stores a whole new map in a volatile field, so the read, which takes no lock, is of one
@@ -1541,6 +1556,15 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 .filter(namespace -> arn.equals(namespace.getArn()))
                 .<Map<String, String>>map(namespace -> new LinkedHashMap<>(namespace.getTags()))
                 .orElse(Map.of());
+    }
+
+    /**
+     * The id of the workspace an AMP ARN's resource names, read as {@link #resourceIds} reads it; none for a rule
+     * groups namespace's or anything else.
+     */
+    static Optional<String> workspaceIdOf(String resource) {
+        List<String> ids = resourceIds(resource);
+        return ids.size() == 1 ? Optional.of(ids.getFirst()) : Optional.empty();
     }
 
     /**

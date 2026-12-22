@@ -18,9 +18,9 @@ public final class IamTestPolicies {
 
     /**
      * The smallest document that is a policy: the element the grammar requires, carrying no
-     * statement, so it describes no permission and is refused by nothing. A trust policy, an
-     * inline policy and a managed policy are all held to the grammar, so one constant serves a
-     * test that needs any of them to exist without being about the document.
+     * statement, so it describes no permission. A trust policy and an inline policy accept it; a
+     * managed policy does not, because it must carry at least one statement, so a test that
+     * needs a managed policy to exist uses {@link #IDENTITY_POLICY}.
      */
     public static final String EMPTY_POLICY_DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
 

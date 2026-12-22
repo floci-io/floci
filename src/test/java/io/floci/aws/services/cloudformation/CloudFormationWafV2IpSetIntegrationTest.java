@@ -85,7 +85,7 @@ class CloudFormationWafV2IpSetIntegrationTest {
             .body("IPSets.ARN", not(hasItem(arn)))
             .body("IPSets.ARN", hasItem(replacementArn));
 
-        cfn("DeleteStack", stackName, null);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
 
         listIpSets().body("IPSets.ARN", not(hasItem(replacementArn)));
     }
@@ -154,7 +154,7 @@ class CloudFormationWafV2IpSetIntegrationTest {
         ipSet(generatedName, output(created, "IpSetId"))
             .body("IPSet.ARN", equalTo(output(created, "IpSetArn")));
 
-        cfn("DeleteStack", stackName, null);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
 
         listIpSets().body("IPSets.ARN", not(hasItem(output(created, "IpSetArn"))));
     }

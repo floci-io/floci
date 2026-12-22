@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshiftdata.RedshiftDataTargetSubmitter;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
@@ -50,19 +51,9 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
     private String clusterId;
 
     @BeforeAll
-    static void configure() {
-        Assumptions.assumeTrue(dockerAvailable(), "Docker is required for this integration test");
+    static void configure() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for this integration test");
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    private static boolean dockerAvailable() {
-        try {
-            Process p = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true).start();
-            return p.waitFor() == 0;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     @AfterEach

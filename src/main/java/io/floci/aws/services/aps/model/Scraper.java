@@ -32,6 +32,12 @@ public class Scraper {
     private String exporters;
     private String collectorSubnetId;
     private String collectorAddress;
+    /**
+     * When the OpenSearch Service domain its managed exporter collects from was created, as resolved when the scraper
+     * was created or last updated: "If you recreate the domain, it gets a new endpoint". A domain created again under
+     * its name keeps its ARN and {@code DomainId}, so its creation time is what tells it from the one resolved.
+     */
+    private Instant openSearchDomainCreatedAt;
 
     public Scraper() {
     }
@@ -90,4 +96,10 @@ public class Scraper {
     /** The collector's address in the source's VPC; null while it has none. */
     public String getCollectorAddress() { return collectorAddress; }
     public void setCollectorAddress(String collectorAddress) { this.collectorAddress = collectorAddress; }
+
+    /** When the OpenSearch Service domain its managed exporter collects from was created; null until resolved. */
+    public Instant getOpenSearchDomainCreatedAt() { return openSearchDomainCreatedAt; }
+    public void setOpenSearchDomainCreatedAt(Instant openSearchDomainCreatedAt) {
+        this.openSearchDomainCreatedAt = openSearchDomainCreatedAt;
+    }
 }

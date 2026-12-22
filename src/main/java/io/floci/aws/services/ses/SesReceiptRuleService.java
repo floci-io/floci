@@ -4,12 +4,11 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ses.model.ReceiptAction;
 import io.floci.aws.services.ses.model.ReceiptFilter;
@@ -62,6 +61,10 @@ public class SesReceiptRuleService {
     // the 64-char service-level name checks; see ruleNamesMemberViolation).
     private static final int MAX_REORDER_RULE_NAME_LENGTH = 100;
     private static final int MAX_ACTIONS_PER_RULE = 10;
+    // The object SES writes under an S3 action's prefix when it stores the rule (recorded against SES: the "Amazon
+    // SES Setup Notification" lands at <prefix>AMAZON_SES_SETUP_NOTIFICATION), whose write the bucket's grant must
+    // allow, so a grant scoped to a prefix decides as it does on AWS.
+    private static final String SETUP_NOTIFICATION_KEY = "AMAZON_SES_SETUP_NOTIFICATION";
     // Probed: a value that is not a well-formed topic/function ARN (a bare name, or an ARN with
     // missing segments) gets the "Invalid ..." message before any existence lookup. There is no
     // recipient-count limit (101 recipients are accepted).
@@ -87,14 +90,14 @@ public class SesReceiptRuleService {
     private final LambdaService lambdaService;
     // Serializes filter create (duplicate check, then the 100-filter cap, then put).
     private final Object receiptFilterLock = new Object();
-    private final ServiceCallAuthorizer serviceCallAuthorizer;
+    private final SesServiceAccess serviceAccess;
     private final RegionResolver regionResolver;
     private final Clock clock;
 
     @Inject
     public SesReceiptRuleService(StorageFactory storageFactory, S3Service s3Service,
                                  SnsService snsService, LambdaService lambdaService,
-                                 ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
+                                 SesServiceAccess serviceAccess, RegionResolver regionResolver,
                                  Clock clock) {
         this.receiptRuleSetStore = storageFactory.create("ses", "ses-receipt-rule-sets.json",
                 new TypeReference<Map<String, ReceiptRuleSet>>() {});
@@ -103,7 +106,7 @@ public class SesReceiptRuleService {
         this.s3Service = s3Service;
         this.snsService = snsService;
         this.lambdaService = lambdaService;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.serviceAccess = serviceAccess;
         this.regionResolver = regionResolver;
         this.clock = clock;
     }
@@ -111,14 +114,14 @@ public class SesReceiptRuleService {
     SesReceiptRuleService(StorageBackend<String, ReceiptRuleSet> receiptRuleSetStore,
                           StorageBackend<String, ReceiptFilter> receiptFilterStore,
                           S3Service s3Service, SnsService snsService, LambdaService lambdaService,
-                          ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
+                          SesServiceAccess serviceAccess, RegionResolver regionResolver,
                           Clock clock) {
         this.receiptRuleSetStore = receiptRuleSetStore;
         this.receiptFilterStore = receiptFilterStore;
         this.s3Service = s3Service;
         this.snsService = snsService;
         this.lambdaService = lambdaService;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.serviceAccess = serviceAccess;
         this.regionResolver = regionResolver;
         this.clock = clock;
     }
@@ -572,10 +575,14 @@ public class SesReceiptRuleService {
      * S3 bucket must exist, a Lambda function must be invokable, and a bounce sender must be a
      * verified identity. Each check fires only when its member is present, matching AWS.
      *
-     * <p>A topic is publishable when it exists and, under IAM enforcement, its policy lets SES publish
-     * for this rule: {@code InvalidSnsTopic} covers a topic SES "could not publish to, possibly due
-     * to permissions issues" (SES API Reference, {@code CreateReceiptRule}), and the SES Developer
-     * Guide's grant for it names the rule's ARN as {@code aws:SourceArn}.
+     * <p>A topic is publishable when it exists and, under IAM enforcement, its policy, and its key's where
+     * it is encrypted, let SES publish for this rule: {@code InvalidSnsTopic} covers a topic SES "could not
+     * publish to, possibly due to permissions issues" (SES API Reference, {@code CreateReceiptRule}), and
+     * the SES Developer Guide's grant for it names the rule's ARN as {@code aws:SourceArn}. A bucket's
+     * policy must grant SES what the guide's page botocore's {@code S3Action} links gives, on the objects
+     * the action writes under its prefix, and the action's customer managed key's policy must let SES use
+     * it; a function's policy must grant SES what the page {@code LambdaAction} links gives, for this rule
+     * (probed: a grant for another rule is refused).
      */
     private void validateActionTargets(ReceiptRule rule, String ruleSetName, String region,
                                        Predicate<String> verifiedSender) {
@@ -598,6 +605,7 @@ public class SesReceiptRuleService {
             }
             // Empty members get their own service-level messages before the existence checks
             // (probed: they never reach the "no such resource" family).
+            boolean throughRole = throughRole(action);
             String topicArn = action.property("TopicArn");
             if (topicArn != null) {
                 // The shape check covers the probed empty-string case too (same message).
@@ -605,7 +613,7 @@ public class SesReceiptRuleService {
                     throw new AwsException("InvalidSnsTopic", "Invalid SNS topic: " + topicArn, 400);
                 }
                 if (!snsService.topicExists(topicArn, region)
-                        || !sesMayPublish(topicArn, ruleSetName, rule, region)) {
+                        || !throughRole && !sesMayPublish(topicArn, ruleSetName, rule, region)) {
                     throw new AwsException("InvalidSnsTopic",
                             "Could not publish to SNS topic: " + topicArn, 400);
                 }
@@ -617,6 +625,9 @@ public class SesReceiptRuleService {
                 }
                 if (!s3Service.bucketExists(bucketName)) {
                     throw new AwsException("InvalidS3Configuration", "No such bucket: " + bucketName, 400);
+                }
+                if (!throughRole && !sesMayStore(action, bucketName, ruleSetName, rule, region)) {
+                    throw new AwsException("InvalidS3Configuration", "Could not write to bucket: " + bucketName, 400);
                 }
             }
             String functionArn = action.property("FunctionArn");
@@ -632,7 +643,9 @@ public class SesReceiptRuleService {
                     throw new AwsException("InvalidLambdaFunction",
                             "Invalid Lambda function: " + functionArn, 400);
                 }
-                if (!lambdaService.functionExists(region, functionArn)) {
+                if (!lambdaService.functionExists(region, functionArn)
+                        || !serviceAccess.granted(IamAuthorizedActions.grantedFor("ses", "LambdaAction", "lambda"),
+                                functionArn, ruleArn(ruleSetName, rule, region), regionResolver.getAccountId())) {
                     throw new AwsException("InvalidLambdaFunction",
                             "Could not invoke Lambda function: " + functionArn, 400);
                 }
@@ -657,14 +670,51 @@ public class SesReceiptRuleService {
         }
     }
 
-    /** Whether the topic's policy lets SES publish to it for {@code rule}, as the rule's account. */
+    /**
+     * Whether SES acts through a role of the action's rather than as itself: an {@code S3Action} naming an
+     * {@code IamRoleArn}, which botocore documents as "If an IAM role ARN is provided, the role (and only the role) is
+     * used to access all the given resources (Amazon S3 bucket, Amazon Web Services KMS customer managed key and
+     * Amazon SNS topic). Therefore, setting up individual resource access permissions is not required." (recorded: a
+     * rule naming such a role is accepted on a bucket with no policy). The resources' policies are then not SES's to
+     * pass, and what SES answers a role it cannot use is recorded nowhere, so the role is not checked.
+     */
+    private static boolean throughRole(ReceiptAction action) {
+        String roleArn = action.is("S3Action") ? action.property("IamRoleArn") : null;
+        return roleArn != null && !roleArn.isEmpty();
+    }
+
+    /** Whether the topic's policy, and its key's where it is encrypted, let SES publish to it for {@code rule}. */
     private boolean sesMayPublish(String topicArn, String ruleSetName, ReceiptRule rule, String region) {
+        return serviceAccess.topicAccess(topicArn, ruleArn(ruleSetName, rule, region), regionResolver.getAccountId())
+                == SesServiceAccess.TopicAccess.PUBLISHABLE;
+    }
+
+    /**
+     * Whether SES may write what an {@code S3Action} stores for {@code rule}: the bucket's policy grants SES what the
+     * page botocore's {@code S3Action} links gives on the setup notification SES writes under the action's
+     * {@code ObjectKeyPrefix} when it stores the rule, and the action's {@code KmsKeyArn}, where it names one, lets
+     * SES use it.
+     */
+    private boolean sesMayStore(ReceiptAction action, String bucketName, String ruleSetName, ReceiptRule rule,
+                                String region) {
         String account = regionResolver.getAccountId();
-        String ruleArn = AwsArnUtils.Arn.of("ses", region, account,
+        String ruleArn = ruleArn(ruleSetName, rule, region);
+        String prefix = action.property("ObjectKeyPrefix");
+        String objectArn = S3ResourceArns.object(regionResolver.partitionForRegion(region), bucketName,
+                (prefix == null ? "" : prefix) + SETUP_NOTIFICATION_KEY);
+        if (!serviceAccess.granted(IamAuthorizedActions.grantedFor("ses", "S3Action", "s3"), objectArn, ruleArn,
+                account)) {
+            return false;
+        }
+        String keyArn = action.property("KmsKeyArn");
+        return keyArn == null || keyArn.isEmpty() || serviceAccess.mayStoreWithKey(keyArn, account, region,
+                IamAuthorizedActions.grantedFor("ses", "S3Action", "kms"), ruleArn, account);
+    }
+
+    /** The ARN SES names {@code rule} by as {@code aws:SourceArn}, in the rule's account. */
+    private String ruleArn(String ruleSetName, ReceiptRule rule, String region) {
+        return AwsArnUtils.Arn.of("ses", region, regionResolver.getAccountId(),
                 "receipt-rule-set/" + ruleSetName + ":receipt-rule/" + rule.getName()).toString();
-        List<String> actions = IamAuthorizedActions.grantedTo("ses", "sns");
-        return !actions.isEmpty() && actions.stream().allMatch(action ->
-                serviceCallAuthorizer.authorize("ses", action, topicArn, ruleArn, account) == Decision.ALLOW);
     }
 
     private static void applyRuleDefaults(ReceiptRule rule) {
