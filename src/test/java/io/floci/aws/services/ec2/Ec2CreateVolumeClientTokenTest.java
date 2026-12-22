@@ -121,14 +121,36 @@ class Ec2CreateVolumeClientTokenTest {
         assertEquals(Stream.of(source, stored).sorted().toList(), describedVolumeIds());
     }
 
-    /** A size below 1 GiB is refused without a snapshot, and a negative one with one too, as AWS refuses them. */
+    /**
+     * A size outside its volume type's range is refused without a snapshot, and a negative one with one too, with
+     * AWS's messages (each measured by dry run). Type names match ignoring case, and the messages name them in lower
+     * case; a negative size is refused before an unknown type.
+     */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "0  | gp3 | false | The volume size is invalid for gp3 volumes: 0 GiB. gp3 volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
-            "0  |     | false | The volume size is invalid for gp2 volumes: 0 GiB. gp2 volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
-            "-1 | gp3 | false | Value (-1) for parameter size is invalid. Value must be a positive integer.",
-            "-1 | gp3 | true  | Value (-1) for parameter size is invalid. Value must be a positive integer."})
-    void aVolumeSizeBelowOneGibIsRefused(String size, String volumeType, boolean fromSnapshot, String message) {
+            "0     | gp3      | false | The volume size is invalid for gp3 volumes: 0 GiB. gp3 volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
+            "0     |          | false | The volume size is invalid for gp2 volumes: 0 GiB. gp2 volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
+            "3     | io1      | false | The volume size is invalid for io1 volumes: 3 GiB. io1 volumes must be at least 4 GiB in size. Please specify a volume size above the minimum limit.",
+            "3     | io2      | false | The volume size is invalid for io2 volumes: 3 GiB. io2 volumes must be at least 4 GiB in size. Please specify a volume size above the minimum limit.",
+            "124   | st1      | false | The volume size is invalid for st1 volumes: 124 GiB. st1 volumes must be at least 125 GiB in size. Please specify a volume size above the minimum limit.",
+            "0     | sc1      | false | The volume size is invalid for sc1 volumes: 0 GiB. sc1 volumes must be at least 125 GiB in size. Please specify a volume size above the minimum limit.",
+            "16385 |          | false | Volume of 16385GiB is too large for volume type gp2; maximum is 16384GiB",
+            "65537 | gp3      | false | Volume of 65537GiB is too large for volume type gp3; maximum is 65536GiB",
+            "16385 | io1      | false | Volume of 16385GiB is too large for volume type io1; maximum is 16384GiB",
+            "65537 | io2      | false | Volume of 65537GiB is too large for volume type io2; maximum is 65536GiB",
+            "16385 | st1      | false | Volume of 16385GiB is too large for volume type st1; maximum is 16384GiB",
+            "16385 | sc1      | false | Volume of 16385GiB is too large for volume type sc1; maximum is 16384GiB",
+            "1025  | standard | false | Volume of 1025GiB is too large for volume type standard; maximum is 1024GiB",
+            "0     | gp3a     | false | The volume size is invalid for gp3a volumes: 0 GiB. gp3a volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
+            "65537 | gp3a     | false | Volume of 65537GiB is too large for volume type gp3a; maximum is 65536GiB",
+            "3     | io2a     | false | The volume size is invalid for io2a volumes: 3 GiB. io2a volumes must be at least 4 GiB in size. Please specify a volume size above the minimum limit.",
+            "65537 | io2a     | false | Volume of 65537GiB is too large for volume type io2a; maximum is 65536GiB",
+            "0     | ST1      | false | The volume size is invalid for st1 volumes: 0 GiB. st1 volumes must be at least 125 GiB in size. Please specify a volume size above the minimum limit.",
+            "16385 | Gp2      | false | Volume of 16385GiB is too large for volume type gp2; maximum is 16384GiB",
+            "-1    | gp9      | false | Value (-1) for parameter size is invalid. Value must be a positive integer.",
+            "-1    | gp3      | false | Value (-1) for parameter size is invalid. Value must be a positive integer.",
+            "-1    | gp3      | true  | Value (-1) for parameter size is invalid. Value must be a positive integer."})
+    void aVolumeSizeOutsideItsTypesRangeIsRefused(String size, String volumeType, boolean fromSnapshot, String message) {
         List<String> params = new ArrayList<>(List.of("AvailabilityZone", "us-east-1a", "Size", size, "DryRun", "true"));
         if (volumeType != null) {
             params.addAll(List.of("VolumeType", volumeType));
@@ -139,6 +161,106 @@ class Ec2CreateVolumeClientTokenTest {
         }
 
         assertError(send(handler, "CreateVolume", params.toArray(String[]::new)), "InvalidParameterValue", message);
+    }
+
+    /**
+     * An unknown volume type is refused with CreateVolume's own error, before a missing or out-of-range size, a dry run
+     * and the real call alike, and makes no volume (measured by dry run).
+     */
+    @ParameterizedTest
+    @CsvSource({"10, true", "10, false", "0, true", "0, false", ", true", ", false"})
+    void aVolumeOfAnUnknownTypeIsRefused(String size, String dryRun) {
+        List<String> params = new ArrayList<>(List.of("AvailabilityZone", "us-east-1a", "VolumeType", "gp9",
+                "DryRun", dryRun));
+        if (size != null) {
+            params.addAll(List.of("Size", size));
+        }
+
+        assertError(send(handler, "CreateVolume", params.toArray(String[]::new)), "UnknownVolumeType",
+                "Unsupported volume type 'gp9' for volume creation.");
+        assertEquals(List.of(), describedVolumeIds());
+    }
+
+    /** From a snapshot too, an unknown volume type is refused with CreateVolume's own error (measured by dry run). */
+    @Test
+    void aVolumeFromASnapshotOfAnUnknownTypeIsRefused() {
+        String source = volumeId(createVolume(null, "us-east-1a", "8", "source"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
+                "VolumeType", "gp9"), "UnknownVolumeType", "Unsupported volume type 'gp9' for volume creation.");
+        assertEquals(List.of(source), describedVolumeIds());
+    }
+
+    /**
+     * A snapshot RegisterImage recorded without a size gives its volume the default 8 GiB, and the range applies to
+     * those 8 GiB, a dry run and the real call alike.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "false"})
+    void aVolumeFromAnUnsizedSnapshotIsHeldToItsTypesRangeAtTheDefaultSize(String dryRun) {
+        String snapshot = "snap-0123456789abcdef1";
+        ok(handler, "RegisterImage", "Name", "unsized-root", "RootDeviceName", "/dev/xvda",
+                "BlockDeviceMapping.1.DeviceName", "/dev/xvda", "BlockDeviceMapping.1.Ebs.SnapshotId", snapshot);
+
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
+                "VolumeType", "st1", "DryRun", dryRun), "InvalidParameterValue",
+                "The volume size is invalid for st1 volumes: 8 GiB. st1 volumes must be at least 125 GiB in size. "
+                        + "Please specify a volume size above the minimum limit.");
+        assertEquals(List.of(), describedVolumeIds());
+    }
+
+    /** Each volume type's smallest and largest size are accepted (measured by dry run). */
+    @ParameterizedTest
+    @CsvSource({"gp2, 1", "gp2, 16384", "gp3, 1", "gp3, 65536", "io1, 4", "io1, 16384", "io2, 4", "io2, 65536",
+            "st1, 125", "st1, 16384", "sc1, 125", "sc1, 16384", "standard, 1", "standard, 1024",
+            "gp3a, 1", "gp3a, 65536", "io2a, 4", "io2a, 65536", "GP3A, 1"})
+    void aVolumeTypesSmallestAndLargestSizeAreAccepted(String volumeType, String size) {
+        Response answer = send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "VolumeType", volumeType,
+                "Size", size, "DryRun", "true");
+
+        String body = String.valueOf(answer.getEntity());
+        assertEquals(412, answer.getStatus(), body);
+        assertEquals("DryRunOperation", XmlParser.extractFirst(body, "Code", null), body);
+    }
+
+    /**
+     * From a snapshot, the range applies to the size the volume gets, the snapshot's when the request asks less or
+     * nothing: from an 8 GiB snapshot an st1 volume is refused for its 8 GiB, an io1 one asking 3 GiB gets 8 (each
+     * measured by dry run), a dry run and the real call alike.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "st1      |       | The volume size is invalid for st1 volumes: 8 GiB. st1 volumes must be at least 125 GiB in size. Please specify a volume size above the minimum limit.",
+            "st1      | 0     | The volume size is invalid for st1 volumes: 8 GiB. st1 volumes must be at least 125 GiB in size. Please specify a volume size above the minimum limit.",
+            "sc1      | 100   | The volume size is invalid for sc1 volumes: 100 GiB. sc1 volumes must be at least 125 GiB in size. Please specify a volume size above the minimum limit.",
+            "gp2      | 16385 | Volume of 16385GiB is too large for volume type gp2; maximum is 16384GiB",
+            "standard | 1025  | Volume of 1025GiB is too large for volume type standard; maximum is 1024GiB"})
+    void aVolumeFromASnapshotOutsideItsTypesRangeIsRefused(String volumeType, String size, String message) {
+        String source = volumeId(createVolume(null, "us-east-1a", "8", "source"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+        for (String dryRun : List.of("true", "false")) {
+            List<String> params = new ArrayList<>(List.of("AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
+                    "VolumeType", volumeType, "DryRun", dryRun));
+            if (size != null) {
+                params.addAll(List.of("Size", size));
+            }
+
+            assertError(send(handler, "CreateVolume", params.toArray(String[]::new)), "InvalidParameterValue", message);
+        }
+        assertEquals(List.of(source), describedVolumeIds());
+    }
+
+    /** From a snapshot, a size under the type's minimum is accepted when the snapshot's lifts the volume to it. */
+    @Test
+    void aVolumeFromASnapshotAskingLessThanItsTypesMinimumGetsTheSnapshotsSize() {
+        String source = volumeId(createVolume(null, "us-east-1a", "8", "source"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+
+        String volume = ok(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
+                "VolumeType", "io1", "Iops", "100", "Size", "3");
+
+        assertEquals("8", XmlParser.extractFirst(volume, "size", null));
     }
 
     /** With a snapshot, a size of 0 counts as unset: the volume takes the snapshot's size (measured). */
