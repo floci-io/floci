@@ -63,10 +63,16 @@ final class PostgresChangeValues {
         int offset = Integer.parseInt(time.group("hours")) * 3600
                 + (time.group("minutes") == null ? 0 : Integer.parseInt(time.group("minutes")) * 60)
                 + (time.group("seconds") == null ? 0 : Integer.parseInt(time.group("seconds")));
-        LocalTime local = LocalTime.parse(time.group("time") + (time.group("fraction") == null ? ""
-                : time.group("fraction")));
+        String clock = time.group("time");
+        // PostgreSQL accepts 24:00:00 as the end of the day, which LocalTime does not.
+        boolean endOfDay = clock.startsWith("24:");
+        LocalTime local = LocalTime.parse((endOfDay ? "00" + clock.substring(2) : clock)
+                + (time.group("fraction") == null ? "" : time.group("fraction")));
         // A positive offset is ahead of UTC, so UTC is that much earlier.
         int east = "+".equals(time.group("sign")) ? offset : -offset;
+        if (endOfDay && east == 0) {
+            return "24:00:00";
+        }
         return TIME.format(local.minusSeconds(east));
     }
 

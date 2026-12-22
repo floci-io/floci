@@ -628,6 +628,11 @@ public class DmsTaskRunner {
         }
 
         @Override
+        public boolean fullLoadDone() {
+            return submission.fullLoadDone();
+        }
+
+        @Override
         public boolean resumed() {
             return submission.resumed();
         }

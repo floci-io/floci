@@ -21,6 +21,12 @@ class PostgresChangeValuesTest {
     }
 
     @Test
+    void timetzAtTheEndOfTheDayIsKept() {
+        assertEquals("24:00:00", staged("timetz", "24:00:00+00"));
+        assertEquals("18:30:00", staged("timetz", "24:00:00+05:30"));
+    }
+
+    @Test
     void anyOtherTypeKeepsItsText() {
         assertEquals("42", staged("int4", "42"));
         assertEquals("true", staged("bool", "t"));

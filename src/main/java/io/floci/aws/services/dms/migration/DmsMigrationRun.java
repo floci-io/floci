@@ -71,6 +71,11 @@ public interface DmsMigrationRun {
     /** The checkpoint an earlier run recorded, or {@code null} when none applied a change. */
     String recoveryCheckpoint();
 
+    /** The full load of the task finished in an earlier run, so a lost slot means lost changes. */
+    default boolean fullLoadDone() {
+        return false;
+    }
+
     /** Where the source resumes replicating changes after the last batch applied: the task's recovery checkpoint. */
     void checkpoint(String checkpoint);
 

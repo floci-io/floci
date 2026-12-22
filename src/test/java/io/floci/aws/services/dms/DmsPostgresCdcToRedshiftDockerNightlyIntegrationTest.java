@@ -152,7 +152,7 @@ class DmsPostgresCdcToRedshiftDockerNightlyIntegrationTest {
 
     private void awaitTargetRows(List<String> expected) {
         Awaitility.await().atMost(Duration.ofSeconds(90)).pollInterval(Duration.ofMillis(500))
-                .untilAsserted(() -> assertEquals(expected, fixture.queryTarget(ORDERS_SQL)));
+                .ignoreExceptions().untilAsserted(() -> assertEquals(expected, fixture.queryTarget(ORDERS_SQL)));
     }
 
     private void executeSource(String... statements) throws SQLException {

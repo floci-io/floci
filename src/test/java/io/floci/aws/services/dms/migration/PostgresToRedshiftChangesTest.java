@@ -178,6 +178,15 @@ class PostgresToRedshiftChangesTest {
     }
 
     @Test
+    void aResumedRunWhoseFullLoadFinishedFailsWithoutItsSlotEvenBeforeAnyCheckpoint() {
+        run.resumed = true;
+        run.fullLoadDone = true;
+
+        assertThrows(IllegalStateException.class, this::open);
+        assertFalse(ran("pg_create_logical_replication_slot"));
+    }
+
+    @Test
     void aSourceThatDoesNotDecodeLogicallyFails() {
         walLevel = "replica";
 
