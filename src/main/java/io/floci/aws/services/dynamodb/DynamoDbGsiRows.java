@@ -40,8 +40,8 @@ final class DynamoDbGsiRows {
         }
     }
 
-    /** The rows of a page and the one after them, null at the end of the range. */
-    record Page(List<Row> rows, Row next, boolean nextMatches) {
+    /** The rows of a page, their size, and the row after them, null at the end of the range. */
+    record Page(List<Row> rows, int bytes, Row next, boolean nextMatches) {
     }
 
     private final DynamoDbAccessPath accessPath;
@@ -86,20 +86,20 @@ final class DynamoDbGsiRows {
      * The rows that match a key condition follow {@code from} without a gap, so the first other row ends the read.
      */
     Page read(Row from, Row to, boolean forward, Predicate<JsonNode> matches, ToIntFunction<JsonNode> sizeOf,
-              int maxRows, long maxBytes) {
+              int maxRows, int maxBytes) {
         List<Row> page = new ArrayList<>();
-        long bytes = 0;
+        int bytes = 0;
         NavigableSet<Row> range = forward ? rows.subSet(from, false, to, false)
                 : rows.subSet(to, false, from, false).descendingSet();
         for (Row row : range) {
             boolean matched = matches.test(row.item());
             if (!matched || maxRows <= page.size() || maxBytes <= bytes) {
-                return new Page(page, row, matched);
+                return new Page(page, bytes, row, matched);
             }
             page.add(row);
             bytes += sizeOf.applyAsInt(row.item());
         }
-        return new Page(page, null, false);
+        return new Page(page, bytes, null, false);
     }
 
     private Row row(JsonNode item, String itemKey, int side) {

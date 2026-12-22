@@ -65,7 +65,6 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
@@ -2321,33 +2320,20 @@ public class DynamoDbService {
         DynamoDbGsiRows.Row start = keyRangeStart(hash, accessPath, keyConditions, keyConditionExpression,
                 exprAttrNames, exprAttrValues, forward);
         DynamoDbGsiRows.Row end = DynamoDbGsiRows.Row.position(hash, JsonNodeFactory.instance.objectNode(), !forward);
-        Predicate<JsonNode> matches;
-        if (keyConditionExpression != null) {
-            ExpressionEvaluator.Expr condition = ExpressionEvaluator.parse(keyConditionExpression);
-            matches = item -> ExpressionEvaluator.evaluate(condition, item, exprAttrNames, exprAttrValues);
-        } else {
-            matches = item -> keyConditions.properties().stream().allMatch(condition ->
-                    matchesKeyCondition(item.get(condition.getKey()), condition.getValue()));
-        }
+        Predicate<JsonNode> matches =
+                keyConditionMatcher(keyConditions, keyConditionExpression, exprAttrNames, exprAttrValues);
         DynamoDbGsiRows.Page page = readIndex(items, table, accessPath, index -> index.read(
                 exclusiveStartKey == null ? start : index.after(exclusiveStartKey, forward), end, forward, matches,
                 item -> readItemSize(item, accessPath, table),
                 limit != null && limit > 0 ? limit : Integer.MAX_VALUE, maxBytes));
 
         List<JsonNode> read = page.rows().stream().map(DynamoDbGsiRows.Row::item).toList();
-        int bytes = 0;
-        long billedBytes = 0;
-        for (JsonNode item : read) {
-            int size = readItemSize(item, accessPath, table);
-            bytes += size;
-            billedBytes += billedReadSize(item, accessPath, table, size);
-        }
         // A page that ends on the last match has no cursor when the partition holds a row after it.
-        boolean full = (limit != null && limit > 0 && limit <= read.size()) || maxBytes <= bytes;
+        boolean full = (limit != null && limit > 0 && limit <= read.size()) || maxBytes <= page.bytes();
         JsonNode lastEvaluatedKey = full && !read.isEmpty() && (page.next() == null || page.nextMatches())
                 ? buildKeyNode(table, read.getLast(), accessPath) : null;
         return new QueryResult(filtered(read, filterExpression, exprAttrNames, exprAttrValues), read.size(),
-                billedBytes, lastEvaluatedKey, bytes, List.of());
+                page.bytes(), lastEvaluatedKey, page.bytes(), List.of());
     }
 
     private static <T> T readIndex(DynamoDbTableItems items, TableDefinition table, DynamoDbAccessPath accessPath,
@@ -5478,10 +5464,8 @@ public class DynamoDbService {
             case "NOT_NULL" -> attrValue != null;
             case "BEGINS_WITH" -> {
                 if (attrValue != null && compareAttr != null && attrValue.has("B") && compareAttr.has("B")) {
-                    byte[] bytes = DynamoDbKeyHash.bytesOf(attrValue);
-                    byte[] prefix = DynamoDbKeyHash.bytesOf(compareAttr);
-                    yield prefix.length <= bytes.length
-                            && Arrays.equals(bytes, 0, prefix.length, prefix, 0, prefix.length);
+                    yield ExpressionEvaluator.startsWith(
+                            DynamoDbKeyHash.bytesOf(attrValue), DynamoDbKeyHash.bytesOf(compareAttr));
                 }
                 yield actual != null && compareValue != null && actual.startsWith(compareValue);
             }
@@ -5541,15 +5525,21 @@ public class DynamoDbService {
         }
         DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
 
-        boolean withinBounds = keyConditionExpression != null
-                ? ExpressionEvaluator.matches(keyConditionExpression, exclusiveStartKey,
-                        expressionAttrNames, expressionAttrValues)
-                : keyConditions.properties().stream().allMatch(entry ->
-                        matchesKeyCondition(exclusiveStartKey.get(entry.getKey()), entry.getValue()));
-        if (!withinBounds) {
+        if (!keyConditionMatcher(keyConditions, keyConditionExpression, expressionAttrNames, expressionAttrValues)
+                .test(exclusiveStartKey)) {
             throw new AwsException("ValidationException",
                     "The provided starting key is outside query boundaries based on provided condition", 400);
         }
+    }
+
+    private Predicate<JsonNode> keyConditionMatcher(JsonNode keyConditions, String keyConditionExpression,
+                                                    JsonNode exprAttrNames, JsonNode exprAttrValues) {
+        if (keyConditionExpression != null) {
+            ExpressionEvaluator.Expr condition = ExpressionEvaluator.parse(keyConditionExpression);
+            return item -> ExpressionEvaluator.evaluate(condition, item, exprAttrNames, exprAttrValues);
+        }
+        return item -> keyConditions.properties().stream().allMatch(condition ->
+                matchesKeyCondition(item.get(condition.getKey()), condition.getValue()));
     }
 
     private Collection<JsonNode> queryCandidates(DynamoDbTableItems items,

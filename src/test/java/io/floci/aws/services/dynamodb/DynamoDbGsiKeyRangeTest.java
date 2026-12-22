@@ -184,7 +184,7 @@ class DynamoDbGsiKeyRangeTest {
                     item -> {
                         evaluated.incrementAndGet();
                         return ExpressionEvaluator.evaluate(parsed, item, null, values);
-                    }, item -> 1, 10, Long.MAX_VALUE);
+                    }, item -> 1, 10, Integer.MAX_VALUE);
 
             String expected = direction ? forward : backward;
             if (bound != null) {
