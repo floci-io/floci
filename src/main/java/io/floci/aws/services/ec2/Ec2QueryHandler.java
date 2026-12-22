@@ -7596,7 +7596,7 @@ public class Ec2QueryHandler {
         String availabilityZone = p.getFirst("AvailabilityZone");
         String volumeType = p.getFirst("VolumeType");
         String sizeStr = p.getFirst("Size");
-        // Unset is 0: a volume from a snapshot then takes the snapshot's size, any other the default.
+        // Unset is 0: a volume from a snapshot then takes the snapshot's size; any other is refused below.
         int size = sizeStr != null ? Integer.parseInt(sizeStr) : 0;
         String encryptedStr = p.getFirst("Encrypted");
         // Unset is null: only an explicit false is refused for an encrypted snapshot.
@@ -7616,6 +7616,10 @@ public class Ec2QueryHandler {
         String snapshotId = p.getFirst("SnapshotId");
         String kmsKeyId = p.getFirst("KmsKeyId");
 
+        if (sizeStr == null && (snapshotId == null || snapshotId.isBlank())) {
+            // A volume needs a size or a snapshot to take one from; AWS doesn't default one (measured).
+            throw new AwsException("MissingParameter", "The request must contain the parameter size/snapshot", 400);
+        }
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
         if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
             // A dry run naming a snapshot the Region does not hold keeps the real call's error (measured); the real

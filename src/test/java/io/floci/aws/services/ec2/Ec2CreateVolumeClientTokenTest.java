@@ -110,12 +110,23 @@ class Ec2CreateVolumeClientTokenTest {
      */
     @Test
     void aRetryWithoutASizeMatchesAVolumeStoredWhenItsSizeWasSentAs8() {
-        String stored = service.createVolume(REGION, "us-east-1a", "gp3", 8, false, null, 0, null, null, List.of(),
+        String source = volumeId(createVolume(null, "us-east-1a", "3", "source"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+        String stored = service.createVolume(REGION, "us-east-1a", "gp3", 8, false, null, 0, null, snapshot, List.of(),
                 TOKEN).getVolumeId();
 
         assertEquals(stored, volumeId(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a",
-                "VolumeType", "gp3", "ClientToken", TOKEN)));
-        assertEquals(List.of(stored), describedVolumeIds());
+                "VolumeType", "gp3", "SnapshotId", snapshot, "ClientToken", TOKEN)));
+        assertEquals(Stream.of(source, stored).sorted().toList(), describedVolumeIds());
+    }
+
+    /** A volume needs a size or a snapshot: AWS refuses a request with neither, a dry run too, and makes none. */
+    @ParameterizedTest
+    @ValueSource(strings = {"false", "true"})
+    void aVolumeWithNeitherASizeNorASnapshotIsRefused(String dryRun) {
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "VolumeType", "gp3",
+                "DryRun", dryRun), "MissingParameter", "The request must contain the parameter size/snapshot");
+        assertEquals(List.of(), describedVolumeIds());
     }
 
     /** The guide exempts the Availability Zone from the mismatch check: the token is zonal. */
