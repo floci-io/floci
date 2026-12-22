@@ -777,6 +777,21 @@ class RedpandaManagerTest {
         verify(portAllocator).release(54321);
     }
 
+    @Test
+    void aMonitoredClusterAlsoWaitsForItsNodeExporterImage() {
+        EmulatorConfig.MskServiceConfig msk = config.services().msk();
+        when(msk.nodeExporterImage()).thenReturn("prom/node-exporter:v1.13.1");
+        lenient().when(lifecycleManager.needsImagePull("prom/node-exporter:v1.13.1")).thenReturn(true);
+        MskCluster cluster = newCluster();
+        assertFalse(manager.needsImagePull(cluster));
+
+        cluster.setOpenMonitoring(MskBrokerAddressesTest.nodeExporterInBroker());
+
+        assertTrue(manager.needsImagePull(cluster));
+        manager.pullImages(cluster);
+        verify(lifecycleManager).pullImage("prom/node-exporter:v1.13.1");
+    }
+
     // Catches: a node exporter on its own network, where the broker's address does not reach it, on another port than
     // MSK's open monitoring serves it on, or labelled so it is taken for the broker.
     @Test

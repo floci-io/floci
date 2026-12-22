@@ -548,8 +548,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     /**
      * Ends a restore whose containers did not start: the ones that did go, the volumes stay, and the environment is
-     * {@code UNAVAILABLE}, for the next start to try again, or {@code CREATE_FAILED} while it was being created. One
-     * deleted meanwhile is removed.
+     * {@code UNAVAILABLE}, for the next start to try again. One that was still being created is {@code CREATE_FAILED},
+     * which is not tried again, so its volumes and secrets go too. One deleted meanwhile is removed.
      */
     private void failRestore(RestoringEnvironment restoring) {
         Environment environment = restoring.environment();
@@ -562,6 +562,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 environment.setStatus(restoring.creating()
                         ? EnvironmentStatus.CREATE_FAILED : EnvironmentStatus.UNAVAILABLE);
                 putEnvironment(environment);
+                if (restoring.creating()) {
+                    environmentManager.stopEnvironment(environment);
+                    runtimeStorage.deleteForAccount(restoring.accountId(), restoring.key());
+                }
             }
         }
         if (storedNow == EnvironmentStatus.DELETING) {
@@ -678,6 +682,9 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         if (config.services().mwaa().mock()) {
             environment.setStatus(EnvironmentStatus.AVAILABLE);
             environment.setWebserverUrl(buildWebserverUrl(config.services().mwaa().proxyBasePort()));
+        } else if (environmentManager.needsImagePull(version)) {
+            startAfterImagePull(environment, accountId, region);
+            return environment;
         } else {
             // proxyPort/provisioned tracked outside the try so the finally block below knows exactly
             // how far setup got, mirroring NeptuneService.createDbCluster's rollback shape: a partial
@@ -718,6 +725,34 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
         putEnvironment(environment);
         return environment;
+    }
+
+    /**
+     * Stores the environment as {@code CREATING} and starts its containers in the background, as downloading their
+     * images can outlast the caller's timeout, whose retry would then find the name taken. It starts as one whose
+     * create Floci did not live to finish does: a delete meanwhile finishes once that start is through, and one that
+     * does not start is {@code CREATE_FAILED}.
+     */
+    private void startAfterImagePull(Environment environment, String accountId, String region) {
+        String key = environmentKey(region, environment.getName());
+        try {
+            environmentManager.prepareNewEnvironment(environment);
+        } catch (RuntimeException e) {
+            LOG.errorv(e, "Failed to start MWAA environment {0}", environment.getName());
+            environment.setStatus(EnvironmentStatus.CREATE_FAILED);
+            rollbackFailedCreate(environment, -1);
+            putEnvironment(environment);
+            return;
+        }
+        RestoringEnvironment starting = new RestoringEnvironment(accountId, key, region, environment, true, false);
+        restoringEnvironments.add(starting.lockKey());
+        webTokensByEnvironment.put(environmentIdentity(environment), new ConcurrentHashMap<>());
+        putRuntime(environment);
+        putEnvironment(environment);
+        CompletableFuture.runAsync(() -> runRestore(starting), Thread::startVirtualThread).exceptionally(failure -> {
+            LOG.errorv(failure, "Could not start MWAA environment {0}", environment.getName());
+            return null;
+        });
     }
 
     /**

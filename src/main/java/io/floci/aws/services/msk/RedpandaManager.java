@@ -134,6 +134,29 @@ public class RedpandaManager {
         return lifecycleManager.isDockerReachable();
     }
 
+    /** Whether the cluster's first start downloads the broker's image, or its node exporter's when it runs one. */
+    public boolean needsImagePull(MskCluster cluster) {
+        return lifecycleManager.needsImagePull(config.services().msk().defaultImage())
+                || (MskBrokerAddresses.runsNodeExporter(cluster)
+                        && lifecycleManager.needsImagePull(config.services().msk().nodeExporterImage()));
+    }
+
+    /**
+     * Downloads the images the cluster's first start needs. A node exporter image that cannot be downloaded is only
+     * logged, as the cluster runs without its node exporter then.
+     */
+    public void pullImages(MskCluster cluster) {
+        lifecycleManager.pullImage(config.services().msk().defaultImage());
+        if (!MskBrokerAddresses.runsNodeExporter(cluster)) {
+            return;
+        }
+        try {
+            lifecycleManager.pullImage(config.services().msk().nodeExporterImage());
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not download the node exporter image of MSK cluster {0}", cluster.getClusterName());
+        }
+    }
+
     public void startContainer(MskCluster cluster) {
         String image = config.services().msk().defaultImage();
         LOG.infov("Starting Redpanda container for MSK cluster: {0} using image {1}", cluster.getClusterName(), image);

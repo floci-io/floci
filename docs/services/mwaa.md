@@ -41,6 +41,8 @@ adopt that environment; recreate it in the requested region instead.
 
 Once Airflow's unauthenticated `/health` endpoint (`/api/v2/monitor/health` on Airflow 3) reports `metadatabase`, `scheduler` and `triggerer`, and on Airflow 3 `dag_processor`, as `"healthy"`, the environment transitions to `AVAILABLE`. If the Postgres or Airflow container instead exits before that (a startup script or `airflow db migrate` failing partway through, or Postgres itself dying), the same poller detects the stopped container and transitions the environment to `CREATE_FAILED` rather than polling dead containers forever.
 
+When an environment's images are not on the Docker host yet, `CreateEnvironment` answers at once and Floci downloads them in the background. The environment is `CREATING` meanwhile, and `CREATE_FAILED` if they cannot be downloaded.
+
 If the Postgres or Airflow container of an `AVAILABLE` environment stops, for example when the Docker host runs out of memory, Floci starts both again on the volumes and secrets the environment kept. It reports `MAINTENANCE` meanwhile, then `AVAILABLE` on the same webserver URL (a new one if its port was taken meanwhile), or `UNAVAILABLE` if the containers do not come back.
 
 ### Web/CLI proxy
