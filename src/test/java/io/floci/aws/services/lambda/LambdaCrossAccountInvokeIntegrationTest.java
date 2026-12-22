@@ -222,8 +222,8 @@ class LambdaCrossAccountInvokeIntegrationTest {
     }
 
     /**
-     * A grant on an alias covers an invoke naming that alias by {@code Qualifier}, and not one naming
-     * {@code $LATEST}. Measured on AWS in one account (#11687).
+     * A grant on an alias covers an invoke naming that alias by {@code Qualifier}, by the function name, or by both
+     * alike, and not one naming {@code $LATEST}. Measured on AWS in one account (#11687, round 10 for both).
      */
     @Test
     void anAliasGrantCoversAnInvokeNamingTheAliasByQualifier() {
@@ -233,8 +233,35 @@ class LambdaCrossAccountInvokeIntegrationTest {
         String caller = grantedRoleSession(functionArn, "live");
 
         invoke(caller, name, "live").statusCode(200);
+        invoke(caller, name + ":live", "live").statusCode(200);
+        invoke(caller, functionArn + ":live", "live").statusCode(200);
         refused(invoke(caller, name, "$LATEST"), functionArn + ":$LATEST");
         refused(invoke(caller, name + ":$LATEST"), functionArn + ":$LATEST");
+    }
+
+    /**
+     * An explicit Deny on an alias refuses an invoke naming it by the function name, by {@code Qualifier} or by both,
+     * on the alias, while one naming {@code $LATEST} or the version is allowed. Measured on AWS in one account
+     * (#11687, round 10).
+     */
+    @Test
+    void aDenyOnAnAliasRefusesAnInvokeNamingItEitherWay() {
+        String name = "alias-deny-" + suffix();
+        String functionArn = createFunction(OWNER, name);
+        publishVersionAndAlias(OWNER, name, "live");
+        String role = "alias-denied-" + suffix();
+        createRole(OWNER, role, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"},
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s:live"}]}""".formatted(functionArn));
+        String caller = assumeRole(OWNER, role);
+
+        invoke(caller, name).statusCode(200);
+        deniedExplicitly(invoke(caller, name + ":live"), functionArn + ":live");
+        deniedExplicitly(invoke(caller, name, "live"), functionArn + ":live");
+        deniedExplicitly(invoke(caller, name + ":live", "live"), functionArn + ":live");
+        invoke(caller, name, "$LATEST").statusCode(200);
+        invoke(caller, name, "1").statusCode(200);
     }
 
     /**
@@ -420,6 +447,12 @@ class LambdaCrossAccountInvokeIntegrationTest {
         response.statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
                 .body("message", containsString("on resource: " + resource + " "));
+    }
+
+    /** AWS's refusal under an explicit Deny, naming the resource the invoke was checked on. */
+    private static void deniedExplicitly(ValidatableResponse response, String resource) {
+        refused(response, resource);
+        response.body("message", containsString("with an explicit deny in an identity-based policy"));
     }
 
     private String createFunction(String account, String name) {

@@ -2487,6 +2487,27 @@ class ResourceArnBuilderTest {
                 "/2021-11-15/functions/my-function/response-streaming-invocations", "InvokeWithResponseStream"));
     }
 
+    /**
+     * A function name that already names a version or alias is checked on it, whatever {@code Qualifier} gives. AWS
+     * checks a name and a {@code Qualifier} that agree once, on the alias (#11687, round 10). A pair that disagrees is
+     * checked on the name's, as on {@code main}, and the handler then refuses it with 400; AWS refuses it with that
+     * 400 before authorizing.
+     */
+    @Test
+    void aQualifierPastOneInTheNameIsCheckedOnTheName() {
+        for (String operation : List.of("Invoke", "InvokeWithResponseStream")) {
+            String path = operation.equals("Invoke") ? "/2015-03-31/functions/%s/invocations"
+                    : "/2021-11-15/functions/%s/response-streaming-invocations";
+            for (String name : List.of("my-function:live", FUNCTION + ":live")) {
+                for (String qualifier : List.of("live", "1")) {
+                    queryParams.putSingle("Qualifier", qualifier);
+                    assertEquals(List.of(FUNCTION + ":live"), lambda("POST", path.formatted(name), operation),
+                            operation + " " + name + " Qualifier=" + qualifier);
+                }
+            }
+        }
+    }
+
     /** Provisioned concurrency acts on the alias or version its Qualifier names, of the function it names. */
     @Test
     void provisionedConcurrencyActsOnTheVersionOrAliasItsQualifierNames() {
