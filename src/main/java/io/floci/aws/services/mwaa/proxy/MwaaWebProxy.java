@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -246,18 +247,33 @@ public class MwaaWebProxy {
      */
     private Future<List<String>> signInToAirflow(AirflowCall call) {
         return call.open(backendRequest(HttpMethod.GET, AIRFLOW_LOGIN_PATH))
-                .compose(HttpClientRequest::send)
-                .compose(loginPage -> loginPage.body().compose(body -> call.open(backendRequest(HttpMethod.POST,
-                                AIRFLOW_LOGIN_PATH))
+                .compose(get -> send(get, null, loginPage -> loginPage.body()
+                        .map(body -> Map.entry(loginPage, body.toString(StandardCharsets.UTF_8)))))
+                .compose(loginPage -> call.open(backendRequest(HttpMethod.POST, AIRFLOW_LOGIN_PATH))
                         .compose(post -> {
-                            String cookie = sessionCookie(loginPage.cookies());
+                            String cookie = sessionCookie(loginPage.getKey().cookies());
                             if (cookie != null) {
                                 post.putHeader("Cookie", cookie);
                             }
                             post.putHeader("Content-Type", "application/x-www-form-urlencoded");
-                            return post.send(loginForm(csrfToken(body.toString(StandardCharsets.UTF_8)), airflowAccount));
-                        })))
-                .compose(response -> response.body().compose(ignored -> signedInCookies(response)));
+                            return send(post, loginForm(csrfToken(loginPage.getValue()), airflowAccount),
+                                    response -> response.body().compose(ignored -> signedInCookies(response)));
+                        }));
+    }
+
+    /**
+     * Sends the request with its reader already in place. A response's body is lost to a reader attached after it
+     * arrives, which a caller off the event loop can be too late for.
+     */
+    private static <T> Future<T> send(HttpClientRequest request, Buffer body,
+                                      Function<HttpClientResponse, Future<T>> reader) {
+        Future<T> answer = request.response().compose(reader);
+        if (body == null) {
+            request.end();
+        } else {
+            request.end(body);
+        }
+        return answer;
     }
 
     /** An API token for the admin account, from the endpoint Airflow 3's Flask-AppBuilder auth manager serves. */
@@ -266,16 +282,15 @@ public class MwaaWebProxy {
                 .put("username", airflowAccount.username())
                 .put("password", airflowAccount.password());
         return call.open(backendRequest(HttpMethod.POST, AIRFLOW_TOKEN_PATH))
-                .compose(request -> request.putHeader("Content-Type", "application/json")
-                        .send(Buffer.buffer(credentials.toString())))
-                .compose(response -> response.body().compose(body -> {
+                .compose(request -> send(request.putHeader("Content-Type", "application/json"),
+                        Buffer.buffer(credentials.toString()), response -> response.body().compose(body -> {
                     String token = response.statusCode() == 201
                             ? JSON.readTree(body.getBytes()).path("access_token").asString("") : "";
                     return token.isEmpty()
                             ? Future.failedFuture("Airflow did not accept the environment's admin sign-in (HTTP "
                                     + response.statusCode() + ")")
                             : Future.succeededFuture(token);
-                }));
+                })));
     }
 
     /**
@@ -302,14 +317,14 @@ public class MwaaWebProxy {
                         .compose(backend -> {
                             backend.putHeader(credentials.getKey(), credentials.getValue())
                                     .putHeader("Accept", "application/json");
-                            if (isAbsent(request.body())) {
-                                return backend.send();
+                            Buffer body = null;
+                            if (!isAbsent(request.body())) {
+                                backend.putHeader("Content-Type", "application/json");
+                                body = Buffer.buffer(request.body().toString());
                             }
-                            return backend.putHeader("Content-Type", "application/json")
-                                    .send(Buffer.buffer(request.body().toString()));
-                        }))
-                .compose(response -> limitedBody(response)
-                        .map(body -> new AirflowRestResponse(response.statusCode(), jsonOf(body))));
+                            return send(backend, body, response -> limitedBody(response)
+                                    .map(answered -> new AirflowRestResponse(response.statusCode(), jsonOf(answered))));
+                        }));
         try {
             return answer.toCompletionStage().toCompletableFuture()
                     .get(restApiTimeout.toMillis(), TimeUnit.MILLISECONDS);
