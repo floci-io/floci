@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 /**
  * Reads the object key a request names from its path as it arrived. JAX-RS collapses consecutive
@@ -27,11 +28,20 @@ public final class S3ObjectKeys {
             rawKey = rawPath.substring(1);
         } else {
             String bucketPrefix = "/" + bucket + "/";
-            int prefixIndex = rawPath.indexOf(bucketPrefix);
-            if (prefixIndex < 0) {
-                return null;
+            if (rawPath.startsWith(bucketPrefix)) {
+                rawKey = rawPath.substring(bucketPrefix.length());
+            } else {
+                String apRawKey = extractAccessPointRawKey(rawPath);
+                if (apRawKey != null) {
+                    rawKey = apRawKey;
+                } else {
+                    int prefixIndex = rawPath.indexOf(bucketPrefix);
+                    if (prefixIndex < 0) {
+                        return null;
+                    }
+                    rawKey = rawPath.substring(prefixIndex + bucketPrefix.length());
+                }
             }
-            rawKey = rawPath.substring(prefixIndex + bucketPrefix.length());
         }
         try {
             return decodePath(rawKey);
@@ -39,6 +49,53 @@ public final class S3ObjectKeys {
             // A malformed escape names no key; S3Controller refuses the request as BadRequest.
             return null;
         }
+    }
+
+    /**
+     * Extracts the raw object key from a path-style access point request ({@code /<alias>/<key>}
+     * or {@code /<access-point-arn>/[object/]<key>}) without searching inside the key for the
+     * resolved bucket name, preserving leading and repeated slashes.
+     */
+    private static String extractAccessPointRawKey(String rawPath) {
+        if (rawPath == null || rawPath.length() < 2 || rawPath.charAt(0) != '/') {
+            return null;
+        }
+        int firstSlash = rawPath.indexOf('/', 1);
+        if (firstSlash < 0) {
+            return null;
+        }
+        String firstSegment = rawPath.substring(1, firstSlash);
+        if (firstSegment.endsWith("-s3alias")) {
+            return rawPath.substring(firstSlash + 1);
+        }
+        String lower = rawPath.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("/arn:") && !lower.startsWith("/arn%3a")) {
+            return null;
+        }
+        String marker = ":accesspoint/";
+        int markerIdx = lower.indexOf(marker);
+        int afterMarker;
+        if (markerIdx >= 0) {
+            afterMarker = markerIdx + marker.length();
+        } else {
+            String encodedMarker = "%3aaccesspoint%2f";
+            markerIdx = lower.indexOf(encodedMarker);
+            if (markerIdx >= 0) {
+                afterMarker = markerIdx + encodedMarker.length();
+            } else {
+                String mixedMarker = ":accesspoint%2f";
+                markerIdx = lower.indexOf(mixedMarker);
+                if (markerIdx < 0) {
+                    return null;
+                }
+                afterMarker = markerIdx + mixedMarker.length();
+            }
+        }
+        int keySlash = rawPath.indexOf('/', afterMarker);
+        if (keySlash < 0) {
+            return null;
+        }
+        return rawPath.substring(keySlash + 1);
     }
 
     /**

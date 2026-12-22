@@ -55,6 +55,7 @@ import io.floci.aws.services.s3.model.Part;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
+import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.aws.services.s3.model.S3Checksum;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.TopicNotification;
@@ -3746,8 +3747,11 @@ public class S3Controller {
                                       ObjectLockHeaders lock) {
         String copyWebsiteRedirectLocation = S3Service.validatedWebsiteRedirectLocation(
                 httpHeaders.getHeaderString("x-amz-website-redirect-location"));
-        CopySourceRef sourceObject = parseCopySource(copySource);
+        ResolvedCopySource resolvedSource = resolveCopySource(copySource);
+        CopySourceRef sourceObject = resolvedSource.ref();
         String sourceBucket = sourceObject.bucket();
+        S3AccessPoint sourceAp = resolvedSource.sourceAccessPoint();
+        String sourceApArn = sourceAp != null ? sourceAp.arn() : null;
         // The AWS SDK (and real S3) marshal the copy annotation directive as
         // x-amz-object-annotation-directive, which the API reference says a presigned URL may send as a query
         // parameter instead; the user guide also names x-amz-annotation-directive, so it is accepted too.
@@ -3763,13 +3767,17 @@ public class S3Controller {
             throw new AwsException("InvalidRequest",
                     "x-amz-annotation-directive must be COPY or EXCLUDE.", 400);
         }
-        authorizeCopySourceRead(httpHeaders, uriInfo, "s3:CopyObject", sourceObject, authorization);
-        authorizeCopiedTags(httpHeaders, uriInfo, sourceObject, destBucket, destKey, authorization);
-        authorizeCopiedAnnotations(httpHeaders, uriInfo, sourceObject, destBucket, destKey, annotationDirective,
-                authorization);
+        withAccessPointContext(sourceApArn,
+                () -> authorizeCopySourceRead(httpHeaders, uriInfo, "s3:CopyObject", sourceObject, sourceAp,
+                        authorization));
+        authorizeCopiedTags(httpHeaders, uriInfo, sourceObject, sourceApArn, destBucket, destKey, authorization);
+        authorizeCopiedAnnotations(httpHeaders, uriInfo, sourceObject, sourceAp, destBucket, destKey,
+                annotationDirective, authorization);
         authorizeKmsKeys(httpHeaders, uriInfo, "s3:CopyObject",
-                () -> creationKmsKey(destBucket, destKey, httpHeaders::getHeaderString, sourceObject),
-                () -> s3Service.objectKmsKey(sourceBucket, sourceObject.objectKey(), sourceObject.versionId()));
+                () -> creationKmsKey(destBucket, destKey, httpHeaders::getHeaderString, sourceObject, sourceApArn),
+                () -> withAccessPointContext(sourceApArn,
+                        () -> s3Service.objectKmsKey(sourceBucket, sourceObject.objectKey(),
+                                sourceObject.versionId())));
         String copyContentEncoding = toPersistedContentEncoding(httpHeaders.getHeaderString("Content-Encoding"));
         String copyContentDisposition = httpHeaders.getHeaderString("Content-Disposition");
         String copyCacheControl = httpHeaders.getHeaderString("Cache-Control");
@@ -3816,7 +3824,8 @@ public class S3Controller {
                         .withLegalHoldStatus(lock.legalHoldStatus())
                         .withIfMatch(httpHeaders.getHeaderString("If-Match"))
                         .withIfNoneMatch(httpHeaders.getHeaderString("If-None-Match"))
-                        .withCopySourceConditions(copySourceConditions(httpHeaders)));
+                        .withCopySourceConditions(copySourceConditions(httpHeaders)),
+                sourceApArn);
         S3Object copy = copied.object();
         XmlBuilder xmlBuilder = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
@@ -3849,18 +3858,26 @@ public class S3Controller {
     private Response handleUploadPartCopy(String copySource, String destBucket, String destKey,
                                           String uploadId, int partNumber, HttpHeaders httpHeaders,
                                           UriInfo uriInfo, S3Service.RequestAuthorization authorization) {
-        CopySourceRef sourceObject = parseCopySource(copySource);
+        ResolvedCopySource resolvedSource = resolveCopySource(copySource);
+        CopySourceRef sourceObject = resolvedSource.ref();
         String sourceBucket = sourceObject.bucket();
-        authorizeCopySourceRead(httpHeaders, uriInfo, "s3:UploadPartCopy", sourceObject, authorization);
+        S3AccessPoint sourceAp = resolvedSource.sourceAccessPoint();
+        String sourceApArn = sourceAp != null ? sourceAp.arn() : null;
+        withAccessPointContext(sourceApArn,
+                () -> authorizeCopySourceRead(httpHeaders, uriInfo, "s3:UploadPartCopy", sourceObject, sourceAp,
+                        authorization));
         authorizeKmsKeys(httpHeaders, uriInfo, "s3:UploadPartCopy",
                 () -> s3Service.uploadKmsKey(destBucket, destKey, uploadId),
-                () -> s3Service.objectKmsKey(sourceBucket, sourceObject.objectKey(), sourceObject.versionId()));
+                () -> withAccessPointContext(sourceApArn,
+                        () -> s3Service.objectKmsKey(sourceBucket, sourceObject.objectKey(),
+                                sourceObject.versionId())));
         String copySourceRange = httpHeaders.getHeaderString("x-amz-copy-source-range");
         S3Service.CopiedPart copied = s3Service.uploadPartCopy(destBucket, destKey, uploadId, partNumber,
                 sourceBucket, sourceObject.objectKey(), sourceObject.versionId(), copySourceRange,
                 copySourceSseCustomerHeaders(httpHeaders),
                 sseCustomerHeaders(httpHeaders),
-                copySourceConditions(httpHeaders));
+                copySourceConditions(httpHeaders),
+                sourceApArn);
         Part part = copied.part();
         // The destination multipart upload's own SSE settings (captured at
         // CreateMultipartUpload), not anything from this request's headers.
@@ -5480,7 +5497,8 @@ public class S3Controller {
      * checked on it as well, as the source's version where the copy names one.
      */
     private void authorizeCopySourceRead(HttpHeaders httpHeaders, UriInfo uriInfo, String operation,
-                                         CopySourceRef source, S3Service.RequestAuthorization authorization) {
+                                         CopySourceRef source, S3AccessPoint sourceAp,
+                                         S3Service.RequestAuthorization authorization) {
         String read = IamAuthorizedActions.copySource("s3", operation.substring(operation.indexOf(':') + 1))
                 .orElseThrow(() -> new IllegalStateException("The IAM authorized action map gives " + operation
                         + " no read of its source"))
@@ -5495,7 +5513,7 @@ public class S3Controller {
         }
         String credential = iamCredential(httpHeaders, uriInfo);
         for (String action : actions) {
-            authorizeSourceIdentity(credential, source, action, authorization);
+            authorizeSourceIdentity(credential, source, sourceAp, action, authorization);
         }
         s3Service.authorizeCopySourceRead(source.bucket(), source.objectKey(), source.versionId(), read,
                 authorization);
@@ -5618,7 +5636,8 @@ public class S3Controller {
      * on and the request names a credential, the header's or a presigned URL's, or S3's own check is.
      */
     private void authorizeCopiedTags(HttpHeaders httpHeaders, UriInfo uriInfo, CopySourceRef source,
-                                     String destBucket, String destKey, S3Service.RequestAuthorization authorization) {
+                                     String sourceApArn, String destBucket, String destKey,
+                                     S3Service.RequestAuthorization authorization) {
         String credential = iamCredential(httpHeaders, uriInfo);
         boolean checksIdentity = config.services().iam().enforcementEnabled() && credential != null;
         if ((!checksIdentity && !s3Service.checksAccess(authorization))
@@ -5627,7 +5646,8 @@ public class S3Controller {
         }
         Map<String, String> sourceTags;
         try {
-            sourceTags = s3Service.getObjectTagging(source.bucket(), source.objectKey(), source.versionId());
+            sourceTags = withAccessPointContext(sourceApArn,
+                    () -> s3Service.getObjectTagging(source.bucket(), source.objectKey(), source.versionId()));
         } catch (AwsException e) {
             if (!MISSING_OBJECT_ERRORS.contains(e.getErrorCode())) {
                 throw e;
@@ -5664,10 +5684,12 @@ public class S3Controller {
      * {@code s3:ExistingObjectTag/<key>}, as that version's own read is checked; nothing for a request naming no
      * credential, or with IAM enforcement off.
      */
-    private void authorizeSourceIdentity(String credential, CopySourceRef source, String action,
-                                         S3Service.RequestAuthorization authorization) {
-        String resource = S3ResourceArns.object(
-                s3Service.bucketPartition(source.bucket()), source.bucket(), source.objectKey());
+    private void authorizeSourceIdentity(String credential, CopySourceRef source, S3AccessPoint sourceAp,
+                                         String action, S3Service.RequestAuthorization authorization) {
+        String resource = sourceAp != null
+                ? sourceAp.objectArn(source.objectKey())
+                : S3ResourceArns.object(s3Service.bucketPartition(source.bucket()), source.bucket(),
+                        source.objectKey());
         S3Service.SignedPrincipalResourcePolicyEvaluation resourcePolicyEvaluation =
                 s3Service.signedPrincipalResourcePolicyDecision(source.bucket(), source.objectKey(),
                         source.versionId(), action, resource, authorization);
@@ -5686,8 +5708,9 @@ public class S3Controller {
      * copy applies, null where the request names none.
      */
     private void authorizeCopiedAnnotations(HttpHeaders httpHeaders, UriInfo uriInfo, CopySourceRef source,
-                                            String destBucket, String destKey, String directive,
-                                            S3Service.RequestAuthorization authorization) {
+                                            S3AccessPoint sourceAp, String destBucket, String destKey,
+                                            String directive, S3Service.RequestAuthorization authorization) {
+        String sourceApArn = sourceAp != null ? sourceAp.arn() : null;
         String credential = iamCredential(httpHeaders, uriInfo);
         boolean checksIdentity = config.services().iam().enforcementEnabled() && credential != null;
         if (!checksIdentity && !s3Service.checksAccess(authorization)) {
@@ -5701,7 +5724,8 @@ public class S3Controller {
             return;
         }
         try {
-            if (!s3Service.hasObjectAnnotations(source.bucket(), source.objectKey(), source.versionId())) {
+            if (!withAccessPointContext(sourceApArn,
+                    () -> s3Service.hasObjectAnnotations(source.bucket(), source.objectKey(), source.versionId()))) {
                 return;
             }
         } catch (AwsException e) {
@@ -5715,7 +5739,8 @@ public class S3Controller {
             String action = companion.source()
                     ? S3ObjectActions.forVersion(companion.action(), source.versionId()) : companion.action();
             if (checksIdentity && companion.source()) {
-                authorizeSourceIdentity(credential, source, action, authorization);
+                withAccessPointContext(sourceApArn,
+                        () -> authorizeSourceIdentity(credential, source, sourceAp, action, authorization));
             } else if (checksIdentity) {
                 String resource = S3ResourceArns.object(s3Service.bucketPartition(destBucket), destBucket, destKey);
                 S3Service.SignedPrincipalResourcePolicyEvaluation resourcePolicyEvaluation =
@@ -5724,8 +5749,9 @@ public class S3Controller {
                         resourcePolicyEvaluation.decision(), resourcePolicyEvaluation.resourceOwnerAccountId());
             }
             if (companion.source()) {
-                s3Service.authorizeObjectRead(source.bucket(), source.objectKey(), source.versionId(), action,
-                        authorization);
+                withAccessPointContext(sourceApArn,
+                        () -> s3Service.authorizeObjectRead(source.bucket(), source.objectKey(), source.versionId(),
+                                action, authorization));
             } else {
                 s3Service.authorizeObjectCreationSetting(destBucket, destKey, action, authorization, null);
             }
@@ -5781,6 +5807,11 @@ public class S3Controller {
      */
     private S3Service.NamedKmsKey creationKmsKey(String bucket, String key, Function<String, String> header,
                                                  CopySourceRef source) {
+        return creationKmsKey(bucket, key, header, source, null);
+    }
+
+    private S3Service.NamedKmsKey creationKmsKey(String bucket, String key, Function<String, String> header,
+                                                 CopySourceRef source, String sourceApArn) {
         Boolean requested = bucketKeyChoice(header.apply(BUCKET_KEY_HEADER));
         return s3Service.creationKmsKey(bucket, key, header.apply("x-amz-server-side-encryption"),
                 header.apply("x-amz-server-side-encryption-aws-kms-key-id"),
@@ -5788,7 +5819,9 @@ public class S3Controller {
                         header.apply("x-amz-server-side-encryption-customer-key"),
                         header.apply("x-amz-server-side-encryption-customer-key-md5")),
                 source == null ? requested
-                        : s3Service.copiedBucketKey(requested, source.bucket(), source.objectKey(), source.versionId()),
+                        : withAccessPointContext(sourceApArn,
+                                () -> s3Service.copiedBucketKey(requested, source.bucket(), source.objectKey(),
+                                        source.versionId())),
                 S3Service.providedEncryptionContext(header.apply(S3Service.ENCRYPTION_CONTEXT_HEADER)));
     }
 
@@ -5873,6 +5906,10 @@ public class S3Controller {
      */
     static CopySourceRef parseCopySource(String copySource) {
         String source = stripLeadingSeparator(copySource);
+        CopySourceRef apRef = parseAccessPointArnCopySource(source, copySource);
+        if (apRef != null) {
+            return apRef;
+        }
         int separator = indexOfBucketSeparator(source);
         if (separator <= 0) {
             throw new AwsException("InvalidArgument", "Invalid copy source: " + copySource, 400);
@@ -5881,6 +5918,101 @@ public class S3Controller {
         String bucket = decodeCopySourceComponent(source.substring(0, separator), copySource);
         ParsedCopySource object = parseCopySourceObject(source.substring(keyStart), copySource);
         return new CopySourceRef(bucket, object.objectKey(), object.versionId());
+    }
+
+    private static CopySourceRef parseAccessPointArnCopySource(String source, String originalCopySource) {
+        String lower = source.toLowerCase(Locale.ROOT);
+        if (!AwsArnUtils.looksLikeArn(lower) && !lower.startsWith("arn%3a")) {
+            return null;
+        }
+        int afterMarker = -1;
+        for (String marker : List.of(":accesspoint/", "%3aaccesspoint%2f", ":accesspoint%2f", "%3aaccesspoint/")) {
+            int idx = lower.indexOf(marker);
+            if (idx >= 0) {
+                afterMarker = idx + marker.length();
+                break;
+            }
+        }
+        if (afterMarker < 0) {
+            return null;
+        }
+        int nameEnd = indexOfBucketSeparatorFrom(source, afterMarker);
+        if (nameEnd <= afterMarker) {
+            throw new AwsException("InvalidArgument", "Invalid copy source: " + originalCopySource, 400);
+        }
+        String apArn = decodeCopySourceComponent(source.substring(0, nameEnd), originalCopySource);
+        if (!AwsArnUtils.isArnFor(apArn, "s3", "accesspoint")) {
+            return null;
+        }
+        int afterName = nameEnd + (source.charAt(nameEnd) == '/' ? 1 : 3);
+        String remainder = source.substring(afterName);
+        if (remainder.startsWith("object/")) {
+            remainder = remainder.substring("object/".length());
+        } else if (remainder.length() >= 9 && remainder.regionMatches(true, 0, "object%2f", 0, 9)) {
+            remainder = remainder.substring(9);
+        }
+        ParsedCopySource object = parseCopySourceObject(remainder, originalCopySource);
+        return new CopySourceRef(apArn, object.objectKey(), object.versionId());
+    }
+
+    private static int indexOfBucketSeparatorFrom(String source, int fromIndex) {
+        int literal = source.indexOf('/', fromIndex);
+        int encoded = -1;
+        for (int i = fromIndex; i + 2 < source.length(); i++) {
+            if (source.charAt(i) == '%' && source.charAt(i + 1) == '2'
+                    && (source.charAt(i + 2) == 'F' || source.charAt(i + 2) == 'f')) {
+                encoded = i;
+                break;
+            }
+        }
+        if (literal < 0) {
+            return encoded;
+        }
+        if (encoded < 0) {
+            return literal;
+        }
+        return Math.min(literal, encoded);
+    }
+
+    private record ResolvedCopySource(CopySourceRef ref, S3AccessPoint sourceAccessPoint) {
+    }
+
+    private ResolvedCopySource resolveCopySource(String copySource) {
+        CopySourceRef parsed = parseCopySource(copySource);
+        String bucket = parsed.bucket();
+        if (!AwsArnUtils.isArnFor(bucket, "s3", "accesspoint") && !bucket.endsWith("-s3alias")) {
+            return new ResolvedCopySource(parsed, null);
+        }
+        S3AccessPointService apService = s3Service.resolveAccessPointService();
+        Optional<S3AccessPoint> found = apService == null
+                ? Optional.empty()
+                : (AwsArnUtils.isArnFor(bucket, "s3", "accesspoint")
+                        ? apService.findByArn(bucket)
+                        : apService.findByAlias(bucket));
+        S3AccessPoint ap = found.orElseThrow(() -> new AwsException(
+                "NoSuchAccessPoint", "The specified access point does not exist.", 404));
+        return new ResolvedCopySource(
+                new CopySourceRef(ap.getBucket(), parsed.objectKey(), parsed.versionId()), ap);
+    }
+
+    private void withAccessPointContext(String accessPointArn, Runnable action) {
+        withAccessPointContext(accessPointArn, () -> {
+            action.run();
+            return null;
+        });
+    }
+
+    private <T> T withAccessPointContext(String accessPointArn, Supplier<T> action) {
+        if (requestContext == null) {
+            return action.get();
+        }
+        String previous = requestContext.getS3AccessPointArn();
+        requestContext.setS3AccessPointArn(accessPointArn);
+        try {
+            return action.get();
+        } finally {
+            requestContext.setS3AccessPointArn(previous);
+        }
     }
 
     /** Drops the optional leading separator, in either its literal or percent-encoded form. */

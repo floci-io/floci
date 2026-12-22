@@ -2,23 +2,38 @@ package com.floci.test;
 
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.parallel.Isolated;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketAlreadyOwnedByYouException;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.DeleteBucketRequest;
 import software.amazon.awssdk.services.s3.model.DeleteBucketTaggingRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketTaggingRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketTaggingResponse;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutBucketTaggingRequest;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.Tag;
 import software.amazon.awssdk.services.s3.model.Tagging;
 import software.amazon.awssdk.services.s3control.S3ControlClient;
+import software.amazon.awssdk.services.s3control.model.CreateAccessPointRequest;
+import software.amazon.awssdk.services.s3control.model.CreateAccessPointResponse;
+import software.amazon.awssdk.services.s3control.model.DeleteAccessPointPolicyRequest;
+import software.amazon.awssdk.services.s3control.model.DeleteAccessPointRequest;
 import software.amazon.awssdk.services.s3control.model.DeletePublicAccessBlockRequest;
+import software.amazon.awssdk.services.s3control.model.GetAccessPointPolicyRequest;
+import software.amazon.awssdk.services.s3control.model.GetAccessPointPolicyStatusRequest;
+import software.amazon.awssdk.services.s3control.model.GetAccessPointRequest;
+import software.amazon.awssdk.services.s3control.model.GetAccessPointResponse;
 import software.amazon.awssdk.services.s3control.model.GetPublicAccessBlockRequest;
 import software.amazon.awssdk.services.s3control.model.GetPublicAccessBlockResponse;
+import software.amazon.awssdk.services.s3control.model.ListAccessPointsRequest;
+import software.amazon.awssdk.services.s3control.model.ListAccessPointsResponse;
 import software.amazon.awssdk.services.s3control.model.ListTagsForResourceRequest;
 import software.amazon.awssdk.services.s3control.model.ListTagsForResourceResponse;
 import software.amazon.awssdk.services.s3control.model.PublicAccessBlockConfiguration;
+import software.amazon.awssdk.services.s3control.model.PutAccessPointPolicyRequest;
 import software.amazon.awssdk.services.s3control.model.PutPublicAccessBlockRequest;
 import software.amazon.awssdk.services.s3control.model.S3ControlException;
 import software.amazon.awssdk.services.s3control.model.TagResourceRequest;
@@ -313,5 +328,74 @@ class S3ControlTest {
                 GetPublicAccessBlockRequest.builder().accountId(ACCOUNT_ID).build()))
                 .isInstanceOf(S3ControlException.class)
                 .satisfies(e -> assertThat(((S3ControlException) e).statusCode()).isEqualTo(404));
+    }
+
+    @Test
+    @Order(11)
+    @DisplayName("accessPoints: create, get, list, policy CRUD, data-plane via alias, and delete")
+    void accessPointFullLifecycle() {
+        String apName = "compat-sdk-ap";
+        try {
+            CreateAccessPointResponse created = s3control.createAccessPoint(
+                    CreateAccessPointRequest.builder()
+                            .accountId(ACCOUNT_ID)
+                            .name(apName)
+                            .bucket(BUCKET)
+                            .publicAccessBlockConfiguration(PublicAccessBlockConfiguration.builder()
+                                    .blockPublicAcls(true)
+                                    .ignorePublicAcls(true)
+                                    .blockPublicPolicy(false)
+                                    .restrictPublicBuckets(false)
+                                    .build())
+                            .build());
+            assertThat(created.accessPointArn())
+                    .isEqualTo("arn:aws:s3:" + REGION_NAME + ":" + ACCOUNT_ID + ":accesspoint/" + apName);
+            assertThat(created.alias()).endsWith("-s3alias");
+
+            GetAccessPointResponse fetched = s3control.getAccessPoint(
+                    GetAccessPointRequest.builder().accountId(ACCOUNT_ID).name(apName).build());
+            assertThat(fetched.name()).isEqualTo(apName);
+            assertThat(fetched.bucket()).isEqualTo(BUCKET);
+            assertThat(fetched.alias()).isEqualTo(created.alias());
+
+            ListAccessPointsResponse listed = s3control.listAccessPoints(
+                    ListAccessPointsRequest.builder().accountId(ACCOUNT_ID).bucket(BUCKET).build());
+            assertThat(listed.accessPointList()).anyMatch(ap -> apName.equals(ap.name()));
+
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                    + "\"Principal\":{\"AWS\":\"arn:aws:iam::" + ACCOUNT_ID + ":root\"},"
+                    + "\"Action\":\"s3:GetObject\",\"Resource\":\"" + created.accessPointArn() + "/object/*\"}]}";
+            s3control.putAccessPointPolicy(PutAccessPointPolicyRequest.builder()
+                    .accountId(ACCOUNT_ID).name(apName).policy(policy).build());
+
+            assertThat(s3control.getAccessPointPolicy(GetAccessPointPolicyRequest.builder()
+                    .accountId(ACCOUNT_ID).name(apName).build()).policy()).contains("s3:GetObject");
+            assertThat(s3control.getAccessPointPolicyStatus(GetAccessPointPolicyStatusRequest.builder()
+                    .accountId(ACCOUNT_ID).name(apName).build()).policyStatus().isPublic()).isFalse();
+
+            // Put and read an object through the access point alias via S3Client
+            s3.putObject(PutObjectRequest.builder().bucket(created.alias()).key("sdk-ap.txt").build(),
+                    RequestBody.fromString("hello-from-sdk"));
+            String body = s3.getObjectAsBytes(GetObjectRequest.builder()
+                    .bucket(created.alias()).key("sdk-ap.txt").build()).asUtf8String();
+            assertThat(body).isEqualTo("hello-from-sdk");
+
+            s3control.deleteAccessPointPolicy(DeleteAccessPointPolicyRequest.builder()
+                    .accountId(ACCOUNT_ID).name(apName).build());
+            s3control.deleteAccessPoint(DeleteAccessPointRequest.builder()
+                    .accountId(ACCOUNT_ID).name(apName).build());
+        } finally {
+            try {
+                s3.deleteObject(DeleteObjectRequest.builder().bucket(BUCKET).key("sdk-ap.txt").build());
+            } catch (Exception ignored) {
+                // Best-effort cleanup: the object may not have been created if an earlier assertion failed.
+            }
+            try {
+                s3control.deleteAccessPoint(DeleteAccessPointRequest.builder()
+                        .accountId(ACCOUNT_ID).name(apName).build());
+            } catch (Exception ignored) {
+                // Best-effort cleanup: the test body already deletes the access point on the happy path.
+            }
+        }
     }
 }

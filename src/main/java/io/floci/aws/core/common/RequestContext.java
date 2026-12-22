@@ -19,6 +19,7 @@ public class RequestContext {
     private String sessionToken;
     private Boolean iamGovernanceBypass;
     private String s3VirtualHostBucket;
+    private String s3AccessPointArn;
     /**
      * What this request's MFA members amounted to, or null until something asks. Held here because
      * the enforcement filter and the STS operation both read it and a code is spent when it
@@ -145,5 +146,17 @@ public class RequestContext {
 
     public void setS3VirtualHostBucket(String s3VirtualHostBucket) {
         this.s3VirtualHostBucket = s3VirtualHostBucket;
+    }
+
+    /**
+     * The S3 access point ARN that {@code S3VirtualHostFilter} routed this data-plane request
+     * through, or null when the request targeted a bucket directly.
+     */
+    public String getS3AccessPointArn() {
+        return s3AccessPointArn;
+    }
+
+    public void setS3AccessPointArn(String s3AccessPointArn) {
+        this.s3AccessPointArn = s3AccessPointArn;
     }
 }

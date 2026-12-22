@@ -16,6 +16,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 
 final class S3PublicAccessEvaluator {
@@ -28,6 +29,15 @@ final class S3PublicAccessEvaluator {
      * A key holding an IP address pins only a narrow range.
      */
     private static final Map<String, TrustedKey> NON_PUBLIC_CONDITION_KEYS = PublicAccessTrustedKeys.ofAnyCase("s3");
+
+    /**
+     * Trusted keys that keep a bucket policy non-public when delegating to an access point, but do
+     * not narrow an access point's own policy because every request through that access point
+     * carries those values.
+     */
+    private static final Set<String> BUCKET_ONLY_TRUSTED_KEYS = Set.of(
+            "s3:dataaccesspointaccount",
+            "s3:dataaccesspointarn");
 
     enum PublicAccessDecision {
         ALLOW,
@@ -85,16 +95,32 @@ final class S3PublicAccessEvaluator {
      * the whole policy public, which is what {@code RestrictPublicBuckets} keys off.
      *
      * <p>A key whose value may hold a wildcard as long as the account ID is fixed also pins with an
-     * ARN whose 12-digit account is fixed. Floci does not model access points, so the different
-     * access-point-policy rule does not apply.
+     * ARN whose 12-digit account is fixed.
      */
     static boolean policyIsPublic(ObjectMapper objectMapper, String policy) {
+        return policyIsPublic(objectMapper, policy, false);
+    }
+
+    /**
+     * Whether Block Public Access considers an access point policy public. VPC-origin access points
+     * are never public; Internet-origin access points use the same rules as bucket policies except
+     * that {@code s3:DataAccessPointArn} and {@code s3:DataAccessPointAccount} do not narrow an
+     * access point's own policy.
+     */
+    static boolean accessPointPolicyIsPublic(ObjectMapper objectMapper, String policy, boolean vpcOrigin) {
+        if (vpcOrigin) {
+            return false;
+        }
+        return policyIsPublic(objectMapper, policy, true);
+    }
+
+    private static boolean policyIsPublic(ObjectMapper objectMapper, String policy, boolean accessPointPolicy) {
         if (policy == null || policy.isBlank()) {
             return false;
         }
         try {
             for (JsonNode statement : PolicyDocument.statementsOf(objectMapper.readTree(policy))) {
-                if (statementIsPublic(statement)) {
+                if (statementIsPublic(statement, accessPointPolicy)) {
                     return true;
                 }
             }
@@ -105,7 +131,7 @@ final class S3PublicAccessEvaluator {
         }
     }
 
-    private static boolean statementIsPublic(JsonNode statement) {
+    private static boolean statementIsPublic(JsonNode statement, boolean accessPointPolicy) {
         if (statement == null || !statement.isObject()) {
             return false;
         }
@@ -115,10 +141,10 @@ final class S3PublicAccessEvaluator {
         if (!PolicyDocument.grantsToEveryone(statement)) {
             return false;
         }
-        return !conditionPinsToFixedValues(statement.path("Condition"));
+        return !conditionPinsToFixedValues(statement.path("Condition"), accessPointPolicy);
     }
 
-    private static boolean conditionPinsToFixedValues(JsonNode conditions) {
+    private static boolean conditionPinsToFixedValues(JsonNode conditions, boolean accessPointPolicy) {
         if (conditions == null || !conditions.isObject()) {
             return false;
         }
@@ -135,7 +161,11 @@ final class S3PublicAccessEvaluator {
             Iterator<Map.Entry<String, JsonNode>> entries = operator.getValue().properties().iterator();
             while (entries.hasNext()) {
                 Map.Entry<String, JsonNode> entry = entries.next();
-                TrustedKey key = NON_PUBLIC_CONDITION_KEYS.get(entry.getKey().toLowerCase(Locale.ROOT));
+                String keyLower = entry.getKey().toLowerCase(Locale.ROOT);
+                if (accessPointPolicy && BUCKET_ONLY_TRUSTED_KEYS.contains(keyLower)) {
+                    continue;
+                }
+                TrustedKey key = NON_PUBLIC_CONDITION_KEYS.get(keyLower);
                 if (key == null || key.holdsIpAddress() != operatorName.equalsIgnoreCase("IpAddress")) {
                     continue;
                 }

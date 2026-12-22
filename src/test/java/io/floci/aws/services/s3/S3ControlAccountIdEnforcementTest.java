@@ -147,6 +147,6 @@ class S3ControlAccountIdEnforcementTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.defaultAccountId()).thenReturn(DEFAULT_ACCOUNT);
 
-        return new S3ControlController(service, contextInstance, config);
+        return new S3ControlController(service, mock(S3AccessPointService.class), contextInstance, config);
     }
 }
