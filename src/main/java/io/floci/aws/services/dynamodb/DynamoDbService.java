@@ -3748,6 +3748,13 @@ public class DynamoDbService {
             }
         }
         table.setReplicaRegions(replicas);
+        if (removeRegions != null) {
+            for (String removed : removeRegions) {
+                table.getReplicaReadCapacity().remove(removed);
+                table.getReplicaTableClasses().remove(removed);
+                table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.startsWith(removed + "/"));
+            }
+        }
         // Adding a replica turns the table into a global table, whose home region is the one the
         // update runs in. Once set it stays, matching AWS keeping the table a global table. This is
         // what lets DescribeTable list the home region as an ACTIVE replica alongside the others.
@@ -3816,6 +3823,17 @@ public class DynamoDbService {
                 .toList();
         applyReplicaUpdates(globalTableName, adds, List.of(), region);
         return ensureGlobalTable(globalTableName, region);
+    }
+
+    /** Changes what a global table keeps for its replicas outside the home region, and stores it. */
+    TableDefinition updateReplicaSettings(String globalTableName, String region,
+                                          Consumer<TableDefinition> change) {
+        synchronized (tableControlLock(globalTableName, region)) {
+            TableDefinition table = describeGlobalTable(globalTableName, region);
+            change.accept(table);
+            tableStore.put(regionKey(region, canonicalTableName(region, globalTableName)), table);
+            return table;
+        }
     }
 
     /** DescribeGlobalTable. A table that is not a global table has no description to give. */

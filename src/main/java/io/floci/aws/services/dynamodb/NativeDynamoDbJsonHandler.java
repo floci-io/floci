@@ -97,6 +97,7 @@ public class NativeDynamoDbJsonHandler {
     private final DynamoDbPartiQLHandler partiQLHandler;
     private final DynamoDbBulkOperationService bulkOperations;
     private final DynamoDbReplicaAutoScalingService replicaAutoScaling;
+    private final DynamoDbGlobalTableSettings globalTableSettings;
     private final Object importLock = new Object();
 
     @Inject
@@ -120,6 +121,7 @@ public class NativeDynamoDbJsonHandler {
         this.partiQLHandler = new DynamoDbPartiQLHandler(dynamoDbService, objectMapper);
         this.bulkOperations = bulkOperations;
         this.replicaAutoScaling = replicaAutoScaling;
+        this.globalTableSettings = new DynamoDbGlobalTableSettings(replicaAutoScaling, objectMapper);
     }
 
     /** Package-private constructor for testing. */
@@ -188,6 +190,8 @@ public class NativeDynamoDbJsonHandler {
             case "DescribeGlobalTable" -> handleDescribeGlobalTable(request, region);
             case "UpdateGlobalTable" -> handleUpdateGlobalTable(request, region);
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
+            case "DescribeGlobalTableSettings" -> handleDescribeGlobalTableSettings(request, region);
+            case "UpdateGlobalTableSettings" -> handleUpdateGlobalTableSettings(request, region);
             case "DescribeTableReplicaAutoScaling" ->
                     Response.ok(replicaAutoScaling.describe(request, region)).build();
             case "UpdateTableReplicaAutoScaling" ->
@@ -556,6 +560,34 @@ public class NativeDynamoDbJsonHandler {
         ObjectNode root = objectMapper.createObjectNode();
         root.set("GlobalTableDescription", globalTableDescription(table, name));
         return Response.ok(root).build();
+    }
+
+    private Response handleDescribeGlobalTableSettings(JsonNode request, String region) {
+        String name = JsonNodes.asText(request.path("GlobalTableName"));
+        TableDefinition table = dynamoDbService.describeGlobalTable(name, region);
+        return Response.ok(globalTableSettings.describe(name, table)).build();
+    }
+
+    /**
+     * Everything is checked before anything is written: the replicas and indexes named, then the auto scaling
+     * changes, then the table's own changes, which go through UpdateTable and are refused by its rules.
+     */
+    private Response handleUpdateGlobalTableSettings(JsonNode request, String region) {
+        String name = JsonNodes.asText(request.path("GlobalTableName"));
+        TableDefinition table = dynamoDbService.describeGlobalTable(name, region);
+        globalTableSettings.validate(request, table);
+        ObjectNode autoScaling = globalTableSettings.autoScalingUpdate(request, table);
+        Runnable autoScalingChanges = autoScaling == null ? null : replicaAutoScaling.plan(autoScaling, region);
+        ObjectNode tableUpdate = globalTableSettings.tableUpdate(request, table);
+        if (tableUpdate != null) {
+            handleUpdateTable(tableUpdate, region);
+        }
+        TableDefinition updated = dynamoDbService.updateReplicaSettings(name, region,
+                stored -> globalTableSettings.keepReplicaValues(request, stored));
+        if (autoScalingChanges != null) {
+            autoScalingChanges.run();
+        }
+        return Response.ok(globalTableSettings.describe(name, updated)).build();
     }
 
     private Response handleListGlobalTables(JsonNode request, String region) {
