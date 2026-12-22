@@ -327,6 +327,20 @@ class ApiGatewayDomainCfnIntegrationTest {
         assertSamStageMapping(stack, domain, template.toString());
     }
 
+    /**
+     * A mapping that names the API by Ref and its stage as a literal, with no DependsOn on the stage. SAM orders
+     * nothing here (aws/serverless-application-model#192); Floci waits for the generated stage.
+     */
+    @Test
+    void basePathMappingToTheLiteralStageOfASamApiWaitsForTheStage() throws Exception {
+        String stack = "sam-stage-literal-" + UUID.randomUUID();
+        String domain = stack + ".example.com";
+        ObjectNode template = (ObjectNode) JacksonConfig.jsonMapper().readTree(SAM_API_TEMPLATE.formatted(domain));
+        template.withObject("/Resources/Mapping").remove("DependsOn");
+
+        assertSamStageMapping(stack, domain, template.toString());
+    }
+
     @Test
     void basePathMappingToAMissingStageRollsBack() throws Exception {
         String stack = "sam-stage-missing-" + UUID.randomUUID();

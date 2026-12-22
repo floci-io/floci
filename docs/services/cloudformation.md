@@ -1250,6 +1250,14 @@ A base path mapping can set its `Stage` property to `!Ref MyApi.Stage` for an
 explicit `AWS::Serverless::Api` named `MyApi`. This returns the stage name and
 lets CloudFormation create the stage before the mapping.
 
+A base path mapping (or an `AWS::ApiGatewayV2::ApiMapping`) whose `RestApiId`
+(`ApiId`) is `!Ref MyApi` and whose `Stage` is the literal `StageName` of `MyApi`
+also waits for the generated stage: floci adds that stage to its `DependsOn`.
+SAM adds no such dependency
+([serverless-application-model#192](https://github.com/aws/serverless-application-model/issues/192)),
+so in CloudFormation that mapping can start before the stage exists and fail with
+`Invalid stage identifier specified`. floci orders it instead of reproducing the race.
+
 For an `AWS::Serverless::Api` with an alphanumeric literal `StageName`, use
 `<ApiLogicalId><StageName>Stage` in `DependsOn`. For example, a base path mapping
 with `DependsOn: MyApiGammaStage` waits for the `Gamma` stage of `MyApi`.

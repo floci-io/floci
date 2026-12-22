@@ -1461,6 +1461,68 @@ class SamTransformProcessorTest {
         assertEquals("Gamma", resources.path("ApiStage").path("Properties").path("StageName").asString());
     }
 
+    private static final String MAPPED_API_TEMPLATE = """
+        {
+          "Transform": "AWS::Serverless-2016-10-31",
+          "Resources": {
+            "MyApi": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "gamma"}},
+            "OtherApi": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "gamma"}},
+            "Mapping": {
+              "Type": "AWS::ApiGateway::BasePathMapping",
+              "Properties": {"DomainName": "api.example.com", "RestApiId": {"Ref": "MyApi"}, "Stage": "gamma"}
+            },
+            "V2Mapping": {
+              "Type": "AWS::ApiGatewayV2::ApiMapping",
+              "DependsOn": "Other",
+              "Properties": {"DomainName": "api.example.com", "ApiId": {"Ref": "MyApi"}, "Stage": "gamma"}
+            },
+            "OtherStage": {
+              "Type": "AWS::ApiGateway::BasePathMapping",
+              "Properties": {"DomainName": "api.example.com", "RestApiId": {"Ref": "MyApi"}, "Stage": "beta"}
+            },
+            "Other": {"Type": "AWS::SQS::Queue"}
+          }
+        }
+        """;
+
+    @Test
+    void mappingOfASamApisLiteralStageWaitsForTheGeneratedStage() throws Exception {
+        JsonNode resources = processor.expandSamTemplate(objectMapper.readTree(MAPPED_API_TEMPLATE))
+                .path("Resources");
+
+        assertEquals("MyApiStage", resources.path("Mapping").path("DependsOn").asString());
+        assertEquals(List.of("Other", "MyApiStage"), resources.path("V2Mapping").path("DependsOn").values()
+                .stream().map(JsonNode::asString).toList());
+        assertTrue(resources.path("OtherStage").path("DependsOn").isMissingNode(),
+                "a mapping to another stage name is left for the stage check to refuse");
+    }
+
+    @Test
+    void mappingKeepsAnExistingDependencyOnTheGeneratedStage() throws Exception {
+        ObjectNode template = (ObjectNode) objectMapper.readTree(MAPPED_API_TEMPLATE);
+        template.withObject("/Resources/Mapping").put("DependsOn", "MyApigammaStage");
+
+        JsonNode mapping = processor.expandSamTemplate(template).path("Resources").path("Mapping");
+
+        assertEquals("MyApiStage", mapping.path("DependsOn").asString());
+    }
+
+    @Test
+    void mappingOfAnIntrinsicStageNameOrAnotherReferenceGetsNoDependency() throws Exception {
+        ObjectNode template = (ObjectNode) objectMapper.readTree(MAPPED_API_TEMPLATE);
+        template.withObject("/Parameters/StageParam").put("Type", "String").put("Default", "gamma");
+        template.withObject("/Resources/MyApi/Properties").putObject("StageName").put("Ref", "StageParam");
+        ObjectNode byAttribute = template.withObject("/Resources/OtherStage/Properties");
+        byAttribute.putObject("RestApiId").putArray("Fn::GetAtt").add("OtherApi").add("RootResourceId");
+        byAttribute.put("Stage", "gamma");
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        assertTrue(resources.path("Mapping").path("DependsOn").isMissingNode());
+        assertEquals("Other", resources.path("V2Mapping").path("DependsOn").asString());
+        assertTrue(resources.path("OtherStage").path("DependsOn").isMissingNode());
+    }
+
     @Test
     void apiStageDependencyKeepsAnExplicitlyDeclaredTarget() throws Exception {
         JsonNode template = objectMapper.readTree("""

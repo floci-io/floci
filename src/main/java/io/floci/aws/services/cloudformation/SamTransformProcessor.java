@@ -136,6 +136,7 @@ class SamTransformProcessor {
         List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(samLogicalIds, resources);
         Map<String, String> generatedReferences = new LinkedHashMap<>();
         Map<String, List<String>> apiStageDependencies = new LinkedHashMap<>();
+        Map<String, ApiStage> apiLiteralStages = new LinkedHashMap<>();
 
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
@@ -164,6 +165,10 @@ class SamTransformProcessor {
                     String stageId = expandServerlessApi(logicalId, mergeGlobals(globals, "Api", properties),
                             expandedResources, apiStageDependencies);
                     generatedReferences.put(logicalId + ".Stage", stageId);
+                    JsonNode stageName = expandedResources.path(stageId).path("Properties").path("StageName");
+                    if (stageName.isString()) {
+                        apiLiteralStages.put(logicalId, new ApiStage(stageName.asString(), stageId));
+                    }
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::HttpApi" -> {
@@ -197,8 +202,68 @@ class SamTransformProcessor {
         if (!apiStageDependencies.isEmpty()) {
             rewriteResourceDependencies(expandedResources, id -> resolveApiStageDependency(id, apiStageDependencies));
         }
+        orderApiMappingsAfterStages(expandedResources, apiLiteralStages);
         rewriteGeneratedReferences(expanded, generatedReferences);
         return expanded;
+    }
+
+    /** The literal stage name of an expanded {@code AWS::Serverless::Api} and the stage it generated. */
+    private record ApiStage(String name, String logicalId) {}
+
+    /**
+     * Orders a base path mapping or API mapping after the stage of the {@code AWS::Serverless::Api} it maps, when it
+     * names that API by {@code Ref} and that API's literal stage name as a literal {@code Stage}. SAM itself adds no
+     * such dependency (aws/serverless-application-model#192), so such a mapping depends only on the REST API and
+     * can race the stage in CloudFormation too. Floci orders it so the mapping does not fail its stage check
+     * ("Invalid stage identifier specified") on a template whose author relied on the stage already existing.
+     */
+    private static void orderApiMappingsAfterStages(ObjectNode resources, Map<String, ApiStage> stages) {
+        if (stages.isEmpty()) {
+            return;
+        }
+        for (JsonNode resource : resources) {
+            if (!(resource instanceof ObjectNode object)) {
+                continue;
+            }
+            String apiProperty = switch (JsonNodes.asText(object.path("Type"))) {
+                case "AWS::ApiGateway::BasePathMapping" -> "RestApiId";
+                case "AWS::ApiGatewayV2::ApiMapping" -> "ApiId";
+                default -> null;
+            };
+            if (apiProperty == null) {
+                continue;
+            }
+            JsonNode properties = object.path("Properties");
+            JsonNode api = properties.path(apiProperty);
+            JsonNode stage = properties.path("Stage");
+            if (!(api instanceof ObjectNode ref) || ref.size() != 1 || !ref.path("Ref").isString()
+                    || !stage.isString()) {
+                continue;
+            }
+            ApiStage target = stages.get(ref.path("Ref").asString());
+            if (target != null && target.name().equals(stage.asString())) {
+                addDependency(object, target.logicalId());
+            }
+        }
+    }
+
+    private static void addDependency(ObjectNode resource, String logicalId) {
+        JsonNode dependsOn = resource.path("DependsOn");
+        if (dependsOn.isString()) {
+            String existing = dependsOn.asString();
+            if (!existing.equals(logicalId)) {
+                resource.putArray("DependsOn").add(existing).add(logicalId);
+            }
+        } else if (dependsOn instanceof ArrayNode array) {
+            for (JsonNode entry : array) {
+                if (logicalId.equals(JsonNodes.asText(entry))) {
+                    return;
+                }
+            }
+            array.add(logicalId);
+        } else {
+            resource.put("DependsOn", logicalId);
+        }
     }
 
     private void rewriteGeneratedReferences(JsonNode node, Map<String, String> generatedReferences) {
