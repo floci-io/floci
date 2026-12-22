@@ -366,14 +366,16 @@ public class PipesPoller implements Resettable {
         String pipeAccountId = pipe.getAccountId();
         int batchSize = getBatchSize(pipe, "KinesisStreamParameters");
         String iterator = progress.iterators().get(shardId);
+        boolean seeking = false;
         if (iterator == null) {
             KinesisStart start = KinesisStart.of(pipe.getSourceParameters());
-            iterator = initKinesisIterator(streamName, shardId, region, pipeAccountId,
-                    "AT_TIMESTAMP".equals(start.type()) || progress.atStart().contains(shardId)
-                            ? start : KinesisStart.TRIM_HORIZON);
+            KinesisStart from = "AT_TIMESTAMP".equals(start.type()) || progress.atStart().contains(shardId)
+                    ? start : KinesisStart.TRIM_HORIZON;
+            iterator = initKinesisIterator(streamName, shardId, region, pipeAccountId, from);
             if (iterator == null) {
                 return;
             }
+            seeking = "AT_TIMESTAMP".equals(from.type());
         }
         try {
             Map<String, Object> result = (pipeAccountId != null)
@@ -385,7 +387,9 @@ public class PipesPoller implements Resettable {
             if (nextIterator == null) {
                 progress.iterators().remove(shardId);
                 progress.finished().add(shardId);
-            } else {
+            } else if (!seeking || (records != null && !records.isEmpty())) {
+                // Nothing at or after the timestamp yet: the next poll seeks by timestamp again, because
+                // the continuation would also deliver a record that arrives before a timestamp still ahead.
                 progress.iterators().put(shardId, nextIterator);
             }
             if (records == null || records.isEmpty()) {

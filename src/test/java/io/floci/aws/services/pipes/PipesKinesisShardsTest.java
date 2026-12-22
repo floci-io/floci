@@ -303,6 +303,21 @@ class PipesKinesisShardsTest {
         assertEquals(List.of(atTheTimestamp, afterIt), deliveredEventIds);
     }
 
+    @Test
+    void anAtTimestampPipeWithATimestampAheadDeliversNothingWrittenBeforeIt() {
+        kinesis.createStream(STREAM, 1, REGION);
+        Pipe pipe = startingAt(pipe(true), "{\"StartingPosition\":\"AT_TIMESTAMP\","
+                + "\"StartingPositionTimestamp\":" + (Instant.now().getEpochSecond() + 3600) + "}");
+        put(LOWEST_HASH_KEY, FIRST_SHARD);
+        poller.pollKinesis(pipe, REGION);
+        // Written after the pipe's first poll, and still before its timestamp.
+        put(LOWEST_HASH_KEY, FIRST_SHARD);
+
+        poller.pollKinesis(pipe, REGION);
+
+        assertEquals(List.of(), deliveredEventIds);
+    }
+
     private Pipe startingAt(Pipe pipe, String kinesisStreamParameters) {
         pipe.setSourceParameters(mapper.readTree("{\"KinesisStreamParameters\":" + kinesisStreamParameters + "}"));
         return pipe;
