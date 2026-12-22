@@ -523,6 +523,10 @@ public class CloudControlService {
         }
         ObjectNode model = desiredState != null && desiredState.isObject()
                 ? ((ObjectNode) desiredState).deepCopy() : mapper.createObjectNode();
+        if ("AWS::IAM::ServiceLinkedRole".equals(typeName)) {
+            // The registry marks both creation inputs as write-only.
+            model.remove(List.of("AWSServiceName", "CustomSuffix"));
+        }
         // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>; its model names the template alone.
         int separator = physicalId.indexOf('|');
         model.put(primaryIdentifierField(typeName),
@@ -560,6 +564,7 @@ public class CloudControlService {
             case "AWS::EC2::InternetGateway" -> "InternetGatewayId";
             case "AWS::EC2::RouteTable" -> "RouteTableId";
             case "AWS::EC2::LaunchTemplate" -> "LaunchTemplateId";
+            case "AWS::IAM::ServiceLinkedRole" -> "RoleName";
             case "AWS::ApiGatewayV2::ApiMapping" -> "ApiMappingId";
             case "AWS::VerifiedPermissions::PolicyStore" -> "PolicyStoreId";
             case "AWS::VerifiedPermissions::PolicyTemplate" -> "PolicyTemplateId";

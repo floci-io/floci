@@ -61,7 +61,9 @@ Cloud Control.
 - **Delete needs create-time state** for `AWS::EKS::Nodegroup`, `AWS::IAM::Policy`,
   `Custom::*` and `AWS::CloudFormation::CustomResource`. If Cloud Control lacks
   the saved attributes, `DeleteResource` returns a `FAILED` progress event.
-- **Service-linked roles** use `RoleName` as the identifier. Cloud Control can delete
+- **Service-linked roles** use `RoleName` as the identifier. The completed create
+  event and `GetResource` return `RoleName` and the supplied `Description`. They
+  omit the write-only inputs `AWSServiceName` and `CustomSuffix`. Cloud Control can delete
   an `AWS::IAM::ServiceLinkedRole` that IAM or CloudFormation created. If Cloud Control
   recorded a role ID at creation, deletion checks that ID to protect a different role
   that now has the same name.
