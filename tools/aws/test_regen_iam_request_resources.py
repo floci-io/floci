@@ -2843,6 +2843,21 @@ def test_verify_reports_a_rest_models_operation_whose_action_aws_no_longer_has(i
     assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 1
 
 
+@pytest.mark.parametrize("check", ["verify_sources", "verify_required_type_source", "verify_smithy_source"])
+def test_verify_fails_when_a_source_check_reports_drift(isolated, tmp_path, check):
+    write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}})})
+    sources = tmp_path / "reference"
+    sources.mkdir()
+    for document in SPLIT:
+        (sources / f"{document['Name']}.json").write_text(json.dumps(document), encoding="utf-8")
+    output = tmp_path / "table.json"
+    assert r.main(["--source-dir", str(sources), "--botocore-data", str(tmp_path), "--output", str(output)]) == 0
+    verify = ["--verify", "--source-dir", str(sources), "--output", str(output)]
+    assert r.main(verify) == 0
+    isolated.setattr(r, check, lambda *args: ["drift"])
+    assert r.main(verify) == 1
+
+
 def with_instance_example(model_: dict) -> dict:
     """An EC2 model whose documentation gives an instance id's example, as botocore's does."""
     model_["shapes"]["Filter"] = {"type": "structure", "members": {"Value": {
