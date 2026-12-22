@@ -7593,15 +7593,17 @@ public class Ec2QueryHandler {
     // ─── Volume handlers ──────────────────────────────────────────────────────
 
     /**
-     * CreateVolume's size checks, each measured: a negative size is refused, a snapshot or not, before the snapshot is
-     * looked up; without a snapshot a volume needs a size, within its volume type's range (gp2 when the request names
-     * none); with one, 0 counts as unset, and the range is checked once the snapshot's size is known.
+     * CreateVolume's size checks, each measured, in AWS's order: a negative size is refused, a snapshot or not, before
+     * the snapshot is looked up, then an unknown volume type; without a snapshot a volume needs a size, within its
+     * volume type's range (gp2 when the request names none); with one, 0 counts as unset, and the range is checked once
+     * the snapshot's size is known.
      */
     private static void requireVolumeSize(String sizeStr, int size, String snapshotId, String volumeType) {
         if (size < 0) {
             throw new AwsException("InvalidParameterValue",
                     "Value (" + sizeStr + ") for parameter size is invalid. Value must be a positive integer.", 400);
         }
+        Ec2Service.requireCreatableVolumeType(volumeType);
         if (snapshotId != null && !snapshotId.isBlank()) {
             return;
         }

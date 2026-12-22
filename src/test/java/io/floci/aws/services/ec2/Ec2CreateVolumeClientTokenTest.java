@@ -123,7 +123,8 @@ class Ec2CreateVolumeClientTokenTest {
 
     /**
      * A size outside its volume type's range is refused without a snapshot, and a negative one with one too, with
-     * AWS's messages (each measured by dry run).
+     * AWS's messages (each measured by dry run). Type names match ignoring case, and the messages name them in lower
+     * case; a negative size is refused before an unknown type.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
@@ -140,6 +141,9 @@ class Ec2CreateVolumeClientTokenTest {
             "16385 | st1      | false | Volume of 16385GiB is too large for volume type st1; maximum is 16384GiB",
             "16385 | sc1      | false | Volume of 16385GiB is too large for volume type sc1; maximum is 16384GiB",
             "1025  | standard | false | Volume of 1025GiB is too large for volume type standard; maximum is 1024GiB",
+            "0     | ST1      | false | The volume size is invalid for st1 volumes: 0 GiB. st1 volumes must be at least 125 GiB in size. Please specify a volume size above the minimum limit.",
+            "16385 | Gp2      | false | Volume of 16385GiB is too large for volume type gp2; maximum is 16384GiB",
+            "-1    | gp9      | false | Value (-1) for parameter size is invalid. Value must be a positive integer.",
             "-1    | gp3      | false | Value (-1) for parameter size is invalid. Value must be a positive integer.",
             "-1    | gp3      | true  | Value (-1) for parameter size is invalid. Value must be a positive integer."})
     void aVolumeSizeOutsideItsTypesRangeIsRefused(String size, String volumeType, boolean fromSnapshot, String message) {
@@ -153,6 +157,53 @@ class Ec2CreateVolumeClientTokenTest {
         }
 
         assertError(send(handler, "CreateVolume", params.toArray(String[]::new)), "InvalidParameterValue", message);
+    }
+
+    /**
+     * An unknown volume type is refused with CreateVolume's own error, before a missing or out-of-range size, a dry run
+     * and the real call alike, and makes no volume (measured by dry run).
+     */
+    @ParameterizedTest
+    @CsvSource({"10, true", "10, false", "0, true", "0, false", ", true", ", false"})
+    void aVolumeOfAnUnknownTypeIsRefused(String size, String dryRun) {
+        List<String> params = new ArrayList<>(List.of("AvailabilityZone", "us-east-1a", "VolumeType", "gp9",
+                "DryRun", dryRun));
+        if (size != null) {
+            params.addAll(List.of("Size", size));
+        }
+
+        assertError(send(handler, "CreateVolume", params.toArray(String[]::new)), "UnknownVolumeType",
+                "Unsupported volume type 'gp9' for volume creation.");
+        assertEquals(List.of(), describedVolumeIds());
+    }
+
+    /** From a snapshot too, an unknown volume type is refused with CreateVolume's own error (measured by dry run). */
+    @Test
+    void aVolumeFromASnapshotOfAnUnknownTypeIsRefused() {
+        String source = volumeId(createVolume(null, "us-east-1a", "8", "source"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
+                "VolumeType", "gp9"), "UnknownVolumeType", "Unsupported volume type 'gp9' for volume creation.");
+        assertEquals(List.of(source), describedVolumeIds());
+    }
+
+    /**
+     * A snapshot RegisterImage recorded without a size gives its volume the default 8 GiB, and the range applies to
+     * those 8 GiB, a dry run and the real call alike.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "false"})
+    void aVolumeFromAnUnsizedSnapshotIsHeldToItsTypesRangeAtTheDefaultSize(String dryRun) {
+        String snapshot = "snap-0123456789abcdef1";
+        ok(handler, "RegisterImage", "Name", "unsized-root", "RootDeviceName", "/dev/xvda",
+                "BlockDeviceMapping.1.DeviceName", "/dev/xvda", "BlockDeviceMapping.1.Ebs.SnapshotId", snapshot);
+
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
+                "VolumeType", "st1", "DryRun", dryRun), "InvalidParameterValue",
+                "The volume size is invalid for st1 volumes: 8 GiB. st1 volumes must be at least 125 GiB in size. "
+                        + "Please specify a volume size above the minimum limit.");
+        assertEquals(List.of(), describedVolumeIds());
     }
 
     /** Each volume type's smallest and largest size are accepted (measured by dry run). */

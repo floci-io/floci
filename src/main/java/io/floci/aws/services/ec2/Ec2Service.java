@@ -244,17 +244,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** The instance type of a launch naming none, of its own or its launch template's. */
     private static final String DEFAULT_INSTANCE_TYPE = "t2.micro";
     private static final String DOCUMENTATION_PREFIX = "203.0.113.";
-    private static final Set<String> VALID_VOLUME_TYPES =
-            Set.of("standard", "io1", "io2", "gp2", "sc1", "st1", "gp3");
     /**
-     * Each volume type's size range in GiB, as CreateVolume enforces it (measured by dry run, a volume from a snapshot
-     * included); the API reference gives the same ranges.
+     * The volume types, each with its size range in GiB as CreateVolume enforces it (measured by dry run, a volume from
+     * a snapshot included); the API reference gives the same ranges.
      */
     private static final Map<String, VolumeSizeRange> VOLUME_SIZE_RANGES_GIB = Map.of(
             "gp2", new VolumeSizeRange(1, 16384), "gp3", new VolumeSizeRange(1, 65536),
             "io1", new VolumeSizeRange(4, 16384), "io2", new VolumeSizeRange(4, 65536),
             "st1", new VolumeSizeRange(125, 16384), "sc1", new VolumeSizeRange(125, 16384),
             "standard", new VolumeSizeRange(1, 1024));
+    /** The size of a volume that gets neither a size nor a snapshot's. */
+    private static final int DEFAULT_VOLUME_SIZE_GIB = 8;
     /** The volume types whose IOPS are provisioned, and so the only ones a launch keeps Iops for. */
     private static final Set<String> PROVISIONED_IOPS_VOLUME_TYPES = Set.of("gp3", "io1", "io2");
     /** The accounts behind the two non-self owner aliases DescribeImages accepts. */
@@ -19744,10 +19744,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                           int size) {
         Snapshot source = requireVolumeSnapshot(region, snapshotId, encrypted);
         int volumeSize = volumeSizeFrom(source, size);
-        // 0 only for a snapshot recorded without a size, whose volume gets the default size.
-        if (volumeSize > 0) {
-            requireVolumeSizeInRange(volumeType, volumeSize);
-        }
+        // 0 only for a snapshot recorded without a size (RegisterImage's, for a mapping naming none): the volume gets
+        // the default size.
+        requireVolumeSizeInRange(volumeType, volumeSize > 0 ? volumeSize : DEFAULT_VOLUME_SIZE_GIB);
         return source;
     }
 
@@ -19757,15 +19756,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses a volume of {@code size} GiB outside {@code volumeType}'s range with CreateVolume's messages (measured),
-     * the type being gp2 when the request names none. An unknown type is left to the volume type check.
+     * Refuses a volume type CreateVolume does not know, with its own error (measured: {@code UnknownVolumeType}, where
+     * other calls answer {@code InvalidParameterValue}). Type names are matched ignoring case, as AWS matches them.
+     */
+    public static void requireCreatableVolumeType(String volumeType) {
+        if (volumeType != null && !VOLUME_SIZE_RANGES_GIB.containsKey(volumeType.toLowerCase(Locale.ROOT))) {
+            throw new AwsException("UnknownVolumeType",
+                    "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
+        }
+    }
+
+    /**
+     * Refuses a volume of {@code size} GiB outside {@code volumeType}'s range with CreateVolume's messages (measured,
+     * which name the type in lower case), the type being gp2 when the request names none.
      */
     public static void requireVolumeSizeInRange(String volumeType, int size) {
-        String type = volumeType != null ? volumeType : "gp2";
+        requireCreatableVolumeType(volumeType);
+        String type = volumeType != null ? volumeType.toLowerCase(Locale.ROOT) : "gp2";
         VolumeSizeRange range = VOLUME_SIZE_RANGES_GIB.get(type);
-        if (range == null) {
-            return;
-        }
         if (size < range.min()) {
             throw new AwsException("InvalidParameterValue", "The volume size is invalid for " + type + " volumes: "
                     + size + " GiB. " + type + " volumes must be at least " + range.min()
@@ -19832,7 +19840,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         vol.setVolumeId("vol-" + randomHex(17));
         vol.setAvailabilityZone(availabilityZone != null ? availabilityZone : AvailabilityZones.first(region));
         vol.setVolumeType(effectiveType);
-        vol.setSize(size > 0 ? size : 8);
+        vol.setSize(size > 0 ? size : DEFAULT_VOLUME_SIZE_GIB);
         // With encryption by default on, AWS encrypts every new volume and the Encrypted parameter
         // cannot opt out of it.
         vol.setEncrypted(encrypted || encryptedByDefault);
@@ -20060,7 +20068,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static void requireValidVolumeType(String volumeType) {
-        if (!VALID_VOLUME_TYPES.contains(volumeType)) {
+        if (!VOLUME_SIZE_RANGES_GIB.containsKey(volumeType)) {
             throw new AwsException("InvalidParameterValue",
                     "Value (" + volumeType + ") for parameter volumeType is invalid. Unknown volume type.", 400);
         }
