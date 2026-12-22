@@ -74,6 +74,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     private volatile Boolean dockerAvailableCached;
     private volatile long dockerAvailableCheckTime;
+    /** Whether the first helper container this process found was checked against the configured image. */
+    private boolean helperImageChecked;
 
     @Inject
     public Ec2VolumeBlockDeviceManager(DockerClient dockerClient,
@@ -344,20 +346,22 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
      * Pins what snapshot {@code snapshotId} is to copy, in the CreateSnapshot call, so a DeleteVolume before the copy
      * starts does not take it away: a hard link to volume {@code volumeId}'s backing file. A launch volume that has yet
      * to get the data of snapshot {@code sourceSnapshotId} gives that data instead: its own pin of it, else the
-     * snapshot's file, else its own file, where a copy that just ended put it. Nothing is pinned for a volume with no backing file yet, which has only zeros; where the storage
-     * allows no link the copy reads the source itself.
+     * snapshot's file, else its own file, where a copy that just ended put it. Nothing is pinned for a volume with no
+     * backing file yet, which has only zeros.
+     *
+     * @return whether the source is pinned, or there was none to pin; false when the link failed (storage that allows
+     *         none), so the snapshot is failed rather than later read from a file a delete may have taken
      */
-    public void pinForSnapshot(String volumeId, String sourceSnapshotId, String snapshotId) {
+    public boolean pinForSnapshot(String volumeId, String sourceSnapshotId, String snapshotId) {
         // A pin's name says what it holds: .src a volume's data, .src.zst a snapshot's file, already compressed.
         String raw = snapshotFile(snapshotId) + ".src";
         String compressed = raw + ".zst";
         if (sourceSnapshotId == null) {
-            pin("snapshot " + snapshotId, raw, "/volumes/" + volumeId + ".raw");
-        } else {
-            // Last the volume's own file: the copy may have put the data in, and taken its pin, just now.
-            pin("snapshot " + snapshotId, compressed, "/volumes/" + volumeId + ".raw.src",
-                    compressed, snapshotFile(sourceSnapshotId), raw, "/volumes/" + volumeId + ".raw");
+            return pin("snapshot " + snapshotId, raw, "/volumes/" + volumeId + ".raw");
         }
+        // Last the volume's own file: the copy may have put the data in, and taken its pin, just now.
+        return pin("snapshot " + snapshotId, compressed, "/volumes/" + volumeId + ".raw.src",
+                compressed, snapshotFile(sourceSnapshotId), raw, "/volumes/" + volumeId + ".raw");
     }
 
     /**
@@ -400,15 +404,18 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         }
     }
 
-    /** Hard-links {@code pin} to the first of {@code sources} that exists, if any does. */
-    /** Links the first of {@code pinsAndSources}' sources that exists (pairs: the pin, then its source) as its pin. */
-    private void pin(String owner, String... pinsAndSources) {
+    /**
+     * Links the first of {@code pinsAndSources}' sources that exists (pairs: the pin, then its source) as its pin.
+     *
+     * @return whether it linked one, or none of the sources exists; false when a link failed or there is no helper
+     */
+    private boolean pin(String owner, String... pinsAndSources) {
         if (!isAvailable()) {
-            return;
+            return false;
         }
         String helperId = ensureHelperContainer();
         if (helperId == null) {
-            return;
+            return false;
         }
         String script = "while [ $# -ge 2 ]; do\n"
                 + "  pin=\"$1\"; f=\"$2\"; shift 2\n"
@@ -422,9 +429,10 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         ContainerExec.Result result = execInContainer(helperId, command.toArray(String[]::new),
                 DEFAULT_TIMEOUT_SECONDS);
         if (result.exitCode() != 0) {
-            LOG.warnv("Could not pin the data to copy for {0}; the copy reads its source itself: {1}", owner,
-                    result.summary());
+            LOG.warnv("Could not pin the data to copy for {0}: {1}", owner, result.summary());
+            return false;
         }
+        return true;
     }
 
     /**
@@ -810,15 +818,40 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         }
     }
 
+    /**
+     * Whether the helper container found is used as it is. The first one this process finds may have been left by an
+     * earlier one that stopped uncleanly, on another image (alpine:3.21, the default before snapshots held data, has
+     * no zstd): it is removed so it is created again on the configured image. Its loop devices stay bound, as they do
+     * when the helper is removed on shutdown. Checked once, so a helper on the base image after a failed build is not
+     * rebuilt on every call.
+     */
+    private boolean adoptsHelper(InspectContainerResponse inspect) {
+        if (helperImageChecked) {
+            return true;
+        }
+        helperImageChecked = true;
+        String wanted = config.services().ec2().volumeHelperImage();
+        String found = inspect.getConfig() != null ? inspect.getConfig().getImage() : null;
+        if (wanted == null || found == null || wanted.equals(found)) {
+            return true;
+        }
+        LOG.infov("EC2 volume helper container {0} runs {1}, not {2}: creating it again", inspect.getName(), found,
+                wanted);
+        lifecycleManager.stopAndRemove(inspect.getId(), null, 0);
+        return false;
+    }
+
     private synchronized String ensureHelperContainer() {
         String helperName = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
         try {
             InspectContainerResponse inspect = dockerClient.inspectContainerCmd(helperName).exec();
-            if (Boolean.TRUE.equals(inspect.getState().getRunning())) {
+            if (adoptsHelper(inspect)) {
+                if (Boolean.TRUE.equals(inspect.getState().getRunning())) {
+                    return inspect.getId();
+                }
+                dockerClient.startContainerCmd(helperName).exec();
                 return inspect.getId();
             }
-            dockerClient.startContainerCmd(helperName).exec();
-            return inspect.getId();
         } catch (NotFoundException e) {
             // Container does not exist yet; proceed to create it
         } catch (Exception e) {
@@ -833,8 +866,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                         HELPER_DOCKERFILE);
             } catch (RuntimeException e) {
                 // Offline, or the package mirror is down: the base alone still backs volumes, only without zstd.
-                LOG.warnv("Could not build the EC2 volume helper image {0}, using {1}, so EBS snapshots keep no"
-                        + " data: {2}", helperImage, HELPER_BASE_IMAGE, e.getMessage());
+                LOG.warnv(e, "Could not build the EC2 volume helper image {0}, using {1}, so EBS snapshots keep no"
+                        + " data", helperImage, HELPER_BASE_IMAGE);
                 helperImage = HELPER_BASE_IMAGE;
             }
             ContainerBuilder.Builder builder = containerBuilder.newContainer(helperImage)

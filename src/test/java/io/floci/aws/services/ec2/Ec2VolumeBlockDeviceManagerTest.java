@@ -376,9 +376,20 @@ class Ec2VolumeBlockDeviceManagerTest {
     }
 
     private ContainerBuilder.Builder helperToBeCreatedOn(Path hostPersistentPath, String image) {
+        return helperToBeCreatedOn(hostPersistentPath, image, null);
+    }
+
+    /** As above, with {@code found} as the helper container found first, if not null. */
+    private ContainerBuilder.Builder helperToBeCreatedOn(Path hostPersistentPath, String image,
+                                                        InspectContainerResponse found) {
         when(config.storage().hostPersistentPath()).thenReturn(hostPersistentPath.toString());
         when(config.services().ec2().volumeHelperImage()).thenReturn(image);
-        when(dockerClient.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("no such container"));
+        if (found != null) {
+            when(dockerClient.inspectContainerCmd(anyString()).exec()).thenReturn(found);
+        } else {
+            when(dockerClient.inspectContainerCmd(anyString()).exec())
+                    .thenThrow(new NotFoundException("no such container"));
+        }
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         ContainerSpec spec = new ContainerSpec(image);
         when(containerBuilder.newContainer(image)).thenReturn(builder);
@@ -408,6 +419,27 @@ class Ec2VolumeBlockDeviceManagerTest {
         if (!builds) {
             verify(containerBuilder).newContainer(Ec2VolumeBlockDeviceManager.LOCAL_HELPER_IMAGE);
         }
+    }
+
+    /**
+     * The first helper container a process finds may have been left by an earlier one that stopped uncleanly, on
+     * another image (the alpine default from before snapshots held data, without zstd): it is created again on the
+     * configured image. One on the configured image is used as it is.
+     */
+    @ParameterizedTest
+    @CsvSource({"floci/ec2-volume-helper:old, true", "alpine:3.21, false"})
+    void aHelperLeftOnAnotherImageIsCreatedAgainOnTheConfiguredOne(String foundImage, boolean recreated,
+                                                                  @TempDir Path directory) {
+        InspectContainerResponse found = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(found.getId()).thenReturn(HELPER_ID);
+        when(found.getState().getRunning()).thenReturn(true);
+        when(found.getConfig().getImage()).thenReturn(foundImage);
+        helperToBeCreatedOn(directory, HELPER_IMAGE, found);
+
+        manager.prepareHelper();
+
+        verify(lifecycleManager, recreated ? times(1) : never()).stopAndRemove(HELPER_ID, null, 0);
+        verify(containerBuilder, recreated ? times(1) : never()).newContainer(HELPER_IMAGE);
     }
 
     @Test
