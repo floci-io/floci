@@ -225,15 +225,17 @@ class Ec2SnapshotIntegrationTest {
 
     /**
      * A dry run of that request is answered as one that would succeed: AWS checks the encryption only on the real call
-     * (measured 2026-12-22), while a snapshot it does not hold is refused a dry run too.
+     * (measured 2026-12-22). A snapshot the Region does not hold is still refused a dry run, as
+     * {@link #aVolumeFromAnUnknownSnapshotIsRefused} checks.
      */
     @Test
     void aDryRunOfAnUnencryptedVolumeFromAnEncryptedSnapshotIsAnswered() {
         try (Ec2Client ec2 = client(REGION)) {
             String snapshotId = ec2.createSnapshot(request -> request.volumeId(createVolume(ec2, 3, true))).snapshotId();
 
-            assertAwsError("DryRunOperation", 412, () -> ec2.createVolume(request -> request
+            AwsServiceException error = assertAwsError("DryRunOperation", 412, () -> ec2.createVolume(request -> request
                     .availabilityZone(REGION + "a").snapshotId(snapshotId).encrypted(false).dryRun(true)));
+            assertEquals("Request would have succeeded, but DryRun flag is set.", error.awsErrorDetails().errorMessage());
 
             assertTrue(ec2.describeVolumes().volumes().stream().noneMatch(volume -> snapshotId.equals(volume.snapshotId())));
         }
