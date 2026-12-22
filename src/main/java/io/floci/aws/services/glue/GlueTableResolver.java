@@ -37,6 +37,10 @@ public final class GlueTableResolver {
     private static final String PARAM_SKIP_HEADER = "skip.header.line.count";
     /** The null marker Hive's LazySimpleSerDe reads when a table declares none ({@code serialization.null.format}). */
     private static final String LAZY_SIMPLE_NULL_FORMAT = "\\N";
+    /** What the names of the files Athena treats as hidden start with, as the {@code _SUCCESS} a Spark job leaves. */
+    private static final String HIDDEN_PREFIXES = "_.";
+    /** Every file under a location, at any depth, but the hidden ones. */
+    private static final String VISIBLE_FILES = "/**/[!" + HIDDEN_PREFIXES + "]*";
 
     /**
      * The column a templated table's read adds to carry each row's object path, from which its
@@ -135,8 +139,14 @@ public final class GlueTableResolver {
                 || options.containsKey("separatorChar");
     }
 
+    /** Whether a read of the location holding {@code key} takes it: a folder marker or a hidden file it leaves out. */
+    public static boolean isVisibleFile(String key) {
+        String name = key.substring(key.lastIndexOf('/') + 1);
+        return !name.isEmpty() && HIDDEN_PREFIXES.indexOf(name.charAt(0)) < 0;
+    }
+
     static String csvReadExpression(Table table, String readPath) {
-        return csvReadExpressionForInput(table, "'" + escape(readPath) + "/**'");
+        return csvReadExpressionForInput(table, "'" + escape(readPath) + VISIBLE_FILES + "'");
     }
 
     private static String csvReadExpressionForInput(Table table, String inputExpression) {
@@ -367,7 +377,7 @@ public final class GlueTableResolver {
         List<String> rows = new ArrayList<>();
         List<String> globs = new ArrayList<>();
         for (RegisteredPartition partition : partitions) {
-            globs.add("'" + escape(partition.location()) + "/**'");
+            globs.add("'" + escape(partition.location()) + VISIBLE_FILES + "'");
             List<String> row = new ArrayList<>();
             row.add("'" + escape(partition.location()) + "/'");
             for (int i = 0; i < keys.size(); i++) {
@@ -889,14 +899,14 @@ public final class GlueTableResolver {
                 : partitioned ? ", hive_types_autocast = false" : "";
         if ("read_csv_auto".equals(readFn) && hasCsvOptions(table)) {
             // Hive partition values stay text too, so they take their declared type like the data columns.
-            return csvReadExpressionForInput(table, "'" + escape(normalizedLocation) + "/**'",
+            return csvReadExpressionForInput(table, "'" + escape(normalizedLocation) + VISIBLE_FILES + "'",
                     templated ? options : ", hive_types_autocast = false");
         }
         return readExpression(readFn, normalizedLocation, options);
     }
 
     private static String readExpression(String readFn, String normalizedLocation, String options) {
-        String glob = escape(normalizedLocation) + "/**";
+        String glob = escape(normalizedLocation) + VISIBLE_FILES;
         String unionByName = "read_parquet".equals(readFn) ? ", union_by_name = true" : "";
         return readFn + "('" + glob + "'" + unionByName + options + ")";
     }
