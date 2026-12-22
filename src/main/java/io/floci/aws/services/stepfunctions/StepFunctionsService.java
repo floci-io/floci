@@ -1036,9 +1036,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             return existing;
         }
         Execution prior = existing.get();
+        // An execution saved before an absent input was stored as {} holds null.
+        String priorInput = prior.getInput() != null ? prior.getInput() : "{}";
         if ("STANDARD".equals(stateMachine.getType())
                 && "RUNNING".equals(prior.getStatus())
-                && Objects.equals(prior.getInput(), input)) {
+                && priorInput.equals(input)) {
             return existing;
         }
         throw new AwsException("ExecutionAlreadyExists", "Execution already exists: " + arn, 400);
