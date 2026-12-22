@@ -686,6 +686,11 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return loadBalancers.getOrDefault(region, Map.of()).get(arn);
     }
 
+    boolean hasNetworkNodes(String region, String arn) {
+        LoadBalancer lb = getLoadBalancer(region, arn);
+        return addresses != null && lb != null && "network".equals(lb.getType()) && addresses.inVpc(lb);
+    }
+
     Listener getListener(String region, String arn) {
         return listeners.getOrDefault(region, Map.of()).get(arn);
     }
