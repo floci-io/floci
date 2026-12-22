@@ -1905,7 +1905,7 @@ public class IamConditionContextResolver {
         if (!lambdaWebService.isResolvable()) {
             return null;
         }
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String region = RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
         String endpointArn = RequestResources.of(action, ctx, regionResolver.partitionForRegion(region), region,
                         requestContext.getAccountId(), null, IamActionRegistry.pathLabels("lambda", ctx)).stream()
                 .filter(arn -> arn.contains("/endpoint/")).findFirst().orElse("");
@@ -2587,7 +2587,7 @@ public class IamConditionContextResolver {
     }
 
     private String requestRegion() {
-        return requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        return RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
     }
 
     /**
@@ -2983,8 +2983,7 @@ public class IamConditionContextResolver {
      * never runs on the enforcement hot path.
      */
     private TableDefinition describeTargetTable(String tableName) {
-        return describeTable(tableName, requestContext.getRegion() == null
-                ? config.defaultRegion() : requestContext.getRegion());
+        return describeTable(tableName, RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion()));
     }
 
     /** The table of {@code tableName} in {@code region} of the request's account; null for none. */

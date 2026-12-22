@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsProtocolClaimFilter;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.ProtocolClaim;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestOperationResolver;
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
@@ -82,7 +83,7 @@ public class FisApiFaultFilter implements ContainerRequestFilter {
         if (!config.services().fis().enabled()) {
             return;
         }
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        String region = RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
         List<FisApiFault> faults = fisService.activeApiFaults(region);
         if (faults.isEmpty()) {
             return;
