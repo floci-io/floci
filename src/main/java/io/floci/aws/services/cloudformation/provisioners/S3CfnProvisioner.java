@@ -407,27 +407,33 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         requireOnly(requireObject(format, path), path, "SimplePrefix", "PartitionedPrefix");
         JsonNode simple = declared(format, "SimplePrefix");
         JsonNode partitioned = declared(format, "PartitionedPrefix");
+        if (simple == null && partitioned == null) {
+            throw loggingKeyFormatMismatch(path, 0);
+        }
         if (simple != null && partitioned != null) {
-            throw new AwsException("InvalidRequest",
-                    "Only one of SimplePrefix or PartitionedPrefix is allowed.", 400);
+            throw loggingKeyFormatMismatch(path, 2);
         }
         if (simple != null) {
             requireOnly(requireObject(simple, path + "/SimplePrefix"), path + "/SimplePrefix");
             xml.start("TargetObjectKeyFormat").start("SimplePrefix").end("SimplePrefix")
                     .end("TargetObjectKeyFormat");
-        } else if (partitioned != null) {
+        } else {
             String partitionPath = path + "/PartitionedPrefix";
             requireOnly(requireObject(partitioned, partitionPath), partitionPath, "PartitionDateSource");
             String dateSource = declared(partitioned, "PartitionDateSource") == null
                     ? "EventTime" : required(partitioned, "PartitionDateSource", partitionPath);
             if (!Set.of("EventTime", "DeliveryTime").contains(dateSource)) {
-                throw new AwsException("InvalidRequest",
-                        "PartitionDateSource must be EventTime or DeliveryTime.", 400);
+                throw loggingKeyFormatMismatch(path, 0);
             }
             xml.start("TargetObjectKeyFormat").start("PartitionedPrefix")
                     .elem("PartitionDateSource", dateSource).end("PartitionedPrefix")
                     .end("TargetObjectKeyFormat");
         }
+    }
+
+    private static AwsException loggingKeyFormatMismatch(String path, int matches) {
+        return new AwsException("InvalidRequest",
+                "Model validation failed (" + path + ": #: " + matches + " subschemas matched instead of one)", 400);
     }
 
     private void applyBucketLoggingConfiguration(String bucketName, String loggingXml, ProvisionContext ctx) {

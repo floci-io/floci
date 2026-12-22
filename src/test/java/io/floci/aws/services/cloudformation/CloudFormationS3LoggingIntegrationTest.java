@@ -117,7 +117,7 @@ class CloudFormationS3LoggingIntegrationTest {
         invalid.withObject("/Resources/Bucket/Properties/LoggingConfiguration")
                 .put("DestinationBucketName", stack + "-missing");
         CfnStackWaits.createStack(cfn, stack, invalid.toString(), "ROLLBACK_COMPLETE");
-        assertBucketFailure("CREATE_FAILED");
+        assertBucketFailure("CREATE_FAILED", "target bucket for logging");
         assertTrue(s3.listBuckets().buckets().isEmpty(), "Creation rollback must remove the stack's buckets");
     }
 
@@ -131,16 +131,30 @@ class CloudFormationS3LoggingIntegrationTest {
         template.withObject("/Resources/Bucket/Properties/LoggingConfiguration")
                 .put("DestinationBucketName", stack + "-missing");
         CfnStackWaits.updateStack(cfn, stack, template.toString(), "UPDATE_ROLLBACK_COMPLETE");
-        assertBucketFailure("UPDATE_FAILED");
+        assertBucketFailure("UPDATE_FAILED", "target bucket for logging");
         assertEquals(original, logging());
     }
 
-    private void assertBucketFailure(String status) {
+    @Test
+    void emptyKeyFormatFailsAnUpdateWithTheSchemaReason() {
+        ObjectNode template = template("original/", "SimplePrefix");
+        CfnStackWaits.createStack(cfn, stack, template.toString(), "CREATE_COMPLETE");
+        LoggingEnabled original = logging();
+        assertNotNull(original);
+        template.withObject("/Resources/Bucket/Properties/LoggingConfiguration").putObject("TargetObjectKeyFormat");
+
+        CfnStackWaits.updateStack(cfn, stack, template.toString(), "UPDATE_ROLLBACK_COMPLETE");
+        assertBucketFailure("UPDATE_FAILED", "Model validation failed (#/LoggingConfiguration/TargetObjectKeyFormat:"
+                + " #: 0 subschemas matched instead of one)");
+        assertEquals(original, logging());
+    }
+
+    private void assertBucketFailure(String status, String reason) {
         assertTrue(cfn.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
                 .anyMatch(event -> "Bucket".equals(event.logicalResourceId())
                         && status.equals(event.resourceStatusAsString())
-                        && event.resourceStatusReason().contains("target bucket for logging")),
-                "Expected a bucket failure for the invalid logging destination");
+                        && event.resourceStatusReason().contains(reason)),
+                "Expected " + status + " for Bucket with reason containing " + reason);
     }
 
     private LoggingEnabled logging() {

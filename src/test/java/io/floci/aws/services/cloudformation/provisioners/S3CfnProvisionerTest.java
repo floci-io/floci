@@ -116,8 +116,22 @@ class S3CfnProvisionerTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            {"TargetObjectKeyFormat":{"SimplePrefix":{},"PartitionedPrefix":{}}} | Only one
-            {"TargetObjectKeyFormat":{"PartitionedPrefix":{"PartitionDateSource":"Other"}}} | PartitionDateSource
+            {}                                                    | 0
+            {"SimplePrefix":{},"PartitionedPrefix":{}}             | 2
+            {"PartitionedPrefix":{"PartitionDateSource":"Other"}} | 0
+            """)
+    void loggingKeyFormatMustMatchExactlyOneSchema(String format, int matches) {
+        String template = "{\"LoggingConfiguration\":{\"TargetObjectKeyFormat\":" + format + "}}";
+        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket(template));
+        assertEquals("InvalidRequest", failure.getErrorCode());
+        assertEquals("Model validation failed (#/LoggingConfiguration/TargetObjectKeyFormat: #: "
+                + matches + " subschemas matched instead of one)", failure.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketLogging(anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
             {"TargetObjectKeyFormat":{"SimplePrefix":{"unexpected":true}}} | extraneous key
             {"LogFilePrefix":{}} | expected type: String
             {"DestinationBucketName":[]} | expected type: String
