@@ -252,7 +252,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "gp2", new VolumeSizeRange(1, 16384), "gp3", new VolumeSizeRange(1, 65536),
             "io1", new VolumeSizeRange(4, 16384), "io2", new VolumeSizeRange(4, 65536),
             "st1", new VolumeSizeRange(125, 16384), "sc1", new VolumeSizeRange(125, 16384),
-            "standard", new VolumeSizeRange(1, 1024));
+            "standard", new VolumeSizeRange(1, 1024),
+            // The EBS Adaptive Volume types.
+            "gp3a", new VolumeSizeRange(1, 65536), "io2a", new VolumeSizeRange(4, 65536));
     /** The size of a volume that gets neither a size nor a snapshot's. */
     private static final int DEFAULT_VOLUME_SIZE_GIB = 8;
     /** The volume types whose IOPS are provisioned, and so the only ones a launch keeps Iops for. */
@@ -1725,10 +1727,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** A volume attached to an instance as a block device, at {@code device}. */
     /** A volume type's smallest and largest size in GiB. */
     private record VolumeSizeRange(int min, int max) {}
 
+    /** A volume attached to an instance as a block device, at {@code device}. */
     private record BlockDeviceAttachment(Volume volume, String device, Instance instance) {
     }
 

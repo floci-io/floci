@@ -141,6 +141,10 @@ class Ec2CreateVolumeClientTokenTest {
             "16385 | st1      | false | Volume of 16385GiB is too large for volume type st1; maximum is 16384GiB",
             "16385 | sc1      | false | Volume of 16385GiB is too large for volume type sc1; maximum is 16384GiB",
             "1025  | standard | false | Volume of 1025GiB is too large for volume type standard; maximum is 1024GiB",
+            "0     | gp3a     | false | The volume size is invalid for gp3a volumes: 0 GiB. gp3a volumes must be at least 1 GiB in size. Please specify a volume size above the minimum limit.",
+            "65537 | gp3a     | false | Volume of 65537GiB is too large for volume type gp3a; maximum is 65536GiB",
+            "3     | io2a     | false | The volume size is invalid for io2a volumes: 3 GiB. io2a volumes must be at least 4 GiB in size. Please specify a volume size above the minimum limit.",
+            "65537 | io2a     | false | Volume of 65537GiB is too large for volume type io2a; maximum is 65536GiB",
             "0     | ST1      | false | The volume size is invalid for st1 volumes: 0 GiB. st1 volumes must be at least 125 GiB in size. Please specify a volume size above the minimum limit.",
             "16385 | Gp2      | false | Volume of 16385GiB is too large for volume type gp2; maximum is 16384GiB",
             "-1    | gp9      | false | Value (-1) for parameter size is invalid. Value must be a positive integer.",
@@ -209,7 +213,8 @@ class Ec2CreateVolumeClientTokenTest {
     /** Each volume type's smallest and largest size are accepted (measured by dry run). */
     @ParameterizedTest
     @CsvSource({"gp2, 1", "gp2, 16384", "gp3, 1", "gp3, 65536", "io1, 4", "io1, 16384", "io2, 4", "io2, 65536",
-            "st1, 125", "st1, 16384", "sc1, 125", "sc1, 16384", "standard, 1", "standard, 1024"})
+            "st1, 125", "st1, 16384", "sc1, 125", "sc1, 16384", "standard, 1", "standard, 1024",
+            "gp3a, 1", "gp3a, 65536", "io2a, 4", "io2a, 65536", "GP3A, 1"})
     void aVolumeTypesSmallestAndLargestSizeAreAccepted(String volumeType, String size) {
         Response answer = send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "VolumeType", volumeType,
                 "Size", size, "DryRun", "true");
