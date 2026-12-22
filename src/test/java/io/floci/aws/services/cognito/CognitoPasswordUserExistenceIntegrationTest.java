@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,15 +11,11 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -50,20 +47,9 @@ class CognitoPasswordUserExistenceIntegrationTest {
                 {"PoolName":"password-user-existence"}
                 """).path("UserPool").path("Id").asString();
         try {
-            Map<String, Object> clientRequest = new LinkedHashMap<>(Map.of(
-                    "UserPoolId", poolId, "ClientName", "password-client",
-                    "ExplicitAuthFlows", List.of("ALLOW_USER_PASSWORD_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH")));
-            if (prevention != null) {
-                clientRequest.put("PreventUserExistenceErrors", prevention);
-            }
-            String clientId = cognitoJson("CreateUserPoolClient", MAPPER.writeValueAsString(clientRequest))
-                    .path("UserPoolClient").path("ClientId").asString();
-            cognitoAction("AdminCreateUser", """
-                    {"UserPoolId":"%s","Username":"alice","MessageAction":"SUPPRESS"}
-                    """.formatted(poolId)).then().statusCode(200);
-            cognitoAction("AdminSetUserPassword", """
-                    {"UserPoolId":"%s","Username":"alice","Password":"Perm1234!","Permanent":true}
-                    """.formatted(poolId)).then().statusCode(200);
+            String clientId = createClient(poolId, "password-client", prevention,
+                    List.of("ALLOW_USER_PASSWORD_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH"));
+            createUser(poolId, "alice", "Perm1234!");
 
             passwordAuth(poolId, clientId, flow, "alice", "wrong").then()
                     .statusCode(400)
@@ -82,9 +68,7 @@ class CognitoPasswordUserExistenceIntegrationTest {
                     .statusCode(200)
                     .body("AuthenticationResult.AccessToken", notNullValue());
         } finally {
-            cognitoAction("DeleteUserPool", """
-                    {"UserPoolId":"%s"}
-                    """.formatted(poolId)).then().statusCode(200);
+            deletePool(poolId);
         }
     }
 
@@ -122,9 +106,8 @@ class CognitoPasswordUserExistenceIntegrationTest {
                         .statusCode(200)
                         .extract().path("ChallengeParameters.SALT");
                 assertEquals(parameters(unknown).get("SALT"), repeatedSalt);
-                byte[] publicHash = MessageDigest.getInstance("SHA-256")
-                        .digest((poolId + "|nobody").getBytes(StandardCharsets.UTF_8));
-                assertNotEquals(HexFormat.of().formatHex(Arrays.copyOf(publicHash, 16)), repeatedSalt);
+                String publicHash = Digests.sha256Hex(poolId + "|nobody");
+                assertNotEquals(publicHash.substring(0, 32), repeatedSalt);
 
                 srpProof(action, poolId, clientId, unknown, "wrong").then()
                         .statusCode(400)
@@ -169,7 +152,8 @@ class CognitoPasswordUserExistenceIntegrationTest {
                     .body("ChallengeParameters.USER_ID_FOR_SRP", matchesPattern(uuid))
                     .extract().jsonPath().getMap("");
             assertEquals(parameters(known).keySet(), parameters(unknown).keySet());
-            assertNotEquals(version4Uuid((String) parameters(unknown).get("SALT")),
+            byte[] salt = HexFormat.of().parseHex((String) parameters(unknown).get("SALT"));
+            assertNotEquals(CognitoService.randomStyleUuid(salt).toString(),
                     parameters(unknown).get("USER_ID_FOR_SRP"));
             srpAuth(action, poolId, clientId, "nobody@example.com").then()
                     .statusCode(200)
@@ -353,13 +337,6 @@ class CognitoPasswordUserExistenceIntegrationTest {
             respond = "AdminRespondToAuthChallenge";
         }
         return cognitoAction(respond, MAPPER.writeValueAsString(request));
-    }
-
-    /** The version 4 UUID a caller gets by setting the version and variant bits on the 16 bytes of {@code hex}. */
-    private static String version4Uuid(String hex) {
-        ByteBuffer bytes = ByteBuffer.wrap(HexFormat.of().parseHex(hex));
-        return new UUID(bytes.getLong() & ~0xF000L | 0x4000L,
-                bytes.getLong() & 0x3FFFFFFFFFFFFFFFL | 0x8000000000000000L).toString();
     }
 
     @SuppressWarnings("unchecked")
