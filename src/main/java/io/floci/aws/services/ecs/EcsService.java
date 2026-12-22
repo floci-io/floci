@@ -2807,7 +2807,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             return Duration.ZERO;
         }
         EcsServiceModel svc = owningService(task, cluster);
-        if (svc != null && !svc.getLoadBalancers().isEmpty()) {
+        if (svc != null) {
             return lbRegistrar.deregisterTask(task, svc, region);
         }
         return Duration.ZERO;

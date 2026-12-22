@@ -152,7 +152,7 @@ For `computePlatform: ECS`, `CreateDeployment` performs a full blue/green traffi
    - `ECSAllAtOnce`: immediately shifts 100% of traffic to the green target group
    - `ECSCanary*`: shifts the canary percentage first, waits a short interval (capped at 5 s in emulator), then shifts to 100%
    - `ECSLinear*`: shifts traffic in equal increments (capped at 2 s per step in emulator)
-5. Promotes the green task set to **PRIMARY** on the ECS service, which then takes the green task set's task definition and target group, and deletes the original blue task set. The service's scheduler stops the blue tasks once the green ones run. A green task set that is not promoted is deleted, and its tasks stop
+5. Promotes the green task set to **PRIMARY** on the ECS service, which then takes the green task set's task definition and target group, and deletes the original blue task set. The service's scheduler stops the blue tasks once the green ones run. A green task set that is not promoted is deleted, and its tasks stop, after any listener that already shifted is moved back. The two target groups of the pair swap roles with every deployment: the replacement uses the one the service is not serving from
 6. Marks the deployment `Succeeded`; if any lifecycle hook reports `Failed`, the deployment is marked `Failed`
 
 **Compute platform resolution**: `computePlatform` is set on the Application at creation time. The deployment group inherits it — you do not pass `computePlatform` to `CreateDeploymentGroup`.

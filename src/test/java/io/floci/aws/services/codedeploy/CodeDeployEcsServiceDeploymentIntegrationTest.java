@@ -38,7 +38,7 @@ class CodeDeployEcsServiceDeploymentIntegrationTest {
     @Test
     void theReplacementTaskSetRunsItsTasksAndTheServiceMovesOntoThem() {
         String blueTargetGroup = createTargetGroup("bg2-blue-tg");
-        createTargetGroup("bg2-green-tg");
+        String greenTargetGroup = createTargetGroup("bg2-green-tg");
         String listenerArn = createListener(blueTargetGroup);
 
         ecs("CreateCluster", "{\"clusterName\":\"" + CLUSTER + "\"}");
@@ -55,23 +55,43 @@ class CodeDeployEcsServiceDeploymentIntegrationTest {
         await().atMost(Duration.ofSeconds(60)).untilAsserted(() ->
                 describeService().then().body("services[0].runningCount", equalTo(2)));
 
-        String deploymentId = deploy(listenerArn, "bg2-task:2");
+        createDeploymentGroup(listenerArn);
 
+        deployAndAwait("bg2-task:2");
+        assertListenerForwardsTo(listenerArn, greenTargetGroup);
+        deployAndAwait("bg2-task:1");
+        assertListenerForwardsTo(listenerArn, blueTargetGroup);
+    }
+
+    private static void deployAndAwait(String taskDefinition) {
+        String deploymentId = deploy(taskDefinition);
         CodeDeployTestWaits.awaitTerminal(deploymentId, Duration.ofSeconds(60))
                 .then().body("deploymentInfo.status", equalTo("Succeeded"));
         await().atMost(Duration.ofSeconds(60)).untilAsserted(() ->
                 describeService().then()
-                        .body("services[0].taskDefinition", endsWith("bg2-task:2"))
+                        .body("services[0].taskDefinition", endsWith(taskDefinition))
                         .body("services[0].taskSets", hasSize(1))
                         .body("services[0].taskSets[0].status", equalTo("PRIMARY"))
-                        .body("services[0].taskSets[0].taskDefinition", endsWith("bg2-task:2"))
+                        .body("services[0].taskSets[0].taskDefinition", endsWith(taskDefinition))
                         .body("services[0].taskSets[0].computedDesiredCount", equalTo(2))
                         .body("services[0].taskSets[0].runningCount", equalTo(2))
                         .body("services[0].taskSets[0].stabilityStatus", equalTo("STEADY_STATE"))
                         .body("services[0].runningCount", equalTo(2)));
     }
 
-    private static String deploy(String listenerArn, String taskDefinition) {
+    private static void assertListenerForwardsTo(String listenerArn, String targetGroupArn) {
+        given()
+                .contentType(ELBV2_CONTENT_TYPE)
+                .formParam("Action", "DescribeRules")
+                .formParam("Version", "2015-12-01")
+                .formParam("ListenerArn", listenerArn)
+                .when().post("/")
+                .then().statusCode(200)
+                .body("DescribeRulesResponse.DescribeRulesResult.Rules.member.Actions.member.TargetGroupArn",
+                        equalTo(targetGroupArn));
+    }
+
+    private static void createDeploymentGroup(String listenerArn) {
         call("CodeDeploy_20141006.CreateApplication", """
                 {"applicationName":"bg2-app","computePlatform":"ECS"}
                 """);
@@ -86,6 +106,9 @@ class CodeDeployEcsServiceDeploymentIntegrationTest {
                    "targetGroups":[{"name":"bg2-blue-tg"},{"name":"bg2-green-tg"}],
                    "prodTrafficRoute":{"listenerArns":["%s"]}}]}}
                 """.formatted(CLUSTER, SERVICE, listenerArn));
+    }
+
+    private static String deploy(String taskDefinition) {
         String appSpec = """
                 {"version":0.0,"Resources":[{"TargetService":{"Type":"AWS::ECS::Service","Properties":{
                   "TaskDefinition":"%s",
