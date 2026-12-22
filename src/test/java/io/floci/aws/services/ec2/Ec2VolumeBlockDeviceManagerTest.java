@@ -662,10 +662,7 @@ class Ec2VolumeBlockDeviceManagerTest {
                 + "    *) return 1;;\n"
                 + "  esac\n"
                 + "}\n";
-        List<String> args = new ArrayList<>(List.of("sh", "-c",
-                fakeCommands + command.get(2).replace("/volumes/", volumes + "/")));
-        command.subList(3, command.size()).forEach(arg -> args.add(arg.replace("/volumes/", volumes + "/")));
-        int exitCode = HelperShellFixture.run(args.toArray(String[]::new), directory, Map.of());
+        int exitCode = helperScriptExitCode(command, fakeCommands, directory);
         String output = HelperShellFixture.output(directory).trim();
         assertEquals(0, exitCode, output);
         return output.isEmpty() ? List.of() : List.of(output.split("\n"));
@@ -1079,7 +1076,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         compress("snapshot-data".getBytes(StandardCharsets.UTF_8), volumes.resolve("snapshots/snap-1.raw.zst"));
         Files.writeString(volumes.resolve("vol-1.raw"), "attached-elsewhere");
 
-        assertEquals(3, copyScriptExitCode(commands.getFirst(), directory));
+        assertEquals(3, helperScriptExitCode(commands.getFirst(), "", directory));
 
         assertEquals(18, Files.size(volumes.resolve("vol-1.raw")));
         assertEquals("attached-elsewhere", Files.readString(volumes.resolve("vol-1.raw")));
@@ -1087,22 +1084,25 @@ class Ec2VolumeBlockDeviceManagerTest {
     }
 
     private static void runPinScript(List<String> command, Path directory) throws Exception {
-        String volumes = directory.resolve("volumes") + "/";
-        List<String> args = new ArrayList<>(command.subList(0, 3));
-        command.subList(3, command.size()).forEach(arg -> args.add(arg.replace("/volumes/", volumes)));
-        int exitCode = HelperShellFixture.run(args.toArray(String[]::new), directory, Map.of());
-        assertEquals(0, exitCode, HelperShellFixture.output(directory));
+        assertEquals(0, helperScriptExitCode(command, "", directory), HelperShellFixture.output(directory));
     }
 
     /** Runs a copy command, without its BusyBox {@code timeout}, on the files under {@code directory}/volumes. */
     private static void runCopyScript(List<String> command, Path directory) throws Exception {
-        assertEquals(0, copyScriptExitCode(command, directory), HelperShellFixture.output(directory));
+        assertEquals(0, helperScriptExitCode(command, "", directory), HelperShellFixture.output(directory));
     }
 
-    private static int copyScriptExitCode(List<String> command, Path directory) throws Exception {
+    /**
+     * Runs the {@code sh -c} script of helper {@code command} on the files under {@code directory}/volumes, with
+     * {@code fakeCommands} defined first; words before {@code sh}, such as a BusyBox {@code timeout}, are left out.
+     */
+    private static int helperScriptExitCode(List<String> command, String fakeCommands, Path directory)
+            throws Exception {
         String volumes = directory.resolve("volumes") + "/";
-        List<String> args = new ArrayList<>(List.of("sh", "-c", command.get(4).replace("/volumes/", volumes)));
-        command.subList(5, command.size()).forEach(arg -> args.add(arg.replace("/volumes/", volumes)));
+        int sh = command.indexOf("sh");
+        List<String> args = new ArrayList<>(List.of("sh", "-c",
+                fakeCommands + command.get(sh + 2).replace("/volumes/", volumes)));
+        command.subList(sh + 3, command.size()).forEach(arg -> args.add(arg.replace("/volumes/", volumes)));
         return HelperShellFixture.run(args.toArray(String[]::new), directory, Map.of());
     }
 
