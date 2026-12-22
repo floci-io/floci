@@ -2005,6 +2005,11 @@ class S3AuthEnforcementIntegrationTest {
             .statusCode(204);
     }
 
+    /**
+     * A bucket policy granting anyone PutBucketPolicy and DeleteBucketPolicy does not let an anonymous caller manage
+     * it: botocore's S3 model says only an identity in the bucket owner's account may, and that a caller holding the
+     * permission outside that account gets 405 Method Not Allowed.
+     */
     @Test
     @Order(50)
     void bucketPolicyCannotGrantAnonymousBucketPolicyWrites() {
@@ -2034,15 +2039,15 @@ class S3AuthEnforcementIntegrationTest {
         .when()
             .put("/" + BUCKET_CONFIG_BUCKET + "?policy")
         .then()
-            .statusCode(403)
-            .body(containsString("AccessDenied"));
+            .statusCode(405)
+            .body(containsString("MethodNotAllowed"));
 
         given()
         .when()
             .delete("/" + BUCKET_CONFIG_BUCKET + "?policy")
         .then()
-            .statusCode(403)
-            .body(containsString("AccessDenied"));
+            .statusCode(405)
+            .body(containsString("MethodNotAllowed"));
 
         given()
             .filter(LOCAL_SIGNER)

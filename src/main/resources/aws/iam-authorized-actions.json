@@ -3927,6 +3927,40 @@
       }
     }
   },
+  "ownerAccount": {
+    "s3": {
+      "DeleteBucketPolicy": {
+        "action": "s3:DeleteBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      },
+      "GetBucketPolicy": {
+        "action": "s3:GetBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      },
+      "PutBucketPolicy": {
+        "action": "s3:PutBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      }
+    }
+  },
+  "anonymousRefused": {
+    "s3": [
+      "CreateBucket",
+      "SelectObjectContent"
+    ]
+  },
   "settingHeaders": {
     "s3": {
       "CopyObject": [
