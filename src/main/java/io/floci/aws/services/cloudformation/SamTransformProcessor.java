@@ -1500,6 +1500,7 @@ class SamTransformProcessor {
 
     private static final List<String> EVENT_INVOKE_DESTINATION_TYPES =
             List.of("SQS", "SNS", "EventBridge", "Lambda", "S3Bucket");
+    private static final List<String> WEB_AUTO_DEPLOYMENT_MODES = List.of("LatestRevision", "Disabled");
 
     /** The resource attributes SAM copies from a function onto every resource it generates for it. */
     private static final List<String> PASSTHROUGH_ATTRIBUTES = List.of("Condition", "DeletionPolicy", "UpdateReplacePolicy");
@@ -1862,6 +1863,7 @@ class SamTransformProcessor {
     private void expandWebFunction(String id, JsonNode source, JsonNode properties, ObjectNode resources,
                                    JsonNode template, Map<String, String> parameterValues) {
         JsonNode resolved = resolveParameterRefs(properties, template, parameterValues);
+        validateWebRouting(id, properties, resolved);
         String revisionId = id + "Revision";
         String endpointId = id + "Endpoint";
         String roleId = id + "Role";
@@ -1908,19 +1910,44 @@ class SamTransformProcessor {
         copyRenamed(properties, "EndpointDescription", endpointProps, "Description");
         copyRenamed(properties, "ReplicaRegions", endpointProps, "Regions");
         ArrayNode weights = endpointProps.putArray("RevisionWeights");
-        String mode = JsonNodes.asText(resolved.path("AutoDeploymentMode"), "LatestRevision");
         if (isTruthy(properties.path("RevisionWeights"))) {
-            if ("LatestRevision".equals(mode)) {
-                throw invalidResource(id, "'RevisionWeights' cannot be specified when 'AutoDeploymentMode' is 'LatestRevision'.");
-            }
             properties.path("RevisionWeights").properties().forEach(entry ->
                     weights.addObject().put("RevisionId", entry.getKey()).set("Weight", entry.getValue()));
         } else {
-            if ("Disabled".equals(mode) && "HomeRegion".equals(JsonNodes.asText(resolved.path("EndpointType"), "HomeRegion"))) {
-                throw invalidResource(id, "'RevisionWeights' must be specified when 'AutoDeploymentMode' is 'Disabled'. Set "
-                        + "'AutoDeploymentMode' to 'LatestRevision' to route all traffic to the latest revision.");
-            }
             weights.addObject().put("Weight", 100).set("RevisionId", getAtt(revisionId, "RevisionId"));
+        }
+    }
+
+    /** AutoDeploymentMode never reaches CloudFormation, so the transform is the only place that can refuse a bad value. */
+    private static void validateWebRouting(String id, JsonNode properties, JsonNode resolved) {
+        JsonNode givenMode = resolved.path("AutoDeploymentMode");
+        String mode = isTruthy(givenMode) ? pythonRepr(givenMode) : "LatestRevision";
+        String allowedModes = pythonRepr(WEB_AUTO_DEPLOYMENT_MODES);
+        if (isIntrinsicObject(givenMode)) {
+            throw invalidResource(id, "'AutoDeploymentMode' must resolve to one of " + allowedModes + " at transform time; "
+                    + "unresolved intrinsic functions are not supported because it is not passed through to CloudFormation.");
+        }
+        if (!WEB_AUTO_DEPLOYMENT_MODES.contains(mode)) {
+            throw invalidResource(id, "'AutoDeploymentMode' must be one of " + allowedModes + ", got '" + mode + "'.");
+        }
+        JsonNode weights = properties.path("RevisionWeights");
+        String endpointType = JsonNodes.asText(resolved.path("EndpointType"), "HomeRegion");
+        boolean regional = "MultiRegion".equals(endpointType) || "PerRegion".equals(endpointType);
+        boolean latestRevision = "LatestRevision".equals(mode);
+        if (latestRevision && isTruthy(weights)) {
+            throw invalidResource(id, "'RevisionWeights' cannot be specified when 'AutoDeploymentMode' is 'LatestRevision'.");
+        }
+        if (latestRevision && regional) {
+            throw invalidResource(id, "'AutoDeploymentMode' must be 'Disabled' when 'EndpointType' is '" + endpointType + "'.");
+        }
+        if (!latestRevision && !regional && !isTruthy(weights)) {
+            throw invalidResource(id, "'RevisionWeights' must be specified when 'AutoDeploymentMode' is 'Disabled'. Set "
+                    + "'AutoDeploymentMode' to 'LatestRevision' to route all traffic to the latest revision.");
+        }
+        if (isIntrinsicObject(weights)) {
+            throw invalidResource(id, "'RevisionWeights' does not support top-level intrinsic functions; provide a map of "
+                    + "revision IDs to weights (e.g., {\"rev-id\": 100}). Intrinsic functions may be used for individual "
+                    + "weight values.");
         }
     }
 
@@ -1955,7 +1982,12 @@ class SamTransformProcessor {
         if (properties.hasNonNull("LoggingConfig")) {
             copyIfPresent(properties, "LoggingConfig", service.putObject("TelemetryConfig"));
         }
-        if (properties.hasNonNull("EnvironmentVariables") || properties.hasNonNull("EntryPoint")) {
+        if (isIntrinsicObject(properties.path("EnvironmentVariables"))) {
+            if (isTruthy(properties.path("EntryPoint"))) {
+                throw invalidResource(id, "'EntryPoint' cannot be used when 'EnvironmentVariables' is an intrinsic function.");
+            }
+            copyIfPresent(properties, "EnvironmentVariables", service);
+        } else if (properties.hasNonNull("EnvironmentVariables") || properties.hasNonNull("EntryPoint")) {
             ObjectNode env = service.putObject("EnvironmentVariables");
             properties.path("EnvironmentVariables").properties().forEach(entry -> {
                 JsonNode value = entry.getValue();

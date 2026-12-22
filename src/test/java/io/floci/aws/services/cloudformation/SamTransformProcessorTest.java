@@ -108,17 +108,41 @@ class SamTransformProcessorTest {
             {"CodeUri":"local/"} | 'CodeUri' is not a valid S3 Uri of the form 's3://bucket/key' with optional versionId query parameter.
             {"CodeUri":"s3://b/k","RevisionWeights":{"rev-abcde":100}} | 'RevisionWeights' cannot be specified when 'AutoDeploymentMode' is 'LatestRevision'.
             {"CodeUri":"s3://b/k","AutoDeploymentMode":"Disabled"} | 'RevisionWeights' must be specified when 'AutoDeploymentMode' is 'Disabled'. Set 'AutoDeploymentMode' to 'LatestRevision' to route all traffic to the latest revision.
+            {"CodeUri":{"Ref":"Package"}} | 'CodeUri' requires Bucket and Key properties to be specified.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":"Latest"} | 'AutoDeploymentMode' must be one of ['LatestRevision', 'Disabled'], got 'Latest'.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":{"Ref":"Mode"}} | 'AutoDeploymentMode' must be one of ['LatestRevision', 'Disabled'], got 'Manual'.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":{"Fn::If":["C","Disabled","LatestRevision"]}} | 'AutoDeploymentMode' must resolve to one of ['LatestRevision', 'Disabled'] at transform time; unresolved intrinsic functions are not supported because it is not passed through to CloudFormation.
+            {"CodeUri":"s3://b/k","EndpointType":"MultiRegion"} | 'AutoDeploymentMode' must be 'Disabled' when 'EndpointType' is 'MultiRegion'.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":"Disabled","EndpointType":{"Fn::If":["C","PerRegion","HomeRegion"]}} | 'RevisionWeights' must be specified when 'AutoDeploymentMode' is 'Disabled'. Set 'AutoDeploymentMode' to 'LatestRevision' to route all traffic to the latest revision.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":"Disabled","RevisionWeights":{"Fn::If":["C",{"r":100},{"q":100}]}} | 'RevisionWeights' does not support top-level intrinsic functions; provide a map of revision IDs to weights (e.g., {"rev-id": 100}). Intrinsic functions may be used for individual weight values.
+            {"CodeUri":"s3://b/k","EntryPoint":"server.js","EnvironmentVariables":{"Fn::If":["C",{"A":"1"},{"Ref":"AWS::NoValue"}]}} | 'EntryPoint' cannot be used when 'EnvironmentVariables' is an intrinsic function.
             """)
     void webFunctionRejectsInvalidCodeOrRouting(String properties, String reason) {
         JsonNode template = objectMapper.readTree("""
                 {"Transform":"AWS::Serverless-2016-10-31","Resources":{
                   "App":{"Type":"AWS::Serverless::WebFunction","Properties":%s}},
+                 "Parameters":{"Package":{"Type":"String","Default":"s3://b/k"},
+                               "Mode":{"Type":"String","Default":"Manual"}},
                  "Globals":{"WebFunction":{"Runtime":"nodejs24.x","AuthType":"IamAuth"}}}
                 """.formatted(properties));
         AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
         assertEquals(400, error.getHttpStatus());
         assertEquals("ValidationError", error.getErrorCode());
         assertEquals("Resource with id [App] is invalid. " + reason, error.getMessage());
+    }
+
+    @Test
+    void webFunctionKeepsAConditionalEnvironmentMap() {
+        JsonNode template = objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "Site":{"Type":"AWS::Serverless::WebFunction","Properties":{
+                    "Runtime":"nodejs24.x","AuthType":"IamAuth","CodeUri":"s3://packages/app.zip",
+                    "EnvironmentVariables":{"Fn::If":["HasEnv",{"STAGE":"dev"},{"Ref":"AWS::NoValue"}]}}}
+                }}
+                """);
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        assertEquals(template.at("/Resources/Site/Properties/EnvironmentVariables"),
+                resources.at("/SiteRevision/Properties/ServiceConfig/EnvironmentVariables"));
     }
 
     @Test

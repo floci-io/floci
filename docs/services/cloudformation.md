@@ -609,7 +609,8 @@ If you omit `ExecutionRoleArn`, SAM creates `AppRole` with the
 `AWSLambdaBasicExecutionRole` managed policy.
 
 Use a packaged `CodeUri` such as `s3://bucket/app.zip` or a map with
-`Bucket`, `Key` and optional `Version`. Floci does not package local paths
+`Bucket`, `Key` and optional `Version`. As in SAM, a parameter reference can
+supply a map value but not the whole `CodeUri`. Floci does not package local paths
 or expand replica Region groups. The transform uses the existing Lambda Web
 resources and does not implement all SAM property validation.
 
