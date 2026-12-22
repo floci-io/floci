@@ -7761,6 +7761,7 @@ def test_an_action_the_guide_does_not_restrict_or_no_member_naming_its_qualifier
     members = {"FunctionName": "FunctionName", "Qualifier": "Qualifier"}
     # A row of no version or alias, and an action of no row.
     for operation, action in (("svc:GetConfig", "svc:GetConfig"), ("svc:Publish", "svc:Publish")):
+        assert r._qualified_kinds(operation, action, GUIDE_TABLE) == set(), operation
         assert r.qualified_resources(operation, action, [FUNCTION_ROW], GUIDE_TABLE, QUALIFIED_FORMATS, members,
                                      models) == [FUNCTION_ROW]
     # A member botocore documents as a filter names no version or alias of the request's function.
@@ -7780,9 +7781,9 @@ def test_a_row_is_matched_by_the_operation_it_lists_or_by_the_permission_it_name
     for operation, action in (("svc:GetUrl", "svc:GetUrlConfig"), ("svc:InvokeStream", "svc:InvokeFunction")):
         assert r.qualified_resources(operation, action, [FUNCTION_ROW], GUIDE_TABLE, QUALIFIED_FORMATS, members,
                                      models) == invoke, operation
-    # An action of the operation's own name matches no row the operation is not in.
-    assert r.qualified_resources("svc:Publish", "svc:GetUrl", [FUNCTION_ROW], GUIDE_TABLE, QUALIFIED_FORMATS, members,
-                                 models) == [FUNCTION_ROW]
+    # An action of the name of an operation a row lists, but names no permission for, matches no row the operation
+    # is not in.
+    assert r._qualified_kinds("svc:Publish", "svc:GetUrl", GUIDE_TABLE) == set()
 
 
 def test_a_row_naming_no_permission_matches_no_action():

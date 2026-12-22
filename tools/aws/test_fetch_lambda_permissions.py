@@ -2,6 +2,8 @@
 """Tests for fetch_lambda_permissions.py, on pages in the AWS Lambda Developer Guide's markup."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import fetch_lambda_permissions as f
@@ -170,6 +172,14 @@ def test_each_row_of_the_table_is_read_with_its_operations_the_permissions_it_na
          "resources": ["Function version", "Function alias"]},
         {"row": "UpdateFunctionConfiguration N/A lambda:CodeSigningConfigArn",
          "operations": [{"operation": "UpdateFunctionConfiguration"}], "resources": []}]
+
+
+def test_the_vendored_table_gives_an_operation_a_permission_only_where_its_row_names_one():
+    vendored = json.loads(f.OUTPUT.read_text())
+    for row in vendored["qualifiedResources"]:
+        for listed in row["operations"]:
+            named = f"{listed['operation']} (Permission: {listed['action']})" if "action" in listed else None
+            assert (named in row["row"]) if named else f"{listed['operation']} (Permission:" not in row["row"], listed
 
 
 def test_the_paragraph_naming_the_members_a_request_gives_a_version_or_alias_in_is_read_with_them():
