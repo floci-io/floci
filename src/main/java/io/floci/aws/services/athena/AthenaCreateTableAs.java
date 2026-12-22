@@ -20,6 +20,7 @@ import java.util.Set;
 record AthenaCreateTableAs(String database, String table, boolean ifNotExists, Properties properties, String query,
                            boolean data) {
 
+    private static final String DEFAULT_CATALOG = "awsdatacatalog";
     private static final String DEFAULT_FIELD_DELIMITER = "\u0001";
     private static final Set<String> COMPRESSION_PROPERTIES = Set.of("write_compression", "parquet_compression",
             "orc_compression");
@@ -83,13 +84,17 @@ record AthenaCreateTableAs(String database, String table, boolean ifNotExists, P
             if (AthenaIcebergStatements.s3TablesBucket(catalog) != null) {
                 return null;
             }
+            if (name.size() == 3 && !catalog.equals(DEFAULT_CATALOG)) {
+                throw invalid("CREATE TABLE AS creates a table in the catalog " + DEFAULT_CATALOG + ", not in '"
+                        + catalog + "'");
+            }
             Properties properties = properties(accept("WITH") ? values() : Map.of());
             expect("AS");
             if (position == tokens.size()) {
                 throw invalid("CREATE TABLE AS is missing its query");
             }
             int start = tokens.get(position).start();
-            int last = tokens.size();
+            int last = is(tokens.size() - 1, ";") ? tokens.size() - 1 : tokens.size();
             boolean data = true;
             if (is(last - 1, "DATA") && is(last - 2, "WITH")) {
                 last -= 2;
@@ -151,6 +156,9 @@ record AthenaCreateTableAs(String database, String table, boolean ifNotExists, P
                 throw invalid("Expected a table name but found '" + text(token) + "'");
             }
             String text = text(token);
+            if (text.startsWith("`")) {
+                throw invalid("backquoted identifiers are not supported; use double quotes to quote identifiers");
+            }
             return (text.startsWith("\"") ? text.substring(1, text.length() - 1).replace("\"\"", "\"") : text)
                     .toLowerCase(Locale.ROOT);
         }
@@ -242,6 +250,10 @@ record AthenaCreateTableAs(String database, String table, boolean ifNotExists, P
             throw invalid("CREATE TABLE AS does not support " + compression + " compression for format " + format);
         }
         String delimiter = string(values, "field_delimiter", DEFAULT_FIELD_DELIMITER);
+        if (delimiter.equals("\\t")) {
+            // Athena takes the escape for a tab here, though a string literal of its SQL has no escapes.
+            delimiter = "\t";
+        }
         if (values.containsKey("field_delimiter") && (format != Format.TEXTFILE || delimiter.length() != 1)) {
             throw invalidProperty("field_delimiter", delimiter);
         }

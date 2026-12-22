@@ -12,6 +12,9 @@ final class AthenaHiveTypes {
     private static final Pattern LIST = Pattern.compile("(.*)\\[\\d*]", Pattern.DOTALL);
     private static final Pattern FIELD = Pattern.compile("(\"(?:[^\"]|\"\")*\"|\\S+)\\s+(.+)", Pattern.DOTALL);
 
+    /** A field name that does not break the Hive type it stands in, {@code struct<name:type,...>}. */
+    private static final Pattern FIELD_NAME = Pattern.compile("[^,:<>()`]+");
+
     private AthenaHiveTypes() {
     }
 
@@ -31,8 +34,12 @@ final class AthenaHiveTypes {
                     throw unsupported("row");
                 }
                 String name = named.group(1);
-                fields.add((name.startsWith("\"") ? name.substring(1, name.length() - 1).replace("\"\"", "\"") : name)
-                        .toLowerCase(Locale.ROOT) + ":" + of(named.group(2)));
+                name = name.startsWith("\"") ? name.substring(1, name.length() - 1).replace("\"\"", "\"") : name;
+                if (!FIELD_NAME.matcher(name).matches()) {
+                    throw AthenaCreateTableAs.invalid("NOT_SUPPORTED: A table cannot hold the row field name '" + name
+                            + "'");
+                }
+                fields.add(name.toLowerCase(Locale.ROOT) + ":" + of(named.group(2)));
             }
             return "struct<" + String.join(",", fields) + ">";
         }

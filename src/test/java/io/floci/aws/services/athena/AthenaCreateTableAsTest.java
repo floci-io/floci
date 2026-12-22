@@ -15,8 +15,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class AthenaCreateTableAsTest {
 
@@ -56,6 +62,8 @@ class AthenaCreateTableAsTest {
         assertEquals("SELECT 1 AS a", parse("CREATE TABLE t AS SELECT 1 AS a WITH NO DATA").query());
         assertTrue(parse("CREATE TABLE t AS SELECT 1 AS a WITH DATA").data());
         assertEquals("SELECT 1 AS a", parse("CREATE TABLE t AS SELECT 1 AS a WITH DATA").query());
+        assertFalse(parse("CREATE TABLE t AS SELECT 1 AS a WITH NO DATA;").data());
+        assertEquals("SELECT 1 AS a", parse("CREATE TABLE t AS SELECT 1 AS a; -- end").query());
     }
 
     @Test
@@ -66,6 +74,35 @@ class AthenaCreateTableAsTest {
         assertNull(AthenaCreateTableAs.parse("CREATE TABLE t AS SELECT 1 AS a", "s3tablescatalog/bucket"));
         assertEquals("t", AthenaCreateTableAs.parse("CREATE TABLE awsdatacatalog.db.t AS SELECT 1 AS a",
                 "s3tablescatalog/bucket").table());
+    }
+
+    @Test
+    void aNameInAnotherCatalogOrInBackquotesFails() {
+        assertThrows(AwsException.class, () -> parse("CREATE TABLE nonexistent.db.t AS SELECT 1 AS a"));
+        assertThrows(AwsException.class, () -> parse("CREATE TABLE `t` AS SELECT 1 AS a"));
+    }
+
+    @Test
+    void aTableWhosePartitionsCannotBeRegisteredIsRemoved() {
+        FlociDuckClient duck = mock(FlociDuckClient.class);
+        GlueService glue = mock(GlueService.class);
+        S3Service s3 = mock(S3Service.class);
+        when(glue.getTable("db", "t")).thenThrow(new AwsException("EntityNotFoundException", "none", 400));
+        when(duck.query(startsWith("DESCRIBE"), any(), any())).thenReturn(List.of(
+                Map.of("column_name", "a", "column_type", "INTEGER"),
+                Map.of("column_name", "p", "column_type", "INTEGER")));
+        when(duck.query(contains("DISTINCT"), any(), any())).thenReturn(List.of(Map.of("partitions", 1)));
+        when(duck.query(startsWith("COPY"), any(), any(), any())).thenReturn(List.of(Map.of("Count", 1)));
+        // The repair does not find the table it is to read, as when another caller drops it.
+        AthenaCreateTableAsExecutor executor = new AthenaCreateTableAsExecutor(glue, s3, duck,
+                new AthenaHiveDdlExecutor(glue, s3, null));
+
+        assertThrows(AwsException.class, () -> executor.execute(
+                parse("CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS SELECT 1 AS a, 2 AS p"),
+                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", false), "", "000000000000"));
+
+        verify(glue).createTable(eq("db"), any());
+        verify(glue).deleteTable("db", "t");
     }
 
     @Test
@@ -113,9 +150,10 @@ class AthenaCreateTableAsTest {
     void aColumnTypeIsTheHiveTypeThatHoldsIt() {
         Map<String, String> types = Map.of("INTEGER", "int", "HUGEINT", "bigint", "DECIMAL(10, 2)", "decimal(10,2)",
                 "VARCHAR", "string", "BLOB", "binary", "TIMESTAMP_NS", "timestamp", "INTEGER[][]", "array<array<int>>",
-                "MAP(VARCHAR, STRUCT(a INTEGER, \"b, c\" DECIMAL(3,1)[]))",
-                "map<string,struct<a:int,b, c:array<decimal(3,1)>>>", "ENUM('a', 'b')", "string");
+                "MAP(VARCHAR, STRUCT(a INTEGER, \"b c\" DECIMAL(3,1)[]))",
+                "map<string,struct<a:int,b c:array<decimal(3,1)>>>", "ENUM('a', 'b')", "string");
         types.forEach((duck, hive) -> assertEquals(hive, AthenaHiveTypes.of(duck)));
+        assertThrows(AwsException.class, () -> AthenaHiveTypes.of("STRUCT(\"b, c\" INTEGER)"));
         for (String type : List.of("TIME", "JSON", "TIMESTAMP WITH TIME ZONE", "tstz_UTC", "\"NULL\"", "INTERVAL")) {
             assertTrue(assertThrows(AwsException.class, () -> AthenaHiveTypes.of(type)).getMessage()
                     .startsWith("NOT_SUPPORTED: Unsupported Hive type: "), type);

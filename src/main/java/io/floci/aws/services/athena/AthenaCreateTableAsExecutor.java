@@ -12,9 +12,13 @@ import io.floci.aws.services.s3.S3Service;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -26,6 +30,8 @@ final class AthenaCreateTableAsExecutor {
 
     /** The most partitions Athena writes in one statement. */
     private static final int MAX_PARTITIONS = 100;
+    /** A name as DuckDB gives the repeat of another. */
+    private static final Pattern NUMBERED_NAME = Pattern.compile("(.+)[_:]\\d+", Pattern.DOTALL);
     private static final String JSON_SERDE = "org.apache.hive.hcatalog.data.JsonSerDe";
 
     private final GlueService glueService;
@@ -51,8 +57,20 @@ final class AthenaCreateTableAsExecutor {
     record Target(String queryId, String contextDatabase, String resultLocation, boolean locationEnforced) {
     }
 
+    /**
+     * Whether the statement leaves an existing table as it is ({@code IF NOT EXISTS}), which Athena decides without
+     * looking at the query.
+     */
+    boolean keepsExisting(AthenaCreateTableAs create, String contextDatabase) {
+        return create.ifNotExists() && exists(database(create, contextDatabase), create.table());
+    }
+
+    private static String database(AthenaCreateTableAs create, String contextDatabase) {
+        return create.database() != null ? create.database() : contextDatabase;
+    }
+
     void execute(AthenaCreateTableAs create, Target target, String setupDdl, String accountId) {
-        String database = create.database() != null ? create.database() : target.contextDatabase();
+        String database = database(create, target.contextDatabase());
         if (create.properties().location() != null && target.locationEnforced()) {
             throw AthenaCreateTableAs.invalid("The Create Table As Select query failed because it was submitted with "
                     + "an 'external_location' property to an Athena Workgroup that enforces a centralized output "
@@ -60,9 +78,6 @@ final class AthenaCreateTableAsExecutor {
                     + "the query.");
         }
         if (exists(database, create.table())) {
-            if (create.ifNotExists()) {
-                return;
-            }
             throw alreadyExists(database, create.table());
         }
 
@@ -86,8 +101,13 @@ final class AthenaCreateTableAsExecutor {
         }
         if (create.data() && dataColumns < columns.size()) {
             // The engine wrote each partition to a key=value folder, which is what a repair registers.
-            hiveDdlExecutor.execute(new AthenaHiveDdl.RepairTable(
-                    new AthenaHiveDdl.TableRef(database, create.table())), database);
+            try {
+                hiveDdlExecutor.execute(new AthenaHiveDdl.RepairTable(
+                        new AthenaHiveDdl.TableRef(database, create.table())), database);
+            } catch (RuntimeException e) {
+                glueService.deleteTable(database, create.table());
+                throw e;
+            }
         }
     }
 
@@ -130,7 +150,43 @@ final class AthenaCreateTableAsExecutor {
             column.setType(AthenaHiveTypes.of(String.valueOf(described.get("column_type"))));
             columns.add(column);
         }
+        requireDistinct(columns, query, setupDdl, accountId);
         return columns;
+    }
+
+    /**
+     * Fails when two columns share a name, whatever its case, as on Athena. DuckDB describes a repeated {@code a} as
+     * {@code a_1}, which can also be a column's own name, so a query with such a pair is put to a set operation by
+     * name, which DuckDB refuses for repeated names.
+     */
+    private void requireDistinct(List<Column> columns, String query, String setupDdl, String accountId) {
+        Set<String> names = new HashSet<>();
+        boolean numbered = false;
+        for (Column column : columns) {
+            if (!names.add(column.getName())) {
+                throw duplicate("'" + column.getName() + "' ");
+            }
+        }
+        for (String name : names) {
+            Matcher repeat = NUMBERED_NAME.matcher(name);
+            numbered |= repeat.matches() && names.contains(repeat.group(1));
+        }
+        if (!numbered) {
+            return;
+        }
+        try {
+            duckClient.query("DESCRIBE (" + query + "\n) UNION ALL BY NAME (SELECT 1 AS floci_other)", setupDdl,
+                    accountId);
+        } catch (RuntimeException e) {
+            if (e.getMessage() == null || !e.getMessage().contains("duplicate names")) {
+                throw e;
+            }
+            throw duplicate("");
+        }
+    }
+
+    private static AwsException duplicate(String name) {
+        return AthenaCreateTableAs.invalid("DUPLICATE_COLUMN_NAME: Column name " + name + "specified more than once");
     }
 
     /** How many of the columns are data, the rest being the partition keys, which come last and in order. */
@@ -167,7 +223,7 @@ final class AthenaCreateTableAsExecutor {
     }
 
     /** The table's location, ending in a slash: its own, or a folder of the query's beside its result. */
-    private static String location(AthenaCreateTableAs create, Target target) {
+    static String location(AthenaCreateTableAs create, Target target) {
         String location = create.properties().location();
         if (location == null) {
             String result = target.resultLocation();

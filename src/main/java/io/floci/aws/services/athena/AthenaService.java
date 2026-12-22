@@ -238,8 +238,8 @@ public class AthenaService {
         boolean producesRows = producesResultRows(query);
         // AWS reports the result object itself as the OutputLocation, not a directory prefix, for every statement:
         // the same key is written and returned to the client.
-        String configuredLocation = configuredOutputLocation(queryWorkGroup, resultConfiguration);
-        boolean locationEnforced = enforcesOutputLocation(queryWorkGroup);
+        ConfiguredLocation configured = configuredOutputLocation(queryWorkGroup, resultConfiguration);
+        String configuredLocation = configured.location();
         String reportedLocation = outputObject(configuredLocation,
                 id + resultFileExtension(producesRows, ddl));
         // Statements that do not return rows must not be wrapped in a result COPY.
@@ -312,6 +312,23 @@ public class AthenaService {
             return id;
         }
 
+        // Read here, in the caller's request, since the caller's permissions on the table's location are checked in it.
+        AthenaCreateTableAs createTableAs;
+        AthenaCreateTableAsExecutor.Target createTarget = new AthenaCreateTableAsExecutor.Target(id, database,
+                reportedLocation, configured.enforced());
+        try {
+            createTableAs = hiveDdl == null && AthenaHiveDdl.isCreateTableAs(query)
+                    ? AthenaCreateTableAs.parse(TrinoSqlCompatibility.bindParameters(query, parameters),
+                            resolvedContext.getCatalog())
+                    : null;
+            if (createTableAs != null) {
+                requireTableWrite(createTableAs, createTarget, configuredLocation);
+            }
+        } catch (AwsException e) {
+            markFailed(id, execution, e);
+            return id;
+        }
+
         // Submit async: the caller gets the ID immediately while execution runs in the background. The
         // query outlives this request and must not share its CDI context, so it runs in a context of its
         // own, as ReplayDispatcher runs a replay, as the account and in the Region it was started in: they
@@ -340,6 +357,9 @@ public class AthenaService {
                         throw new AwsException("InvalidRequestException",
                                 "Only one sql statement is allowed. Got: " + statement, 400);
                     }
+                    if (createTableAs != null && createTableAsExecutor.keepsExisting(createTableAs, database)) {
+                        return null;
+                    }
                     List<Table> projectionTables = tablesForProjectionCheck(database);
                     PartitionProjection.assertLocationTemplatesComplete(statement, projectionTables);
                     PartitionProjection.assertInjectedColumnsFiltered(statement, projectionTables);
@@ -354,12 +374,9 @@ public class AthenaService {
                                 + (icebergWrite != null ? icebergWrite.setupSql() : "")
                                 + TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, statement)
                                 + (s3Tables != null ? s3Tables.searchPathSql() : "");
-                        AthenaCreateTableAs createTableAs = AthenaCreateTableAs.parse(statement,
-                                resolvedContext.getCatalog());
                         if (createTableAs != null) {
                             ensureOutputBucket(reportedLocation);
-                            createTableAsExecutor.execute(createTableAs, new AthenaCreateTableAsExecutor.Target(id,
-                                    database, reportedLocation, locationEnforced), setupDdl, accountId);
+                            createTableAsExecutor.execute(createTableAs, createTarget, setupDdl, accountId);
                             return null;
                         }
                         String duckQuery = outputLocation != null
@@ -998,9 +1015,29 @@ public class AthenaService {
         if (configuredLocation == null) {
             return;
         }
-        String refusal = iamEnforcementFilter.serviceRequestRefusal("s3:PutObject",
-                regionResolver.buildGlobalArn("s3", "", extractBucket(location) + "/" + extractKey(location)))
-                .orElse(null);
+        requireS3Permission("s3:PutObject", extractBucket(location) + "/" + extractKey(location));
+    }
+
+    /**
+     * Fails a {@code CREATE TABLE AS}, before it changes anything, when the caller may not write its result or the
+     * table's files, or list the location the statement names, whose contents decide whether it runs.
+     */
+    private void requireTableWrite(AthenaCreateTableAs create, AthenaCreateTableAsExecutor.Target target,
+                                   String configuredLocation) {
+        requireResultWrite(configuredLocation, target.resultLocation());
+        boolean named = create.properties().location() != null;
+        TableLocation location = TableLocation.of(AthenaCreateTableAsExecutor.location(create, target));
+        if (named) {
+            requireS3Permission("s3:ListBucket", location.bucket());
+        }
+        if (named || configuredLocation != null) {
+            requireS3Permission("s3:PutObject", location.bucket() + "/" + location.prefix() + target.queryId());
+        }
+    }
+
+    private void requireS3Permission(String action, String resource) {
+        String refusal = iamEnforcementFilter.serviceRequestRefusal(action,
+                regionResolver.buildGlobalArn("s3", "", resource)).orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
         }
@@ -1069,18 +1106,17 @@ public class AthenaService {
      * <p>Synchronized with {@link #updateWorkGroup}, which changes the location and the enforce flag in place:
      * a read between the two would pair one configuration's location with the other's flag.
      */
-    private synchronized String configuredOutputLocation(WorkGroup workGroup, ResultConfiguration rc) {
+    private synchronized ConfiguredLocation configuredOutputLocation(WorkGroup workGroup, ResultConfiguration rc) {
         String queryLocation = outputLocation(rc);
         WorkGroupConfiguration configuration = workGroup.getConfiguration();
         String workGroupLocation = configuration == null ? null : outputLocation(configuration.getResultConfiguration());
-        return queryLocation == null || enforcesOutputLocation(workGroup) ? workGroupLocation : queryLocation;
+        boolean enforced = configuration != null && workGroupLocation != null
+                && Boolean.TRUE.equals(configuration.getEnforceWorkGroupConfiguration());
+        return new ConfiguredLocation(queryLocation == null || enforced ? workGroupLocation : queryLocation, enforced);
     }
 
-    /** Whether the work group has a result location and enforces it. Synchronized as the location's read is. */
-    private synchronized boolean enforcesOutputLocation(WorkGroup workGroup) {
-        WorkGroupConfiguration configuration = workGroup.getConfiguration();
-        return configuration != null && Boolean.TRUE.equals(configuration.getEnforceWorkGroupConfiguration())
-                && outputLocation(configuration.getResultConfiguration()) != null;
+    /** The location configured for a query's result, null for none, and whether its work group enforces it. */
+    private record ConfiguredLocation(String location, boolean enforced) {
     }
 
     /**

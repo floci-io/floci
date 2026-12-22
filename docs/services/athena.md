@@ -233,6 +233,8 @@ Without `IF [NOT] EXISTS`, a table or partition that already exists, or does not
 
 A failed statement creates no table, and what it already wrote stays in S3.
 
+With IAM enforcement on, the caller needs `s3:PutObject` on the table's files and on the query's result, and `s3:ListBucket` on the bucket of an `external_location`. A denial fails the query.
+
 Not supported yet, and refused: the formats `ORC`, `AVRO` and `ION`, `bucketed_by`, `table_type = 'ICEBERG'`, an array, map or row column in a `TEXTFILE` table, and a `varbinary` column outside Parquet.
 
 ### Query executions and named queries under IAM enforcement

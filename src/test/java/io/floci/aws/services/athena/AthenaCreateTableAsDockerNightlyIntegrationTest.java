@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** {@code CREATE TABLE AS} writes the query's rows to S3 and registers a table later queries read them through. */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
-class AthenaCreateTableAsSidecarIntegrationTest {
+class AthenaCreateTableAsDockerNightlyIntegrationTest {
 
     private static final String DATABASE = "ctas_db";
     private static final String ROWS = "(VALUES (1, 'a'), (2, NULL), (3, 'it''s, \"c\"')) AS s (id, name)";
@@ -72,10 +72,11 @@ class AthenaCreateTableAsSidecarIntegrationTest {
     }
 
     @Test
-    void theTableHoldsTheQuerysRowsInEachFormat() {
+    void theTableHoldsTheQueryRowsInEachFormat() {
         for (String properties : List.of("format = 'PARQUET', write_compression = 'SNAPPY'", "format = 'Parquet'",
                 "format = 'PARQUET', write_compression = 'ZSTD', compression_level = 5", "format = 'JSON'",
-                "format = 'TEXTFILE'", "format = 'TEXTFILE', field_delimiter = '|', write_compression = 'NONE'")) {
+                "format = 'TEXTFILE'", "format = 'TEXTFILE', field_delimiter = '|', write_compression = 'NONE'",
+                "format = 'TEXTFILE', field_delimiter = '\\t'")) {
             String location = "s3://" + bucket + "/out/" + Integer.toHexString(properties.hashCode()) + "/";
             run("CREATE TABLE copied WITH (" + properties + ", external_location = '" + location + "') AS "
                     + "SELECT * FROM " + ROWS);
@@ -155,9 +156,13 @@ class AthenaCreateTableAsSidecarIntegrationTest {
                 "CREATE TABLE other AS SELECT current_timestamp AS a");
         assertFails("HIVE_COLUMN_ORDER_MISMATCH",
                 "CREATE TABLE other WITH (partitioned_by = ARRAY['a']) AS SELECT 1 AS a, 2 AS b");
+        assertFails("DUPLICATE_COLUMN_NAME", "CREATE TABLE other AS SELECT 1 AS a, 2 AS b, 3 AS A");
+        assertFails("DUPLICATE_COLUMN_NAME", "CREATE TABLE other AS SELECT *, 2 AS id FROM " + ROWS);
+        assertFails("row field name", "CREATE TABLE other AS SELECT CAST(ROW(1) AS ROW(\"b, c\" int)) AS a");
         assertFails("HIVE_TOO_MANY_OPEN_PARTITIONS", "CREATE TABLE other WITH (partitioned_by = ARRAY['p']) AS "
                 + "SELECT 1 AS a, p FROM UNNEST(range(101)) AS t (p)");
         assertEquals(1, asCaller(() -> glue.getTables(DATABASE)).size());
+        run("CREATE TABLE numbered AS SELECT 1 AS a, 2 AS a_1 -- its own name");
     }
 
     private QueryExecution run(String sql) {
