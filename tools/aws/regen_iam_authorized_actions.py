@@ -1183,6 +1183,14 @@ def post_object_fields(documents: list[dict], source: dict | None) -> str | None
     return f"s3:{operation}"
 
 
+def post_object_tagging_field(source: dict | None) -> str | None:
+    """The form field a browser POST upload gives the object's tags in, which the POST Object page describes as a field
+    of its own holding a `Tagging` document ("To add tags, use the following encoding scheme"), not as a header
+    parameter of PutObject; None where the vendored file gives none."""
+    tagging = (source or {}).get("postObject", {}).get("tagging")
+    return tagging["field"] if tagging else None
+
+
 def load_service_principal_grants(source: Path = SERVICE_PRINCIPAL_GRANTS) -> dict | None:
     """The vendored statements letting a service act on a resource, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
@@ -5066,6 +5074,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_object_permissions = load_s3_post_object_permissions()
     post = post_object(documents, post_object_permissions)
     post_fields = post_object_fields(documents, post_object_permissions)
+    post_tagging_field = post_object_tagging_field(post_object_permissions)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
@@ -5100,6 +5109,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "neededOn": needed_on(documents),
         **({"postObject": post} if post else {}),
         **({"postObjectFields": post_fields} if post_fields else {}),
+        **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
         "serviceGrants": service_grants(documents, load_service_principal_grants()),
         "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
@@ -5409,6 +5419,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if post_fields is not None and not (isinstance(post_fields, str) and ACTION_RE.match(post_fields)
                                         and post_fields.startswith("s3:")):
         problems.append("postObjectFields is not the S3 operation a browser POST upload is served as")
+    post_tagging = document.get("postObjectTaggingField")
+    if post_tagging is not None and not (isinstance(post_tagging, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*",
+                                                                                         post_tagging)):
+        problems.append("postObjectTaggingField is not the form field a browser POST upload gives the object's tags in")
     for namespace, operations in (document.get("neededOn") or {}).items():
         for name, members in (operations.items() if isinstance(operations, dict) else [(None, None)]):
             if not NAMESPACE_RE.match(namespace) or not isinstance(members, dict) or not members \
@@ -6349,6 +6363,8 @@ def main(argv: list[str] | None = None) -> int:
                     "neededOn": needed_on(documents),
                     **({"postObject": post} if post else {}),
                     **({"postObjectFields": post_fields} if post_fields else {}),
+                    **({"postObjectTaggingField": post_object_tagging_field(post_object_permissions)}
+                       if post_object_tagging_field(post_object_permissions) else {}),
                     "serviceGrants": service_grants(documents, load_service_principal_grants()),
                     "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),

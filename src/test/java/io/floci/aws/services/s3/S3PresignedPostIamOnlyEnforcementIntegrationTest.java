@@ -165,6 +165,34 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .statusCode(204);
     }
 
+    @Test
+    void presignedPostTagsAreCheckedWithTheAuthTypeOfTheForm() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-iam-authtype-" + suffix;
+        String userName = "presigned-post-authtype-user-" + suffix;
+        String tagging = "<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>";
+
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "TagsOnlyByPost", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*"},
+                  {"Effect":"Allow","Action":"s3:PutObjectTagging","Resource":"arn:aws:s3:::%1$s/*",
+                   "Condition":{"StringEquals":{"s3:authType":"POST"}}}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "tagged.txt")
+                .multiPart("tagging", tagging)
+                .multiPart("x-amz-algorithm", "AWS4-HMAC-SHA256")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "tagged.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+    }
+
     /**
      * Regression for the multi-account gap found in review on #3504: {@code AccountContextFilter}
      * runs before the multipart body is parsed, so for a presigned POST it sets the ambient

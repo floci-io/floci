@@ -133,7 +133,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.services.s3.S3RequestParser.hasQueryParam;
@@ -3245,24 +3244,23 @@ public class S3Controller {
 
     /**
      * Authorizes the tags a POST upload sets as a PutObject's x-amz-tagging header is ({@link #authorizeObjectCreation}):
-     * the tagging action the tag-on-create table gives them, by the form credential's policies and the bucket's.
+     * the tagging action the tag-on-create table gives them, by the form credential's policies and the bucket's, with
+     * the keys of how the form is signed ({@code signing}) as the upload's own check has them.
      */
     private void authorizePostTags(String bucket, String key, Map<String, String> tags, String credential,
-                                   String region, String sessionToken) {
-        String encoded = tags.entrySet().stream()
-                .map(tag -> URLEncoder.encode(tag.getKey(), StandardCharsets.UTF_8) + "="
-                        + URLEncoder.encode(tag.getValue(), StandardCharsets.UTF_8))
-                .collect(Collectors.joining("&"));
+                                   String region, String sessionToken, RequestSigning signing) {
         boolean signed = credential != null && !credential.isEmpty();
         S3Service.RequestAuthorization authorization = signed
                 ? new S3Service.RequestAuthorization(true, credential.split("/", 2)[0], sessionToken)
                 : S3Service.RequestAuthorization.unsigned();
         String resource = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
-        List<RequestTagChecks.TaggingCheck> checks = RequestTagChecks.of("s3:PutObject",
-                name -> "x-amz-tagging".equals(name) ? encoded : null, Map.of(), null)
+        List<RequestTagChecks.TaggingCheck> checks = RequestTagChecks
+                .ofTagSet(IamAuthorizedActions.postObjectFields(), tags)
                 .map(RequestTagChecks::tagging).orElse(List.of());
         for (RequestTagChecks.TaggingCheck check : checks) {
-            for (Map<String, List<String>> context : check.contexts()) {
+            for (Map<String, List<String>> tagContext : check.contexts()) {
+                Map<String, List<String>> context = signing == null ? tagContext
+                        : IamConditionContextResolver.withSigningKeys(tagContext, signing, List.of(check.action()));
                 if (signed) {
                     iamEnforcementFilter.authorizePostObjectTagging(
                             AccountResolver.SIGV4_SCHEME + " Credential=" + credential, check.action(), resource,
@@ -4660,12 +4658,14 @@ public class S3Controller {
         Map<String, List<String>> requestConditions = requestContext.asAccount(formAccount,
                 () -> conditionContextResolver.withFoundResourceArns(IamAuthorizedActions.postObjectFields(),
                         S3ObjectActions.encryptionConditions(encryption, kmsKeyId), null, bucketRegion));
+        RequestSigning formSigning = null;
         if (credential != null && !credential.isEmpty()) {
             // A form naming a credential is a presigned POST, signed in the form: "presigned POSTs use POST
             // authentication", its date in its x-amz-date field.
-            requestConditions = IamConditionContextResolver.withSigningKeys(requestConditions,
-                    RequestSigning.postForm(lcFields.get("x-amz-algorithm"), lcFields.get("x-amz-date"),
-                            clock.instant()), IamAuthorizedActions.postObject());
+            formSigning = RequestSigning.postForm(lcFields.get("x-amz-algorithm"), lcFields.get("x-amz-date"),
+                    clock.instant());
+            requestConditions = IamConditionContextResolver.withSigningKeys(requestConditions, formSigning,
+                    IamAuthorizedActions.postObject());
         }
         boolean signedForm = isSignedPost(lcFields);
         String formPolicy = lcFields.get("policy");
@@ -4751,11 +4751,12 @@ public class S3Controller {
             }
         }
 
-        String taggingXml = lcFields.get("tagging");
+        String taggingXml = lcFields.get(IamAuthorizedActions.postObjectTaggingField());
         Map<String, String> formTags = taggingXml == null || taggingXml.isBlank()
                 ? null : parseTaggingXml(taggingXml);
         if (formTags != null && !formTags.isEmpty()) {
-            authorizePostTags(bucket, key, formTags, credential, formRegion, lcFields.get("x-amz-security-token"));
+            authorizePostTags(bucket, key, formTags, credential, formRegion, lcFields.get("x-amz-security-token"),
+                    formSigning);
         }
 
         // The object is written by the form's account, as a PutObject is by its caller's.

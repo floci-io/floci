@@ -136,7 +136,7 @@ public final class IamAuthorizedActions {
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
-                 List<String> postObject, String postObjectFields,
+                 List<String> postObject, String postObjectFields, String postObjectTaggingField,
                  Map<String, Map<String, List<String>>> serviceGrants,
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
@@ -954,6 +954,20 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The form field a browser POST upload gives the object's tags in, which the POST Object page describes as a field
+     * of its own holding a {@code Tagging} document ("To add tags, use the following encoding scheme"), not as a
+     * header parameter of PutObject.
+     */
+    public static String postObjectTaggingField() {
+        String field = Holder.TABLE.postObjectTaggingField();
+        if (field == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no form field a browser POST upload gives the "
+                    + "object's tags in");
+        }
+        return field;
+    }
+
+    /**
      * The actions a resource of {@code namespace} must allow the service {@code service} in its policy for the service
      * to act on it, as the delivering service's guide gives the statement to add: SES's topic policy allowing
      * {@code ses.amazonaws.com} "sns:Publish", IAM's delegation notifications' allowing {@code iam.amazonaws.com}
@@ -1521,6 +1535,7 @@ public final class IamAuthorizedActions {
                 subscriberDelivery(document.path("subscriberDelivery")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
+                postObjectTaggingField(document.path("postObjectTaggingField")),
                 serviceGrants(document.path("serviceGrants")),
                 serviceShapeGrants(document.path("serviceShapeGrants")),
                 topicKeyGrants(document.path("topicKeyGrants")), serviceRoleGrants(document.path("serviceRoleGrants")),
@@ -1620,6 +1635,18 @@ public final class IamAuthorizedActions {
         if (found.isEmpty() || found.stream().anyMatch(action -> action.indexOf(':') <= 0)) {
             throw new IllegalStateException(RESOURCE_NAME + " gives no action a browser POST upload is checked as, "
                     + "or one that is none");
+        }
+        return found;
+    }
+
+    private static String postObjectTaggingField(JsonNode field) {
+        if (field.isMissingNode()) {
+            return null;
+        }
+        String found = JsonNodes.asText(field, "");
+        if (found.isBlank()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no name as the form field a browser POST upload "
+                    + "gives the object's tags in");
         }
         return found;
     }

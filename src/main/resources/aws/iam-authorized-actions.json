@@ -4484,6 +4484,7 @@
     "s3:PutObject"
   ],
   "postObjectFields": "s3:PutObject",
+  "postObjectTaggingField": "tagging",
   "serviceGrants": {
     "aps": {
       "kms": [
