@@ -321,6 +321,26 @@ class RolesAnywhereServiceTest {
         assertEquals("team/app-v2", updated.getAliasName());
         assertEquals("team/app-v1", updated.getPreviousAliasName());
         assertTrue(updated.getAliasArn().endsWith(":alias/profile/team/app-v2"));
+        assertNull(service.getProfile(created.getProfileId(), REGION).getPreviousAliasName());
+
+        ObjectNode remove = MAPPER.createObjectNode().put("aliasName", "");
+        Profile removed = service.updateProfile(created.getProfileId(), remove, REGION);
+        assertEquals("team/app-v2", removed.getPreviousAliasName());
+        assertNull(removed.getAliasName());
+        assertNull(removed.getAliasArn());
+        Profile reread = service.getProfile(created.getProfileId(), REGION);
+        assertNull(reread.getAliasName());
+        assertNull(reread.getPreviousAliasName());
+    }
+
+    @Test
+    void createProfileWithEmptyAliasStoresNoAlias() {
+        ObjectNode req = MAPPER.createObjectNode().put("name", "no-alias").put("aliasName", "");
+        req.putArray("roleArns").add("arn:aws:iam::000000000000:role/Demo");
+
+        Profile created = service.createProfile(req, REGION);
+        assertNull(created.getAliasName());
+        assertNull(created.getAliasArn());
     }
 
     private static void await(CountDownLatch latch) {

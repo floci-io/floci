@@ -22,6 +22,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -72,6 +73,7 @@ public class RolesAnywhereService implements Resettable {
     private static final String UUID_REGEX = "[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}";
     private static final Pattern UUID_PATTERN = Pattern.compile(UUID_REGEX);
     private static final Pattern RESOURCE_NAME_PATTERN = Pattern.compile("[ a-zA-Z0-9-_]*");
+    private static final JsonMapper PROFILE_COPIER = JsonMapper.builder().build();
     private static final Pattern ALIAS_NAME_PATTERN =
             Pattern.compile("(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?");
     private static final Set<String> TRUST_ANCHOR_TYPES = Set.of(
@@ -281,9 +283,7 @@ public class RolesAnywhereService implements Resettable {
         String aliasName = hasNonNull(request, "aliasName")
                 ? validateAliasName(request.get("aliasName").asString())
                 : null;
-        String aliasArn = aliasName != null && !aliasName.isEmpty()
-                ? regionResolver.buildArn(SERVICE, region, "alias/profile/" + aliasName)
-                : null;
+        String aliasArn = aliasArn(region, aliasName);
         TipConfiguration tipConfiguration = hasNonNull(request, "tipConfiguration")
                 ? parseAndValidateTipConfiguration(request.get("tipConfiguration"))
                 : null;
@@ -365,22 +365,23 @@ public class RolesAnywhereService implements Resettable {
         if (newAcceptRoleSessionName != null) {
             profile.setAcceptRoleSessionName(newAcceptRoleSessionName);
         }
+        String previousAliasName = null;
         if (hasAliasName) {
-            String previous = profile.getAliasName();
-            if (previous != null && !previous.isEmpty() && !previous.equals(newAliasName)) {
-                profile.setPreviousAliasName(previous);
-            }
+            previousAliasName = previousAlias(profile.getAliasName(), newAliasName);
             profile.setAliasName(newAliasName);
-            profile.setAliasArn(newAliasName.isEmpty()
-                    ? null
-                    : regionResolver.buildArn(SERVICE, region, "alias/profile/" + newAliasName));
+            profile.setAliasArn(aliasArn(region, newAliasName));
         }
         if (newTipConfig != null) {
             profile.setTipConfiguration(newTipConfig);
         }
         profile.setUpdatedAt(Instant.now().toString());
         profiles.put(key(region, profileId), profile);
-        return profile;
+        if (previousAliasName == null) {
+            return profile;
+        }
+        Profile response = PROFILE_COPIER.convertValue(profile, Profile.class);
+        response.setPreviousAliasName(previousAliasName);
+        return response;
     }
 
     public Profile deleteProfile(String profileId, String region) {
@@ -970,7 +971,15 @@ public class RolesAnywhereService implements Resettable {
         if (aliasName.length() > MAX_ALIAS_NAME_LENGTH || !ALIAS_NAME_PATTERN.matcher(aliasName).matches()) {
             throw validation("Invalid aliasName: " + aliasName);
         }
-        return aliasName;
+        return aliasName.isEmpty() ? null : aliasName;
+    }
+
+    private String aliasArn(String region, String aliasName) {
+        return aliasName == null ? null : regionResolver.buildArn(SERVICE, region, "alias/profile/" + aliasName);
+    }
+
+    private static String previousAlias(String current, String updated) {
+        return current != null && !current.equals(updated) ? current : null;
     }
 
     private int validateDuration(int duration) {
