@@ -872,7 +872,7 @@ public class DmsService implements Resettable {
                 endpointPassword(member(task, "TargetEndpointArn"), region),
                 member(task, "TableMappings"), member(task, "ReplicationTaskSettings"), previousTables,
                 reloadTables, resumed, fullLoadDone, cdcStartPosition, cdcStartTime,
-                member(task, "CdcStopPosition"));
+                member(task, "CdcStopPosition"), member(task, "RecoveryCheckpoint"));
     }
 
     /**

@@ -45,7 +45,10 @@ public class RedshiftChangeApplier {
         this.tableLoader = tableLoader;
     }
 
-    /** One table's rows once they sit in a work table. */
+    /**
+     * One table's work table, which is dropped with the objects staged for it whether or not staging succeeds. The keys
+     * of the staged objects are added once they exist.
+     */
     private record Staged(TableChange change, TargetTable work, List<String> keys) {
     }
 
@@ -57,7 +60,7 @@ public class RedshiftChangeApplier {
                 String runId = UUID.randomUUID().toString();
                 for (TableChange change : changes) {
                     if (!change.rows().isEmpty()) {
-                        staged.add(stage(run, connection, runId, change, options));
+                        stage(run, connection, runId, change, options, staged);
                     }
                 }
                 connection.setAutoCommit(false);
@@ -81,8 +84,8 @@ public class RedshiftChangeApplier {
         }
     }
 
-    private Staged stage(DmsMigrationRun run, Connection connection, String runId, TableChange change,
-                         RedshiftEndpointOptions options)
+    private void stage(DmsMigrationRun run, Connection connection, String runId, TableChange change,
+                       RedshiftEndpointOptions options, List<Staged> staged)
             throws SQLException, IOException, StageCancelledException {
         ChangeTable table = change.table();
         TargetTable target = table.plan().target();
@@ -96,16 +99,13 @@ public class RedshiftChangeApplier {
             statement.execute(RedshiftTableLoader.createTableSql(qualified(work), false, work, run.settings(),
                     options));
         }
+        Staged entry = new Staged(change, work, new ArrayList<>());
+        staged.add(entry);
         StagedTable csv = stager.stage(run.accountId(), run.region(), run.taskArn(), runId, table.plan().read(),
                 options, out -> writeRows(out, change.rows()), run::stopRequested);
-        try {
-            tableLoader.copyFiles(connection, run.accountId(), run.taskArn(), work, csv.keys(), options,
-                    run::stopRequested);
-        } catch (SQLException | IOException | RuntimeException e) {
-            stager.deleteStagedKeys(run.accountId(), run.region(), run.taskArn(), options, csv.keys());
-            throw e;
-        }
-        return new Staged(change, work, csv.keys());
+        entry.keys().addAll(csv.keys());
+        tableLoader.copyFiles(connection, run.accountId(), run.taskArn(), work, csv.keys(), options,
+                run::stopRequested);
     }
 
     private void applyTable(Connection connection, TableChange change, Staged staged) throws SQLException {
@@ -164,7 +164,9 @@ public class RedshiftChangeApplier {
         } catch (SQLException e) {
             LOG.warnv(e, "Could not drop the work table {0}", staged.work().table());
         }
-        stager.deleteStagedKeys(run.accountId(), run.region(), run.taskArn(), options, staged.keys());
+        if (!staged.keys().isEmpty()) {
+            stager.deleteStagedKeys(run.accountId(), run.region(), run.taskArn(), options, staged.keys());
+        }
     }
 
     private static long writeRows(OutputStream out, List<List<String>> rows) throws IOException {

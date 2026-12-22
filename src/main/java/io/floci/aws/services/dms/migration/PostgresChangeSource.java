@@ -36,6 +36,7 @@ final class PostgresChangeSource implements ChangeSource {
         try (Statement statement = connection.createStatement()) {
             statement.execute(PostgresSourceCatalog.ISO_DATE_STYLE);
             statement.execute("SET TimeZone TO 'UTC'");
+            statement.execute("SET bytea_output TO 'hex'");
         }
     }
 
@@ -60,6 +61,27 @@ final class PostgresChangeSource implements ChangeSource {
     @Override
     public void advance(String lsn) throws SQLException {
         advanceSlot(connection, slot, lsn);
+    }
+
+    @Override
+    public String currentLsn() throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("SELECT CAST(pg_current_wal_flush_lsn() AS text)")) {
+            result.next();
+            return result.getString(1);
+        }
+    }
+
+    @Override
+    public void advanceToAtLeast(String lsn) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT pg_replication_slot_advance(CAST(? AS name), GREATEST(CAST(? AS pg_lsn), "
+                        + "(SELECT confirmed_flush_lsn FROM pg_replication_slots WHERE slot_name = ?)))")) {
+            statement.setString(1, slot);
+            statement.setString(2, lsn);
+            statement.setString(3, slot);
+            statement.execute();
+        }
     }
 
     /** Moves the slot's position forward to {@code lsn}. */
@@ -162,19 +184,39 @@ final class PostgresChangeSource implements ChangeSource {
         }
     }
 
-    /** Replaces the publication with one of {@code tables}, the tables whose changes the run replicates. */
+    /**
+     * Makes the publication one of {@code tables}, the tables whose changes the run replicates, creating it when it
+     * is missing. An existing publication is altered, not dropped, so no change is decoded while it does not exist.
+     * Changes of a partition are published under the partitioned table that was selected.
+     */
     static void replacePublication(Connection connection, String publication, List<ChangeTable> tables)
             throws SQLException {
         String name = PostgresWire.quoteIdentifier(publication);
-        try (Statement statement = connection.createStatement()) {
-            statement.execute("DROP PUBLICATION IF EXISTS " + name);
-            StringBuilder sql = new StringBuilder("CREATE PUBLICATION ").append(name);
-            for (int i = 0; i < tables.size(); i++) {
-                sql.append(i == 0 ? " FOR TABLE " : ", ")
-                        .append(PostgresWire.quoteIdentifier(tables.get(i).name().schema())).append('.')
-                        .append(PostgresWire.quoteIdentifier(tables.get(i).name().table()));
+        boolean exists;
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM pg_publication WHERE pubname = ?")) {
+            statement.setString(1, publication);
+            try (ResultSet result = statement.executeQuery()) {
+                exists = result.next();
             }
-            statement.execute(sql.toString());
+        }
+        StringBuilder list = new StringBuilder();
+        for (int i = 0; i < tables.size(); i++) {
+            list.append(i == 0 ? "" : ", ")
+                    .append(PostgresWire.quoteIdentifier(tables.get(i).name().schema())).append('.')
+                    .append(PostgresWire.quoteIdentifier(tables.get(i).name().table()));
+        }
+        try (Statement statement = connection.createStatement()) {
+            if (exists && !tables.isEmpty()) {
+                statement.execute("ALTER PUBLICATION " + name + " SET TABLE " + list);
+                statement.execute("ALTER PUBLICATION " + name + " SET (publish_via_partition_root = true)");
+                return;
+            }
+            if (exists) {
+                statement.execute("DROP PUBLICATION " + name);
+            }
+            statement.execute("CREATE PUBLICATION " + name + (tables.isEmpty() ? "" : " FOR TABLE " + list)
+                    + " WITH (publish_via_partition_root = true)");
         }
     }
 

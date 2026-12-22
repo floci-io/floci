@@ -16,6 +16,12 @@ interface ChangeSource extends AutoCloseable {
     /** Moves the slot past every change that committed before {@code lsn}. */
     void advance(String lsn) throws SQLException;
 
+    /** The end of the source's log as it is now, which a peek that follows decodes up to. */
+    String currentLsn() throws SQLException;
+
+    /** Moves the slot to {@code lsn}, or leaves it where it is when it is already beyond. */
+    void advanceToAtLeast(String lsn) throws SQLException;
+
     /**
      * The text of the read columns of the row of {@code table} whose key is {@code key}, in the order of the table's
      * read columns, or nothing when the source has no such row.

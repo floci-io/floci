@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
@@ -152,8 +153,9 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
                             run.taskArn(), selected.get(i).name().schema(), selected.get(i).name().table());
                 }
             }
-            prepareSlot(run, connection, slot);
+            // The publication goes first: a change decoded before it exists would not be published.
             PostgresChangeSource.replacePublication(connection, publication, List.copyOf(tables.values()));
+            prepareSlot(run, connection, slot);
         }
         return new PostgresChangeFeed(run, tables,
                 () -> changeSourceFactory.open(endpointResolver.openSource(database), slot, publication),
@@ -187,7 +189,7 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
             if (PostgresChangeSource.isBefore(state.confirmedLsn(), start)) {
                 PostgresChangeSource.advanceSlot(connection, slot, start);
             }
-        } else if (run.resumed()) {
+        } else if (run.resumed() && (existing.isPresent() || run.recoveryCheckpoint() != null)) {
             SlotState state = existing.orElseThrow(() -> new IllegalStateException("The replication slot " + slot
                     + " is gone from the source, so the task cannot resume from its checkpoint. Start it with"
                     + " reload-target."));
@@ -220,17 +222,20 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
     /** The slot the task reads: its endpoint's {@code SlotName}, else one named after the task. */
     static String slotName(DmsMigrationRun run) {
         String custom = customSlot(run);
-        if (custom != null) {
-            return custom;
-        }
-        String arn = run.taskArn();
-        String id = arn.substring(arn.lastIndexOf(':') + 1).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "_");
+        return custom != null ? custom : taskName(run);
+    }
+
+    private static String taskName(DmsMigrationRun run) {
+        String resource = AwsArnUtils.parse(run.taskArn()).resource();
+        String id = resource.substring(resource.indexOf(':') + 1).toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-z0-9]", "_");
         CRC32 checksum = new CRC32();
-        checksum.update(arn.getBytes(StandardCharsets.UTF_8));
+        checksum.update(run.taskArn().getBytes(StandardCharsets.UTF_8));
         return "dms_" + id.substring(0, Math.min(id.length(), 36)) + "_" + Long.toHexString(checksum.getValue());
     }
 
+    /** The publication of the task, named after the task alone, so tasks that share a slot do not share it. */
     static String publicationName(DmsMigrationRun run) {
-        return slotName(run) + "_pub";
+        return taskName(run) + "_pub";
     }
 }

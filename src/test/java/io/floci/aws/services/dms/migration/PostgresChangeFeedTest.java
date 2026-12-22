@@ -39,6 +39,8 @@ class PostgresChangeFeedTest {
     private static final class FakeSource implements ChangeSource {
         final List<List<byte[]>> batches = new ArrayList<>();
         final List<String> advanced = new ArrayList<>();
+        final List<String> idleAdvances = new ArrayList<>();
+        final List<Integer> limits = new ArrayList<>();
         final List<String> events = new ArrayList<>();
         Optional<List<String>> current = Optional.empty();
         int opened;
@@ -47,7 +49,20 @@ class PostgresChangeFeedTest {
         @Override
         public List<byte[]> peek(int limit) {
             events.add("peek");
+            limits.add(limit);
             return batches.isEmpty() ? List.of() : batches.removeFirst();
+        }
+
+        @Override
+        public String currentLsn() {
+            events.add("currentLsn");
+            return "0/9000";
+        }
+
+        @Override
+        public void advanceToAtLeast(String lsn) {
+            events.add("advanceToAtLeast " + lsn);
+            idleAdvances.add(lsn);
         }
 
         @Override
@@ -110,7 +125,6 @@ class PostgresChangeFeedTest {
         assertEquals(ChangeStep.IDLE, feed(null).applyNext());
 
         verify(applier, never()).apply(any(), any(), any(), anyList());
-        assertEquals(1, source.closed);
         assertTrue(source.advanced.isEmpty());
     }
 
@@ -132,7 +146,6 @@ class PostgresChangeFeedTest {
         assertEquals(List.of("0/2000"), source.advanced);
         assertEquals(List.of("public.orders +2 ~1 -1"), run.changes);
         assertEquals(List.of("0/2000"), run.checkpoints);
-        assertEquals(1, source.closed);
     }
 
     @Test
@@ -146,6 +159,7 @@ class PostgresChangeFeedTest {
         assertTrue(run.changes.isEmpty());
         assertTrue(run.checkpoints.isEmpty());
         assertEquals(1, source.closed);
+        assertEquals(1, source.opened);
     }
 
     @Test
@@ -156,7 +170,7 @@ class PostgresChangeFeedTest {
         feed(null).applyNext();
 
         assertEquals(List.of(List.of("1", "toasted")), applied().getFirst().rows());
-        assertEquals(List.of("peek", "currentRow [1]", "advance"), source.events);
+        assertEquals(List.of("currentLsn", "peek", "currentRow [1]", "advance"), source.events);
     }
 
     @Test
@@ -219,15 +233,101 @@ class PostgresChangeFeedTest {
     }
 
     @Test
-    void stopsOnceTheServerTimeHasPassedWithoutOpeningTheSource() throws Exception {
+    void stopsOnceTheServerTimeHasPassedAndNothingIsLeftToDrain() throws Exception {
         assertEquals(ChangeStep.STOPPED_AT_SERVER_TIME,
                 feed(new CdcStopPosition(false, Instant.now().minusSeconds(1))).applyNext());
 
-        assertEquals(0, source.opened);
     }
 
     @Test
     void goesOnBeforeTheServerTime() throws Exception {
         assertEquals(ChangeStep.IDLE, feed(new CdcStopPosition(false, Instant.now().plusSeconds(3600))).applyNext());
+    }
+
+    @Test
+    void oneConnectionServesEveryCallUntilTheFeedIsClosed() throws Exception {
+        PostgresChangeFeed feed = feed(null);
+
+        feed.applyNext();
+        feed.applyNext();
+        assertEquals(1, source.opened);
+        assertEquals(0, source.closed);
+
+        feed.close();
+        assertEquals(1, source.closed);
+    }
+
+    @Test
+    void aQuietSlotFollowsTheLogSoTheSourceKeepsNoOldWal() throws Exception {
+        assertEquals(ChangeStep.IDLE, feed(null).applyNext());
+
+        assertEquals(List.of("0/9000"), source.idleAdvances);
+    }
+
+    @Test
+    void aTransactionLargerThanABatchIsReadByAskingForMore() throws Exception {
+        List<byte[]> open = new ArrayList<>();
+        open.add(PgOutputFixtures.begin());
+        open.add(PgOutputFixtures.relation(ORDERS_ID, "public", "orders", "id", "note"));
+        for (int i = 0; i < PostgresChangeFeed.BATCH_CHANGES - 2; i++) {
+            open.add(PgOutputFixtures.insert(ORDERS_ID, Integer.toString(i), "row"));
+        }
+        List<byte[]> whole = new ArrayList<>(open);
+        whole.add(PgOutputFixtures.commit(0x5000, NOON));
+        source.batches.add(open);
+        source.batches.add(whole);
+
+        assertEquals(ChangeStep.APPLIED, feed(null).applyNext());
+
+        assertEquals(List.of(PostgresChangeFeed.BATCH_CHANGES, PostgresChangeFeed.BATCH_CHANGES * 8), source.limits);
+        assertEquals(List.of("0/5000"), source.advanced);
+        assertEquals(PostgresChangeFeed.BATCH_CHANGES - 2, applied().getFirst().rows().size());
+    }
+
+    @Test
+    void aServerTimeStopAppliesWhatIsCommittedBeforeItThenStops() throws Exception {
+        Instant stopAt = Instant.now().minusSeconds(60);
+        source.batches.add(transaction(0x1000, stopAt.minusSeconds(10), PgOutputFixtures.insert(ORDERS_ID, "1", "a")));
+        PostgresChangeFeed feed = feed(new CdcStopPosition(false, stopAt));
+
+        assertEquals(ChangeStep.APPLIED, feed.applyNext());
+        assertEquals(List.of("0/1000"), source.advanced);
+        assertEquals(ChangeStep.STOPPED_AT_SERVER_TIME, feed.applyNext());
+    }
+
+    @Test
+    void aServerTimeStopLeavesOutWhatIsCommittedAfterIt() throws Exception {
+        Instant stopAt = Instant.now().minusSeconds(60);
+        List<byte[]> batch = new ArrayList<>(transaction(0x1000, stopAt.minusSeconds(10),
+                PgOutputFixtures.insert(ORDERS_ID, "1", "before")));
+        batch.addAll(transaction(0x2000, stopAt.plusSeconds(10), PgOutputFixtures.insert(ORDERS_ID, "2", "after")));
+        source.batches.add(batch);
+        PostgresChangeFeed feed = feed(new CdcStopPosition(false, stopAt));
+
+        feed.applyNext();
+
+        assertEquals(List.of(List.of("1", "before")), applied().getFirst().rows());
+        assertEquals(ChangeStep.STOPPED_AT_SERVER_TIME, feed.applyNext());
+    }
+
+    @Test
+    void aRowTheSourceNoLongerHasIsNotCountedAsWritten() throws Exception {
+        source.batches.add(transaction(0x1000, NOON, PgOutputFixtures.update(ORDERS_ID, 'K', null, "1", UNCHANGED)));
+
+        feed(null).applyNext();
+
+        assertEquals(List.of("public.orders +0 ~0 -0"), run.changes);
+    }
+
+    @Test
+    void aTableThatFailedItsLoadGetsNoChanges() throws Exception {
+        run.errored = Set.of(ORDERS);
+        source.batches.add(transaction(0x1000, NOON, PgOutputFixtures.insert(ORDERS_ID, "1", "a")));
+
+        assertEquals(ChangeStep.APPLIED, feed(null).applyNext());
+
+        verify(applier, never()).apply(any(), any(), any(), anyList());
+        assertTrue(run.changes.isEmpty());
+        assertEquals(List.of("0/1000"), source.advanced);
     }
 }

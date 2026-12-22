@@ -407,6 +407,16 @@ class DmsEndpointResolverTest {
         }
 
         @Override
+        public Set<TableName> erroredTables() {
+            return Set.of();
+        }
+
+        @Override
+        public String recoveryCheckpoint() {
+            return null;
+        }
+
+        @Override
         public boolean resumed() {
             return false;
         }

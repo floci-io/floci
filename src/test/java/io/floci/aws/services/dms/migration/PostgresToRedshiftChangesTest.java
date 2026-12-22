@@ -131,9 +131,9 @@ class PostgresToRedshiftChangesTest {
 
         assertTrue(ran("pg_create_logical_replication_slot"));
         assertTrue(ran(PostgresToRedshiftWorker.slotName(run)));
-        assertTrue(sql.contains("CREATE PUBLICATION \"" + PostgresToRedshiftWorker.publicationName(run)
-                + "\" FOR TABLE \"public\".\"orders\""), sql.toString());
-        assertTrue(ran("DROP PUBLICATION IF EXISTS"));
+        assertTrue(ran("CREATE PUBLICATION \"" + PostgresToRedshiftWorker.publicationName(run)
+                + "\" FOR TABLE \"public\".\"orders\" WITH (publish_via_partition_root = true)"), sql.toString());
+        assertFalse(ran("DROP PUBLICATION"));
     }
 
     @Test
@@ -161,10 +161,20 @@ class PostgresToRedshiftChangesTest {
     @Test
     void aResumedRunWhoseSlotIsGoneFails() {
         run.resumed = true;
+        run.recoveryCheckpoint = "0/1000";
 
         IllegalStateException failure = assertThrows(IllegalStateException.class, this::open);
 
         assertTrue(failure.getMessage().contains("reload-target"), failure.getMessage());
+    }
+
+    @Test
+    void aResumedRunThatNeverCapturedAnythingCreatesTheSlot() throws Exception {
+        run.resumed = true;
+
+        open();
+
+        assertTrue(ran("pg_create_logical_replication_slot"));
     }
 
     @Test
@@ -238,7 +248,7 @@ class PostgresToRedshiftChangesTest {
 
         assertFalse(ran("pg_create_logical_replication_slot"));
         assertFalse(ran("pg_drop_replication_slot"));
-        assertTrue(ran("DROP PUBLICATION IF EXISTS \"my_slot_pub\""));
+        assertTrue(ran("DROP PUBLICATION IF EXISTS \"" + PostgresToRedshiftWorker.publicationName(run) + "\""));
     }
 
     @Test

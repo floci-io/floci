@@ -65,6 +65,12 @@ public interface DmsMigrationRun {
      */
     void tableChanges(TableName table, long inserts, long updates, long deletes);
 
+    /** The tables that ended in {@code Table error}, whose changes a run does not apply. */
+    Set<TableName> erroredTables();
+
+    /** The checkpoint an earlier run recorded, or {@code null} when none applied a change. */
+    String recoveryCheckpoint();
+
     /** Where the source resumes replicating changes after the last batch applied: the task's recovery checkpoint. */
     void checkpoint(String checkpoint);
 

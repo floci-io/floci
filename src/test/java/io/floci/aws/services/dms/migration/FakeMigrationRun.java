@@ -26,6 +26,8 @@ final class FakeMigrationRun implements DmsMigrationRun {
     final List<String> checkpoints = Collections.synchronizedList(new ArrayList<>());
     volatile boolean stop;
     boolean resumed;
+    Set<TableName> errored = Set.of();
+    String recoveryCheckpoint;
     ObjectNode sourceEndpoint = MAPPER.createObjectNode();
     String cdcStartPosition;
     Double cdcStartTime;
@@ -131,6 +133,16 @@ final class FakeMigrationRun implements DmsMigrationRun {
     @Override
     public void tableCancelled(TableName table) {
         cancelled.add(table);
+    }
+
+    @Override
+    public Set<TableName> erroredTables() {
+        return errored;
+    }
+
+    @Override
+    public String recoveryCheckpoint() {
+        return recoveryCheckpoint;
     }
 
     @Override

@@ -110,13 +110,14 @@ public class DmsTaskRunner {
      * @param cdcStartPosition the {@code CdcStartPosition} to replicate changes from, or {@code null}
      * @param cdcStartTime     the {@code CdcStartTime} to replicate changes from, in epoch seconds, or {@code null}
      * @param cdcStopPosition  the {@code CdcStopPosition} to stop replicating changes at, or {@code null}
+     * @param recoveryCheckpoint the checkpoint an earlier run recorded, or {@code null}
      */
     record Submission(String accountId, String region, String key, String taskArn, String migrationType,
                       ObjectNode sourceEndpoint, ObjectNode targetEndpoint, String sourcePassword,
                       String targetPassword, String tableMappings, String taskSettings,
                       List<ObjectNode> previousTables, Set<DmsMigrationRun.TableName> reloadTables,
                       boolean resumed, boolean fullLoadDone, String cdcStartPosition, Double cdcStartTime,
-                      String cdcStopPosition) {
+                      String cdcStopPosition, String recoveryCheckpoint) {
 
         /** A run with no change capture to resume and no CDC positions. */
         Submission(String accountId, String region, String key, String taskArn, String migrationType,
@@ -125,7 +126,7 @@ public class DmsTaskRunner {
                    List<ObjectNode> previousTables, Set<DmsMigrationRun.TableName> reloadTables) {
             this(accountId, region, key, taskArn, migrationType, sourceEndpoint, targetEndpoint, sourcePassword,
                     targetPassword, tableMappings, taskSettings, previousTables, reloadTables, false, false, null,
-                    null, null);
+                    null, null, null);
         }
 
         /** The task's changes, which a restart or a stop leaves to resume. */
@@ -167,8 +168,9 @@ public class DmsTaskRunner {
     }
 
     /**
-     * Releases what the worker holds on the task's source for the changes it captured, in the background: the task
-     * was deleted. A failure is logged, as the task is gone and nothing can retry it.
+     * Releases what the worker holds on the task's source for the changes it captured: the task was deleted. It
+     * returns once the source is released, so a task created again under the same name cannot lose what it captures to
+     * this release. A failure is logged, as the task is gone and nothing can retry it.
      */
     void releaseChanges(Submission submission, DmsMigrationWorker worker) {
         Journal ignoring = new Journal() {
@@ -194,7 +196,7 @@ public class DmsTaskRunner {
             }
         };
         ActiveRun run = new ActiveRun(submission, worker, ignoring, generation.get());
-        executor.execute(() -> RequestScopes.runAs(submission.accountId(), submission.region(), () -> {
+        RequestScopes.runAs(submission.accountId(), submission.region(), () -> {
             try {
                 run.settings = TaskSettings.parse(submission.taskSettings());
                 run.mappings = TableMappings.parse(submission.tableMappings());
@@ -204,7 +206,7 @@ public class DmsTaskRunner {
                 LOG.warnv(e, "Could not release the changes replication task {0} captured on its source",
                         submission.taskArn());
             }
-        }));
+        });
     }
 
     /** The worker that moves data from {@code sourceEngine} to {@code targetEngine}, if any. */
@@ -605,6 +607,24 @@ public class DmsTaskRunner {
         @Override
         public boolean stopRequested() {
             return stopRequested || !current();
+        }
+
+        @Override
+        public Set<TableName> erroredTables() {
+            Set<TableName> errored = new LinkedHashSet<>();
+            synchronized (this) {
+                tables.forEach((name, node) -> {
+                    if (TABLE_ERROR.equals(node.path("TableState").asString(null))) {
+                        errored.add(name);
+                    }
+                });
+            }
+            return errored;
+        }
+
+        @Override
+        public String recoveryCheckpoint() {
+            return submission.recoveryCheckpoint();
         }
 
         @Override
