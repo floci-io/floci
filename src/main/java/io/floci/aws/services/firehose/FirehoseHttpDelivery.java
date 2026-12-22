@@ -4,8 +4,7 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.HttpHeaderFields;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.SsrfProtection;
-import io.floci.aws.core.common.ValidatingDnsResolver;
+import io.floci.aws.core.common.OutboundHttpClient;
 import io.floci.aws.services.firehose.model.HttpEndpointDestination;
 import io.floci.aws.services.firehose.model.HttpEndpointDestination.CommonAttribute;
 import io.floci.aws.services.firehose.model.HttpEndpointDestination.EndpointConfiguration;
@@ -15,11 +14,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
-import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
-import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
-import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
@@ -32,7 +28,6 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.UnknownHostException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,24 +45,9 @@ class FirehoseHttpDelivery implements AutoCloseable {
 
     @Inject
     FirehoseHttpDelivery(EmulatorConfig config) {
-        ValidatingDnsResolver resolver = new ValidatingDnsResolver(SystemDefaultDnsResolver.INSTANCE, (host, addresses) -> {
-            try {
-                SsrfProtection.rejectMetadataAddresses(addresses, host);
-            } catch (IOException e) {
-                UnknownHostException failure = new UnknownHostException("Blocked Firehose destination");
-                failure.initCause(e);
-                throw failure;
-            }
-        });
-        PoolingHttpClientConnectionManagerBuilder pool = PoolingHttpClientConnectionManagerBuilder.create()
-                .setDnsResolver(resolver)
-                .setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(Timeout.ofSeconds(5))
-                        .setSocketTimeout(Timeout.ofSeconds(15)).build());
-        ContainerCaBundle.sslContext(config).ifPresent(context -> pool.setTlsSocketStrategy(
-                ClientTlsStrategyBuilder.create().setSslContext(context).buildClassic()));
-        client = HttpClients.custom().setConnectionManager(pool.build())
-                .disableRedirectHandling().disableAutomaticRetries().disableCookieManagement()
-                .disableContentCompression().disableAuthCaching().build();
+        client = OutboundHttpClient.builder(PoolingHttpClientConnectionManagerBuilder.create(),
+                SystemDefaultDnsResolver.INSTANCE, ContainerCaBundle.sslContext(config).orElse(null),
+                Timeout.ofSeconds(15)).build();
     }
 
     void deliver(HttpEndpointDestination destination, String arn, List<byte[]> records, Instant now,

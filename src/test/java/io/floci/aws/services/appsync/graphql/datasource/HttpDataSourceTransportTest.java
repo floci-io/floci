@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.OutboundHttpClient;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -77,6 +78,7 @@ class HttpDataSourceTransportTest {
             exchange.close();
         });
         server.createContext("/error", exchange -> {
+            calls.incrementAndGet();
             byte[] body = "upstream failed".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(503, body.length);
             try (exchange) {
@@ -153,6 +155,7 @@ class HttpDataSourceTransportTest {
         Map<String, Object> response = transport.send(request("/error", "GET", Map.of()));
         assertEquals(503, response.get("statusCode"));
         assertEquals("upstream failed", response.get("body"));
+        assertEquals(1, calls.get());
     }
 
     @ParameterizedTest
@@ -250,7 +253,7 @@ class HttpDataSourceTransportTest {
                 InetAddress.getByName("192.168.1.2"), InetAddress.getByName("fd00::1"),
                 InetAddress.getByName("127.0.0.1"), InetAddress.getByName("::1")};
         when(delegate.resolve("compose-service")).thenReturn(addresses);
-        assertEquals(List.of(addresses), List.of(HttpDataSourceTransport.checkedResolver(delegate).resolve("compose-service")));
+        assertEquals(List.of(addresses), List.of(OutboundHttpClient.checkedResolver(delegate).resolve("compose-service")));
     }
 
     @ParameterizedTest
@@ -260,7 +263,7 @@ class HttpDataSourceTransportTest {
         when(delegate.resolve("mixed.example")).thenReturn(new InetAddress[]{InetAddress.getLoopbackAddress(),
                 InetAddress.getByName(address)});
         assertThrows(UnknownHostException.class,
-                () -> HttpDataSourceTransport.checkedResolver(delegate).resolve("mixed.example"));
+                () -> OutboundHttpClient.checkedResolver(delegate).resolve("mixed.example"));
     }
 
     @Test

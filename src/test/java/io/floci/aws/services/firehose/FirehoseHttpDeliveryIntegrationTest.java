@@ -54,7 +54,7 @@ class FirehoseHttpDeliveryIntegrationTest {
     @Test
     void flushPostsOneBatchToTheConfiguredEndpoint(@TempDir Path dir) throws Exception {
         long before = clock.millis();
-        String arn = deliver(dir, false, 2);
+        String arn = deliver(dir, false, 1);
         assertEquals(1, requests.size());
         Request request = requests.getFirst();
         assertEquals("POST", request.method());
@@ -79,7 +79,7 @@ class FirehoseHttpDeliveryIntegrationTest {
     @Test
     void onlyAnAcknowledgedOrPermanentlyRejectedBatchLeavesTheBuffer(@TempDir Path dir) throws Exception {
         deliver(dir, true, 7);
-        assertEquals(6, requests.size());
+        assertEquals(7, requests.size());
         for (Request attempt : requests) {
             assertEquals("/hook" + SUFFIX, attempt.target());
             assertEquals("gzip", attempt.headers().getFirst("Content-Encoding"));
@@ -155,7 +155,8 @@ class FirehoseHttpDeliveryIntegrationTest {
             int status = switch (attempt) {
                 case 1 -> 307;
                 case 2 -> 202;
-                case 6 -> 413;
+                case 6 -> 503;
+                case 7 -> 413;
                 default -> 200;
             };
             if (status == 307) {
@@ -170,7 +171,7 @@ class FirehoseHttpDeliveryIntegrationTest {
         }
     }
 
-    private String deliver(Path dir, boolean reject, int flushes) throws Exception {
+    private String deliver(Path dir, boolean reject, int attempts) throws Exception {
         FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(dir.resolve("ca"));
         HttpsServer receiver = LocalHttpsServer.issuedBy(ca);
         receiver.createContext("/", exchange -> receive(exchange, reject));
@@ -189,13 +190,16 @@ class FirehoseHttpDeliveryIntegrationTest {
                 assertTrue(requests.isEmpty(), "The default client must reject the private CA");
                 QuarkusMock.installMockForType(delivery, FirehoseHttpDelivery.class);
                 List<String> messages = LogCapture.formattedFromThisThread(FirehoseService.class, () -> {
-                    for (int i = 0; i < flushes; i++) {
+                    for (int i = 1; i <= attempts; i++) {
                         service.flush("000000000000", "us-east-1", name);
+                        assertEquals(i, requests.size(), "Each flush must send exactly one request");
                     }
+                    service.flush("000000000000", "us-east-1", name);
                 });
                 if (reject) {
                     assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 307")));
                     assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 202")));
+                    assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 503")));
                     assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 200 (mismatched request ID)")));
                     assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 200 (invalid timestamp)")));
                     assertTrue(messages.stream().anyMatch(line -> line.contains("HTTP 200 (invalid response headers)")));
