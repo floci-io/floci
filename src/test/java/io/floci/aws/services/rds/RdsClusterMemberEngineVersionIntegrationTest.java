@@ -5,6 +5,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DbClusterNotFoundException;
 import software.amazon.awssdk.services.rds.model.DbInstanceNotFoundException;
@@ -55,31 +57,25 @@ class RdsClusterMemberEngineVersionIntegrationTest {
         }
     }
 
-    @Test
-    void memberOfAnotherVersionIsRefused() {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "aurora-postgresql|16.3|The engine version that you requested for your DB instance (16.3) does not "
+                    + "match the engine version of your DB cluster (18.6).",
+            "aurora-mysql||The engine name requested for your DB instance (aurora-mysql) doesn't match the engine "
+                    + "name of your DB cluster (aurora-postgresql)."})
+    void memberOfAnotherEngineOrVersionIsRefused(String engine, String version, String message) {
         try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
             cluster(rds);
-            RdsException e = assertThrows(RdsException.class, () -> rds.createDBInstance(request -> request
-                    .dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
-                    .engine("aurora-postgresql").engineVersion("16.3").dbInstanceClass("db.t3.medium")));
+            RdsException e = assertThrows(RdsException.class, () -> rds.createDBInstance(request -> {
+                request.dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
+                        .engine(engine).dbInstanceClass("db.t3.medium");
+                if (version != null) {
+                    request.engineVersion(version);
+                }
+            }));
 
             assertEquals("InvalidParameterCombination", e.awsErrorDetails().errorCode());
-            assertEquals("The engine version that you requested for your DB instance (16.3) does not match the "
-                    + "engine version of your DB cluster (" + VERSION + ").", e.awsErrorDetails().errorMessage());
-        }
-    }
-
-    @Test
-    void memberOfAnotherEngineIsRefused() {
-        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
-            cluster(rds);
-            RdsException e = assertThrows(RdsException.class, () -> rds.createDBInstance(request -> request
-                    .dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
-                    .engine("aurora-mysql").dbInstanceClass("db.t3.medium")));
-
-            assertEquals("InvalidParameterCombination", e.awsErrorDetails().errorCode());
-            assertEquals("The engine name requested for your DB instance (aurora-mysql) doesn't match the engine "
-                    + "name of your DB cluster (aurora-postgresql).", e.awsErrorDetails().errorMessage());
+            assertEquals(message, e.awsErrorDetails().errorMessage());
         }
     }
 
