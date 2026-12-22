@@ -126,18 +126,11 @@ public class IamConditionContextResolver {
     private static final String ENTRY_CONDITIONS = "floci.entryConditions.";
     private static final String INHERITANCE = "floci.inheritance.";
     private static final String ROUTED = "floci.routed.";
-    private static final String REQUEST_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.REQUEST_TAG);
     private static final String RESOURCE_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG);
-    public static final String EXISTING_OBJECT_TAG_PREFIX = "s3:ExistingObjectTag/";
-    public static final String REQUEST_OBJECT_TAG_PREFIX = "s3:RequestObjectTag/";
-    public static final String REQUEST_OBJECT_TAG_KEYS = "s3:RequestObjectTagKeys";
-    public static final String VERSION_ID = "s3:versionid";
     public static final String OBJECT_LOCK_MODE = "s3:object-lock-mode";
     public static final String OBJECT_LOCK_RETAIN_UNTIL_DATE = "s3:object-lock-retain-until-date";
     public static final String OBJECT_LOCK_REMAINING_RETENTION_DAYS = "s3:object-lock-remaining-retention-days";
     public static final String OBJECT_LOCK_LEGAL_HOLD = "s3:object-lock-legal-hold";
-    public static final String SERVER_SIDE_ENCRYPTION = "s3:x-amz-server-side-encryption";
-    public static final String SERVER_SIDE_ENCRYPTION_KMS_KEY_ID = "s3:x-amz-server-side-encryption-aws-kms-key-id";
     static final String RESOURCE_AUTH_TYPE = "lambda:Resource/WebFunctionAuthType";
 
     private final Instance<DynamoDbFacade> dynamoDbFacade;
@@ -811,6 +804,44 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * {@code context} with each key the request condition key table reads for {@code action}, or for an operation it
+     * gives apart as {@code <namespace>:<Operation>}, from the query parameter {@code parameter}, taking {@code value}
+     * ({@link #withCarriedMember}), for a request a service makes itself, which no HTTP request carries:
+     * {@code s3:versionid} of an {@code s3:GetObjectVersion} naming a {@code versionId}, {@code s3:prefix} of a
+     * ListObjectsV2 naming a {@code prefix}.
+     */
+    public static Map<String, List<String>> withQueryParameter(Map<String, List<String>> context, String action,
+                                                               String parameter, String value) {
+        return withCarriedMember(context, action, "?" + parameter, value);
+    }
+
+    /**
+     * The value {@code context} holds for a key the request condition key table reads for {@code action} from the
+     * query parameter {@code parameter}, as {@link #withQueryParameter} puts it; null for none.
+     */
+    public static String queryParameterValue(Map<String, List<String>> context, String action, String parameter) {
+        for (String key : RequestConditionKeys.requestKeys(action)) {
+            if (RequestConditionKeys.members(action, key).contains("?" + parameter)) {
+                List<String> values = conditionValues(context, key);
+                if (!values.isEmpty()) {
+                    return values.getFirst();
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * {@code context} with each key the request condition key table reads for {@code action} from the header
+     * {@code header} taking {@code value} ({@link #withCarriedMember}), for a value S3 holds for a request that does
+     * not send it: the encryption a part's upload recorded, as {@code s3:x-amz-server-side-encryption}.
+     */
+    public static Map<String, List<String>> withHeader(Map<String, List<String>> context, String action,
+                                                       String header, String value) {
+        return withCarriedMember(context, action, "^" + header, value);
+    }
+
+    /**
      * The context once for each set of tags the request carries, with that set's keys where the context has
      * none of its own, so each resource's tags are checked apart; the context alone when it carries none.
      */
@@ -929,7 +960,8 @@ public class IamConditionContextResolver {
                 String value = routed.get(name);
                 return value == null ? List.of() : List.of(value);
             }
-            return member.startsWith("?") ? (query == null ? List.of() : query.getOrDefault(name, List.of()))
+            return member.startsWith("?") ? queryValues(query == null ? List.of() : query.getOrDefault(name, List.of()),
+                    RequestConditionKeys.type(entry, member))
                     : member.startsWith("/") ? Optional.ofNullable(labels.get(name)).map(List::of).orElse(List.of())
                     : member.startsWith("^") ? Optional.ofNullable(RequestResources.headerValue(ctx, name))
                             .map(List::of).orElse(List.of())
@@ -1936,33 +1968,35 @@ public class IamConditionContextResolver {
         }
     }
 
+    /**
+     * The values of a query parameter a request sent, as its handler reads them: all of them for a member botocore
+     * models as a list, and the first for one it models as a single value (a {@code string}, an {@code integer}, a
+     * {@code boolean}), which is the one a handler reading the parameter acts on when it is repeated. A member botocore
+     * gives no type keeps every value it was sent.
+     */
+    private static List<String> queryValues(List<String> sent, String type) {
+        return sent.size() < 2 || type == null || "list".equals(type) ? sent : List.of(sent.getFirst());
+    }
+
     // ── S3 ──────────────────────────────────────────────────────────────────────
 
     private Map<String, List<String>> s3ConditionContext(String action, ContainerRequestContext ctx) {
-        // S3 Control's request tag keys are read as every service's are, by the tag-on-create table (TagOnCreate);
-        // S3's own below were measured against AWS, and do not all match the Service Reference.
+        // S3 Control's request tag keys are read as every service's are, by the tag-on-create table (TagOnCreate),
+        // and so are S3's; S3's own below are the Object Lock keys, a part's recorded encryption and an object's tags.
         if (IamActionRegistry.isS3ControlRequest("s3", ctx)) {
             return null;
         }
-        Map<String, List<String>> conditions = s3ActionConditionContext(action, ctx);
-        // A version action is checked only for a request naming a version, and carries its id.
-        if (S3ObjectActions.isVersionAction(action) && ctx.getUriInfo() != null) {
-            String versionId = ctx.getUriInfo().getQueryParameters().getFirst("versionId");
-            if (versionId != null) {
-                conditions = merge(conditions, Map.of(VERSION_ID, List.of(versionId)));
-            }
-        }
-        return conditions;
+        // A version action's s3:versionid is the request's own versionId, which the request condition key table
+        // reads.
+        return s3ActionConditionContext(action, ctx);
     }
 
     private Map<String, List<String>> s3ActionConditionContext(String action, ContainerRequestContext ctx) {
+        // A bucket's own tags, for every bucket action, are its stored tags once ABAC is enabled on it, which
+        // resourceTags reads. A PutBucketTagging's body offers no keys: the Service Reference gives s3:PutBucketTagging
+        // neither aws:RequestTag nor aws:TagKeys, and the S3 user guide names TagResource and CreateBucket as the
+        // operations whose tags aws:RequestTag restricts, as the tag-on-create table reads them.
         return switch (action) {
-            // DeleteBucketTagging is checked as s3:PutBucketTagging and sends no tags of its own. A bucket's own tags,
-            // for it and every other bucket action, are its stored tags once ABAC is enabled on it, which
-            // resourceTags reads.
-            case "s3:PutBucketTagging" -> "DELETE".equalsIgnoreCase(ctx.getMethod())
-                    ? null
-                    : s3PutBucketTaggingConditionContext(ctx);
             // The Object Lock keys come from what the request sets: an object creation's headers, the
             // retention and legal-hold bodies. A part or a completion creates nothing from its own
             // headers, and is judged by the encryption its upload recorded. The tags a creation or a
@@ -2131,12 +2165,18 @@ public class IamConditionContextResolver {
     /**
      * The keys a read of the object version {@code versionId} names carries beside the request it is made for, a
      * copy's source: the version's tags ({@link #existingObjectTags(String, String, String)}), and for a version
-     * action the version itself, as {@link #s3ConditionContext} gives a request naming one.
+     * action the version itself, as the request condition key table reads it from the parameter naming the version
+     * ({@link S3ObjectActions#versionConditions}).
      */
     public Map<String, List<String>> objectVersionConditions(String action, String resource, String versionId) {
-        Map<String, List<String>> conditions = existingObjectTags(action, resource, versionId);
-        return versionId == null || !S3ObjectActions.isVersionAction(action) ? conditions
-                : merge(conditions, Map.of(VERSION_ID, List.of(versionId)));
+        Map<String, List<String>> tags = existingObjectTags(action, resource, versionId);
+        Map<String, List<String>> version = S3ObjectActions.versionConditions(action, versionId);
+        if (version.isEmpty()) {
+            return tags;
+        }
+        Map<String, List<String>> conditions = tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags);
+        conditions.putAll(version);
+        return conditions;
     }
 
     private Map<String, List<String>> s3ExistingObjectTags(String bucket, String key, String versionId) {
@@ -2152,20 +2192,8 @@ public class IamConditionContextResolver {
             return null;
         }
         Map<String, List<String>> conditions = new LinkedHashMap<>();
-        tags.forEach((k, v) -> conditions.put(EXISTING_OBJECT_TAG_PREFIX + k, List.of(v)));
+        tags.forEach((k, v) -> conditions.put(S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_PREFIX + k, List.of(v)));
         return conditions;
-    }
-
-    private static Map<String, List<String>> merge(Map<String, List<String>> a, Map<String, List<String>> b) {
-        if (a == null) {
-            return b;
-        }
-        if (b == null) {
-            return a;
-        }
-        Map<String, List<String>> merged = new LinkedHashMap<>(a);
-        merged.putAll(b);
-        return merged;
     }
 
     /**
@@ -2184,22 +2212,6 @@ public class IamConditionContextResolver {
                 : requestUri == null ? null : requestUri.getRawPath();
         return S3ObjectKeys.objectKey(sentPath, requestUri == null ? null : requestUri.getPath(),
                 ctx.getUriInfo().getPath(), bucket);
-    }
-
-    /** {@code aws:RequestTag/<key>} from the {@code <Tagging><TagSet>} body of PutBucketTagging. */
-    private Map<String, List<String>> s3PutBucketTaggingConditionContext(ContainerRequestContext ctx) {
-        byte[] body = bufferEntity(ctx);
-        if (body == null || body.length == 0) {
-            return null;
-        }
-        Map<String, String> requested = XmlTags.parse(
-                new String(body, StandardCharsets.UTF_8), "Tag", "Key", "Value");
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
-        requested.forEach((key, value) -> conditions.put(REQUEST_TAG_PREFIX + key, List.of(value)));
-        if (!requested.isEmpty()) {
-            IamGlobalConditionKeys.put(conditions, ValueSource.REQUEST_TAG_KEYS, List.copyOf(requested.keySet()));
-        }
-        return conditions.isEmpty() ? null : conditions;
     }
 
     /** Path-style bucket, the same reading {@code ResourceArnBuilder} applies to S3 paths. */

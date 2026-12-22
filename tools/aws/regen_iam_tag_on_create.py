@@ -141,6 +141,7 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import argparse
+import functools
 import html
 import json
 import re
@@ -151,6 +152,7 @@ from pathlib import Path
 
 import fetch_query_member_names
 import fetch_rds_tag_actions
+import fetch_s3_object_tag_keys
 import fetch_s3tables_tag_keys
 import fetch_tag_member_descriptions
 from regen_iam_authorized_actions import fetch_references
@@ -203,18 +205,16 @@ CREATE_ACTION = "CreateAction"
 # The condition keys that give an action the tags a request carries.
 REQUEST_TAG_KEYS = {"aws:RequestTag/${TagKey}", "aws:TagKeys"}
 # A condition key naming a family of keys rather than one a request names: a variable after its prefix, as the reference
-# spells one (`aws:ResourceTag/${TagKey}`, `s3:ExistingObjectTag/<key>`, `secretsmanager:ResourceTag/tag-key`), the
-# spellings `TYPED_REQUEST_TAG_RE` reads.
+# spells one (`aws:ResourceTag/${TagKey}`, `s3:ExistingObjectTag/<key>`, `secretsmanager:ResourceTag/tag-key`).
 KEY_FAMILY_RE = re.compile(r"/(?:<\w+>|\$\{\w+}|tag-key)$")
-# The namespaces whose actions are read as taking the request's tags under keys named after one of their types, a
-# `<namespace>:Request<Type>Tag/` key for each tag and `<namespace>:Request<Type>TagKeys` for their keys, where they
-# take no `aws:RequestTag` nor `aws:TagKeys`: the reference lists `s3:RequestObjectTag/<key>` and
-# `s3:RequestObjectTagKeys` for s3:PutObject and s3:PutObjectTagging, as it lists `s3:BucketTag/${TagKey}` for the
-# tags of a bucket, the key regen_iam_request_resources.py reads by the same naming (`TYPED_TAG_KEY_RE`). Granted for
-# each namespace whose keys are named so.
-TYPED_REQUEST_TAG_NAMESPACES = ("s3",)
-TYPED_REQUEST_TAG_RE = re.compile(r"^(?P<namespace>[a-z0-9-]+):Request(?P<type>[A-Za-z][A-Za-z0-9]*)Tag/"
-                                  r"(?:<key>|\$\{TagKey}|tag-key)$")
+# The vendored sources giving a namespace a key holding each tag a request adds and a key holding their keys, which its
+# actions take in place of `aws:RequestTag` and `aws:TagKeys`, each for the namespace of the keys its page gives.
+# Granted for S3: the S3 User Guide's page on tagging and access control policies says `s3:RequestObjectTag/<tag-key>`
+# restricts "the tag keys and values that you want to allow on objects" and `s3:RequestObjectTagKeys` "the tag keys
+# that you want to allow on objects", "when adding tags to objects using the PutObjectTagging and PutObject, and POST
+# object requests"; tools/aws/fetch_s3_object_tag_keys.py vendors that page and `typed_request_tag_pairs` reads it. The
+# file is written by its script from the page, unchanged, and nothing about an operation is stated here.
+TYPED_REQUEST_TAG_FETCHERS = (fetch_s3_object_tag_keys,)
 # The words a model's documentation of a request's header member says it holds a tag set encoded as a query string in,
 # which have it read as one in every namespace: S3's PutObject, CopyObject and CreateMultipartUpload send the object's
 # tags as `Tagging`, in the `x-amz-tagging` header, documented "The tag-set must be encoded as URL Query parameters.
@@ -344,25 +344,33 @@ def _condition_keys(namespace: str, action: dict, resource_keys: dict[str, list[
     return keys
 
 
+@functools.cache
+def typed_request_tag_pairs() -> dict[str, dict[str, str]]:
+    """Each namespace a vendored source (`TYPED_REQUEST_TAG_FETCHERS`) gives a key holding each tag a request adds
+    (`requestTags`) and a key holding their keys (`requestTagKeys`), with the first as the Service Reference spells it
+    (`key`), the start of each tag's key (`tag`) and the second (`keys`): S3's `s3:RequestObjectTag/<key>`,
+    `s3:RequestObjectTag/` and `s3:RequestObjectTagKeys`. Read once per run: every action and every entry asks."""
+    pairs: dict[str, dict[str, str]] = {}
+    for fetcher in TYPED_REQUEST_TAG_FETCHERS:
+        held = {entry["holds"]: entry["key"]
+                for entry in json.loads(fetcher.OUTPUT.read_text(encoding="utf-8"))["keys"]}
+        tags, listed = held.get("requestTags"), held.get("requestTagKeys")
+        if tags is None or listed is None or "/" not in tags or namespace_of(tags) != namespace_of(listed) \
+                or namespace_of(tags) in pairs:
+            raise ValueError(f"{fetcher.OUTPUT.name} gives no key for each tag a request adds and one for their keys, "
+                             f"of one namespace no other source gives")
+        pairs[namespace_of(tags)] = {"key": tags, "tag": tags.partition("/")[0] + "/", "keys": listed}
+    return pairs
+
+
 def typed_request_tag_keys(namespace: str, keys: set[str]) -> dict[str, str] | None:
-    """The keys an action of a namespace `TYPED_REQUEST_TAG_NAMESPACES` grants takes the request's tags under, from
-    the condition keys it takes: the `<namespace>:Request<Type>Tag/` key for each tag (`tag`) and its
-    `<namespace>:Request<Type>TagKeys` for their keys (`keys`); None where it takes no such pair."""
-    if namespace not in TYPED_REQUEST_TAG_NAMESPACES:
+    """The keys an action of a namespace a vendored source gives such a pair (`typed_request_tag_pairs`) takes the
+    request's tags under, where the condition keys it takes hold both: the start of each tag's key (`tag`) and the key
+    for their keys (`keys`); None where it takes no such pair."""
+    pair = typed_request_tag_pairs().get(namespace)
+    if pair is None or pair["key"] not in keys or pair["keys"] not in keys:
         return None
-    found = set()
-    for key in keys:
-        match = TYPED_REQUEST_TAG_RE.match(key)
-        if match is not None and match.group("namespace") == namespace:
-            listed = f"{namespace}:Request{match.group('type')}TagKeys"
-            if listed in keys:
-                found.add((f"{namespace}:Request{match.group('type')}Tag/", listed))
-    if len(found) > 1:
-        raise ValueError(f"{namespace}: an action takes the request's tags under several keys, {sorted(found)}")
-    if not found:
-        return None
-    tag, listed = found.pop()
-    return {"tag": tag, "keys": listed}
+    return {"tag": pair["tag"], "keys": pair["keys"]}
 
 
 def _own_actions(namespace: str, name: str, authorized: list[dict], actions: dict[str, dict],
@@ -1537,12 +1545,10 @@ def validate(document: dict) -> list[str]:
             names = entry["requestTagNames"]
             pair = isinstance(names, dict) and set(names) == {"tag", "keys"} and all(
                 isinstance(value, str) for value in names.values())
-            if (not pair or namespace_of(operation) not in TYPED_REQUEST_TAG_NAMESPACES
-                    or not TYPED_REQUEST_TAG_RE.match(f"{names['tag']}<key>")
-                    or names["keys"] != f"{names['tag'][:-len('Tag/')]}TagKeys"
-                    or namespace_of(names["tag"]) != namespace_of(operation)):
-                problems.append(f"{operation} reads the request's tags under {names!r}, not a key pair of its "
-                                f"namespace TYPED_REQUEST_TAG_NAMESPACES grants")
+            given = typed_request_tag_pairs().get(namespace_of(operation))
+            if not pair or given is None or names != {"tag": given["tag"], "keys": given["keys"]}:
+                problems.append(f"{operation} reads the request's tags under {names!r}, not the key pair a vendored "
+                                f"source gives its namespace (TYPED_REQUEST_TAG_FETCHERS)")
             elif entry.get("requestTags") is not True:
                 problems.append(f"{operation} reads the request's tags under {names!r}, while its own action takes "
                                 f"no request tags")
@@ -1841,6 +1847,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sources = (verify_tag_action_sources()
                        + verify_vendored_sources(REQUEST_TAG_KEY_SOURCES, REQUEST_TAG_KEY_FETCHERS)
+                       + [problem for fetcher in TYPED_REQUEST_TAG_FETCHERS
+                          for problem in fetcher.problems(fetcher.read_pages())]
                        + verify_vendored_inputs()
                        + request_tag_key_problems(documents, upstream)
                        + stated_tagging_problems(documents, upstream))

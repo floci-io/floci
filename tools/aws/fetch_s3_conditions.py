@@ -35,13 +35,26 @@ ARN the format is:
 
     https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html
 
+The guide's page on S3 and IAM says, of every S3 key at once, what in a request gives it, and gives an example of a
+key a query parameter gives:
+
+    Each Amazon S3 condition key maps to the same name request header allowed by the API on which the condition can be
+    set. Amazon S3-specific condition keys dictate the behavior of the same name request headers. For example, the
+    condition key s3:VersionId used to grant conditional permission for the s3:GetObjectVersion permission defines
+    behavior of the versionId query parameter that you set in a GET Object request.
+
+    https://docs.aws.amazon.com/AmazonS3/latest/userguide/security_iam_service-with-iam.html
+
 This script copies, for each S3 key the guide gives such a format, the key's row, the format and the two sentences,
 the service's name and prefix, and the one resource type whose ARN the format is, each its own variable standing for
 a part the guide marks as a placeholder, with that ARN. A key the reference's table does not give, a format of a
 service whose page this script does not read, or a format that is the ARN of no type, of several, or of one of more
-than one variable of its own, fails the run, as does a page saying the sentences in other words. Nothing in the
+than one variable of its own, fails the run, as does a page saying the sentences in other words. It copies the three
+sentences of the page on S3 and IAM too, with the service the first names, the location it names, and the key, the
+action, the query parameter and the request the example names, the key as the reference's table spells it; a service
+other than the one of the reference's page, or an example key the table does not give, fails the run. Nothing in the
 output is written by hand; regen_request_condition_keys.py reads it to give the key the ARN of the resource that
-service finds by what the request gives.
+service finds by what the request gives, and to read every S3 key from a header, or a query parameter, of its name.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_s3_conditions.py           # rewrite the vendored file from the pages
@@ -63,11 +76,13 @@ GUIDE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryptio
 INDEX = REFERENCE + "reference_policies_actions-resources-contextkeys.html"
 # The page of each other service a format of GUIDE names, all read before the file is built.
 SERVICE_PAGES = (REFERENCE + "list_kms.html",)
-PAGES = (PAGE, GUIDE, INDEX, *SERVICE_PAGES)
+# The guide's page on S3 and IAM, saying what in a request gives every S3 key.
+NAMED_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/security_iam_service-with-iam.html"
+PAGES = (PAGE, GUIDE, INDEX, *SERVICE_PAGES, NAMED_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/s3-condition-keys.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("keys",)
+FIELDS = ("keys", "sameName")
 
 KEY_RE = re.compile(r"^s3:[A-Za-z0-9-]+$")
 # The guide's sentence giving a key the format of the ARN a policy names it by, its placeholders marked replaceable.
@@ -79,6 +94,17 @@ FORMAT_RE = re.compile(
 USED_RE = re.compile(r"Regardless, the AWS KMS key ID that Amazon S3 uses for object encryption must match the AWS KMS "
                      r"key ID in the policy, otherwise Amazon S3 denies the request\.")
 PLACEHOLDER_RE = re.compile(r'<code class="replaceable">([^<]+)</code>')
+# The page on S3 and IAM's sentences: each key of a service is what the request member of its name, at a location,
+# gives; the keys dictate the behaviour of those members; and the example, a key of an action a request's query
+# parameter of its name gives.
+SAME_NAME_RE = re.compile(r"Each (?P<service>[A-Z][A-Za-z0-9 ]*?) condition key maps to the same name request "
+                          r"(?P<location>header) allowed by the API on which the condition can be set\.")
+BEHAVIOUR_RE = re.compile(r"(?P<service>[A-Z][A-Za-z0-9 ]*?)\S?specific condition keys dictate the behavior of "
+                          r"the same name request headers\.")
+EXAMPLE_RE = re.compile(r"For example, the condition key (?P<key>[a-z0-9-]+:[A-Za-z0-9-]+) used to grant "
+                        r"conditional permission for the (?P<action>[a-z0-9-]+:[A-Za-z0-9]+) permission defines "
+                        r"behavior of the (?P<parameter>[A-Za-z0-9-]+) query parameter that you set in a "
+                        r"(?P<request>[A-Z]+ [A-Za-z ]+?) request\.")
 # Each service the reference lists, by its page, its name and its prefix.
 SERVICE_RE = re.compile(r'<a href="\./(?P<page>list_[a-z0-9-]+\.html)">(?P<name>[^<(]+?) \((?P<prefix>[a-z0-9-]+)\)</a>')
 # The prefix a service's page gives itself.
@@ -102,10 +128,37 @@ def typed(page: str, url: str, value: str) -> list[tuple[str, str]]:
     return types
 
 
+def same_name(page: str, reference: str, rows: dict[str, str], services: dict[str, tuple[str, str]]) -> dict:
+    """What the page on S3 and IAM says in a request gives each key of the service whose reference page is
+    `reference`: the request member of the key's name at the location its first sentence names, with the sentences
+    and what the example names, its key spelled as the reference's table of keys, `rows`, spells it."""
+    named = text(page)
+    same, behaviour, example = (pattern.search(named) for pattern in (SAME_NAME_RE, BEHAVIOUR_RE, EXAMPLE_RE))
+    if same is None or behaviour is None or example is None:
+        raise ValueError(f"{NAMED_PAGE} does not say what in a request gives each key, or gives no example: its "
+                         f"layout changed")
+    own = PREFIX_RE.search(reference)
+    prefix = own.group("prefix") if own else None
+    service = services.get(prefix, (None, None))[0]
+    if not same.group("service") == behaviour.group("service") == service:
+        raise ValueError(f"{NAMED_PAGE} says what gives each key of {same.group('service')}, not of {service}, the "
+                         f"service of {PAGE}: their layout changed")
+    spelled = {key.lower(): key for key in rows}
+    key = spelled.get(example.group("key").lower())
+    if key is None or example.group("action").split(":", 1)[0] != prefix:
+        raise ValueError(f"{NAMED_PAGE}'s example names {example.group('key')} of {example.group('action')}, not a "
+                         f"key {PAGE} gives of an action of {prefix}: their layout changed")
+    return {"service": service, "namespace": prefix, "location": same.group("location"),
+            "sentence": same.group(0), "behaviourSentence": behaviour.group(0),
+            "example": {"key": key, "action": example.group("action"), "parameter": example.group("parameter"),
+                        "request": example.group("request"), "sentence": example.group(0)}}
+
+
 def build(fetch) -> dict:
     services = {found.group("prefix"): (found.group("name"), REFERENCE + found.group("page"))
                 for found in SERVICE_RE.finditer(fetch(INDEX))}
-    rows = dict(key_rows(fetch(PAGE), KEY_RE, PAGE))
+    reference = fetch(PAGE)
+    rows = dict(key_rows(reference, KEY_RE, PAGE))
     guide = re.sub(r"\s+", " ", fetch(GUIDE))
     used = USED_RE.search(guide)
     if not services or not rows or used is None:
@@ -151,16 +204,19 @@ def build(fetch) -> dict:
                     "the format and its sentence saying the key S3 uses is the one the policy is checked on, the "
                     "service of the format's prefix as the reference's list gives it, and the resource type whose ARN "
                     "the format is, its page's table of resource types naming it with its ARN, each copied as it "
-                    "stands.",
+                    "stands; and the S3 and IAM page's sentences saying each key of the service is what the request "
+                    "member of its name at a location gives, with that service, its prefix and the location, and "
+                    "their example's key, action, query parameter and request.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
+        "sameName": same_name(fetch(NAMED_PAGE), reference, rows, services),
     }
 
 
-def stale(vendored: dict, page: str, guide: str, index: str, *service_pages: str) -> bool:
-    """Whether the pages now give something other than the vendored file, its date aside: what
-    regen_request_condition_keys.py --verify asks of every condition source."""
-    read = dict(zip(PAGES, (page, guide, index, *service_pages)))
+def stale(vendored: dict, *pages: str) -> bool:
+    """Whether the pages, given in the order of PAGES, now give something other than the vendored file, its date
+    aside: what regen_request_condition_keys.py --verify asks of every condition source."""
+    read = dict(zip(PAGES, pages))
     return vendored_sources.stale(vendored, build(read.__getitem__), FIELDS)
 
 

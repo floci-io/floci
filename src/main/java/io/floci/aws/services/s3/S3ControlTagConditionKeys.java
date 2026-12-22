@@ -26,9 +26,6 @@ import java.util.concurrent.TimeUnit;
  */
 public final class S3ControlTagConditionKeys {
 
-    /** The existing-object-tag key as the Service Reference spells it. */
-    public static final String EXISTING_OBJECT_TAG = "s3:ExistingObjectTag/<key>";
-
     /** A signing key holding the value the way the request was signed gives it ({@link SigningKey#values}). */
     public static final String AUTHENTICATION_METHOD = "authenticationMethod";
     /** A signing key holding the algorithm the request was signed with, where the table names it as a value. */
@@ -70,11 +67,22 @@ public final class S3ControlTagConditionKeys {
             "S3 Control tag condition keys", input -> {
                 JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
-                        || !document.path("equatedKeys").isObject() || !document.path("signingKeys").isObject()) {
+                        || !document.path("equatedKeys").isObject() || !document.path("signingKeys").isObject()
+                        || !document.path("existingObjectTag").path("key").isString()
+                        || !document.path("existingObjectTag").path("prefix").isString()) {
                     throw new IllegalStateException("Malformed S3 Control tag condition key table");
                 }
                 return document;
             });
+
+    /**
+     * The existing-object-tag key as the Service Reference spells it, the one the S3 user guide says verifies "that an
+     * existing object tag has the specific tag key and value": {@code s3:ExistingObjectTag/<key>}.
+     */
+    public static final String EXISTING_OBJECT_TAG = JsonNodes.asText(TABLE.path("existingObjectTag").path("key"));
+    /** The start of the key of each tag of the existing object, {@link #EXISTING_OBJECT_TAG} up to its placeholder. */
+    public static final String EXISTING_OBJECT_TAG_PREFIX =
+            JsonNodes.asText(TABLE.path("existingObjectTag").path("prefix"));
 
     private static final Map<String, String> EQUATED_KEYS = readEquatedKeys();
     private static final Map<String, SigningKey> SIGNING_KEYS = readSigningKeys();

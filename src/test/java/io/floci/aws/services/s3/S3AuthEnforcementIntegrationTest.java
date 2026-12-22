@@ -2722,7 +2722,7 @@ class S3AuthEnforcementIntegrationTest {
 
     /**
      * S3 decides a write by the keys the request sends, as IAM decides a request it checks: a bucket policy denying
-     * the tags a PutBucketTagging sets refuses the request setting them, an anonymous one or a signed one, and not one
+     * the tags a PutObjectTagging sets refuses the request setting them, an anonymous one or a signed one, and not one
      * setting others.
      */
     @Test
@@ -2730,29 +2730,31 @@ class S3AuthEnforcementIntegrationTest {
     void aBucketPolicyDenyOnTheTagsARequestSetsRefusesIt() {
         String bucket = "auth-request-tag-deny-bucket";
         createBucketWithoutPublicAccessBlock(bucket);
+        given().filter(LOCAL_SIGNER).body("tagged").when().put("/" + bucket + "/object.txt").then().statusCode(200);
         given()
             .filter(LOCAL_SIGNER)
             .contentType("application/json")
             .body("""
                     {"Version":"2012-10-17","Statement":[
-                     {"Effect":"Allow","Principal":"*","Action":"s3:PutBucketTagging","Resource":"arn:aws:s3:::%1$s"},
-                     {"Effect":"Deny","Principal":"*","Action":"s3:PutBucketTagging","Resource":"arn:aws:s3:::%1$s",
-                      "Condition":{"StringEquals":{"aws:RequestTag/protected":"true"}}}]}""".formatted(bucket))
+                     {"Effect":"Allow","Principal":"*","Action":"s3:PutObjectTagging","Resource":"arn:aws:s3:::%1$s/*"},
+                     {"Effect":"Deny","Principal":"*","Action":"s3:PutObjectTagging","Resource":"arn:aws:s3:::%1$s/*",
+                      "Condition":{"StringEquals":{"s3:RequestObjectTag/protected":"true"}}}]}""".formatted(bucket))
         .when()
             .put("/" + bucket + "?policy")
         .then()
             .statusCode(200);
         String allowed = "<Tagging><TagSet><Tag><Key>team</Key><Value>web</Value></Tag></TagSet></Tagging>";
         String denied = "<Tagging><TagSet><Tag><Key>protected</Key><Value>true</Value></Tag></TagSet></Tagging>";
+        String object = "/" + bucket + "/object.txt?tagging";
 
-        given().contentType("application/xml").body(allowed).when().put("/" + bucket + "?tagging")
+        given().contentType("application/xml").body(allowed).when().put(object)
         .then()
-            .statusCode(204);
-        given().contentType("application/xml").body(denied).when().put("/" + bucket + "?tagging")
+            .statusCode(200);
+        given().contentType("application/xml").body(denied).when().put(object)
         .then()
             .statusCode(403)
             .body(containsString("AccessDenied"));
-        given().filter(LOCAL_SIGNER).contentType("application/xml").body(denied).when().put("/" + bucket + "?tagging")
+        given().filter(LOCAL_SIGNER).contentType("application/xml").body(denied).when().put(object)
         .then()
             .statusCode(403)
             .body(containsString("AccessDenied"));

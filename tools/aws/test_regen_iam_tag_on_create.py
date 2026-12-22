@@ -1045,10 +1045,30 @@ def test_a_stated_tagging_action_the_reference_does_not_list_as_only_tagging_fai
 
 TYPED_KEYS = ["svc:RequestThingTag/<key>", "svc:RequestThingTagKeys"]
 TYPED_NAMES = {"tag": "svc:RequestThingTag/", "keys": "svc:RequestThingTagKeys"}
+TYPED_PAIRS = {"svc": {"key": "svc:RequestThingTag/<key>", **TYPED_NAMES}}
+
+
+def test_the_s3_user_guide_gives_s3_its_request_tag_keys():
+    r.typed_request_tag_pairs.cache_clear()
+    assert r.typed_request_tag_pairs() == {"s3": {"key": "s3:RequestObjectTag/<key>", "tag": "s3:RequestObjectTag/",
+                                                  "keys": "s3:RequestObjectTagKeys"}}
+
+
+def test_a_vendored_source_giving_no_pair_of_one_namespace_is_refused(corrections, tmp_path):
+    class Fetcher:
+        OUTPUT = tmp_path / "tags.json"
+    corrections.setattr(r, "TYPED_REQUEST_TAG_FETCHERS", (Fetcher,))
+    for keys in ([{"key": "svc:RequestThingTag/<key>", "holds": "requestTags"}],
+                 [{"key": "svc:RequestThingTag/<key>", "holds": "requestTags"},
+                  {"key": "other:RequestThingTagKeys", "holds": "requestTagKeys"}]):
+        Fetcher.OUTPUT.write_text(json.dumps({"keys": keys}), encoding="utf-8")
+        r.typed_request_tag_pairs.cache_clear()
+        with pytest.raises(ValueError, match="gives no key for each tag a request adds"):
+            r.typed_request_tag_pairs()
 
 
 def test_actions_taking_the_request_s_tags_under_keys_named_after_a_type_are_read_under_them(corrections):
-    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    corrections.setattr(r, "typed_request_tag_pairs", lambda: TYPED_PAIRS)
     documents = [reference("svc", {"PutThing": ["svc:TagThing"], "TagThing": [], "GetThing": []},
                            tagging={"TagThing": TYPED_KEYS}, keys={"PutThing": TYPED_KEYS,
                                                                    "GetThing": ["svc:RequestThingTag/<key>"]})]
@@ -1060,13 +1080,13 @@ def test_actions_taking_the_request_s_tags_under_keys_named_after_a_type_are_rea
                                      "requestTagNames": TYPED_NAMES}
     assert "svc:GetThing" not in found
     # Not granted, the keys are not read.
-    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ())
+    corrections.setattr(r, "typed_request_tag_pairs", lambda: {})
     assert r.tag_on_create_operations(documents)["svc:PutThing"] == {
         "tagging": ["svc:TagThing"], "createAction": False, "requestTags": False, "clients": ["svc"]}
 
 
 def test_actions_taking_the_request_s_tags_under_different_keys_fail(corrections):
-    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    corrections.setattr(r, "typed_request_tag_pairs", lambda: TYPED_PAIRS)
     documents = [reference("svc", {"PutThing": ["svc:TagThing"]}, tagging={"TagThing": TYPED_KEYS},
                            keys={"PutThing": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]})]
     with pytest.raises(ValueError, match="svc:PutThing: its actions take the request's tags under different keys"):
@@ -1129,7 +1149,7 @@ def test_s3_s_tag_set_is_a_bare_tag_name():
 
 
 def test_a_document_reads_typed_keys_only_where_their_namespace_is_granted(corrections):
-    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    corrections.setattr(r, "typed_request_tag_pairs", lambda: TYPED_PAIRS)
     document = good_document()
     document["operations"]["svc:F"] = {"tagging": ["svc:TagThing"], "requestTags": True,
                                        "requestTagNames": dict(TYPED_NAMES),
@@ -1150,7 +1170,7 @@ def test_a_document_reads_typed_keys_only_where_their_namespace_is_granted(corre
     document["operations"]["svc:F"]["tags"][0]["encoding"] = "json"
     assert any("no header holding a tag set" in p for p in r.validate(document))
     document["operations"]["svc:F"]["tags"][0]["encoding"] = "query"
-    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ())
+    corrections.setattr(r, "typed_request_tag_pairs", lambda: {})
     problems = r.validate(document)
     assert any("svc:F reads the request's tags under" in p for p in problems), problems
 

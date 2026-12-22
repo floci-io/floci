@@ -4246,11 +4246,11 @@ As with passed roles, an operation Floci does not serve is in the table too.
   with the x-amz-tagging-directive if you choose REPLACE for the x-amz-tagging-directive", so its tags are read
   only under `x-amz-tagging-directive: REPLACE`, case aside (the table's `when`). The object's content is not
   read for them.
-- Request tag keys named after a type: where an action takes `<namespace>:Request<Type>Tag/<key>` and
-  `<namespace>:Request<Type>TagKeys`, and no `aws:RequestTag` nor `aws:TagKeys`, the request's tags are checked
-  under those keys, as the reference names `s3:BucketTag/${TagKey}` after the bucket (the table's
-  `requestTagNames`, for the namespaces the generator grants, `TYPED_REQUEST_TAG_NAMESPACES`, S3 alone). The
-  reference lists `s3:RequestObjectTag/<key>` and `s3:RequestObjectTagKeys` for `s3:PutObject` and
+- Request tag keys of a namespace's own: where an action takes no `aws:RequestTag` nor `aws:TagKeys`, the request's
+  tags are checked under the keys a vendored page of the service names for them (the table's `requestTagNames`). S3
+  alone has one: its user guide's page on tagging and access control policies names `s3:RequestObjectTag/<tag-key>`
+  and `s3:RequestObjectTagKeys` for the tags a request adds to an object, and `s3:ExistingObjectTag/<tag-key>` for
+  those already on it, each matched to the key the Service Reference lists. The reference lists `s3:RequestObjectTag/<key>` and `s3:RequestObjectTagKeys` for `s3:PutObject` and
   `s3:PutObjectTagging`, so `PutObject`, `CopyObject` and `CreateMultipartUpload` are checked with their tags
   under those keys on `s3:PutObject` and on `s3:PutObjectTagging`, and `PutObjectTagging` with the tags of its
   `TagSet` on its own action. `TagSet` is read as a bare tag name, as `TagList` is.
@@ -4910,8 +4910,9 @@ floci populates:
 - `aws:RequestTag/<key>`: the tags named in the request itself, before they are applied, for
   every create and tagging operation in the tag-on-create table whose action takes it, IAM's
   `TagRole` and EC2's `RunInstances` and `CreateTags` among them, as described under the
-  tag-on-create check above, S3's `CreateBucket` and S3 Control's `TagResource` among them, and for
-  `s3:PutBucketTagging` (the `<Tagging>` body).
+  tag-on-create check above, S3's `CreateBucket` and S3 Control's `TagResource` among them. A `PutBucketTagging`
+  carries none: the Service Reference gives `s3:PutBucketTagging` neither this key nor `aws:TagKeys`, and the S3
+  user guide names `TagResource` and `CreateBucket` as the operations whose tags it restricts.
 - `aws:ResourceTag/<key>`: the target resource's current tags, for `ec2:CreateTags`,
   `ec2:DeleteTags`, `ec2:TerminateInstances` and `ec2:DescribeInstances` (the first
   `ResourceId.N` or `InstanceId.N`). A request naming several EC2 resources is evaluated
@@ -5160,7 +5161,9 @@ floci populates:
   `s3:GetObject`, `s3:GetObjectTagging`, `s3:GetObjectAcl`, `s3:PutObjectAcl`,
   `s3:DeleteObjectTagging`, `s3:PutObjectTagging` and the annotation actions, and for their
   version actions (`s3:GetObjectVersion`, `s3:GetObjectVersionTagging` and so on). A `versionId` in the request
-  selects the version whose tags are read. **`s3:DeleteObject` and `s3:PutObject` do not receive this key**, as measured on AWS.
+  selects the version whose tags are read. **`s3:DeleteObject` and `s3:PutObject` do not receive this key**: the
+  Service Reference does not list it for them, and the S3 user guide says it "is not supported" for PUT Object and
+  DELETE Object.
   An allow conditioned on it denies the delete of a correctly tagged object, and a create cannot
   be gated on tags an object does not have yet.
 - `s3:RequestObjectTag/<key>`: a tag the request asks to attach, read from the tag-on-create table
@@ -5406,7 +5409,7 @@ floci populates:
   whose action takes it: a create such as EC2's `RunInstances`, a tagging operation such as SQS's
   `TagQueue`, IAM's `TagRole` or EC2's `CreateTags`, and one removing tags, such as SQS's `UntagQueue`
   or IAM's `UntagRole`, whose keys alone it carries, S3 Control's `UntagResource` (its `tagKeys` query parameters)
-  among them. Also S3 `PutBucketTagging`, whose keys were measured against AWS. `ForAllValues:StringEquals` can
+  among them. `ForAllValues:StringEquals` can
   restrict the complete requested set without a `Null` guard; no tags still means absent context.
 - `dynamodb:LeadingKeys`, `dynamodb:Attributes`, `dynamodb:Select`: from the DynamoDB request
   body, for `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `BatchGetItem` and
@@ -6010,7 +6013,7 @@ model does not give on a path it does, as IoT's `PUT /rules/{ruleName}`. These R
 - An unsigned S3 call reaches S3, which decides an anonymous request from the bucket policy, the ACLs
   and Block Public Access, as AWS does, under IAM enforcement as under `floci.services.s3.enforce-auth`.
   The bucket policy is offered the condition keys the filter reads from a signed request for the same
-  action, a `PutBucketTagging`'s tags and a listing's query string among them, so a statement limited
+  action, a `PutObjectTagging`'s tags and a listing's query string among them, so a statement limited
   by one decides an anonymous request as it decides a signed one.
   S3 Control's routes are signed for S3 too, but are refused as above.
 - A token Floci mints for its own Athena query engine is resolved to its account on the Glue Iceberg REST

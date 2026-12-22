@@ -51,7 +51,6 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -72,7 +71,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -1230,6 +1228,18 @@ class IamConditionContextResolverTest {
                 resolver.resolve("s3", "s3:DeleteObjectVersion", request));
         // A base action never carries it.
         assertFalse(resolver.resolve("s3", "s3:GetObject", request).containsKey("s3:versionid"));
+    }
+
+    /**
+     * A repeated {@code versionId}, which botocore models as one string, gives {@code s3:versionid} the first value
+     * alone: the one S3's handler reads and acts on, so a policy cannot be matched on a value the request does not use.
+     */
+    @Test
+    void aRepeatedVersionIdGivesTheVersionTheHandlerReads() {
+        ContainerRequestContext request = s3Request("/bucket/object", "");
+        request.getUriInfo().getQueryParameters().addAll("versionId", "blocked", "allowed");
+        when(s3Service.getObjectTagging("bucket", "object", "blocked")).thenReturn(Map.of());
+        assertEquals(List.of("blocked"), resolver.resolve("s3", "s3:GetObjectVersion", request).get("s3:versionid"));
     }
 
     @Test
@@ -2612,8 +2622,13 @@ class IamConditionContextResolverTest {
 
     // ── aws:RequestTag and aws:ResourceTag ─────────────────────────────────────
 
+    /**
+     * A PutBucketTagging's body offers neither {@code aws:RequestTag} nor {@code aws:TagKeys}: the Service Reference
+     * gives {@code s3:PutBucketTagging} neither, and the S3 user guide names TagResource and CreateBucket as the
+     * operations whose tags {@code aws:RequestTag} restricts. The body is left for the controller unread.
+     */
     @Test
-    void putBucketTaggingResolvesRequestTagsFromTheXmlBody() {
+    void putBucketTaggingOffersNoRequestTags() {
         ContainerRequestContext containerRequest = s3Request("/my-bucket", "<Tagging><TagSet>"
                 + "<Tag><Key>Team</Key><Value>payments</Value></Tag>"
                 + "<Tag><Key>Env</Key><Value>prod</Value></Tag>"
@@ -2622,33 +2637,9 @@ class IamConditionContextResolverTest {
         Map<String, List<String>> conditions =
                 resolver.resolve("s3", "s3:PutBucketTagging", containerRequest);
 
-        assertEquals(List.of("payments"), conditions.get("aws:RequestTag/Team"));
-        assertEquals(List.of("prod"), conditions.get("aws:RequestTag/Env"));
-        assertEquals(Set.of("Team", "Env"), new HashSet<>(conditions.get("aws:TagKeys")));
-    }
-
-    @Test
-    void putBucketTaggingReadsATagWhoseValueComesBeforeItsKey() {
-        ContainerRequestContext containerRequest = s3Request("/my-bucket", "<Tagging><TagSet>"
-                + "<Tag><Value>prod</Value><Key>restricted</Key></Tag></TagSet></Tagging>");
-
-        Map<String, List<String>> conditions =
-                resolver.resolve("s3", "s3:PutBucketTagging", containerRequest);
-
-        assertEquals(List.of("prod"), conditions.get("aws:RequestTag/restricted"));
-        assertEquals(List.of("restricted"), conditions.get("aws:TagKeys"));
-    }
-
-    @Test
-    void putBucketTaggingRestoresTheBodyForTheController() throws Exception {
-        String body = "<Tagging><TagSet><Tag><Key>Team</Key><Value>payments</Value></Tag></TagSet></Tagging>";
-        ContainerRequestContext containerRequest = s3Request("/my-bucket", body);
-
-        resolver.resolve("s3", "s3:PutBucketTagging", containerRequest);
-
-        ArgumentCaptor<InputStream> restored = ArgumentCaptor.forClass(InputStream.class);
-        verify(containerRequest).setEntityStream(restored.capture());
-        assertArrayEquals(body.getBytes(StandardCharsets.UTF_8), restored.getValue().readAllBytes());
+        assertTrue(conditions == null || conditions.keySet().stream()
+                .noneMatch(key -> key.startsWith("aws:RequestTag/") || key.equals("aws:TagKeys")), "" + conditions);
+        verify(containerRequest, never()).setEntityStream(any());
     }
 
     /**
