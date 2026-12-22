@@ -3225,6 +3225,11 @@ public class S3Controller {
     }
 
     private static Map<String, String> parseTaggingXml(String xml) {
+        XmlParser.XmlElement root = XmlParser.parseDocumentElementTree(xml);
+        if (root == null || !"Tagging".equals(root.name()) || root.child("TagSet") == null) {
+            throw new AwsException("MalformedXML",
+                    "The XML you provided was not well-formed or did not validate against our published schema", 400);
+        }
         // S3's model requires a tag's Value, so a tag lacking one fails its schema; <Value/> is an empty value.
         if (XmlParser.extractGroups(xml, "Tag").stream().anyMatch(tag -> !tag.containsKey("Value"))) {
             throw new AwsException("MalformedXML",
@@ -3232,7 +3237,7 @@ public class S3Controller {
         }
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
-        return XmlTags.parse(xml, "Tag", "Key", "Value");
+        return UrlEncodedTags.requireWithinLimit(XmlTags.parse(xml, "Tag", "Key", "Value"));
     }
 
     private Response handleGetObjectTagging(String bucket, String key, String versionId) {
