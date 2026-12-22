@@ -506,6 +506,26 @@ silently discarded.
 It does not decode image files or enforce model-specific image dimensions and
 size limits; those remain the responsibility of the configured backend.
 
+### Content blocks through the proxy
+
+OpenAI chat messages carry text, images and tool calls, so the proxy handles each
+Bedrock content block as follows. `system` takes the text, `guardContent` and ignored
+rows only; `image`, `toolUse` and `toolResult` apply to `messages`, and in `system`
+they are refused like the other blocks the proxy cannot translate.
+
+| Block | Proxy behavior |
+|-------|----------------|
+| `text` | Forwarded as text. |
+| `image` | Forwarded as an `image_url` data URL, see [Inline images](#inline-images-through-the-proxy). |
+| `toolUse`, `toolResult` | Forwarded as OpenAI `tool_calls` and `tool` messages. |
+| `guardContent` with `text` | Forwarded as plain text. The proxy does not apply a guardrail to it. |
+| `cachePoint`, `reasoningContent`, `citationsContent` | Left out of the prompt. They carry no prompt text, so the request still succeeds. |
+| `document`, `video`, `audio`, `searchResult`, `toolAddition`, `toolRemoval` | Refused with `400 ValidationException` before the backend is called. AWS accepts these blocks, but OpenAI chat completions has no equivalent the proxy can translate, so the error marks a proxy limit and nothing is dropped silently. |
+| `guardContent` with `image` | Refused with `400 ValidationException`. |
+
+A block is a union. One that carries a second member next to `text` or
+`guardContent` is also refused with `400 ValidationException`.
+
 ### Text requests
 
 ```bash
