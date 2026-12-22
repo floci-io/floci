@@ -80,6 +80,8 @@ import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -163,6 +165,8 @@ public class CloudFormationService implements ResourceProvider {
     /** A DeleteStack accepted while an execution runs: what it retains, and the token its statuses carry. */
     private record DeferredDelete(List<String> retain, String clientRequestToken) {}
     private final OperationExecutor executor = newOperationExecutor();
+    /** One thread per running create, never the operation pool: an operation waits for its own creates. */
+    private final ExecutorService createWorkers = Executors.newVirtualThreadPerTaskExecutor();
 
     static OperationExecutor newOperationExecutor() {
         return new OperationExecutor();
@@ -277,6 +281,7 @@ public class CloudFormationService implements ResourceProvider {
     @PreDestroy
     void stop() {
         executor.shutdownNow();
+        createWorkers.shutdownNow();
     }
 
     private void persistStack(Stack stack) {
@@ -3310,7 +3315,7 @@ public class CloudFormationService implements ResourceProvider {
             rollbackDeployment = previousEngine == null ? null : new RollbackDeployment(previous, resources,
                     comparedProperties, engineFor.apply(physicalIds, resourceAttrs), false);
 
-            StackResource failedResource = null;
+            List<StackResource> failedResources = new ArrayList<>();
             if (resources.isObject()) {
                 CreationOrder order = topologicalSort(resources, conditions);
                 List<String> sortedLogicalIds = order.sorted();
@@ -3429,7 +3434,7 @@ public class CloudFormationService implements ResourceProvider {
                     ResourceOperation operation;
                     StackResource resource;
                     if (isCreate) {
-                        while (failedResource == null && running.size() < MAX_PARALLEL_CREATES
+                        while (failedResources.isEmpty() && running.size() < MAX_PARALLEL_CREATES
                                 && running.values().stream().noneMatch(CompletableFuture::isDone)) {
                             String id = order.nextReady(pending, physicalIds.keySet(), parallel);
                             if (id == null || deferredDeletes.containsKey(stack.getStackId())) {
@@ -3440,7 +3445,7 @@ public class CloudFormationService implements ResourceProvider {
                             // Nested stacks recurse on the operation thread. Leaf work never queues behind it.
                             running.put(next, STACK_TYPE.equals(next.type)
                                     ? CompletableFuture.completedFuture(next.create())
-                                    : CompletableFuture.supplyAsync(next::create, Thread::startVirtualThread));
+                                    : CompletableFuture.supplyAsync(next::create, createWorkers));
                         }
                         if (running.isEmpty()) {
                             break;
@@ -3533,8 +3538,8 @@ public class CloudFormationService implements ResourceProvider {
 
                     if ("CREATE_FAILED".equals(resource.getStatus())
                             || "UPDATE_FAILED".equals(resource.getStatus())) {
-                        // failureCause reads the last failed event before rollback, including while draining.
-                        failedResource = resource;
+                        // More than one create can fail while the running ones finish.
+                        failedResources.add(resource);
                         // A provisioner that keeps the failed attempt's identity and tracking for
                         // its own rollback is not restored here; the rollback walker owns it.
                         if (!isCreate && previousResource != null
@@ -3577,9 +3582,9 @@ public class CloudFormationService implements ResourceProvider {
 
             // A resource failed to provision: stop, and (on create) roll back what we built so a
             // corrected re-deploy starts from a clean slate (acceptance criterion #9).
-            if (failedResource != null) {
+            if (!failedResources.isEmpty()) {
                 rollbackFailedExecution(
-                        stack, region, isCreate, failedResource, previousState,
+                        stack, region, isCreate, failedResources, previousState,
                         attemptedResourceIds, rollbackDeployment);
                 return;
             }
@@ -3816,10 +3821,24 @@ public class CloudFormationService implements ResourceProvider {
             StackResource failedResource,
             StackUpdateSnapshot previousState,
             Set<String> attemptedResourceIds, RollbackDeployment deployment) {
-        LOG.warnv("Stack {0} resource {1} failed: {2}", stack.getStackName(),
-                failedResource.getLogicalId(), failedResource.getStatusReason());
+        rollbackFailedExecution(stack, region, isCreate, List.of(failedResource), previousState,
+                attemptedResourceIds, deployment);
+    }
+
+    /** As above, for every resource that failed, in the order they did. */
+    private void rollbackFailedExecution(
+            Stack stack,
+            String region,
+            boolean isCreate,
+            List<StackResource> failedResources,
+            StackUpdateSnapshot previousState,
+            Set<String> attemptedResourceIds, RollbackDeployment deployment) {
+        for (StackResource failed : failedResources) {
+            LOG.warnv("Stack {0} resource {1} failed: {2}", stack.getStackName(),
+                    failed.getLogicalId(), failed.getStatusReason());
+        }
         rollbackFailedExecution(stack, region, isCreate,
-                rollbackReason(isCreate && stack.getParentId() == null, failedResource), previousState,
+                rollbackReason(isCreate && stack.getParentId() == null, failedResources), previousState,
                 attemptedResourceIds, deployment);
     }
 
@@ -3873,20 +3892,20 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * The stack's reason for rolling back: a summary naming the failed resource, whose own message
-     * stays on its own event. A resource an update adds failed to create, and only a create
+     * The stack's reason for rolling back: a summary naming the failed resources, whose own messages
+     * stay on their own events. A resource an update adds failed to create, and only a create
      * rollback says the rollback was requested, the default OnFailure counting as the request.
      */
-    private static String rollbackReason(boolean isCreate, StackResource failedResource) {
-        String operation = "UPDATE_FAILED".equals(failedResource.getStatus()) ? "update" : "create";
+    private static String rollbackReason(boolean isCreate, List<StackResource> failedResources) {
+        String operation = "UPDATE_FAILED".equals(failedResources.getFirst().getStatus()) ? "update" : "create";
         String summary = "The following resource(s) failed to " + operation + ": ["
-                + failedResource.getLogicalId() + "].";
+                + failedResources.stream().map(StackResource::getLogicalId).collect(Collectors.joining(", ")) + "].";
         return isCreate ? summary + " Rollback requested by user." : summary;
     }
 
     /**
-     * The stack's reason, or, while that is still the rollback summary, the failed resource's own
-     * message, which is what a stack set instance reports as the cause.
+     * The stack's reason, or, while that is still the rollback summary, the first failed resource's
+     * own message, which is what a stack set instance reports as the cause.
      */
     static String failureCause(Stack stack) {
         String reason = stack.getStatusReason();
@@ -3901,16 +3920,17 @@ public class CloudFormationService implements ResourceProvider {
         if (rollbackStart < 0 || !Objects.equals(reason, events.get(rollbackStart).getResourceStatusReason())) {
             return reason;
         }
+        String cause = reason;
         for (int i = rollbackStart - 1; i >= 0; i--) {
             StackEvent event = events.get(i);
             if (isOwnEvent(stack, event)) {
-                return reason;
+                break;
             }
             if ("CREATE_FAILED".equals(event.getResourceStatus()) || "UPDATE_FAILED".equals(event.getResourceStatus())) {
-                return event.getResourceStatusReason();
+                cause = event.getResourceStatusReason();
             }
         }
-        return reason;
+        return cause;
     }
 
     private static boolean isStackEvent(Stack stack, StackEvent event, Set<String> statuses) {

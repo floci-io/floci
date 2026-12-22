@@ -204,7 +204,7 @@ class CloudFormationParallelCreateServiceTest {
     }
 
     @Test
-    void simultaneousFailuresUseTheSameCauseForTheStackAndStackSet() throws Exception {
+    void simultaneousFailuresAreAllNamedAndTheFirstIsTheCause() throws Exception {
         Future<?> create = start("""
                 Resources:
                   First:
@@ -217,11 +217,20 @@ class CloudFormationParallelCreateServiceTest {
         create.get(10, TimeUnit.SECONDS);
         Stack stack = stack(STACK);
         assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
-        String last = events(stack).stream().filter(e -> e.endsWith(":CREATE_FAILED")).toList().getLast();
-        String id = last.substring(0, last.indexOf(':'));
-        assertTrue(stack.getStatusReason().contains("[" + id + "]"));
-        assertEquals(stack.getResources().get(id).getStatusReason(), CloudFormationService.failureCause(stack));
+        List<String> failures = events(stack).stream().filter(e -> e.endsWith(":CREATE_FAILED"))
+                .map(e -> e.substring(0, e.indexOf(':'))).toList();
+        assertEquals(2, failures.size());
+        assertTrue(stack.getStatusReason().contains("[" + String.join(", ", failures) + "]"), stack.getStatusReason());
+        assertEquals(stack.getResources().get(failures.getFirst()).getStatusReason(),
+                CloudFormationService.failureCause(stack));
         assertEquals(2, stack.getResources().size());
+    }
+
+    @Test
+    void shutdownInterruptsRunningCreates() throws Exception {
+        Future<?> create = start(PAIR, 2);
+        service.stop();
+        create.get(5, TimeUnit.SECONDS);
     }
 
     @Test
