@@ -1575,6 +1575,81 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(message, expectValidationException("CreateTable", request).getMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"TableClass":"BOGUS"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"TableClass":""} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"TableClass":"standard"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"TableClass":"BOGUS","BillingMode":"BOGUS"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"SSESpecification":{"Enabled":false,"SSEType":"KMS"}} | One or more parameter values were invalid: SSEType can not be specified if Enabled is false
+            {"SSESpecification":{"Enabled":false,"SSEType":"AES256","KMSMasterKeyId":"k"}} | One or more parameter values were invalid: SSEType can not be specified if Enabled is false
+            {"SSESpecification":{"Enabled":true,"SSEType":"AES256","KMSMasterKeyId":"k"}} | One or more parameter values were invalid: KMSMasterKeyId is only supported for KMS encryption type
+            {"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
+            {"SSESpecification":{"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
+            {"SSESpecification":{"Enabled":false,"KMSMasterKeyId":"k"}} | One or more parameter values were invalid: KMSMasterKeyId can not be specified if Enabled is false
+            {"SSESpecification":{"Enabled":false,"SSEType":"BOGUS"}} | 1 validation error detected: Value 'BOGUS' at 'sSESpecification.sSEType' failed to satisfy constraint: Member must satisfy enum value set: [AES256, KMS]
+            {"BillingMode":"BOGUS","SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | 1 validation error detected: Value 'BOGUS' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST
+            {"AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},{"AttributeName":"x","AttributeType":"S"}],"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
+            """)
+    void createTableRefusesUnknownTableClassAndUnsupportedSse(String members, String message) {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """);
+        request.setAll((ObjectNode) json(members));
+
+        assertEquals(message, expectValidationException("CreateTable", request).getMessage());
+        assertTrue(service.findTable("Tbl", "eu-west-1").isEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"TableClass":"BOGUS"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"TableClass":""} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"TableClass":"standard"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"TableClass":"BOGUS","BillingMode":"BOGUS"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"SSESpecification":{"Enabled":false,"SSEType":"KMS"}} | One or more parameter values were invalid: SSEType can not be specified if Enabled is false
+            {"SSESpecification":{"Enabled":false,"SSEType":"AES256","KMSMasterKeyId":"k"}} | One or more parameter values were invalid: SSEType can not be specified if Enabled is false
+            {"SSESpecification":{"Enabled":true,"SSEType":"AES256","KMSMasterKeyId":"k"}} | One or more parameter values were invalid: KMSMasterKeyId is only supported for KMS encryption type
+            {"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
+            {"SSESpecification":{"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
+            {"SSESpecification":{"Enabled":false,"KMSMasterKeyId":"k"}} | One or more parameter values were invalid: KMSMasterKeyId can not be specified if Enabled is false
+            {"SSESpecification":{"Enabled":false,"SSEType":"BOGUS"}} | 1 validation error detected: Value 'BOGUS' at 'sSESpecification.sSEType' failed to satisfy constraint: Member must satisfy enum value set: [AES256, KMS]
+            {"BillingMode":"BOGUS","SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | 1 validation error detected: Value 'BOGUS' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]
+            {"BillingMode":"PAY_PER_REQUEST","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST
+            """)
+    void updateTableRefusesUnknownTableClassAndUnsupportedSseBeforeTheTableLookup(String members, String message) {
+        ObjectNode request = (ObjectNode) json("{\"TableName\":\"Absent\"}");
+        request.setAll((ObjectNode) json(members));
+
+        assertEquals(message, expectValidationException("UpdateTable", request).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            null                          | STANDARD
+            "STANDARD"                    | STANDARD
+            "STANDARD_INFREQUENT_ACCESS"  | STANDARD_INFREQUENT_ACCESS
+            """)
+    void createAndUpdateTableAcceptNullAndKnownTableClasses(String tableClass, String stored) throws Exception {
+        ObjectNode create = (ObjectNode) json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """);
+        create.set("TableClass", json(tableClass));
+        ObjectNode update = (ObjectNode) json("{\"TableName\":\"Tbl\"}");
+        update.set("TableClass", json(tableClass));
+
+        assertEquals(stored, tableClassOf(handler.handle("CreateTable", create, "eu-west-1")));
+        assertEquals(stored, tableClassOf(handler.handle("UpdateTable", update, "eu-west-1")));
+    }
+
+    private String tableClassOf(Response response) {
+        return ((JsonNode) response.getEntity()).path("TableDescription").path("TableClassSummary")
+                .path("TableClass").asString();
+    }
+
     // An UpdateTable index update checks its index name through the one check DynamoDbTableNames holds: the pattern
     // first, then the length, at the member each update names. CreateTable and the restore overrides check theirs
     // earlier, length first, as DynamoDB orders them there.
