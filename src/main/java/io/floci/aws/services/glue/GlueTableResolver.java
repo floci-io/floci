@@ -171,7 +171,15 @@ public final class GlueTableResolver {
             // LazySimpleSerDe reads a quote as text: Athena points quoted fields to OpenCSVSerDe.
             sql.append(", quote = ''");
         }
-        appendOption(sql, "escape", options.get("escapeChar"));
+        // escape.delim is LazySimpleSerDe's own parameter; OpenCSVSerDe ignores it.
+        String escape = options.containsKey("escapeChar") || !lazySimple
+                ? options.get("escapeChar") : options.get("escape.delim");
+        if (lazySimple && (quote == null || quote.isEmpty()) && (escape == null || escape.isEmpty())) {
+            // Left out, DuckDB takes a quote as the escape character and drops the ones in the text.
+            sql.append(", escape = ''");
+        } else {
+            appendOption(sql, "escape", escape);
+        }
         String nullFormat = options.get("serialization.null.format");
         // LazySimpleSerDe's null marker is \N unless the table says otherwise, so an empty field reads as ''.
         appendOption(sql, "nullstr", nullFormat == null && lazySimple ? LAZY_SIMPLE_NULL_FORMAT : nullFormat);

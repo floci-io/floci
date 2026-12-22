@@ -433,7 +433,7 @@ class GlueViewDdlBuilderTest {
         when(glueService.getPartitions("audit", "events")).thenReturn(List.of(partition(null, "2026-11-16")));
         String ddl = ddlFor(headerlessTsvTable("events", "s3://lake/events/"));
 
-        assertTrue(ddl.contains("read_csv(['s3://lake/events/dt=2026-11-16/**/[!_.]*'], header = false, delim = '\t', quote = '', "
+        assertTrue(ddl.contains("read_csv(['s3://lake/events/dt=2026-11-16/**/[!_.]*'], header = false, delim = '\t', quote = '', escape = '', "
                 + "nullstr = '\\N', auto_detect = false, null_padding = true, strict_mode = false, "
                 + "columns = {'id': 'VARCHAR', 'name': 'VARCHAR'}, filename = '$path', hive_partitioning = false)"), ddl);
         assertTrue(ddl.contains("SELECT TRY_CAST(r.\"id\" AS BIGINT) AS \"id\", r.\"name\" AS \"name\", "
