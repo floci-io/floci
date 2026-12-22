@@ -36,7 +36,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String INLINE_SUBSCRIPTION_PREFIX = "__FlociInlineSubscription:";
     private static final String PRIOR_INLINE_ATTR = CfnRollback.SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR;
 
-    private static final String ADOPTED_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
+    private static final String TOPIC_SNAPSHOT_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SnsService snsService;
@@ -79,27 +79,25 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(PRIOR_INLINE_ATTR);
-        resource.getAttributes().remove(ADOPTED_ATTR);
+        resource.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, ADOPTED_ATTR);
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, TOPIC_SNAPSHOT_ATTR);
         if (snapshot != null) {
-            // A topic the update adopted is not the stack's to keep changed: put its attributes back and
-            // drop the subscriptions this update made, then let the replacement cleanup point back.
             Map<String, String> prior = new HashMap<>();
             snapshot.path("attributes").properties().iterator().forEachRemaining(e ->
                     prior.put(e.getKey(), CfnRollback.snapshotText(snapshot.path("attributes"), e.getKey())));
             List<String> added = new ArrayList<>();
             snapshot.path("subscriptions").forEach(arn -> added.add(JsonNodes.asText(arn)));
-            restoreAdoptedTopic(CfnRollback.snapshotText(snapshot, "topicArn"),
+            restoreTopic(CfnRollback.snapshotText(snapshot, "topicArn"),
                     CfnRollback.snapshotText(snapshot, "region"), prior, added);
-            resource.getAttributes().remove(ADOPTED_ATTR);
+            resource.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
         }
         if (!ReplacementCleanup.rollback(resource, this::delete)) {
-            return false;
+            return snapshot != null && !snapshot.path("removedSubscription").asBoolean(false);
         }
         String prior = resource.getAttributes().remove(PRIOR_INLINE_ATTR);
         if (prior != null) {
@@ -166,6 +164,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (maximumMessageSize != null && !maximumMessageSize.isBlank()) {
             attributes.put("MaximumMessageSize", maximumMessageSize);
         }
+        String kmsMasterKeyId = ctx.resolveOptionalWritten(props, "KmsMasterKeyId");
+        if (kmsMasterKeyId != null) {
+            attributes.put("KmsMasterKeyId", kmsMasterKeyId);
+        }
         if (displayName != null) {
             if (displayName.length() > DISPLAY_NAME_MAX_LENGTH) {
                 throw new AwsException("ValidationError",
@@ -211,15 +213,19 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
             // A DisplayName the template dropped goes back to the empty default GetTopicAttributes
             // reports; one the template never declared may be managed outside the stack.
-            if (ctx.changes(TOPIC, props).dropped().contains("DisplayName")) {
+            Set<String> dropped = ctx.changes(TOPIC, props).dropped();
+            if (dropped.contains("KmsMasterKeyId") && !replaces) {
+                desired.put("KmsMasterKeyId", null);
+            }
+            if (dropped.contains("DisplayName")) {
                 desired.put("DisplayName", "");
             }
         }
-        // A replacing update that adopted an existing topic changes something the stack did not
-        // create, so what it writes (the prior values, null for absent) is kept for the undo.
-        boolean adopted = ctx.isUpdate() && !created && !ctx.priorPhysicalId().equals(topic.getTopicArn());
+        // Keep the live values, including an absent key, for both adoption and in-place key updates.
+        boolean snapshotTopic = ctx.isUpdate() && !created
+                && (!ctx.priorPhysicalId().equals(topic.getTopicArn()) || desired.containsKey("KmsMasterKeyId"));
         Map<String, String> priorAttributes = new HashMap<>();
-        if (adopted) {
+        if (snapshotTopic) {
             desired.keySet().forEach(name -> priorAttributes.put(name, topic.getAttributes().get(name)));
         }
         // Ref returns the topic ARN, which is why the physical id is the ARN and not the name.
@@ -235,15 +241,14 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, created,
                 () -> snsService.deleteTopic(topic.getTopicArn(), ctx.region()),
                 () -> {
-                    if (adopted) {
-                        restoreAdoptedTopic(topic.getTopicArn(), ctx.region(), priorAttributes, added);
+                    if (snapshotTopic) {
+                        restoreTopic(topic.getTopicArn(), ctx.region(), priorAttributes, added);
                     } else {
                         added.forEach(arn -> snsService.unsubscribe(arn, ctx.region()));
                     }
                 },
                 () -> {
-                    desired.forEach((name, value) ->
-                            snsService.setTopicAttributes(topic.getTopicArn(), name, value, ctx.region()));
+                    applyTopicAttributes(topic.getTopicArn(), ctx.region(), desired);
                     reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),
                             desiredSubscriptions, existing, added);
                 });
@@ -256,8 +261,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().remove(PRIOR_INLINE_ATTR);
         }
-        if (adopted) {
+        if (snapshotTopic) {
             ObjectNode snapshot = MAPPER.createObjectNode();
+            // Restoring attributes cannot recreate an inline subscription the update deleted.
+            if (!replaced && attributesBefore.keySet().stream().anyMatch(name ->
+                    name.startsWith(INLINE_SUBSCRIPTION_PREFIX) && !r.getAttributes().containsKey(name))) {
+                snapshot.put("removedSubscription", true);
+            }
             snapshot.put("topicArn", topic.getTopicArn());
             snapshot.put("region", ctx.region());
             ObjectNode attrs = snapshot.putObject("attributes");
@@ -269,23 +279,26 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 }
             });
             added.forEach(arn -> snapshot.withArray("subscriptions").add(arn));
-            r.getAttributes().put(ADOPTED_ATTR, snapshot.toString());
+            r.getAttributes().put(TOPIC_SNAPSHOT_ATTR, snapshot.toString());
         } else {
-            r.getAttributes().remove(ADOPTED_ATTR);
+            r.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
         }
         // A topic the update only adopted, because its name already existed, is not deleted by a rollback.
         ReplacementCleanup.record(r, ctx, attributesBefore, replaced, created);
     }
 
-    /** Puts an adopted topic back: the attributes this update wrote (null = absent) and its own subscriptions. */
-    private void restoreAdoptedTopic(String topicArn, String region, Map<String, String> prior,
-                                     Collection<String> addedSubscriptions) {
+    private void restoreTopic(String topicArn, String region, Map<String, String> prior,
+                              Collection<String> addedSubscriptions) {
         addedSubscriptions.forEach(arn -> CfnDeletes.safeDelete("subscription", arn,
                 () -> snsService.unsubscribe(arn, region), "NotFound"));
         if (!snsService.topicExists(topicArn, region)) {
             return;
         }
-        prior.forEach((name, value) -> {
+        applyTopicAttributes(topicArn, region, prior);
+    }
+
+    private void applyTopicAttributes(String topicArn, String region, Map<String, String> attributes) {
+        attributes.forEach((name, value) -> {
             if (value == null) {
                 snsService.removeTopicAttribute(topicArn, name, region);
             } else {
