@@ -3220,7 +3220,11 @@ public class S3Controller {
     // --- Object Tagging ---
 
     private Response handlePutObjectTagging(String bucket, String key, String versionId, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        Map<String, String> tags = parseTaggingXml(new String(body, StandardCharsets.UTF_8));
+        return withVersionId(Response.ok(), s3Service.putObjectTagging(bucket, key, versionId, tags)).build();
+    }
+
+    private static Map<String, String> parseTaggingXml(String xml) {
         // S3's model requires a tag's Value, so a tag lacking one fails its schema; <Value/> is an empty value.
         if (XmlParser.extractGroups(xml, "Tag").stream().anyMatch(tag -> !tag.containsKey("Value"))) {
             throw new AwsException("MalformedXML",
@@ -3228,8 +3232,7 @@ public class S3Controller {
         }
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
-        Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
-        return withVersionId(Response.ok(), s3Service.putObjectTagging(bucket, key, versionId, tags)).build();
+        return XmlTags.parse(xml, "Tag", "Key", "Value");
     }
 
     private Response handleGetObjectTagging(String bucket, String key, String versionId) {
@@ -4709,6 +4712,10 @@ public class S3Controller {
             }
         }
 
+        String taggingXml = lcFields.get("tagging");
+        Map<String, String> formTags = taggingXml == null || taggingXml.isBlank()
+                ? null : parseTaggingXml(taggingXml);
+
         // The object is written by the form's account, as a PutObject is by its caller's.
         S3Object obj = s3Service.postObject(formAccount, bucket, key, fileData, objectContentType,
             metadata.isEmpty() ? null : metadata, new PutObjectOptions()
@@ -4720,6 +4727,7 @@ public class S3Controller {
                 .withSseCustomerAlgorithm(lcFields.get("x-amz-server-side-encryption-customer-algorithm"))
                 .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
                 .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5"))
+                .withTagging(formTags)
                 .withWebsiteRedirectLocation(S3Service.validatedWebsiteRedirectLocation(
                         lcFields.get("x-amz-website-redirect-location"))));
         LOG.infov("Presigned POST upload: {0}/{1} ({2} bytes)", bucket, key, fileData.length);
