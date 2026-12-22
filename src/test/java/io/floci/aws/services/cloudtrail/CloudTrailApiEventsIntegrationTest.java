@@ -68,6 +68,8 @@ class CloudTrailApiEventsIntegrationTest {
         createBucket("ct-doomed-logs-" + suffix);
         cloudTrail(ACCOUNT, "CreateTrail", "{\"Name\":\"" + doomed + "\",\"S3BucketName\":\"ct-doomed-logs-" + suffix
                 + "\"}").statusCode(200);
+        // The test deletes it itself; this removes it when an assertion fails first.
+        cleanup.register(() -> cloudTrail(ACCOUNT, "DeleteTrail", "{\"Name\":\"" + doomed + "\"}"));
 
         cloudTrail(ACCOUNT, "UpdateTrail", "{\"Name\":\"" + main + "\",\"EnableLogFileValidation\":true,"
                 + "\"RecursiveLogging\":false}").statusCode(200).body("RecursiveLogging", equalTo(false));
