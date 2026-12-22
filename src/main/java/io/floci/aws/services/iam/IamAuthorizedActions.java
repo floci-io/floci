@@ -129,8 +129,9 @@ public final class IamAuthorizedActions {
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
                  Map<String, CopySource> copySource, Map<String, OwnerAccount> ownerAccount,
-                 Map<String, Set<String>> anonymousRefused, Map<String, List<SettingHeaders>> settingHeaders,
-                 Map<String, List<Forwarded>> forwarded, Map<String, List<RoleAction>> executionRole,
+                 Map<String, Set<String>> anonymousRefused, Map<String, String> defaultKmsKey,
+                 Map<String, List<SettingHeaders>> settingHeaders, Map<String, List<Forwarded>> forwarded,
+                 Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
                  Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
@@ -1041,6 +1042,23 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The KMS key {@code namespace} encrypts a write under where neither the request nor the bucket's default
+     * encryption names one, as the alias it is found under in the uploading account: the S3 user guide's "If an AWS KMS
+     * key Amazon Resource Name (ARN) or alias is not provided at request time or through the bucket's default
+     * encryption configuration, the AWS managed key (aws/s3) from the uploading account is used for encryption and
+     * required for decryption."
+     */
+    public static String defaultKmsKey(String namespace) {
+        String key = Holder.TABLE.defaultKmsKey().get(namespace);
+        if (key == null) {
+            // No write goes unchecked: a file the generator wrote without the S3 user guide's page gives none.
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + " no KMS key a write naming none "
+                    + "is encrypted under");
+        }
+        return key;
+    }
+
+    /**
      * An action the S3 user guide marks conditionally required for an operation, with the request headers that set what
      * it governs where no member its row names reads them: the ways the action's own operation's page in the S3 API
      * reference sets access permissions ("Specify access permissions explicitly with the x-amz-grant-read, ...
@@ -1452,7 +1470,8 @@ public final class IamAuthorizedActions {
                 conditionallyRequired(document.path("conditionallyRequired")),
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
                 copySource(document.path("copySource")), ownerAccount(document.path("ownerAccount")),
-                anonymousRefused(document.path("anonymousRefused")), settingHeaders(document.path("settingHeaders")),
+                anonymousRefused(document.path("anonymousRefused")), defaultKmsKey(document.path("defaultKmsKey")),
+                settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
@@ -1861,6 +1880,19 @@ public final class IamAuthorizedActions {
             Set<String> operations = new HashSet<>();
             namespace.getValue().forEach(operation -> operations.add(JsonNodes.asText(operation, "")));
             found.put(namespace.getKey(), Set.copyOf(operations));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, String> defaultKmsKey(JsonNode namespaces) {
+        Map<String, String> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            String key = namespace.getValue().isString() ? namespace.getValue().asString() : "";
+            if (key.isBlank()) {
+                throw new IllegalStateException(RESOURCE_NAME + " has defaultKmsKey." + namespace.getKey()
+                        + " that names no KMS key");
+            }
+            found.put(namespace.getKey(), key);
         });
         return Map.copyOf(found);
     }

@@ -1296,6 +1296,7 @@ public class S3Service implements Resettable, ResourceProvider {
         String objectOwnerAccount = objectOwnerAccount(bucket, bucketOwnerAccount,
                 aclRequestAccount, effectiveOptions.getAcl());
         object.setOwnerAccountId(objectOwnerAccount);
+        object.setUploadingAccountId(aclRequestAccount);
         object.setData(data);
         if (metadata != null) {
             object.getMetadata().putAll(metadata);
@@ -6679,10 +6680,12 @@ public class S3Service implements Resettable, ResourceProvider {
      * {@code sseKmsKeyId} is encrypted with, as a write applies them: theirs, else, for a write naming neither an
      * encryption nor a customer-provided key ({@code customerKey}), the bucket's default. Either is read in the
      * caller's account, as the {@code PutBucketEncryption} reference says of a default ("If you use a KMS key alias
-     * instead, then AWS KMS resolves the key within the requester's account."). Null for a write under no key it
-     * names (SSE-S3, SSE-C, or the AWS managed key), one whose encryption the write refuses, or a bucket S3 does not
-     * hold, which the write reports. The write's S3 Bucket Key choice ({@code bucketKey}, null for none) and the
-     * encryption context pairs it provides ({@code context}) are applied as the write applies them.
+     * instead, then AWS KMS resolves the key within the requester's account."), and a write using KMS under neither
+     * naming a key is encrypted with the key the generated table gives ({@link ObjectEncryption#kmsKeyName()}: the
+     * AWS managed key "from the uploading account"). Null for a write under no KMS key (SSE-S3, SSE-C), one whose
+     * encryption the write refuses, or a bucket S3 does not hold, which the write reports. The write's S3 Bucket Key
+     * choice ({@code bucketKey}, null for none) and the encryption context pairs it provides ({@code context}) are
+     * applied as the write applies them.
      */
     public NamedKmsKey creationKmsKey(String bucketName, String key, String serverSideEncryption, String sseKmsKeyId,
                                       boolean customerKey, Boolean bucketKey, Map<String, String> context) {
@@ -6699,21 +6702,24 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         ObjectEncryption encryption = algorithm == null && !customerKey ? defaultEncryption(bucket.get())
                 : new ObjectEncryption(algorithm, sseKmsKeyId);
-        String name = encryption.keptKmsKeyId();
+        String name = encryption.kmsKeyName();
         return name == null ? null
                 : new NamedKmsKey(name, null, findBucketRegion(bucketName).orElse(null), bucketName, key,
                 usesBucketKey(bucket.get(), encryption, bucketKey), keptEncryptionContext(encryption, context));
     }
 
     /**
-     * The KMS key {@code object} is encrypted with, as it recorded it, read in its owner's account, the one that
-     * wrote it but where the bucket owner owns what others write, whose writers name a key by its ARN, as the
-     * {@code PutBucketEncryption} reference requires ("If you are using encryption with cross-account or AWS service
-     * operations, you must use a fully qualified KMS key ARN."); null for one under no key it names.
+     * The KMS key {@code object} is encrypted with, as it recorded it, else, for one using KMS and naming none, the
+     * key the generated table gives ({@link ObjectEncryption#kmsKeyName()}), read in the account that wrote it, as the
+     * write read it ({@link #creationKmsKey}): "the AWS managed key (aws/s3) from the uploading account is used for
+     * encryption and required for decryption". An object recorded before its writer was is read in its owner's
+     * account. Null for a delete marker or one under no KMS key.
      */
     public NamedKmsKey objectKmsKey(S3Object object) {
-        String name = object.isDeleteMarker() ? null : object.getSseKmsKeyId();
-        return name == null ? null : new NamedKmsKey(name, object.getOwnerAccountId(),
+        String name = object.isDeleteMarker() ? null
+                : new ObjectEncryption(object.getServerSideEncryption(), object.getSseKmsKeyId()).kmsKeyName();
+        return name == null ? null : new NamedKmsKey(name, object.getUploadingAccountId() != null
+                ? object.getUploadingAccountId() : object.getOwnerAccountId(),
                 findBucketRegion(object.getBucketName()).orElse(null), object.getBucketName(), object.getKey(),
                 object.isBucketKeyEnabled(), object.getSseKmsEncryptionContext());
     }
@@ -6734,9 +6740,9 @@ public class S3Service implements Resettable, ResourceProvider {
 
     /**
      * The KMS key an upload's parts and the object it completes are encrypted with, as it recorded it when created
-     * (the one its request named, else the bucket's default), read in its initiator's account, as
-     * {@link #creationKmsKey} reads it; null for one under no key it names, or an upload S3 does not hold, which the
-     * request reports.
+     * (the one its request named, else the bucket's default, else, using KMS, the key the generated table gives:
+     * {@link ObjectEncryption#kmsKeyName()}), read in its initiator's account, as {@link #creationKmsKey} reads it;
+     * null for one under no KMS key, or an upload S3 does not hold, which the request reports.
      */
     public NamedKmsKey uploadKmsKey(String bucket, String key, String uploadId) {
         MultipartUpload upload;
@@ -6746,7 +6752,8 @@ public class S3Service implements Resettable, ResourceProvider {
             // The request reports the upload missing.
             return null;
         }
-        String name = upload.effectiveSseKmsKeyId();
+        String name = new ObjectEncryption(upload.effectiveServerSideEncryption(), upload.effectiveSseKmsKeyId())
+                .kmsKeyName();
         return name == null ? null
                 : new NamedKmsKey(name, upload.getInitiatorAccountId(), findBucketRegion(bucket).orElse(null), bucket,
                 key, upload.isBucketKeyEnabled(), upload.getSseKmsEncryptionContext());
@@ -8504,9 +8511,17 @@ public class S3Service implements Resettable, ResourceProvider {
         return normalized;
     }
 
+    /**
+     * Whether a write's SSE-C headers ask for a customer-provided key, as the write reads them
+     * ({@link #validateSseCustomerKey}): any of the three with text, a blank one being no header. A write asking for
+     * none is encrypted under the bucket's default.
+     */
+    static boolean namesCustomerKey(String algorithm, String key, String keyMd5) {
+        return hasText(algorithm) || hasText(key) || hasText(keyMd5);
+    }
+
     static SseCustomerKey validateSseCustomerKey(String algorithm, String key, String keyMd5) {
-        boolean hasAnySseCustomerHeader = hasText(algorithm) || hasText(key) || hasText(keyMd5);
-        if (!hasAnySseCustomerHeader) {
+        if (!namesCustomerKey(algorithm, key, keyMd5)) {
             return null;
         }
         if (!hasText(algorithm) || !hasText(key) || !hasText(keyMd5)) {
@@ -8645,6 +8660,17 @@ public class S3Service implements Resettable, ResourceProvider {
         /** The key id this encryption keeps: only {@code aws:kms} and {@code aws:kms:dsse} carry one. */
         String keptKmsKeyId() {
             return usesKms() ? kmsKeyId : null;
+        }
+
+        /**
+         * The KMS key this encryption encrypts with: the one it keeps, else, using KMS, the key the generated table
+         * gives a write naming none ({@link IamAuthorizedActions#defaultKmsKey}): "If an AWS KMS key Amazon Resource
+         * Name (ARN) or alias is not provided at request time or through the bucket's default encryption
+         * configuration, the AWS managed key (aws/s3) from the uploading account is used". Null for none using KMS.
+         */
+        String kmsKeyName() {
+            String kept = keptKmsKeyId();
+            return kept != null || !usesKms() ? kept : IamAuthorizedActions.defaultKmsKey("s3");
         }
 
         /** Whether S3 asks AWS KMS for the keys of this encryption: {@code aws:kms} and {@code aws:kms:dsse}. */
