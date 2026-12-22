@@ -474,12 +474,6 @@ public class SchedulerService implements StoredResourceArns {
                     "Value '" + req.getScheduleExpression()
                             + "' at 'scheduleExpression' failed to satisfy constraint: Member must have length less than or equal to 256");
         }
-        try {
-            SchedulerExpressionParser.validate(req.getScheduleExpression(), req.getScheduleExpressionTimezone());
-        } catch (IllegalArgumentException | DateTimeException | ArithmeticException e) {
-            throw new AwsException("ValidationException",
-                    "Invalid ScheduleExpression: " + e.getMessage(), 400);
-        }
         if (req.getFlexibleTimeWindow() == null) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("flexibleTimeWindow"));
@@ -493,16 +487,6 @@ public class SchedulerService implements StoredResourceArns {
         if (!"OFF".equals(flexibleTimeWindowMode) && !"FLEXIBLE".equals(flexibleTimeWindowMode)) {
             throw SmithyValidationErrors.validationException(
                     "Value '" + flexibleTimeWindowMode + "' at 'flexibleTimeWindow.mode' failed to satisfy constraint: Member must satisfy enum value set: [OFF, FLEXIBLE]");
-        }
-        if ("FLEXIBLE".equals(flexibleTimeWindowMode)
-                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("flexibleTimeWindow.maximumWindowInMinutes"));
-        }
-        if ("OFF".equals(flexibleTimeWindowMode)
-                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() != null) {
-            throw SmithyValidationErrors.validationException(
-                    "Value at 'flexibleTimeWindow.maximumWindowInMinutes' failed to satisfy constraint: Member must be null when flexibleTimeWindow.mode is OFF");
         }
         if (req.getTarget() == null) {
             throw SmithyValidationErrors.validationException(
@@ -534,16 +518,38 @@ public class SchedulerService implements StoredResourceArns {
                     SmithyValidationErrors.notNull("target.deadLetterConfig.arn"));
         }
         String input = req.getTarget().getInput();
-        if (input != null && requiresJsonInput(req.getTarget().getArn()) && !isWellFormedJson(input)) {
+        String targetArn = req.getTarget().getArn();
+        if (AwsArnUtils.isArnFor(targetArn, "scheduler")) {
+            if (input != null && input.isEmpty()) {
+                throw SmithyValidationErrors.validationException(
+                        SmithyValidationErrors.lengthTooShort("target.input", input, 1));
+            }
+            UniversalTargetInput.requireValid(targetArn, input);
+        } else if (input != null && requiresJsonInput(targetArn) && !isWellFormedJson(input)) {
             throw SmithyValidationErrors.validationException(
                     "Value at 'target.input' failed to satisfy constraint: Member must be well-formed JSON for Lambda, Step Functions, and EventBridge targets");
+        }
+        try {
+            SchedulerExpressionParser.validate(req.getScheduleExpression(), req.getScheduleExpressionTimezone());
+        } catch (IllegalArgumentException | DateTimeException | ArithmeticException e) {
+            throw new AwsException("ValidationException",
+                    "Invalid ScheduleExpression: " + e.getMessage(), 400);
+        }
+        if ("FLEXIBLE".equals(flexibleTimeWindowMode)
+                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notNull("flexibleTimeWindow.maximumWindowInMinutes"));
+        }
+        if ("OFF".equals(flexibleTimeWindowMode)
+                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() != null) {
+            throw SmithyValidationErrors.validationException(
+                    "Value at 'flexibleTimeWindow.maximumWindowInMinutes' failed to satisfy constraint: Member must be null when flexibleTimeWindow.mode is OFF");
         }
     }
 
     /**
      * Templated Lambda, Step Functions and EventBridge targets require well-formed JSON
-     * {@code Input} (API reference, {@code Target.Input}); other templated targets accept any
-     * text, and universal ({@code aws-sdk}) targets are only checked when invoked.
+     * {@code Input} (API reference, {@code Target.Input}); other templated targets accept any text.
      */
     private static boolean requiresJsonInput(String targetArn) {
         return AwsArnUtils.isArnFor(targetArn, "lambda")
