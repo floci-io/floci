@@ -616,7 +616,8 @@ challenge. The list keeps only the first factors the pool's
 `Policies.SignInPolicy.AllowedFirstAuthFactors` allows: its `PASSWORD` covers both `PASSWORD` and
 `PASSWORD_SRP`, so a pool that allows only `EMAIL_OTP` offers `["EMAIL_OTP"]`. `EMAIL_OTP` and
 `SMS_OTP` need an `email` or a `phone_number`, verified or not, and a correct code marks that
-attribute as verified, unless the attribute changed after the code was sent or another user signs in with that value. A user with no
+attribute as verified, unless the attribute changed after the code was sent or another user signs in with that value. A correct code
+also confirms an `UNCONFIRMED` user, who is refused every other first factor. A user with no
 password is never offered a password challenge. A pool created without a `SignInPolicy` gets
 `{"AllowedFirstAuthFactors": ["PASSWORD"]}`, on any tier, as `DescribeUserPool` reports on AWS, so it
 offers password challenges alone. `UpdateUserPool` keeps the policy when the request omits `Policies`,
@@ -938,10 +939,10 @@ they have, or whether they can sign in:
    try again until the session (the client's `AuthSessionValidity`) or the code runs out.
 
 Only a user who can sign in and has an email address is sent a code, and a correct code marks the
-address as verified. Anyone else, an unknown user
+address as verified and confirms an unconfirmed user. Anyone else, an unknown user
 included, gets the same code field, but no message is sent and every code is wrong. Asking again
 within 30 seconds, before Floci sends another code, shows the code field for the code already
-sent. Why a user cannot sign in (disabled, unconfirmed, a password reset or a new password
+sent. Why a user cannot sign in (disabled, a password reset or a new password
 required) shows only after a correct code. A correct code uses up the session, so when the user
 cannot sign in or the post authentication trigger fails, the page goes back to the username with
 the reason. A code signs in once: of several requests that answer with it at once, from one session

@@ -4394,6 +4394,45 @@ class CognitoServiceTest {
     }
 
     @Test
+    void userAuthEmailOtpConfirmsAnUnconfirmedUser() {
+        VerificationCodeService codes = inlineMock(VerificationCodeService.class);
+        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any())).thenReturn("654321");
+        when(codes.consume(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any()))
+                .thenReturn("alice@example.com");
+        CognitoService serviceWithVerification = serviceWithVerification(codes);
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "PASSWORD", "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.signUp(client.getClientId(), "alice", "Password123!",
+                Map.of("email", "alice@example.com"), Map.of(), Map.of());
+
+        Map<String, Object> challenge = serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", "EMAIL_OTP"));
+        Map<String, Object> result = serviceWithVerification.respondToAuthChallenge(client.getClientId(),
+                "EMAIL_OTP", (String) challenge.get("Session"),
+                Map.of("USERNAME", "alice", "EMAIL_OTP_CODE", "654321"));
+
+        assertNotNull(result.get("AuthenticationResult"));
+        CognitoUser user = serviceWithVerification.adminGetUser(pool.getId(), "alice");
+        assertEquals("CONFIRMED", user.getUserStatus());
+        assertEquals("true", user.getAttributes().get("email_verified"));
+    }
+
+    @Test
+    void userAuthPasswordStillRefusesAnUnconfirmedUserWhoCouldUseACode() {
+        CognitoService serviceWithVerification = serviceWithEmailOtpCode("654321");
+        UserPool pool = poolWithFirstFactors(serviceWithVerification, "PASSWORD", "EMAIL_OTP");
+        UserPoolClient client = openClient(serviceWithVerification, pool.getId(), "c", false);
+        serviceWithVerification.signUp(client.getClientId(), "alice", "Password123!",
+                Map.of("email", "alice@example.com"), Map.of(), Map.of());
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                serviceWithVerification.initiateAuth(client.getClientId(), "USER_AUTH",
+                        Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", "PASSWORD")));
+
+        assertEquals("UserNotConfirmedException", ex.getErrorCode());
+    }
+
+    @Test
     void userAuthEmailOtpDoesNotVerifyAnAddressChangedAfterTheCodeWasSent() {
         VerificationCodeService codes = inlineMock(VerificationCodeService.class);
         when(codes.issue(any(), any(), eq(VerificationCode.Purpose.EMAIL_OTP), any())).thenReturn("654321");
