@@ -369,7 +369,9 @@ A type's ARN given with a qualifier, one more `:<name>` past its format, is chec
 metadata says the qualifier names nothing of its own (`unqualified`): the reference gives Step Functions'
 `statemachinealias` and `statemachineversion` formats as the state machine's and one more `:${...}`, and no action
 acts on them, and botocore documents Parameter Store's `Name` as `"name:version"` or `"name:label"`, a selector the
-reference gives no type. A value filling a variable named `...WithoutLeadingSlash` is read as a Parameter Store
+reference gives no type; and the Lambda guide says a request names a version or alias by its ARN in `FunctionName` or by
+`Qualifier`, so a `Qualifier` past a name giving one names nothing more.
+A value filling a variable named `...WithoutLeadingSlash` is read as a Parameter Store
 name, without the whitespace around it and one leading `/`: a parameter's ARN is `parameter/<name>`, whether or not
 its name starts with a slash. A type whose botocore ARN shape (`<Type>Arn`) takes one more path segment past its
 format, which ends in a name, has an id its service mints after the name (`mintedIds`): EventBridge's connections
@@ -6519,7 +6521,10 @@ def qualified_resources(operation: str, checked_as: str, resources: list[dict], 
     invoke a published version of the function"): the rules' function, named only when the request leaves that member
     out, then each type the row lists, named only when the request gives it. The resources as they are for any other
     operation, and for a request no member of which botocore documents as naming them (ListDurableExecutionJobs'
-    `Qualifier`, "Return only the jobs that you started for this function version", filters)."""
+    `Qualifier`, "Return only the jobs that you started for this function version", filters). The members must be
+    the two the guide names a version or alias by (`qualifiedBy`), which `unqualified_types` reads. Deviation: a
+    malformed `Qualifier` (`a b`) names a version or alias here too, which nothing in the table can tell from a valid
+    one, where Lambda refuses it with 400 before authorizing (docs/services/lambda.md)."""
     kinds = sorted(_qualified_kinds(namespace_of(operation), checked_as, source))
     qualified = with_qualifier([], kinds, formats, members, models, operation.split(":", 1)[1]) if kinds else []
     if not qualified:
@@ -6534,6 +6539,10 @@ def qualified_resources(operation: str, checked_as: str, resources: list[dict], 
     if len(qualifiers) != 1:
         raise ValueError(f"{operation}: the vendored guide restricts it to {kinds}, named by {sorted(qualifiers)}, "
                          f"not one member")
+    said = source.get("qualifiedBy")
+    if said is not None and (sorted(arn_of), sorted(qualifiers)) != ([said["named"]], [said["qualifier"]]):
+        raise ValueError(f"{operation}: botocore names the {kinds} by {sorted(arn_of)} or {sorted(qualifiers)}, the "
+                         f"vendored guide by {said['named']} or {said['qualifier']}")
     unnamed = {qualifiers.pop(): [None]}
     apis = {"apis": named[0]["apis"]} if "apis" in named[0] else {}
     partial = {"partialArn": True} if named[0].get("partialArn") else {}
@@ -9115,7 +9124,12 @@ def unqualified_types(formats: dict[str, dict[str, str]], operations: dict[str, 
       no action acts on, while `DescribeStateMachineAlias` and `StartExecution` act on the `statemachine`;
     - botocore documents a member that fills the type as taking `"<member>": "name:<selector>"`, a selector the
       reference gives no type: Parameter Store's `GetParameter` `Name` ("To query by parameter version, use \"Name\":
-      \"name:version\""), the parameter being what is checked."""
+      \"name:version\""), the parameter being what is checked;
+    - the namespace's vendored guide says a request names a version or alias by its ARN in one member or by a value in
+      another (`qualifiedBy`), so a value of the second past one the first gives names nothing more: the version and
+      alias its table restricts actions to (`qualifiedResources`), Lambda's `function version` and `function alias`
+      ("users can specify a version or alias by passing a version ARN or alias ARN in the GetFunction FunctionName
+      parameter, or by setting a value in the GetFunction Qualifier parameter")."""
     acted: dict[str, set[str]] = {}
     for operation, entry in operations.items():
         acted.setdefault(namespace_of(operation), set()).update(entry["types"])
@@ -9140,6 +9154,11 @@ def unqualified_types(formats: dict[str, dict[str, str]], operations: dict[str, 
             text = re.sub(r"<[^>]+>", "", _member_documentation(models, name, path) or "")
             if re.search(r'"' + re.escape(path) + r'":\s*"name:\w+"', text):
                 found.setdefault(namespace, set()).add(kind)
+    for namespace in sorted(set(PERMISSION_SOURCES) & set(formats)):
+        source = load_permission_source(namespace) or {}
+        if "qualifiedBy" in source:
+            found.setdefault(namespace, set()).update(said.lower() for row in source.get("qualifiedResources", [])
+                                                      for said in row["resources"])
     return {namespace: sorted(kinds) for namespace, kinds in sorted(found.items())}
 
 

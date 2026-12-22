@@ -3040,8 +3040,14 @@ Conditions sections of policies"), where botocore documents `Qualifier` as namin
 `RemovePermission`, `Invoke` and `InvokeWithResponseStream` (as `lambda:InvokeFunction`),
 `ListDurableExecutionsByFunction`, `StopDurableExecutionsByFunction` and the four `FunctionUrlConfig`
 operations. Such a request giving a `Qualifier`, `$LATEST` included, is checked on
-`function:<name>:<qualifier>` and not on the function. For any other operation the reference gives the
-function alone, the function is checked as its name gives it. `AddPermission`'s
+`function:<name>:<qualifier>` and not on the function. A name that already names a version or alias is
+checked on it, whatever `Qualifier` gives, as the guide has a request name one "by passing a version ARN
+or alias ARN in the GetFunction `FunctionName` parameter, or by setting a value in the GetFunction
+`Qualifier` parameter" (the table's `unqualified` alias and version): a name and a `Qualifier` that agree
+are checked once, on the alias or version, as on AWS. A pair that disagrees is checked on the name's
+before Lambda refuses it with 400 `InvalidParameterValueException`, which AWS returns before it authorizes
+the call. For any other operation the reference gives the function alone, the function is checked as its
+name gives it. `AddPermission`'s
 `SourceAccount` is the account of its `SourceArn`, not the function's. An action on a running MicroVM is
 checked against the image Lambda says the caller's MicroVM runs, and a durable execution callback
 against the execution its callback belongs to ("Lambda authorizes callback requests against the ARN of

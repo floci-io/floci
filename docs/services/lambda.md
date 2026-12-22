@@ -166,9 +166,15 @@ part in authorizing calls to the function:
   included, for the operations the Lambda Developer Guide restricts to one (`Invoke`,
   `InvokeWithResponseStream`, `AddPermission`, `RemovePermission`, the function URL configuration
   operations, `ListDurableExecutionsByFunction` and `StopDurableExecutionsByFunction`), and for the
-  provisioned-concurrency configuration operations, which act on it. Every other operation is
-  authorized against the function as its name gives it, as the Service Reference lists the function
-  alone for those actions.
+  provisioned-concurrency configuration operations, which act on it. A name that already names a
+  version or alias is authorized against it, whatever `Qualifier` gives. Where the two disagree,
+  Floci authorizes the call against the name's before it refuses it with 400
+  `InvalidParameterValueException`, while AWS refuses it before authorizing, so a caller denied the
+  name's alias gets 403 here and 400 on AWS. A malformed `Qualifier` (`a b`, or longer than 128
+  characters) is authorized against the version or alias it would name too, so a caller granted
+  only the function gets 403 here, where AWS answers 400 `ValidationException` before authorizing.
+  Every other operation is authorized against the function as its name gives it, as the Service
+  Reference lists the function alone for those actions.
 - A statement conditioned on `InvokedViaFunctionUrl` does not admit a direct `Invoke`.
 - A function URL checks its caller before it invokes the function, as Lambda's guide to function URL
   access control says. Under `AWS_IAM` the request has to be signed for `lambda`, and the caller,
