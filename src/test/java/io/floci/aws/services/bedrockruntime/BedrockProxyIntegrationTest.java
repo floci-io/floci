@@ -1210,6 +1210,7 @@ class BedrockProxyIntegrationTest {
 
         assertThat(body, containsString("call_1"));
         assertThat(body, containsString("toolUse"));
+        assertThat(body, containsString("\"input\":\"{}\""));
         assertThat(body, containsString("tool_use"));
     }
 
