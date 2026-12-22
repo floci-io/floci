@@ -1963,6 +1963,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 volumeBlockDeviceManager.deleteSnapshotData(snapshot.getSnapshotId());
             }
         }
+        if (copies) {
+            holdSnapshotFilesForWaitingVolumes();
+        }
         for (AccountAwareStorageBackend.AccountEntry<Volume> entry : entriesOfEveryAccount(volumes)) {
             Volume volume = entry.value();
             if (volume == null || !"creating".equals(volume.getState()) || volume.getRestoreSnapshotId() == null) {
@@ -1976,6 +1979,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 volume.setRestoreSnapshotId(null);
                 volume.setState("available");
                 AccountAwareStorageBackend.putInAccount(volumes, account, entry.key(), volume);
+            }
+        }
+    }
+
+    /**
+     * Holds, again, the snapshot file each volume still waiting for its data reads, the holds of the run before being in
+     * memory only: a volume {@code creating}, or a launch volume yet to start. One whose snapshot was deleted meanwhile
+     * leaves the file to be deleted once the last of them has read it, or is deleted first.
+     */
+    private void holdSnapshotFilesForWaitingVolumes() {
+        for (AccountAwareStorageBackend.AccountEntry<Volume> entry : entriesOfEveryAccount(volumes)) {
+            Volume volume = entry.value();
+            if (volume == null || volume.getRestoreSnapshotId() == null) {
+                continue;
+            }
+            String account = entry.accountId() != null ? entry.accountId() : defaultAccountId;
+            String region = volume.getRegion() != null ? volume.getRegion() : config.defaultRegion();
+            String snapshotId = volume.getRestoreSnapshotId();
+            snapshotFileHolds.hold(volume.getVolumeId(), snapshotId);
+            if (AccountAwareStorageBackend.readInAccount(snapshots, account, key(region, snapshotId)).isEmpty()) {
+                snapshotFileHolds.deferDelete(snapshotId);
             }
         }
     }

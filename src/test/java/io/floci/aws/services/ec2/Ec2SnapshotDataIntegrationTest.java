@@ -623,6 +623,49 @@ class Ec2SnapshotDataIntegrationTest {
         }
     }
 
+    /**
+     * A restart holds the snapshot files volumes still wait for again, the holds being in memory: the file of a snapshot
+     * deleted before the restart goes once its volume has read it, and one whose snapshot is kept stays.
+     */
+    @Test
+    void aRestartDeletesTheFileOfASnapshotDeletedWhileAVolumeWaitedForIt() throws Exception {
+        String region = "ap-southeast-5";
+        Snapshot kept = new Snapshot();
+        kept.setSnapshotId("snap-0" + Long.toHexString(System.nanoTime()));
+        kept.setVolumeId("vol-0123456789abcdef0");
+        kept.setVolumeSize(1);
+        kept.setState("completed");
+        kept.setProgress("100%");
+        kept.setHoldsData(true);
+        kept.setStartTime(Instant.now());
+        kept.setRegion(region);
+        ec2Service.putSnapshotForTest(kept);
+        String deletedId = "snap-0" + Long.toHexString(System.nanoTime() + 1);
+        Volume fromDeleted = creatingVolume(region, deletedId);
+        Volume fromKept = creatingVolume(region, kept.getSnapshotId());
+
+        ec2Service.settleInterruptedEbsDataCopies();
+        ec2Service.awaitEbsDataCopies();
+
+        InOrder order = inOrder(blockDevices);
+        order.verify(blockDevices).restoreVolume(deletedId, fromDeleted.getVolumeId(), 1, false);
+        order.verify(blockDevices).deleteSnapshotData(deletedId);
+        verify(blockDevices).restoreVolume(kept.getSnapshotId(), fromKept.getVolumeId(), 1, false);
+        verify(blockDevices, never()).deleteSnapshotData(kept.getSnapshotId());
+    }
+
+    private Volume creatingVolume(String region, String snapshotId) {
+        Volume volume = new Volume();
+        volume.setVolumeId("vol-0" + Long.toHexString(System.nanoTime()));
+        volume.setSize(1);
+        volume.setState("creating");
+        volume.setRestoreSnapshotId(snapshotId);
+        volume.setRegion(region);
+        volume.setAvailabilityZone(region + "a");
+        ec2Service.putVolumeForTest(volume);
+        return volume;
+    }
+
     @Test
     void aRestartFailsTheSnapshotsStillPendingAndRestartsTheVolumesStillCreating() throws Exception {
         String region = "ap-southeast-5";
