@@ -2530,6 +2530,7 @@ public class DynamoDbService {
     public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems) {}
 
     public BatchWriteResult batchWriteItem(Map<String, List<JsonNode>> requestItems, String region) {
+        requireBatchWriteCount(requestItems);
         // Pre-validate all write requests before applying any mutation to memory or streams
         Map<String, Set<String>> requestedItemKeys = new HashMap<>();
         for (Map.Entry<String, List<JsonNode>> entry : requestItems.entrySet()) {
@@ -2565,11 +2566,6 @@ public class DynamoDbService {
             }
         }
 
-        long writeCount = requestItems.values().stream().mapToLong(List::size).sum();
-        if (writeCount > 25) {
-            throw new AwsException("ValidationException", "Too many items requested for the BatchWriteItem call", 400);
-        }
-
         // A store that writes single items saves each one inside its item lock, as PutItem does: a
         // pass after the locks are released could read an item, lose the race to a concurrent
         // write of the same key, and then save the stale copy over it. A whole-table store is
@@ -2598,6 +2594,11 @@ public class DynamoDbService {
             }
         }
         return new BatchWriteResult(Map.of());
+    }
+
+    static void requireBatchWriteCount(Map<String, List<JsonNode>> requestItems) {
+        DynamoDbBatchRequestItems.requireCount(requestItems.values().stream().mapToInt(List::size).sum(), 25,
+                "BatchWriteItem");
     }
 
     public record BatchGetResult(Map<String, List<JsonNode>> responses, Map<String, JsonNode> unprocessedKeys) {}

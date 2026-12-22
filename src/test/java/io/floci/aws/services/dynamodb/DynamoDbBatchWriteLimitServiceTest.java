@@ -60,12 +60,12 @@ class DynamoDbBatchWriteLimitServiceTest {
     }
 
     @Test
-    void preservesExistingValidationBeforeAggregateLimit() {
+    void reportsTheAggregateLimitAheadOfAKeyWrittenTwice() {
         Map<String, List<JsonNode>> requests = batch(13, 13);
         requests.get("Second").set(12, requests.get("Second").get(11));
-        AwsException duplicate = assertThrows(AwsException.class,
+        AwsException error = assertThrows(AwsException.class,
                 () -> service.batchWriteItem(requests, REGION));
-        assertEquals("Provided list of item keys contains duplicates", duplicate.getMessage());
+        assertEquals("Too many items requested for the BatchWriteItem call", error.getMessage());
         assertUnchanged();
     }
 
