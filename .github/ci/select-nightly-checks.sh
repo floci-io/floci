@@ -112,7 +112,7 @@ grep -vE "$RUNNER|$DOCKER_E2E" "$work/selected.txt" > "$work/standard.txt" || tr
 # and the prefetch (see nightly-checks.yml). All 142 docker-e2e classes (730 tests), as the scheduled run selects,
 # took about 62 minutes on 2026-12-22, and the job about 77.
 matrix='[]'
-for entry in standard:359 docker-runner:242 docker-e2e:90; do
+for entry in standard:359 docker-runner:242 docker-e2e:100; do
     group="${entry%%:*}"
     timeout="${entry##*:}"
     count=$(wc -l < "$work/$group.txt" | tr -d ' ')
