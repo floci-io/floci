@@ -208,19 +208,33 @@ class Ec2SnapshotIntegrationTest {
         }
     }
 
-    /** An encrypted snapshot's volume can't be asked to be unencrypted: AWS refuses it, a dry run too, and makes none. */
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void anUnencryptedVolumeFromAnEncryptedSnapshotIsRefused(boolean dryRun) {
+    /** An encrypted snapshot's volume can't be asked to be unencrypted: AWS refuses it and makes none. */
+    @Test
+    void anUnencryptedVolumeFromAnEncryptedSnapshotIsRefused() {
         try (Ec2Client ec2 = client(REGION)) {
             String snapshotId = ec2.createSnapshot(request -> request.volumeId(createVolume(ec2, 3, true))).snapshotId();
 
             AwsServiceException error = assertAwsError("InvalidParameterCombination", 400, () -> ec2.createVolume(
-                    request -> request.availabilityZone(REGION + "a").snapshotId(snapshotId).encrypted(false)
-                            .dryRun(dryRun)));
+                    request -> request.availabilityZone(REGION + "a").snapshotId(snapshotId).encrypted(false)));
 
             assertEquals("EncryptedVolume parameter [false] is inconsistent with snapshot encryption state [true]",
                     error.awsErrorDetails().errorMessage());
+            assertTrue(ec2.describeVolumes().volumes().stream().noneMatch(volume -> snapshotId.equals(volume.snapshotId())));
+        }
+    }
+
+    /**
+     * A dry run of that request is answered as one that would succeed: AWS checks the encryption only on the real call
+     * (measured 2026-12-22), while a snapshot it does not hold is refused a dry run too.
+     */
+    @Test
+    void aDryRunOfAnUnencryptedVolumeFromAnEncryptedSnapshotIsAnswered() {
+        try (Ec2Client ec2 = client(REGION)) {
+            String snapshotId = ec2.createSnapshot(request -> request.volumeId(createVolume(ec2, 3, true))).snapshotId();
+
+            assertAwsError("DryRunOperation", 412, () -> ec2.createVolume(request -> request
+                    .availabilityZone(REGION + "a").snapshotId(snapshotId).encrypted(false).dryRun(true)));
+
             assertTrue(ec2.describeVolumes().volumes().stream().noneMatch(volume -> snapshotId.equals(volume.snapshotId())));
         }
     }
