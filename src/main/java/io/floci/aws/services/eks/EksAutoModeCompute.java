@@ -104,17 +104,20 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     static final String MANAGED_LAUNCH = "eks-auto";
     /** The principal that manages Auto Mode's instances (measured). */
     static final String MANAGED_BY = ServicePrincipals.of("eks");
-    /** How long a launched node may take to register before its pool may get another. */
     /**
      * The device of a node's data volume, which holds its ephemeral storage (containers, images, logs, emptyDir) apart
-     * from the read-only root, as the Bottlerocket images Auto Mode's nodes run map it.
+     * from the read-only root, as Auto Mode's launch templates map it (measured).
      */
     static final String DATA_DEVICE = "/dev/xvdb";
-    /** A NodeClass's {@code ephemeralStorage} defaults, as Auto Mode's own NodeClass gives them. */
+    /**
+     * A NodeClass's {@code ephemeralStorage} defaults, as Auto Mode's NodeClass kind gives them; Floci's kind gives the
+     * same ones (auto-mode-compute.yaml): keep them in step.
+     */
     static final String DEFAULT_EPHEMERAL_SIZE = "80Gi";
     static final int DEFAULT_EPHEMERAL_IOPS = 3000;
     static final int DEFAULT_EPHEMERAL_THROUGHPUT = 125;
 
+    /** How long a launched node may take to register before its pool may get another. */
     static final Duration REGISTRATION_WAIT = Duration.ofMinutes(3);
     /**
      * How long an underutilized node's replacement may take to be Ready before the replacement is called off, as
