@@ -493,6 +493,33 @@ class NativeDynamoDbTableServiceTest {
     }
 
     @Test
+    void enablingASecondStreamIsRefusedUntilTheFirstIsDisabled() {
+        tableService.createTable(createRequest(null, NO_SETTINGS), "ACTIVE", REGION);
+        String otherArn = "arn:aws:kinesis:us-east-1:000000000000:stream/other";
+        tableService.enableKinesisStreamingDestination(
+                TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION);
+
+        assertValidationFailure(() -> tableService.enableKinesisStreamingDestination(
+                TABLE, otherArn, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION), ENABLE_REFUSED);
+
+        tableService.disableKinesisStreamingDestination(TABLE, STREAM_ARN, REGION);
+        assertEquals("ACTIVE", tableService.enableKinesisStreamingDestination(
+                TABLE, otherArn, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION).destinationStatus());
+    }
+
+    @Test
+    void updatingToThePrecisionTheDestinationHasIsRefused() {
+        TableDefinition created = tableService.createTable(createRequest(null, NO_SETTINGS), "ACTIVE", REGION);
+        tableService.enableKinesisStreamingDestination(
+                TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION);
+
+        assertValidationFailure(() -> tableService.updateKinesisStreamingDestination(
+                TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION),
+                "Invalid Request: Precision is already set to the desired value of MILLISECOND for tableId: "
+                        + created.getTableId() + ", kdsArn: " + STREAM_ARN);
+    }
+
+    @Test
     void updatingByArnNamesTheTableInTheRefusal() {
         TableDefinition created = tableService.createTable(createRequest(null, NO_SETTINGS), "ACTIVE", REGION);
 

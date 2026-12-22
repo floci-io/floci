@@ -627,11 +627,13 @@ public class NativeDynamoDbTableService {
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
         String resolvedTableName = table.getTableName();
 
-        Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
-        if (existing.isPresent() && !"DISABLED".equals(existing.get().getDestinationStatus())
-                && !"ENABLE_FAILED".equals(existing.get().getDestinationStatus())) {
-            throw new AwsException("ValidationException", DESTINATION_STATE
-                    + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation.", 400);
+        // A table streams to one Kinesis stream at a time, so any destination still in use blocks the Enable.
+        for (KinesisStreamingDestination other : table.getKinesisStreamingDestinations()) {
+            if (!"DISABLED".equals(other.getDestinationStatus()) && !"ENABLE_FAILED".equals(other.getDestinationStatus())) {
+                throw new AwsException("ValidationException", DESTINATION_STATE
+                        + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation.",
+                        400);
+            }
         }
 
         try {
@@ -641,6 +643,7 @@ public class NativeDynamoDbTableService {
                     "Kinesis stream not found: " + streamArn, 400);
         }
 
+        Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
         KinesisStreamingDestination destination;
         if (existing.isPresent()) {
             destination = existing.get();
@@ -731,8 +734,12 @@ public class NativeDynamoDbTableService {
                     + "Kinesis streaming is not in ACTIVE state. Updates are only allowed in ACTIVE state. TableName: "
                     + resolvedTableName + ", kdsArn: " + streamArn, 400);
         }
-
         KinesisStreamingDestination destination = existing.get();
+        if (precision.equals(destination.getApproximateCreationDateTimePrecision())) {
+            throw new AwsException("ValidationException", "Invalid Request: Precision is already set to the desired value of "
+                    + precision + " for tableId: " + table.getTableId() + ", kdsArn: " + streamArn, 400);
+        }
+
         destination.setApproximateCreationDateTimePrecision(precision);
         KinesisDestination updated = new KinesisDestination(resolvedTableName, streamArn, "ACTIVE", precision);
         dynamoDbService.persistTable(resolvedTableName, table, region);
