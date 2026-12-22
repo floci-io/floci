@@ -148,6 +148,40 @@ class MwaaIntegrationTest {
     }
 
     @Test
+    @Order(8)
+    void invokeRestApiValidatesItsInputAndNeedsAnAirflow() {
+        String valid = "{\"Path\":\"/dags\",\"Method\":\"GET\",\"QueryParameters\":{\"paused\":false}}";
+        String[] invalid = {"{\"Method\":\"GET\"}", "{\"Path\":\"/dags\"}", "{\"Path\":\"\",\"Method\":\"GET\"}",
+                "{\"Path\":\"/" + "d".repeat(64) + "\",\"Method\":\"GET\"}",
+                "{\"Path\":\"/dags\",\"Method\":\"HEAD\"}",
+                "{\"Path\":\"/dags\",\"Method\":\"GET\",\"QueryParameters\":[1]}"};
+        for (String body : invalid) {
+            given().contentType(JSON).body(body)
+                    .when().post("/restapi/" + ENV)
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+
+        given().contentType(JSON).body("{\"Method\":\"HEAD\"}")
+                .when().post("/restapi/" + ENV)
+                .then().statusCode(400)
+                .body("message", equalTo("2 validation errors detected: Value null at 'path' failed to satisfy "
+                        + "constraint: Member must not be null; Value 'HEAD' at 'method' failed to satisfy constraint: "
+                        + "Member must satisfy enum value set: [GET, PUT, POST, PATCH, DELETE]"));
+
+        given().contentType(JSON).body(valid)
+                .when().post("/restapi/mwaa-it-missing")
+                .then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"));
+
+        given().contentType(JSON).body(valid)
+                .when().post("/restapi/" + ENV)
+                .then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", containsString("mock mode"));
+    }
+
+    @Test
     @Order(9)
     void deleteEnvironment() {
         given().contentType(JSON)

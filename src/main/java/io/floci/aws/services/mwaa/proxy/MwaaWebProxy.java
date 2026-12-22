@@ -1,9 +1,12 @@
 package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.core.common.HttpRelay;
+import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.mwaa.MwaaEnvironmentManager;
+import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.WorkerExecutor;
 import io.vertx.core.buffer.Buffer;
@@ -19,14 +22,20 @@ import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.KeyCertOptions;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -61,6 +70,11 @@ public class MwaaWebProxy {
     private static final String LOGIN_PATH_V3 = "/pluginsv2/aws_mwaa/login";
     private static final String AIRFLOW_TOKEN_PATH = "/auth/token";
     private static final String TOKEN_COOKIE = "_token";
+    private static final String API_ROOT = "/api/v1";
+    private static final String API_ROOT_V3 = "/api/v2";
+    /** Amazon MWAA ends an InvokeRestApi call after 10 seconds and fails one whose response exceeds 6 MB. */
+    private static final Duration REST_API_TIMEOUT = Duration.ofSeconds(10);
+    private static final int MAX_REST_API_RESPONSE_BYTES = 6 * 1024 * 1024;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern CSRF_TOKEN_INPUT = Pattern.compile("<input[^>]*name=\"csrf_token\"[^>]*>");
     private static final Pattern VALUE_ATTRIBUTE = Pattern.compile("value=\"([^\"]*)\"");
@@ -80,12 +94,21 @@ public class MwaaWebProxy {
     private final boolean airflow3;
     private final WorkerExecutor cliWorkers;
 
+    private final Duration restApiTimeout;
+
     private HttpServer server;
     private HttpClient client;
 
     public MwaaWebProxy(String environmentName, Vertx vertx, String backendHost, int backendPort,
                         TokenValidator cliTokenValidator, CliExecutor cliExecutor,
                         TokenValidator webTokenValidator, AirflowAccount airflowAccount) {
+        this(environmentName, vertx, backendHost, backendPort, cliTokenValidator, cliExecutor, webTokenValidator,
+                airflowAccount, REST_API_TIMEOUT);
+    }
+
+    MwaaWebProxy(String environmentName, Vertx vertx, String backendHost, int backendPort,
+                 TokenValidator cliTokenValidator, CliExecutor cliExecutor, TokenValidator webTokenValidator,
+                 AirflowAccount airflowAccount, Duration restApiTimeout) {
         this.environmentName = environmentName;
         this.vertx = vertx;
         this.backendHost = backendHost;
@@ -94,6 +117,7 @@ public class MwaaWebProxy {
         this.cliExecutor = cliExecutor;
         this.webTokenValidator = webTokenValidator;
         this.airflowAccount = airflowAccount;
+        this.restApiTimeout = restApiTimeout;
         this.airflow3 = MwaaEnvironmentManager.isAirflow3(airflowAccount.airflowVersion());
         this.cliWorkers = vertx.createSharedWorkerExecutor(CLI_WORKER_POOL_NAME, CLI_WORKER_POOL_SIZE);
     }
@@ -195,10 +219,10 @@ public class MwaaWebProxy {
                 return;
             }
             Future<Void> signIn = airflow3
-                    ? airflowToken().compose(airflowToken -> req.response()
+                    ? airflowToken(new AirflowCall()).compose(airflowToken -> req.response()
                             .putHeader("Set-Cookie", tokenCookie(airflowToken, req.isSSL()))
                             .end())
-                    : signInToAirflow().compose(cookies -> {
+                    : signInToAirflow(new AirflowCall()).compose(cookies -> {
                         HttpServerResponse response = req.response().setStatusCode(302).putHeader("Location", "/home");
                         cookies.forEach(cookie -> response.headers().add("Set-Cookie", cookie));
                         return response.end();
@@ -220,10 +244,10 @@ public class MwaaWebProxy {
      * the anonymous session cookie, POST the admin credentials back with both, and return the
      * {@code Set-Cookie} headers of the redirect Airflow answers a successful sign-in with.
      */
-    private Future<List<String>> signInToAirflow() {
-        return client.request(backendRequest(HttpMethod.GET, AIRFLOW_LOGIN_PATH))
+    private Future<List<String>> signInToAirflow(AirflowCall call) {
+        return call.open(backendRequest(HttpMethod.GET, AIRFLOW_LOGIN_PATH))
                 .compose(HttpClientRequest::send)
-                .compose(loginPage -> loginPage.body().compose(body -> client.request(backendRequest(HttpMethod.POST,
+                .compose(loginPage -> loginPage.body().compose(body -> call.open(backendRequest(HttpMethod.POST,
                                 AIRFLOW_LOGIN_PATH))
                         .compose(post -> {
                             String cookie = sessionCookie(loginPage.cookies());
@@ -237,11 +261,11 @@ public class MwaaWebProxy {
     }
 
     /** An API token for the admin account, from the endpoint Airflow 3's Flask-AppBuilder auth manager serves. */
-    private Future<String> airflowToken() {
+    private Future<String> airflowToken(AirflowCall call) {
         ObjectNode credentials = JSON.createObjectNode()
                 .put("username", airflowAccount.username())
                 .put("password", airflowAccount.password());
-        return client.request(backendRequest(HttpMethod.POST, AIRFLOW_TOKEN_PATH))
+        return call.open(backendRequest(HttpMethod.POST, AIRFLOW_TOKEN_PATH))
                 .compose(request -> request.putHeader("Content-Type", "application/json")
                         .send(Buffer.buffer(credentials.toString())))
                 .compose(response -> response.body().compose(body -> {
@@ -262,6 +286,107 @@ public class MwaaWebProxy {
         return TOKEN_COOKIE + "=" + token + "; Path=/"
                 + (MwaaEnvironmentManager.isAtLeast(airflowAccount.airflowVersion(), 3, 1) ? "; HttpOnly" : "")
                 + (secure ? "; Secure" : "");
+    }
+
+    /**
+     * Calls Airflow's REST API as the environment's admin, for {@code InvokeRestApi}, waiting for the answer. The time
+     * limit covers the sign-in too. When it passes, the request still running ends, and none is sent after it.
+     */
+    AirflowRestResponse callRestApi(InvokeRestApiRequest request) throws IOException {
+        AirflowCall call = new AirflowCall();
+        Future<AirflowRestResponse> answer = (airflow3
+                ? airflowToken(call).map(token -> Map.entry("Authorization", "Bearer " + token))
+                : signInToAirflow(call).map(cookies -> Map.entry("Cookie", sessionCookie(cookies))))
+                .compose(credentials -> call.open(backendRequest(HttpMethod.valueOf(request.method()),
+                                restApiUri(airflow3 ? API_ROOT_V3 : API_ROOT, request)))
+                        .compose(backend -> {
+                            backend.putHeader(credentials.getKey(), credentials.getValue())
+                                    .putHeader("Accept", "application/json");
+                            if (isAbsent(request.body())) {
+                                return backend.send();
+                            }
+                            return backend.putHeader("Content-Type", "application/json")
+                                    .send(Buffer.buffer(request.body().toString()));
+                        }))
+                .compose(response -> limitedBody(response)
+                        .map(body -> new AirflowRestResponse(response.statusCode(), jsonOf(body))));
+        try {
+            return answer.toCompletionStage().toCompletableFuture()
+                    .get(restApiTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            call.end();
+            throw new IOException("The Apache Airflow REST API did not answer within "
+                    + restApiTimeout.toSeconds() + " seconds", e);
+        } catch (ExecutionException e) {
+            throw new IOException("The Apache Airflow REST API call failed: " + e.getCause().getMessage(), e.getCause());
+        } catch (InterruptedException e) {
+            call.end();
+            Thread.currentThread().interrupt();
+            throw new IOException("The Apache Airflow REST API call was interrupted", e);
+        }
+    }
+
+    /**
+     * The path as given, escapes and query included, with every character a URI's path or query cannot hold escaped,
+     * and the query parameters.
+     */
+    static String restApiUri(String apiRoot, InvokeRestApiRequest request) {
+        String path = apiRoot + SigV4Canonicalization.percentEncode(request.path(), MwaaWebProxy::isLegalInPathOrQuery);
+        if (isAbsent(request.queryParameters())) {
+            return path;
+        }
+        List<String> query = new ArrayList<>();
+        for (Map.Entry<String, JsonNode> parameter : request.queryParameters().properties()) {
+            // A list repeats its parameter, as Airflow's list filters expect.
+            Iterable<JsonNode> values = parameter.getValue().isArray() ? parameter.getValue()
+                    : List.of(parameter.getValue());
+            for (JsonNode value : values) {
+                if (!value.isNull()) {
+                    query.add(SigV4Canonicalization.uriEncode(parameter.getKey()) + "="
+                            + SigV4Canonicalization.uriEncode(value.isString() ? value.stringValue() : value.toString()));
+                }
+            }
+        }
+        return query.isEmpty() ? path : path + (path.contains("?") ? "&" : "?") + String.join("&", query);
+    }
+
+    /** RFC 3986's characters of a path and a query, and {@code %} for an escape the caller wrote. */
+    private static boolean isLegalInPathOrQuery(int b) {
+        return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+                || "-._~!$&'()*+,;=:@/?%".indexOf(b) >= 0;
+    }
+
+    private static boolean isAbsent(JsonNode document) {
+        return document == null || document.isNull();
+    }
+
+    private static Future<Buffer> limitedBody(HttpClientResponse response) {
+        Promise<Buffer> promise = Promise.promise();
+        Buffer body = Buffer.buffer();
+        response.exceptionHandler(promise::tryFail);
+        response.endHandler(ignored -> promise.tryComplete(body));
+        response.handler(chunk -> {
+            if (body.length() + chunk.length() > MAX_REST_API_RESPONSE_BYTES) {
+                promise.tryFail("the response exceeds 6 MB");
+                response.request().reset();
+            } else {
+                body.appendBuffer(chunk);
+            }
+        });
+        return promise.future();
+    }
+
+    /** Airflow's JSON answer; a text one becomes a JSON string. */
+    private static JsonNode jsonOf(Buffer body) {
+        if (body.length() == 0) {
+            return null;
+        }
+        try {
+            return JSON.readTree(body.getBytes());
+        } catch (JacksonException e) {
+            LOG.debugv("The Airflow REST API answered with text instead of JSON: {0}", e.getMessage());
+            return JSON.getNodeFactory().stringNode(body.toString(StandardCharsets.UTF_8));
+        }
     }
 
     private RequestOptions backendRequest(HttpMethod method, String uri) {
@@ -351,6 +476,33 @@ public class MwaaWebProxy {
     /** Determines which path/method combination is routed to the CLI handler. Used by tests. */
     public static boolean isCliRequest(String method, String path) {
         return "POST".equalsIgnoreCase(method) && CLI_PATH.equals(path);
+    }
+
+    /** The requests one call sends to Airflow in turn, so that ending it resets the running one and sends no other. */
+    private final class AirflowCall {
+
+        private HttpClientRequest running;
+        private boolean ended;
+
+        Future<HttpClientRequest> open(RequestOptions options) {
+            return client.request(options).compose(this::track);
+        }
+
+        private synchronized Future<HttpClientRequest> track(HttpClientRequest request) {
+            if (ended) {
+                request.reset();
+                return Future.failedFuture("the call has already ended");
+            }
+            running = request;
+            return Future.succeededFuture(request);
+        }
+
+        synchronized void end() {
+            ended = true;
+            if (running != null) {
+                running.reset();
+            }
+        }
     }
 
     @FunctionalInterface
