@@ -2,9 +2,8 @@ package io.floci.aws.services.dms.migration;
 
 import java.sql.SQLException;
 import java.util.List;
-import java.util.Optional;
 
-/** One connection to the source of a run's changes: its replication slot and the rows of its tables. */
+/** One connection to the source of a run's changes: its replication slot. */
 interface ChangeSource extends AutoCloseable {
 
     /**
@@ -21,12 +20,6 @@ interface ChangeSource extends AutoCloseable {
 
     /** Moves the slot to {@code lsn}, or leaves it where it is when it is already beyond. */
     void advanceToAtLeast(String lsn) throws SQLException;
-
-    /**
-     * The text of the read columns of the row of {@code table} whose key is {@code key}, in the order of the table's
-     * read columns, or nothing when the source has no such row.
-     */
-    Optional<List<String>> currentRow(ChangeTable table, List<String> key) throws SQLException;
 
     @Override
     void close();

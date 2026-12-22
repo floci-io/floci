@@ -95,41 +95,6 @@ final class PostgresChangeSource implements ChangeSource {
     }
 
     @Override
-    public Optional<List<String>> currentRow(ChangeTable table, List<String> key) throws SQLException {
-        List<SourceColumn> columns = table.readColumns();
-        StringBuilder sql = new StringBuilder("SELECT ");
-        for (int i = 0; i < columns.size(); i++) {
-            if (i > 0) {
-                sql.append(", ");
-            }
-            sql.append(PostgresWire.quoteIdentifier(columns.get(i).name())).append("::text");
-        }
-        sql.append(" FROM ").append(PostgresWire.quoteIdentifier(table.name().schema())).append('.')
-                .append(PostgresWire.quoteIdentifier(table.name().table())).append(" WHERE ");
-        for (int i = 0; i < key.size(); i++) {
-            if (i > 0) {
-                sql.append(" AND ");
-            }
-            sql.append(PostgresWire.quoteIdentifier(columns.get(table.keyColumns().get(i)).name())).append("::text = ?");
-        }
-        try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
-            for (int i = 0; i < key.size(); i++) {
-                statement.setString(i + 1, key.get(i));
-            }
-            try (ResultSet rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    return Optional.empty();
-                }
-                List<String> values = new ArrayList<>(columns.size());
-                for (int i = 0; i < columns.size(); i++) {
-                    values.add(rows.getString(i + 1));
-                }
-                return Optional.of(values);
-            }
-        }
-    }
-
-    @Override
     public void close() {
         try {
             backend.close();
@@ -166,11 +131,19 @@ final class PostgresChangeSource implements ChangeSource {
     record SlotState(String plugin, String confirmedLsn) {
     }
 
-    static void createSlot(Connection connection, String slot) throws SQLException {
+    /** Creates the slot and returns the position it starts at, or {@code null} when the source does not say. */
+    static String createSlot(Connection connection, String slot) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT pg_create_logical_replication_slot(CAST(? AS name), '" + PLUGIN + "')")) {
+                "SELECT lsn FROM pg_create_logical_replication_slot(CAST(? AS name), '" + PLUGIN + "')")) {
             statement.setString(1, slot);
-            statement.execute();
+            if (statement.execute()) {
+                try (ResultSet created = statement.getResultSet()) {
+                    if (created != null && created.next()) {
+                        return created.getString(1);
+                    }
+                }
+            }
+            return null;
         }
     }
 

@@ -104,6 +104,22 @@ class NetChangesTest {
         Table orders = orders();
         assertEquals(List.of(List.of("1")), List.copyOf(orders.deletes));
         assertEquals(List.of("2", "moved"), texts(orders.upserts.get(List.of("2"))));
+        assertEquals(List.of("1"), orders.priorKeys.get(List.of("2")));
+    }
+
+    @Test
+    void aKeyChangeKeepsWhatAnEarlierUpdateOfTheOldKeyChangedAndItsOriginalKey() {
+        feed(PgOutputFixtures.relation(ORDERS_ID, "public", "orders", "id", "note"),
+                PgOutputFixtures.update(ORDERS_ID, 'K', null, "1", "changed"),
+                PgOutputFixtures.update(ORDERS_ID, 'K', List.of("1"), "2", UNCHANGED),
+                PgOutputFixtures.update(ORDERS_ID, 'K', List.of("5"), "6", UNCHANGED),
+                PgOutputFixtures.update(ORDERS_ID, 'K', List.of("6"), "7", UNCHANGED));
+
+        Table orders = orders();
+        assertEquals("changed", orders.upserts.get(List.of("2")).get(1).text());
+        assertEquals(Value.Kind.UNCHANGED, orders.upserts.get(List.of("7")).get(1).kind());
+        assertEquals(List.of("5"), orders.priorKeys.get(List.of("7")));
+        assertEquals(List.of(List.of("1"), List.of("5"), List.of("6")), List.copyOf(orders.deletes));
     }
 
     @Test

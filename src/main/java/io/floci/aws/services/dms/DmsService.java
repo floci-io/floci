@@ -454,6 +454,7 @@ public class DmsService implements Resettable {
         double now = now();
         if (fresh) {
             stats.put("FreshStartDate", now);
+            attributes.remove("RecoveryCheckpoint");
             previousTables = List.of();
             deleteTableStatistics(found.key());
         }

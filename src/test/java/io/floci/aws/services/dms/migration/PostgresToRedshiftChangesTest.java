@@ -178,24 +178,13 @@ class PostgresToRedshiftChangesTest {
     }
 
     @Test
-    void aResumedRunWhoseFullLoadFinishedFailsWithoutItsSlotEvenBeforeAnyCheckpoint() {
+    void aResumedTaskThatNeverCreatedASlotCreatesItAndRecordsWhereCaptureBegan() throws Exception {
         run.resumed = true;
-        run.fullLoadDone = true;
-        run.migrationType = "full-load-and-cdc";
-
-        assertThrows(IllegalStateException.class, this::open);
-        assertFalse(ran("pg_create_logical_replication_slot"));
-    }
-
-    @Test
-    void aResumedCdcTaskWithoutACheckpointCreatesItsFirstSlot() throws Exception {
-        run.resumed = true;
-        run.fullLoadDone = true;
-        run.migrationType = "cdc";
 
         open();
 
         assertTrue(ran("pg_create_logical_replication_slot"));
+        assertEquals(1, run.checkpoints.size());
     }
 
     @Test

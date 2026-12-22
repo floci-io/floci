@@ -1,6 +1,7 @@
 package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
+import io.floci.aws.services.rds.integration.PgOutputMessages;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Delete;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Insert;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Message;
@@ -32,6 +33,8 @@ final class NetChanges {
         /** The table was truncated: the target's rows go before the changes below apply. */
         boolean truncated;
         final Map<List<String>, List<Value>> upserts = new LinkedHashMap<>();
+        /** For each upserted key, the key of the target row it replaces, where its unchanged values still are. */
+        final Map<List<String>, List<String>> priorKeys = new HashMap<>();
         final Set<List<String>> deletes = new LinkedHashSet<>();
         long inserts;
         long updates;
@@ -45,21 +48,33 @@ final class NetChanges {
             return !truncated && upserts.isEmpty() && deletes.isEmpty();
         }
 
-        private void upsert(List<String> key, List<Value> row) {
-            deletes.remove(key);
-            List<Value> earlier = upserts.get(key);
+        /**
+         * Makes {@code row} the row of {@code key}. It replaces the row of {@code priorKey}, which differs when an
+         * update changed the key: a value the update left unchanged is taken from that row when this run changed it,
+         * and is otherwise still on the target row the run started from.
+         */
+        private void upsert(List<String> key, List<String> priorKey, List<Value> row) {
+            List<Value> earlier = upserts.get(priorKey);
+            List<String> origin = priorKey;
             if (earlier != null) {
                 for (int i = 0; i < row.size(); i++) {
                     if (row.get(i).kind() == Value.Kind.UNCHANGED) {
                         row.set(i, earlier.get(i));
                     }
                 }
+                origin = priorKeys.get(priorKey);
             }
+            if (!priorKey.equals(key)) {
+                delete(priorKey);
+            }
+            deletes.remove(key);
             upserts.put(key, row);
+            priorKeys.put(key, origin);
         }
 
         private void delete(List<String> key) {
             upserts.remove(key);
+            priorKeys.remove(key);
             deletes.add(key);
         }
     }
@@ -81,7 +96,8 @@ final class NetChanges {
                 if (table != null) {
                     List<Value> row = row(table, insert.relationId(), insert.row());
                     table.inserts++;
-                    table.upsert(key(table, row), row);
+                    List<String> key = key(table, row);
+                    table.upsert(key, key, row);
                 }
             }
             case Update update -> update(update);
@@ -99,6 +115,7 @@ final class NetChanges {
                     if (table != null) {
                         table.truncated = true;
                         table.upserts.clear();
+                        table.priorKeys.clear();
                         table.deletes.clear();
                     }
                 }
@@ -118,21 +135,18 @@ final class NetChanges {
         if (table == null) {
             return;
         }
-        List<Value> row = row(table, update.relationId(), update.row());
-        table.updates++;
+        Relation relation = relations.get(update.relationId());
+        Map<String, Value> named = PgOutputMessages.named(relation, update.row());
+        List<String> priorKey = null;
         if (update.oldRow() != null) {
-            List<Value> old = row(table, update.relationId(), update.oldRow());
-            for (int i = 0; i < row.size(); i++) {
-                if (row.get(i).kind() == Value.Kind.UNCHANGED && old.get(i).kind() == Value.Kind.TEXT) {
-                    row.set(i, old.get(i));
-                }
-            }
-            List<String> oldKey = key(table, old);
-            if (!oldKey.equals(key(table, row))) {
-                table.delete(oldKey);
-            }
+            Map<String, Value> old = PgOutputMessages.named(relation, update.oldRow());
+            PgOutputMessages.takeUnchangedFromOldRow(named, old);
+            priorKey = key(table, readColumns(table, old));
         }
-        table.upsert(key(table, row), row);
+        List<Value> row = readColumns(table, named);
+        table.updates++;
+        List<String> key = key(table, row);
+        table.upsert(key, priorKey != null ? priorKey : key, row);
     }
 
     private Table table(int relationId) {
@@ -148,16 +162,14 @@ final class NetChanges {
 
     /** The values of {@code tuple} in the order of the table's read columns; a column the tuple lacks is NULL. */
     private List<Value> row(Table table, int relationId, Tuple tuple) {
-        Relation relation = relations.get(relationId);
-        Map<String, Integer> places = new HashMap<>();
-        for (int i = 0; i < relation.columns().size(); i++) {
-            places.put(relation.columns().get(i), i);
-        }
+        return readColumns(table, PgOutputMessages.named(relations.get(relationId), tuple));
+    }
+
+    private static List<Value> readColumns(Table table, Map<String, Value> named) {
         List<SourceColumn> columns = table.table.readColumns();
         List<Value> row = new ArrayList<>(columns.size());
         for (SourceColumn column : columns) {
-            Integer place = places.get(column.name());
-            row.add(place == null || place >= tuple.values().size() ? Value.NULL : tuple.values().get(place));
+            row.add(named.getOrDefault(column.name(), Value.NULL));
         }
         return row;
     }

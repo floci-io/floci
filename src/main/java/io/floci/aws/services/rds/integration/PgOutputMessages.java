@@ -5,8 +5,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * The messages of PostgreSQL's {@code pgoutput} logical decoding plugin, protocol version 1, as
@@ -66,6 +68,29 @@ public final class PgOutputMessages {
 
         public static final Value NULL = new Value(Kind.NULL, null);
         public static final Value UNCHANGED = new Value(Kind.UNCHANGED, null);
+    }
+
+    /** The values of {@code tuple} by the names of {@code relation}'s columns, in column order. */
+    public static Map<String, Value> named(Relation relation, Tuple tuple) {
+        Map<String, Value> row = new LinkedHashMap<>();
+        List<String> columns = relation.columns();
+        for (int i = 0; i < columns.size() && i < tuple.values().size(); i++) {
+            row.put(columns.get(i), tuple.values().get(i));
+        }
+        return row;
+    }
+
+    /**
+     * Takes into {@code row}, the new row of an update, each value the update left unchanged that {@code oldRow}
+     * carries. Under {@code REPLICA IDENTITY FULL}, which a customer may set, the old row carries the values the new one
+     * leaves out. An old key alone gives NULL for every other column, and a value left out is never NULL.
+     */
+    public static void takeUnchangedFromOldRow(Map<String, Value> row, Map<String, Value> oldRow) {
+        row.replaceAll((column, value) -> {
+            Value prior = oldRow.get(column);
+            return value.kind() == Value.Kind.UNCHANGED && prior != null && prior.kind() == Value.Kind.TEXT
+                    ? prior : value;
+        });
     }
 
     public static Message decode(byte[] data) {

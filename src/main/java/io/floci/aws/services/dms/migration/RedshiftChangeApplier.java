@@ -18,21 +18,43 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Applies the net changes of a batch of source transactions to Amazon Redshift tables the full load created. Each
  * table's changed rows are staged as CSV in S3 and loaded with {@code COPY} into a work table; then, in one
- * transaction over every table of the batch, the target rows with a changed key are deleted, the deleted keys are
- * deleted, and the work tables' rows are inserted. Applying a batch again therefore leaves the same rows.
+ * transaction over every table of the batch, the values an update left unchanged are copied into the work table from
+ * the target row it replaces, the target rows with a changed key are deleted, the deleted keys are deleted, and the
+ * work tables' rows are inserted. Applying a batch again therefore leaves the same rows.
  */
 @ApplicationScoped
 public class RedshiftChangeApplier {
 
     /** The net change of one table, its values already in the text the full load stages. */
-    record TableChange(ChangeTable table, boolean truncated, List<List<String>> rows, List<List<String>> deletedKeys) {
+    record TableChange(ChangeTable table, boolean truncated, List<ChangedRow> rows, List<List<String>> deletedKeys) {
     }
+
+    /**
+     * A row a change leaves.
+     *
+     * @param values    the values in the order of the read columns; one in {@code unchanged} is a placeholder
+     * @param unchanged the places of the values an update left unchanged, which the target row still holds
+     * @param priorKey  the key of the target row that holds them
+     */
+    record ChangedRow(List<String> values, Set<Integer> unchanged, List<String> priorKey) {
+    }
+
+    private static final String UNCHANGED_COLUMN = "dms_unchanged";
+    private static final String NULLS_COLUMN = "dms_nulls";
+    /** A marker of no places. Never empty, so COPY cannot load it as NULL or an empty string. */
+    private static final String NO_PLACES = ",";
+    private static final String PRIOR_KEY_COLUMN = "dms_prior_key_";
 
     private static final Logger LOG = Logger.getLogger(RedshiftChangeApplier.class);
 
@@ -52,9 +74,16 @@ public class RedshiftChangeApplier {
     private record Staged(TableChange change, TargetTable work, List<String> keys) {
     }
 
-    void apply(DmsMigrationRun run, RedshiftTarget target, RedshiftEndpointOptions options,
-               List<TableChange> changes) throws Exception {
+    /**
+     * Applies {@code changes} in one transaction.
+     *
+     * @return for each table, the number of updated rows that were not written because the target no longer holds
+     *         the row their unchanged values are in; a table that wrote every row is left out
+     */
+    Map<ChangeTable, Long> apply(DmsMigrationRun run, RedshiftTarget target, RedshiftEndpointOptions options,
+                                 List<TableChange> changes) throws Exception {
         List<Staged> staged = new ArrayList<>();
+        Map<ChangeTable, Long> dropped = new IdentityHashMap<>();
         try (Connection connection = tableLoader.openConnection(target)) {
             try {
                 String runId = UUID.randomUUID().toString();
@@ -65,6 +94,13 @@ public class RedshiftChangeApplier {
                 }
                 connection.setAutoCommit(false);
                 try {
+                    for (Staged work : staged) {
+                        restoreNulls(connection, work);
+                        long missing = fillUnchanged(connection, work);
+                        if (missing > 0) {
+                            dropped.put(work.change().table(), missing);
+                        }
+                    }
                     for (TableChange change : changes) {
                         Staged work = staged.stream().filter(s -> s.change() == change).findFirst().orElse(null);
                         applyTable(connection, change, work);
@@ -82,6 +118,7 @@ public class RedshiftChangeApplier {
                 }
             }
         }
+        return dropped;
     }
 
     private void stage(DmsMigrationRun run, Connection connection, String runId, TableChange change,
@@ -89,12 +126,25 @@ public class RedshiftChangeApplier {
             throws SQLException, IOException, StageCancelledException {
         ChangeTable table = change.table();
         TargetTable target = table.plan().target();
+        List<TargetColumn> columns = new ArrayList<>();
+        for (TargetColumn column : target.columns()) {
+            if (column.sourceName() != null) {
+                // A value an update left unchanged is loaded as NULL until it is copied from the target.
+                columns.add(new TargetColumn(column.sourceName(), column.name(), column.type(), true, 0, null));
+            }
+        }
+        for (int i = 0; i < table.targetKey().size(); i++) {
+            String keyColumn = table.targetKey().get(i);
+            TargetColumn key = target.columns().stream().filter(column -> column.name().equals(keyColumn))
+                    .findFirst().orElseThrow();
+            columns.add(new TargetColumn(PRIOR_KEY_COLUMN + (i + 1), PRIOR_KEY_COLUMN + (i + 1), key.type(), true, 0,
+                    null));
+        }
+        DmsDataType places = DmsDataType.string(Math.max(64, 8 * table.readColumns().size()));
+        columns.add(new TargetColumn(UNCHANGED_COLUMN, UNCHANGED_COLUMN, places, true, 0, null));
+        columns.add(new TargetColumn(NULLS_COLUMN, NULLS_COLUMN, places, true, 0, null));
         TargetTable work = new TargetTable(target.schema(), "dms_cdc_" + runId.replace("-", "") + "_"
-                + Integer.toHexString(target.table().hashCode()), target.columns().stream()
-                .filter(column -> column.sourceName() != null)
-                .map(column -> new TargetColumn(column.sourceName(), column.name(), column.type(), column.nullable(),
-                        column.primaryKeyPosition(), null))
-                .toList(), null);
+                + Integer.toHexString(target.table().hashCode()), columns, null);
         try (Statement statement = connection.createStatement()) {
             statement.execute(RedshiftTableLoader.createTableSql(qualified(work), false, work, run.settings(),
                     options));
@@ -106,6 +156,86 @@ public class RedshiftChangeApplier {
         entry.keys().addAll(csv.keys());
         tableLoader.copyFiles(connection, run.accountId(), run.taskArn(), work, csv.keys(), options,
                 run::stopRequested);
+    }
+
+    /**
+     * Sets the NULL values back to NULL. A NULL is staged as an empty field, which {@code COPY} loads into a character
+     * column as an empty string unless the endpoint sets {@code EmptyAsNull}.
+     */
+    private static void restoreNulls(Connection connection, Staged staged) throws SQLException {
+        Set<Integer> places = new TreeSet<>();
+        for (ChangedRow row : staged.change().rows()) {
+            places.addAll(nulls(row));
+        }
+        if (places.isEmpty()) {
+            return;
+        }
+        String work = qualified(staged.work());
+        String marker = PostgresWire.quoteIdentifier(NULLS_COLUMN);
+        List<String> columns = staged.change().table().targetColumns();
+        StringBuilder sql = new StringBuilder("UPDATE ").append(work).append(" SET ");
+        for (int place : places) {
+            String column = PostgresWire.quoteIdentifier(columns.get(place));
+            sql.append(column).append(" = CASE WHEN ").append(marker).append(" LIKE '%,").append(place)
+                    .append(",%' THEN NULL ELSE ").append(column).append(" END, ");
+        }
+        sql.append(marker).append(" = '").append(NO_PLACES).append("' WHERE ").append(marker).append(" <> '")
+                .append(NO_PLACES).append('\'');
+        execute(connection, sql.toString());
+    }
+
+    /** The places of the row's NULL values, which are neither unchanged nor empty strings. */
+    private static Set<Integer> nulls(ChangedRow row) {
+        Set<Integer> places = new TreeSet<>();
+        for (int i = 0; i < row.values().size(); i++) {
+            if (row.values().get(i) == null && !row.unchanged().contains(i)) {
+                places.add(i);
+            }
+        }
+        return places;
+    }
+
+    private static String places(Set<Integer> places) {
+        return places.isEmpty() ? NO_PLACES : "," + places.stream().sorted().map(String::valueOf)
+                .collect(Collectors.joining(",")) + ",";
+    }
+
+    /**
+     * Copies the values updates left unchanged from the target rows they replace into the work table, then removes the
+     * work rows whose target row is gone, which a later delete in the source accounts for.
+     *
+     * @return the number of work rows removed
+     */
+    private static long fillUnchanged(Connection connection, Staged staged) throws SQLException {
+        TableChange change = staged.change();
+        Set<Integer> places = new TreeSet<>();
+        for (ChangedRow row : change.rows()) {
+            places.addAll(row.unchanged());
+        }
+        if (places.isEmpty()) {
+            return 0;
+        }
+        ChangeTable table = change.table();
+        String work = qualified(staged.work());
+        String marker = PostgresWire.quoteIdentifier(UNCHANGED_COLUMN);
+        List<String> columns = table.targetColumns();
+        StringBuilder sql = new StringBuilder("UPDATE ").append(work).append(" SET ");
+        for (int place : places) {
+            String column = PostgresWire.quoteIdentifier(columns.get(place));
+            sql.append(column).append(" = CASE WHEN ").append(work).append('.').append(marker)
+                    .append(" LIKE '%,").append(place).append(",%' THEN t.").append(column).append(" ELSE ")
+                    .append(work).append('.').append(column).append(" END, ");
+        }
+        sql.append(marker).append(" = '").append(NO_PLACES).append("' FROM ").append(qualified(table.plan().target()))
+                .append(" t WHERE ").append(work).append('.').append(marker).append(" <> '").append(NO_PLACES).append('\'');
+        for (int i = 0; i < table.targetKey().size(); i++) {
+            sql.append(" AND t.").append(PostgresWire.quoteIdentifier(table.targetKey().get(i))).append(" = ")
+                    .append(work).append('.').append(PostgresWire.quoteIdentifier(PRIOR_KEY_COLUMN + (i + 1)));
+        }
+        execute(connection, sql.toString());
+        try (Statement statement = connection.createStatement()) {
+            return statement.executeUpdate("DELETE FROM " + work + " WHERE " + marker + " <> '" + NO_PLACES + "'");
+        }
     }
 
     private void applyTable(Connection connection, TableChange change, Staged staged) throws SQLException {
@@ -169,14 +299,21 @@ public class RedshiftChangeApplier {
         }
     }
 
-    private static long writeRows(OutputStream out, List<List<String>> rows) throws IOException {
-        for (List<String> row : rows) {
+    private static long writeRows(OutputStream out, List<ChangedRow> rows) throws IOException {
+        for (ChangedRow row : rows) {
+            List<String> values = new ArrayList<>(row.values().size() + row.priorKey().size() + 1);
+            for (int i = 0; i < row.values().size(); i++) {
+                values.add(row.unchanged().contains(i) ? null : row.values().get(i));
+            }
+            values.addAll(row.priorKey());
+            values.add(places(row.unchanged()));
+            values.add(places(nulls(row)));
             StringBuilder line = new StringBuilder();
-            for (int i = 0; i < row.size(); i++) {
+            for (int i = 0; i < values.size(); i++) {
                 if (i > 0) {
                     line.append(',');
                 }
-                String value = row.get(i);
+                String value = values.get(i);
                 if (value != null) {
                     line.append('"').append(value.replace("\"", "\"\"")).append('"');
                 }

@@ -337,8 +337,11 @@ target replicates the changes made to the source, after the full load for `full-
 - `TRUNCATE` empties the target table. DDL changes are not replicated, so `Ddls` stays 0.
 - A table that failed its full load is skipped by the changes. A partitioned table is published through its root.
   Each task owns a publication named after the task, so tasks sharing a `SlotName` do not drop each other's tables.
-- With a `commit_time` stop, a TOASTed value that did not change is read from the live source row, so it can
-  reflect a later commit than the stop time. A restarted task that never captured a position creates the slot.
+- A TOASTed value an update leaves unchanged is taken from the target row the update replaces, never from the
+  source, so a stopped task holds no change committed after its stop position.
+- A NULL value is replicated as NULL whatever `EmptyAsNull` is set to.
+- The task records `RecoveryCheckpoint` as soon as it creates its slot. A restarted task without one creates the
+  slot; with one, a missing slot fails the task.
 
 ### MySQL and MariaDB to Redshift full load
 

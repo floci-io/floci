@@ -28,7 +28,6 @@ final class FakeMigrationRun implements DmsMigrationRun {
     boolean resumed;
     Set<TableName> errored = Set.of();
     String recoveryCheckpoint;
-    boolean fullLoadDone;
     ObjectNode sourceEndpoint = MAPPER.createObjectNode();
     String cdcStartPosition;
     Double cdcStartTime;
@@ -139,11 +138,6 @@ final class FakeMigrationRun implements DmsMigrationRun {
     @Override
     public Set<TableName> erroredTables() {
         return errored;
-    }
-
-    @Override
-    public boolean fullLoadDone() {
-        return fullLoadDone;
     }
 
     @Override

@@ -5,6 +5,7 @@ import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.DmsMigrationWorker.ChangeFeed;
 import io.floci.aws.services.dms.migration.DmsMigrationWorker.ChangeStep;
 import io.floci.aws.services.dms.migration.NetChanges.Table;
+import io.floci.aws.services.dms.migration.RedshiftChangeApplier.ChangedRow;
 import io.floci.aws.services.dms.migration.RedshiftChangeApplier.TableChange;
 import io.floci.aws.services.rds.integration.PgOutputMessages;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Commit;
@@ -14,9 +15,9 @@ import io.floci.aws.services.rds.integration.PgOutputMessages.Value;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -100,12 +101,12 @@ final class PostgresChangeFeed implements ChangeFeed {
         for (Table table : changed) {
             changes.add(resolve(table));
         }
-        if (!changes.isEmpty()) {
-            applier.apply(run, target, options, changes);
-        }
+        Map<ChangeTable, Long> dropped = changes.isEmpty() ? Map.of() : applier.apply(run, target, options, changes);
         source.advance(last.endLsn());
         for (Table table : changed) {
-            run.tableChanges(table.table.name(), table.inserts, table.updates, table.deleted);
+            // A row whose unchanged values the target no longer holds was deleted later; its update is not written.
+            long updates = table.updates - dropped.getOrDefault(table.table, 0L);
+            run.tableChanges(table.table.name(), table.inserts, Math.max(0, updates), table.deleted);
         }
         run.checkpoint(last.endLsn());
         return ChangeStep.APPLIED;
@@ -163,39 +164,26 @@ final class PostgresChangeFeed implements ChangeFeed {
     }
 
     /**
-     * The table's net change with its values as the full load stages them, unchanged TOASTed values read back. A row
-     * the source no longer has is left to the delete that is still to come, and is not counted as written.
+     * The table's net change with its values as the full load stages them. A value an update left unchanged is not read
+     * from the source, whose row may already hold a later change, but from the target row the update replaces.
      */
-    private TableChange resolve(Table table) throws SQLException {
+    private static TableChange resolve(Table table) {
         List<SourceColumn> columns = table.table.readColumns();
-        List<List<String>> rows = new ArrayList<>(table.upserts.size());
+        List<ChangedRow> rows = new ArrayList<>(table.upserts.size());
         for (Map.Entry<List<String>, List<Value>> entry : table.upserts.entrySet()) {
             List<Value> values = entry.getValue();
-            List<String> current = null;
             List<String> row = new ArrayList<>(values.size());
+            Set<Integer> unchanged = new LinkedHashSet<>();
             for (int i = 0; i < values.size(); i++) {
                 Value value = values.get(i);
-                String text = value.text();
                 if (value.kind() == Value.Kind.UNCHANGED) {
-                    if (current == null) {
-                        Optional<List<String>> read = source.currentRow(table.table, entry.getKey());
-                        if (read.isEmpty()) {
-                            row = null;
-                            break;
-                        }
-                        current = read.get();
-                    }
-                    text = current.get(i);
+                    unchanged.add(i);
+                    row.add(null);
+                } else {
+                    row.add(PostgresChangeValues.staged(columns.get(i), value.text()));
                 }
-                row.add(PostgresChangeValues.staged(columns.get(i), text));
             }
-            if (row != null) {
-                rows.add(row);
-            } else if (table.updates > 0) {
-                table.updates--;
-            } else if (table.inserts > 0) {
-                table.inserts--;
-            }
+            rows.add(new ChangedRow(row, unchanged, stagedKey(table.table, table.priorKeys.get(entry.getKey()))));
         }
         List<List<String>> deleted = new ArrayList<>(table.deletes.size());
         for (List<String> key : table.deletes) {

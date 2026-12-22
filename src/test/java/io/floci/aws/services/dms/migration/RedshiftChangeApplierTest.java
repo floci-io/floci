@@ -1,6 +1,7 @@
 package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
+import io.floci.aws.services.dms.migration.RedshiftChangeApplier.ChangedRow;
 import io.floci.aws.services.dms.migration.RedshiftChangeApplier.TableChange;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.RowStreamer;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.StagedTable;
@@ -23,6 +24,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
@@ -55,6 +57,7 @@ class RedshiftChangeApplierTest {
     private RedshiftTarget target;
     private ChangeTable table;
     private List<String> tablesSeenByCopy;
+    private boolean csvNullsAsEmpty;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -85,7 +88,7 @@ class RedshiftChangeApplierTest {
         doAnswer(invocation -> {
             TargetTable work = invocation.getArgument(3);
             tablesSeenByCopy.add(work.table());
-            insertCsv(shared, work, csv.toString(StandardCharsets.UTF_8));
+            insertCsv(shared, work, csv.toString(StandardCharsets.UTF_8), csvNullsAsEmpty);
             return null;
         }).when(loader).copyFiles(any(), anyString(), anyString(), any(), anyList(), any(), any());
         applier = new RedshiftChangeApplier(stager, loader);
@@ -111,11 +114,13 @@ class RedshiftChangeApplierTest {
     }
 
     private TableChange change(boolean truncated, List<List<String>> rows, List<List<String>> deletedKeys) {
-        return new TableChange(table, truncated, rows, deletedKeys);
+        List<ChangedRow> changed = rows.stream()
+                .map(row -> new ChangedRow(row, Set.<Integer>of(), List.of(row.getFirst()))).toList();
+        return new TableChange(table, truncated, changed, deletedKeys);
     }
 
-    private void apply(TableChange... changes) throws Exception {
-        applier.apply(run, target, RedshiftEndpointOptions.from(run.targetEndpoint()), List.of(changes));
+    private Map<ChangeTable, Long> apply(TableChange... changes) throws Exception {
+        return applier.apply(run, target, RedshiftEndpointOptions.from(run.targetEndpoint()), List.of(changes));
     }
 
     private List<String> rows() throws SQLException {
@@ -136,6 +141,36 @@ class RedshiftChangeApplierTest {
                 List.of(List.of("3"))));
 
         assertEquals(List.of("1=one", "2=second", "4=four"), rows());
+    }
+
+    @Test
+    void anUnchangedValueIsTakenFromTheTargetRowTheUpdateReplaces() throws Exception {
+        Map<ChangeTable, Long> dropped = apply(new TableChange(table, false, List.of(
+                new ChangedRow(Arrays.asList("2", null), Set.of(1), List.of("2")),
+                new ChangedRow(Arrays.asList("5", null), Set.of(1), List.of("3"))), List.of(List.of("3"))));
+
+        assertEquals(List.of("1=one", "2=two", "5=three"), rows());
+        assertTrue(dropped.isEmpty());
+    }
+
+    @Test
+    void aRowWhoseUnchangedValuesTheTargetNoLongerHoldsIsNotWrittenAndIsCounted() throws Exception {
+        Map<ChangeTable, Long> dropped = apply(new TableChange(table, false, List.of(
+                new ChangedRow(Arrays.asList("7", null), Set.of(1), List.of("7")),
+                new ChangedRow(List.of("8", "eight"), Set.of(), List.of("8"))), List.of()));
+
+        assertEquals(List.of("1=one", "2=two", "3=three", "8=eight"), rows());
+        assertEquals(1L, dropped.get(table));
+    }
+
+    @Test
+    void aNullValueStaysNullWhereCopyLoadsAnEmptyFieldAsAnEmptyString() throws Exception {
+        // H2 stands in for a COPY that, without EmptyAsNull, loads an empty field into a VARCHAR as ''.
+        csvNullsAsEmpty = true;
+
+        apply(change(false, List.of(Arrays.asList("1", null), List.of("2", "")), List.of()));
+
+        assertEquals(List.of("1=null", "2=", "3=three"), rows());
     }
 
     @Test
@@ -211,7 +246,8 @@ class RedshiftChangeApplierTest {
         }
     }
 
-    private static void insertCsv(Connection connection, TargetTable work, String csv) throws SQLException {
+    private static void insertCsv(Connection connection, TargetTable work, String csv, boolean nullsAsEmpty)
+            throws SQLException {
         List<String> columns = work.columns().stream().filter(column -> column.sourceName() != null)
                 .map(TableTransformations.TargetColumn::name).toList();
         String sql = "INSERT INTO \"" + work.schema() + "\".\"" + work.table() + "\" ("
@@ -220,7 +256,10 @@ class RedshiftChangeApplierTest {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             for (List<String> record : parse(csv)) {
                 for (int i = 0; i < columns.size(); i++) {
-                    statement.setString(i + 1, record.get(i));
+                    String value = record.get(i);
+                    boolean character = Set.of(DmsDataType.Name.STRING, DmsDataType.Name.NCLOB)
+                            .contains(work.columns().get(i).type().name());
+                    statement.setString(i + 1, value == null && nullsAsEmpty && character ? "" : value);
                 }
                 statement.addBatch();
             }

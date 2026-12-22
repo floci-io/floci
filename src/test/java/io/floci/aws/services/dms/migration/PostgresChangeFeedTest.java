@@ -3,6 +3,7 @@ package io.floci.aws.services.dms.migration;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.DmsMigrationWorker.ChangeStep;
+import io.floci.aws.services.dms.migration.RedshiftChangeApplier.ChangedRow;
 import io.floci.aws.services.dms.migration.RedshiftChangeApplier.TableChange;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,7 +16,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 import static io.floci.aws.services.dms.migration.PgOutputFixtures.UNCHANGED;
@@ -28,6 +28,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class PostgresChangeFeedTest {
 
@@ -42,7 +43,6 @@ class PostgresChangeFeedTest {
         final List<String> idleAdvances = new ArrayList<>();
         final List<Integer> limits = new ArrayList<>();
         final List<String> events = new ArrayList<>();
-        Optional<List<String>> current = Optional.empty();
         int opened;
         int closed;
 
@@ -69,12 +69,6 @@ class PostgresChangeFeedTest {
         public void advance(String lsn) {
             events.add("advance");
             advanced.add(lsn);
-        }
-
-        @Override
-        public Optional<List<String>> currentRow(ChangeTable table, List<String> key) throws SQLException {
-            events.add("currentRow " + key);
-            return current;
         }
 
         @Override
@@ -113,6 +107,10 @@ class PostgresChangeFeedTest {
         return messages;
     }
 
+    private static List<List<String>> rows(TableChange change) {
+        return change.rows().stream().map(ChangedRow::values).toList();
+    }
+
     @SuppressWarnings("unchecked")
     private List<TableChange> applied() throws Exception {
         ArgumentCaptor<List<TableChange>> captor = ArgumentCaptor.forClass(List.class);
@@ -141,7 +139,7 @@ class PostgresChangeFeedTest {
         assertEquals(ChangeStep.APPLIED, feed(null).applyNext());
 
         TableChange change = applied().getFirst();
-        assertEquals(List.of(List.of("1", "changed")), change.rows());
+        assertEquals(List.of(List.of("1", "changed")), rows(change));
         assertEquals(List.of(List.of("2")), change.deletedKeys());
         assertEquals(List.of("0/2000"), source.advanced);
         assertEquals(List.of("public.orders +2 ~1 -1"), run.changes);
@@ -163,23 +161,28 @@ class PostgresChangeFeedTest {
     }
 
     @Test
-    void anUnchangedValueIsReadBackFromTheSourceRow() throws Exception {
+    void anUnchangedValueIsLeftForTheTargetRowAndNeverReadFromTheSource() throws Exception {
         source.batches.add(transaction(0x1000, NOON, PgOutputFixtures.update(ORDERS_ID, 'K', null, "1", UNCHANGED)));
-        source.current = Optional.of(List.of("1", "toasted"));
 
         feed(null).applyNext();
 
-        assertEquals(List.of(List.of("1", "toasted")), applied().getFirst().rows());
-        assertEquals(List.of("currentLsn", "peek", "currentRow [1]", "advance"), source.events);
+        ChangedRow row = applied().getFirst().rows().getFirst();
+        assertEquals(Arrays.asList("1", null), row.values());
+        assertEquals(Set.of(1), row.unchanged());
+        assertEquals(List.of("1"), row.priorKey());
+        assertEquals(List.of("currentLsn", "peek", "advance"), source.events);
     }
 
     @Test
-    void anUnchangedValueOfARowTheSourceNoLongerHasIsLeftToItsDelete() throws Exception {
-        source.batches.add(transaction(0x1000, NOON, PgOutputFixtures.update(ORDERS_ID, 'K', null, "1", UNCHANGED)));
+    void anUnchangedValueOfARowWhoseKeyChangedIsLookedUpByTheOldKey() throws Exception {
+        source.batches.add(transaction(0x1000, NOON,
+                PgOutputFixtures.update(ORDERS_ID, 'K', List.of("1"), "2", UNCHANGED)));
 
         feed(null).applyNext();
 
-        assertTrue(applied().getFirst().rows().isEmpty());
+        TableChange change = applied().getFirst();
+        assertEquals(List.of("1"), change.rows().getFirst().priorKey());
+        assertEquals(List.of(List.of("1")), change.deletedKeys());
     }
 
     @Test
@@ -189,7 +192,7 @@ class PostgresChangeFeedTest {
 
         feed(null).applyNext();
 
-        List<List<String>> rows = applied().getFirst().rows();
+        List<List<String>> rows = rows(applied().getFirst());
         assertEquals(Arrays.asList("1", null), rows.get(0));
         assertEquals(List.of("2", ""), rows.get(1));
     }
@@ -215,7 +218,7 @@ class PostgresChangeFeedTest {
         PostgresChangeFeed feed = feed(new CdcStopPosition(true, NOON));
 
         assertEquals(ChangeStep.APPLIED, feed.applyNext());
-        assertEquals(List.of(List.of("1", "before")), applied().getFirst().rows());
+        assertEquals(List.of(List.of("1", "before")), rows(applied().getFirst()));
         assertEquals(List.of("0/1000"), source.advanced);
 
         assertEquals(ChangeStep.STOPPED_AT_COMMIT_TIME, feed.applyNext());
@@ -281,7 +284,7 @@ class PostgresChangeFeedTest {
 
         assertEquals(List.of(PostgresChangeFeed.BATCH_CHANGES, PostgresChangeFeed.BATCH_CHANGES * 8), source.limits);
         assertEquals(List.of("0/5000"), source.advanced);
-        assertEquals(PostgresChangeFeed.BATCH_CHANGES - 2, applied().getFirst().rows().size());
+        assertEquals(PostgresChangeFeed.BATCH_CHANGES - 2, rows(applied().getFirst()).size());
     }
 
     @Test
@@ -306,13 +309,17 @@ class PostgresChangeFeedTest {
 
         feed.applyNext();
 
-        assertEquals(List.of(List.of("1", "before")), applied().getFirst().rows());
+        assertEquals(List.of(List.of("1", "before")), rows(applied().getFirst()));
         assertEquals(ChangeStep.STOPPED_AT_SERVER_TIME, feed.applyNext());
     }
 
     @Test
-    void aRowTheSourceNoLongerHasIsNotCountedAsWritten() throws Exception {
+    void aRowTheTargetNoLongerHoldsIsNotCountedAsWritten() throws Exception {
         source.batches.add(transaction(0x1000, NOON, PgOutputFixtures.update(ORDERS_ID, 'K', null, "1", UNCHANGED)));
+        when(applier.apply(any(), any(), any(), anyList())).thenAnswer(invocation -> {
+            List<TableChange> changes = invocation.getArgument(3);
+            return Map.of(changes.getFirst().table(), 1L);
+        });
 
         feed(null).applyNext();
 
