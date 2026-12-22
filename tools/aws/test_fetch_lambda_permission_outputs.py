@@ -47,6 +47,11 @@ def test_each_command_followed_by_the_statement_it_printed_is_copied():
     assert built["_source"]["pages"] == [f.TOC_PAGE]
 
 
+def test_a_code_block_carrying_attributes_after_its_class_is_read():
+    marked = IOT_PAGE.replace('<pre class="programlisting">', '<pre class="programlisting" data-example-id="8ed2">')
+    assert [example["page"] for example in f.page_examples(IOT, marked)] == [IOT]
+
+
 def test_every_page_the_table_of_contents_lists_is_read_once():
     assert f.guide_pages(TOC, f.GUIDE) == [f.GUIDE + "services.html", IOT, OTHER]
 

@@ -153,11 +153,6 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Set<String> SNS_POLICY_ACTIONS_LOWER_CASE = SNS_POLICY_ACTIONS.stream()
             .map(action -> action.toLowerCase(Locale.ROOT))
             .collect(Collectors.toUnmodifiableSet());
-    /** What the default statement of a topic's policy grants its owner. */
-    private static final List<String> DEFAULT_TOPIC_POLICY_ACTIONS = List.of(
-            "SNS:GetTopicAttributes", "SNS:SetTopicAttributes", "SNS:AddPermission",
-            "SNS:RemovePermission", "SNS:DeleteTopic", "SNS:Subscribe",
-            "SNS:ListSubscriptionsByTopic", "SNS:Publish");
     /** Includes the original send and two immediate retries for local SQS fan-out. */
     private static final int SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS = 3;
     private static final String SUBSCRIPTION_REDRIVE_POLICY = "RedrivePolicy";
@@ -826,23 +821,12 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * The policy a topic has until one is set, as AWS returns it for a new topic: its owner may
-     * manage it, subscribe to it and publish to it.
+     * The policy a topic has until one is set, as AWS returns it for a new topic: the one the Amazon SNS
+     * developer guide's get-topic-attributes example prints ({@link SnsDefaultTopicPolicy}), naming this
+     * topic and its owner.
      */
-    private ObjectNode defaultTopicPolicy(String topicArn, String ownerAccountId) {
-        ObjectNode policy = objectMapper.createObjectNode();
-        policy.put("Version", "2008-10-17");
-        policy.put("Id", "__default_policy_ID");
-        ObjectNode statement = policy.putArray("Statement").addObject();
-        statement.put("Sid", "__default_statement_ID");
-        statement.put("Effect", "Allow");
-        statement.putObject("Principal").put("AWS", "*");
-        ArrayNode actions = statement.putArray("Action");
-        DEFAULT_TOPIC_POLICY_ACTIONS.forEach(actions::add);
-        statement.put("Resource", topicArn);
-        statement.putObject("Condition").putObject("StringEquals")
-                .put("AWS:SourceOwner", ownerAccountId);
-        return policy;
+    private static ObjectNode defaultTopicPolicy(String topicArn, String ownerAccountId) {
+        return SnsDefaultTopicPolicy.policy(topicArn, ownerAccountId);
     }
 
     public synchronized void setTopicAttributes(String topicArn, String attributeName,

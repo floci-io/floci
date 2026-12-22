@@ -56,6 +56,14 @@ reports or CloudWatch delivery logs.
 `AddPermission` and `RemovePermission` edit the topic's `Policy` attribute the way AWS does: the
 label becomes the statement's `Sid` and each account becomes its `root` principal. A topic with no
 policy set starts from the default one AWS gives a new topic, and `GetTopicAttributes` returns it.
+That policy is the one the
+[SNS developer guide's `get-topic-attributes` example](https://docs.aws.amazon.com/sns/latest/dg/example_sns_GetTopicAttributes_section.html)
+prints, its version, ids, principal and actions in its order, naming the topic as its `Resource` and
+the account that owns it under `AWS:SourceOwner`. The example prints a 13-digit value there; the
+[EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html) and
+[Developer Tools console](https://docs.aws.amazon.com/dtconsole/latest/userguide/set-up-sns.html) guides
+print the same statement with the topic owner's account under that key. `sns-default-topic-policy.json`
+holds the policy, generated from those pages (`make sns-default-topic-policy-sync`).
 A policy may only grant SNS's own actions: `AddPermission`, and a `Policy` set through
 `SetTopicAttributes` or `CreateTopic`, answer `InvalidParameter` ("Policy statement action out of
 service scope!") for an `sns:` action SNS does not have, such as `sns:PublishBatch`, which AWS
