@@ -56,6 +56,13 @@ class NativeDynamoDbTableServiceTest {
     private static final String ACCOUNT = "000000000000";
     private static final String STREAM_NAME = "orders";
     private static final String STREAM_ARN = "arn:aws:kinesis:us-east-1:000000000000:stream/" + STREAM_NAME;
+    private static final String DESTINATION_STATE = "Table is not in a valid state to enable Kinesis Streaming Destination: ";
+    private static final String ENABLE_REFUSED = DESTINATION_STATE
+            + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation.";
+    private static final String DISABLE_REFUSED = DESTINATION_STATE
+            + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation.";
+    private static final String NO_DESTINATION_REFUSED = DESTINATION_STATE
+            + "No streaming destination with streamArn: " + STREAM_ARN + " found for table with tableName: " + TABLE;
     private static final TableSettings NO_SETTINGS =
             new TableSettings(null, null, null, null, null, null, null, null, null);
     private static final String BOGUS_SSE_TYPE_MESSAGE = "1 validation error detected: Value 'BOGUS' at "
@@ -368,8 +375,7 @@ class NativeDynamoDbTableServiceTest {
 
         assertValidationFailure(() -> tableService.enableKinesisStreamingDestination(
                 TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION),
-                "Table is not in a valid state to enable Kinesis Streaming Destination: "
-                        + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation.");
+                ENABLE_REFUSED);
 
         NativeDynamoDbTableService.KinesisDestination afterDisable =
                 tableService.disableKinesisStreamingDestination(TABLE, STREAM_ARN, REGION);
@@ -385,8 +391,7 @@ class NativeDynamoDbTableServiceTest {
         verify(forwarder).onDestinationDisabled(ACCOUNT, REGION, TABLE, STREAM_ARN);
 
         assertValidationFailure(() -> tableService.disableKinesisStreamingDestination(TABLE, STREAM_ARN, REGION),
-                "Table is not in a valid state to enable Kinesis Streaming Destination: "
-                        + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation.");
+                DISABLE_REFUSED);
 
         tableService.enableKinesisStreamingDestination(
                 TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION);
@@ -431,9 +436,7 @@ class NativeDynamoDbTableServiceTest {
 
         assertValidationFailure(() -> tableService.updateKinesisStreamingDestination(
                 TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MICROSECOND, REGION),
-                "Table is not in a valid state to enable Kinesis Streaming Destination: "
-                        + "No streaming destination with streamArn: " + STREAM_ARN
-                        + " found for table with tableName: " + TABLE);
+                NO_DESTINATION_REFUSED);
 
         tableService.enableKinesisStreamingDestination(
                 TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION);
@@ -441,7 +444,7 @@ class NativeDynamoDbTableServiceTest {
 
         assertValidationFailure(() -> tableService.updateKinesisStreamingDestination(
                 TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MICROSECOND, REGION),
-                "Table is not in a valid state to enable Kinesis Streaming Destination: "
+                DESTINATION_STATE
                         + "Kinesis streaming is not in ACTIVE state. Updates are only allowed in ACTIVE state. TableName: "
                         + TABLE + ", kdsArn: " + STREAM_ARN);
         assertEquals(KinesisStreamingDestination.PRECISION_MILLISECOND,
@@ -472,8 +475,7 @@ class NativeDynamoDbTableServiceTest {
                 () -> tableService.disableKinesisStreamingDestination(TABLE, STREAM_ARN, REGION));
 
         assertEquals("ValidationException", ex.getErrorCode());
-        assertEquals("Table is not in a valid state to enable Kinesis Streaming Destination: "
-                + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation.", ex.getMessage());
+        assertEquals(DISABLE_REFUSED, ex.getMessage());
         verifyNoInteractions(forwarder);
     }
 
@@ -487,8 +489,7 @@ class NativeDynamoDbTableServiceTest {
 
         assertValidationFailure(() -> tableService.enableKinesisStreamingDestination(
                 TABLE, STREAM_ARN, KinesisStreamingDestination.PRECISION_MILLISECOND, REGION),
-                "Table is not in a valid state to enable Kinesis Streaming Destination: "
-                        + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation.");
+                ENABLE_REFUSED);
     }
 
     @Test
@@ -497,8 +498,6 @@ class NativeDynamoDbTableServiceTest {
 
         assertValidationFailure(() -> tableService.updateKinesisStreamingDestination(
                 created.getTableArn(), STREAM_ARN, KinesisStreamingDestination.PRECISION_MICROSECOND, REGION),
-                "Table is not in a valid state to enable Kinesis Streaming Destination: "
-                        + "No streaming destination with streamArn: " + STREAM_ARN
-                        + " found for table with tableName: " + TABLE);
+                NO_DESTINATION_REFUSED);
     }
 }
