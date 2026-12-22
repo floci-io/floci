@@ -1694,12 +1694,13 @@ Validation mirrors AWS: values outside 2–1000 are rejected with
 source (Kinesis / DynamoDB Streams) is also rejected. Those services
 use `ParallelizationFactor` instead, which is a separate field.
 
-!!! note "Enforcement status"
-    The configured `MaximumConcurrency` is persisted and returned on the
-    wire, but the SQS poller does not yet cap concurrent invocations at
-    this value (the poller today serializes invocations per ESM to one
-    at a time regardless). Real parallel dispatch capped by
-    `MaximumConcurrency` is tracked as a follow-up.
+An SQS mapping runs up to `MaximumConcurrency` invocations at once. On a FIFO queue a message group
+is still delivered one batch at a time, so the number of groups can keep it lower, as on AWS.
+
+!!! note "Differences from AWS"
+    A mapping with no `MaximumConcurrency` invokes one batch at a time, where AWS starts at five
+    concurrent batches and scales up. Each poll interval (`poll-interval-ms`, one second by default)
+    starts at most `MaximumConcurrency` batches.
 
 ### ParallelizationFactor (Kinesis and DynamoDB Streams only)
 

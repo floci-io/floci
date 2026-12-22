@@ -1,12 +1,14 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.model.ScalingConfig;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
@@ -30,6 +32,9 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -41,9 +46,12 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -566,6 +574,138 @@ class SqsEventSourcePollerTest {
             throw new AssertionError("interrupted while waiting for the poll", ie);
         } catch (ExecutionException | TimeoutException e) {
             throw new AssertionError("poll did not complete", e);
+        }
+    }
+
+    @Test
+    void maximumConcurrencyCapsTheInvocationsOneMappingRunsAtOnce() throws Exception {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esm();
+        esm.setScalingConfig(new ScalingConfig(2));
+        stubQueue(esm, "m1", "m2", "m3", "m4");
+        BlockingInvocations invocations = new BlockingInvocations(fn);
+        poller.startPolling(esm);
+
+        Future<?> firstTick = poller.pollAndInvoke(esm);
+        invocations.awaitStarted(2);
+        // Both slots are taken, so a later tick leaves the other messages on the queue.
+        awaitPoll(poller.pollAndInvoke(esm));
+        assertEquals(2, invocations.started.get());
+        verify(sqsService, times(2)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+
+        invocations.release.countDown();
+        awaitPoll(firstTick);
+        verify(sqsService, timeout(5000)).deleteMessage(esm.getQueueUrl(), "rh-m1", "us-east-1");
+        verify(sqsService, timeout(5000)).deleteMessage(esm.getQueueUrl(), "rh-m2", "us-east-1");
+
+        pollUntilStarted(esm, invocations, 4);
+        verify(sqsService, timeout(5000)).deleteMessage(esm.getQueueUrl(), "rh-m4", "us-east-1");
+        assertEquals(2, invocations.mostAtOnce.get());
+    }
+
+    @Test
+    void aMappingWithoutMaximumConcurrencyInvokesOneBatchAtATime() throws Exception {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esm();
+        stubQueue(esm, "m1", "m2");
+        BlockingInvocations invocations = new BlockingInvocations(fn);
+        poller.startPolling(esm);
+
+        Future<?> firstTick = poller.pollAndInvoke(esm);
+        invocations.awaitStarted(1);
+        awaitPoll(poller.pollAndInvoke(esm));
+        assertEquals(1, invocations.started.get());
+
+        invocations.release.countDown();
+        awaitPoll(firstTick);
+        pollUntilStarted(esm, invocations, 2);
+        assertEquals(1, invocations.mostAtOnce.get());
+    }
+
+    @Test
+    void oneTickInvokesNoMoreBatchesThanMaximumConcurrency() {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esm();
+        esm.setScalingConfig(new ScalingConfig(2));
+        stubQueue(esm, "m1", "m2", "m3", "m4");
+        // A throttled invocation ends at once. Were its slot refilled in the same tick, the whole
+        // queue would be received, and counted towards maxReceiveCount, without being processed.
+        when(executorService.invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenThrow(new AwsException("TooManyRequestsException", "Rate Exceeded.", 429));
+        poller.startPolling(esm);
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(sqsService, after(300).times(2)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+    }
+
+    @Test
+    void aMappingStoppedDuringATickReceivesNoFurtherBatch() {
+        stubThrowFn();
+        EventSourceMapping esm = esm();
+        esm.setScalingConfig(new ScalingConfig(5));
+        when(sqsService.receiveMessage(eq(esm.getQueueUrl()), anyInt(), anyInt(), anyInt(), eq("us-east-1")))
+                .thenAnswer(inv -> {
+                    poller.stopPolling(esm.getUuid());
+                    return List.of(message("m1"));
+                });
+        when(executorService.invoke(any(LambdaFunction.class), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult());
+        poller.startPolling(esm);
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(sqsService, after(300).times(1)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m1", "us-east-1");
+    }
+
+    /** Hands out one message per receive, then nothing, as a queue with a batch size of 1 does. */
+    private void stubQueue(EventSourceMapping esm, String... messageIds) {
+        Queue<String> queue = new ConcurrentLinkedQueue<>(List.of(messageIds));
+        when(sqsService.receiveMessage(eq(esm.getQueueUrl()), anyInt(), anyInt(), anyInt(), eq("us-east-1")))
+                .thenAnswer(inv -> {
+                    String id = queue.poll();
+                    return id == null ? List.of() : List.of(message(id));
+                });
+    }
+
+    private void pollUntilStarted(EventSourceMapping esm, BlockingInvocations invocations, int count)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (invocations.started.get() < count && System.nanoTime() < deadline) {
+            awaitPoll(poller.pollAndInvoke(esm));
+            Thread.sleep(10);
+        }
+        assertEquals(count, invocations.started.get());
+    }
+
+    /** Invocations that run until released, with the most that ever ran at once. */
+    private final class BlockingInvocations {
+        private final AtomicInteger started = new AtomicInteger();
+        private final AtomicInteger running = new AtomicInteger();
+        private final AtomicInteger mostAtOnce = new AtomicInteger();
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        private BlockingInvocations(LambdaFunction fn) {
+            when(executorService.invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                    .thenAnswer(inv -> {
+                        mostAtOnce.accumulateAndGet(running.incrementAndGet(), Math::max);
+                        started.incrementAndGet();
+                        try {
+                            assertTrue(release.await(5, TimeUnit.SECONDS), "the test never released the invocation");
+                            return new InvokeResult();
+                        } finally {
+                            running.decrementAndGet();
+                        }
+                    });
+        }
+
+        private void awaitStarted(int count) throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (started.get() < count && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(count, started.get());
         }
     }
 
