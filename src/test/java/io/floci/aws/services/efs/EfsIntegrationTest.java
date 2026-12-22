@@ -467,4 +467,16 @@ class EfsIntegrationTest {
             .statusCode(200)
             .body("MountTargets", hasSize(0));
     }
+
+    @Test
+    @Order(41)
+    void describeFileSystemsWithAnUnusedCreationTokenReturnsNone() {
+        given()
+            .queryParam("CreationToken", "no-file-system-has-this-token")
+        .when()
+            .get("/2015-02-01/file-systems")
+        .then()
+            .statusCode(200)
+            .body("FileSystems", hasSize(0));
+    }
 }
