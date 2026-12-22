@@ -1,5 +1,7 @@
 package io.floci.aws.services.bedrockruntime;
 
+import io.floci.aws.services.bedrockruntime.backend.GuardContentBlocks;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -162,7 +164,7 @@ final class BedrockTokenCounter {
             return estimateTextTokens(block.path("text").asString(""));
         }
         if (block.hasNonNull("guardContent")) {
-            JsonNode guardText = block.path("guardContent").path("text").path("text");
+            JsonNode guardText = GuardContentBlocks.guardedText(block);
             if (guardText.isString()) {
                 return estimateTextTokens(guardText.asString(""));
             }

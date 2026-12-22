@@ -263,6 +263,11 @@ final class BedrockOpenAiTranslator {
             return JsonNodes.asText(guarded);
         }
         if (block.has("text")) {
+            for (String member : block.propertyNames()) {
+                if (!"text".equals(member)) {
+                    throw invalid("The proxy cannot translate " + member + " content blocks.");
+                }
+            }
             return JsonNodes.asText(block.path("text"), null);
         }
         if (block.has("guardContent")) {

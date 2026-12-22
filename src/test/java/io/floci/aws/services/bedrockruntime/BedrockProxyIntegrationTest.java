@@ -384,6 +384,7 @@ class BedrockProxyIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {
         "{\"document\":{\"format\":\"txt\",\"name\":\"notes\",\"source\":{\"bytes\":\"aGVsbG8=\"}}}|document",
+        "{\"text\":\"also\",\"document\":{\"format\":\"txt\",\"name\":\"notes\",\"source\":{\"bytes\":\"aGVsbG8=\"}}}|document",
         "{\"video\":{\"format\":\"mp4\",\"source\":{\"bytes\":\"AQID\"}}}|video",
         "{\"audio\":{\"format\":\"mp3\",\"source\":{\"bytes\":\"AQID\"}}}|audio",
         "{\"searchResult\":{\"source\":\"https://example.com\",\"title\":\"result\",\"content\":[{\"text\":\"result\"}]}}|searchResult",
