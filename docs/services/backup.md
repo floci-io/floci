@@ -110,6 +110,10 @@ that allows another account any action lets that account call it. See
 | `TagResource` | `POST` | `/tags/{resourceArn}` | Add tags to a vault, backup plan, framework or report plan |
 | `UntagResource` | `POST` | `/untag/{resourceArn}` | Remove tags from a vault, backup plan, framework or report plan |
 
+A successful `TagResource` or `UntagResource` answers `200` with an empty body on every Backup
+resource, as AWS was probed to. AWS also sends `Content-Type: application/json` with that empty
+body; Floci sends none, which the SDKs do not read.
+
 #### Tag request checks
 
 `TagResource` and `UntagResource` check the request the same way on a vault, a backup plan, a

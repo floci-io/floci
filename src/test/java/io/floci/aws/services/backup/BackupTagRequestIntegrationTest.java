@@ -94,14 +94,18 @@ class BackupTagRequestIntegrationTest {
                 .map(row -> Arguments.of(kind, row[0], row[1], row[2], row[3], row[4])));
     }
 
-    /** A well-formed request is still accepted on each kind, so the checks above refuse only what AWS refuses. */
+    /**
+     * A well-formed request is still accepted on each kind, so the checks above refuse only what AWS refuses, and
+     * answers 200 with an empty body, as AWS answered both on each kind (probed).
+     */
     @ParameterizedTest
     @MethodSource("kinds")
     void aWellFormedTaggingRequestIsStillAccepted(String kind) {
         String arn = create(kind);
-        request().body("{\"Tags\":{\"env\":\"dev\"}}").post("/tags/" + arn).then().statusCode(204);
-        request().body("{\"TagKeyList\":[\"team\"]}").post("/untag/" + arn).then().statusCode(
-                kind.equals("vault") || kind.equals("plan") ? 204 : 200).body(emptyString());
+        request().body("{\"Tags\":{\"env\":\"dev\"}}").post("/tags/" + arn).then()
+                .statusCode(200).header("Content-Length", "0").body(emptyString());
+        request().body("{\"TagKeyList\":[\"team\"]}").post("/untag/" + arn).then()
+                .statusCode(200).header("Content-Length", "0").body(emptyString());
         request().get("/tags/" + arn + "/").then().statusCode(200).body("Tags", equalTo(Map.of("env", "dev")));
     }
 
