@@ -610,6 +610,39 @@ class CloudTrailIntegrationTest {
                 .body(containsString("CloudTrailARNInvalidException"));
     }
 
+    @Test
+    void aRecursiveLoggingThatIsNoBooleanIsRefusedBeforeTheTrailIsStored() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String trailName = "recursive-" + suffix;
+        String destBucket = "recursive-logs-" + suffix;
+        createBucket(destBucket);
+
+        invokeCloudTrail("CreateTrail", String.format("""
+                {"Name":"%s","S3BucketName":"%s","RecursiveLogging":"maybe"}
+                """, trailName, destBucket))
+            .then().statusCode(400)
+                .body(containsString("SerializationException"));
+        invokeCloudTrail("GetTrail", String.format("{\"Name\":\"%s\"}", trailName))
+            .then().statusCode(400)
+                .body(containsString("TrailNotFoundException"));
+
+        invokeCloudTrail("CreateTrail", String.format("""
+                {"Name":"%s","S3BucketName":"%s"}
+                """, trailName, destBucket))
+            .then().statusCode(200);
+        invokeCloudTrail("UpdateTrail", String.format("""
+                {"Name":"%s","EnableLogFileValidation":true,"RecursiveLogging":[false]}
+                """, trailName))
+            .then().statusCode(400)
+                .body(containsString("SerializationException"));
+        invokeCloudTrail("GetTrail", String.format("{\"Name\":\"%s\"}", trailName))
+            .then().statusCode(200)
+                .body("Trail.LogFileValidationEnabled", equalTo(false))
+                .body("Trail.RecursiveLogging", equalTo(true));
+        invokeCloudTrail("DeleteTrail", String.format("{\"Name\":\"%s\"}", trailName))
+            .then().statusCode(200);
+    }
+
     // --- Helpers ---
 
     /**

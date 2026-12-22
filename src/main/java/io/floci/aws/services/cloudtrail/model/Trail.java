@@ -51,11 +51,4 @@ public record Trail(
                 homeRegion, logFileValidationEnabled, hasCustomEventSelectors, hasInsightSelectors,
                 isOrganizationTrail, null, null, null);
     }
-
-    /** This trail with {@code recursiveLogging} set. */
-    public Trail withRecursiveLogging(boolean enabled) {
-        return new Trail(name, trailArn, s3BucketName, s3KeyPrefix, snsTopicArn, includeGlobalServiceEvents,
-                isMultiRegionTrail, homeRegion, logFileValidationEnabled, hasCustomEventSelectors, hasInsightSelectors,
-                isOrganizationTrail, kmsKeyId, cloudWatchLogsLogGroupArn, cloudWatchLogsRoleArn, enabled);
-    }
 }
