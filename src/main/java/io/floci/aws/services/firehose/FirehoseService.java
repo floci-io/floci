@@ -12,6 +12,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.BufferingHints;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.ProcessingConfiguration;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.Executor;
@@ -81,6 +83,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
 
     private final AccountAwareStorageBackend<DeliveryStreamDescription> streamStore;
     private final Map<String, List<byte[]>> buffers = new ConcurrentHashMap<>();
+    private final Map<String, HttpBatch> httpBatches = new ConcurrentHashMap<>();
     private final Map<String, Instant> bufferSince = new ConcurrentHashMap<>();
     // One delivery at a time per stream, from taking the buffer to committing or
     // restoring its checkpoint. The buffer monitor alone only makes the snapshot atomic:
@@ -142,6 +145,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private final long tickIntervalSeconds;
     private final int flushRecordCount;
     private final boolean flusherEnabled;
+    private final FirehoseHttpDelivery httpDelivery;
     private final boolean appendRecordNewline;
     private final ScheduledExecutorService flushExecutor;
 
@@ -227,17 +231,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                            FirehoseParquetConverter parquetConverter,
                            FirehoseLambdaTransformer lambdaTransformer) {
         this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
-                lambdaTransformer, null);
-    }
-
-    @Inject
-    public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
-                           RegionResolver regionResolver, Clock clock, EmulatorConfig config,
-                           FirehoseParquetConverter parquetConverter,
-                           FirehoseLambdaTransformer lambdaTransformer,
-                           FirehoseRedshiftDelivery redshiftDelivery) {
-        this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
-                lambdaTransformer, redshiftDelivery, null);
+                lambdaTransformer, null, null, null);
     }
 
     public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
@@ -246,6 +240,28 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                            FirehoseLambdaTransformer lambdaTransformer,
                            FirehoseRedshiftDelivery redshiftDelivery,
                            Executor redshiftDeliveryExecutor) {
+        this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
+                lambdaTransformer, redshiftDelivery, redshiftDeliveryExecutor, null);
+    }
+
+    @Inject
+    public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
+                           RegionResolver regionResolver, Clock clock, EmulatorConfig config,
+                           FirehoseParquetConverter parquetConverter,
+                           FirehoseLambdaTransformer lambdaTransformer,
+                           FirehoseRedshiftDelivery redshiftDelivery,
+                           FirehoseHttpDelivery httpDelivery) {
+        this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
+                lambdaTransformer, redshiftDelivery, null, httpDelivery);
+    }
+
+    private FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
+                           RegionResolver regionResolver, Clock clock, EmulatorConfig config,
+                           FirehoseParquetConverter parquetConverter,
+                           FirehoseLambdaTransformer lambdaTransformer,
+                           FirehoseRedshiftDelivery redshiftDelivery,
+                           Executor redshiftDeliveryExecutor, FirehoseHttpDelivery httpDelivery) {
+        this.httpDelivery = httpDelivery;
         this.redshiftDelivery = redshiftDelivery;
         this.redshiftDeliveryExecutor = redshiftDeliveryExecutor != null
                 ? redshiftDeliveryExecutor
@@ -352,14 +368,24 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    private static int bufferingIntervalSeconds(DeliveryStreamDescription stream) {
-        S3Destination s3 = stream.s3Destination();
-        // describeDeliveryStream already applied defaults, so hints only miss
-        // when the stream has no S3 destination at all (default-bucket delivery).
-        if (s3 == null || s3.getBufferingHints() == null || s3.getBufferingHints().getIntervalInSeconds() == null) {
-            return DEFAULT_BUFFERING_INTERVAL_SECONDS;
+    private static HttpEndpointDestination httpDestination(DeliveryStreamDescription stream) {
+        return stream.getDestinations() == null || stream.getDestinations().isEmpty() ? null
+                : stream.getDestinations().getFirst().getHttpEndpointDestinationDescription();
+    }
+
+    private static BufferingHints bufferingHints(DeliveryStreamDescription stream) {
+        HttpEndpointDestination http = httpDestination(stream);
+        if (http != null) {
+            return http.getBufferingHints();
         }
-        return s3.getBufferingHints().getIntervalInSeconds();
+        S3Destination s3 = stream.s3Destination();
+        return s3 == null ? null : s3.getBufferingHints();
+    }
+
+    private static int bufferingIntervalSeconds(DeliveryStreamDescription stream) {
+        BufferingHints hints = bufferingHints(stream);
+        return hints == null || hints.getIntervalInSeconds() == null
+                ? DEFAULT_BUFFERING_INTERVAL_SECONDS : hints.getIntervalInSeconds();
     }
 
     public String createDeliveryStream(String name, S3Destination s3Config) {
@@ -1128,6 +1154,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         // reached the bucket after DeleteDeliveryStream completed.
         buffers.remove(streamKey);
         bufferSince.remove(streamKey);
+        httpBatches.remove(streamKey);
         redshiftPending.remove(streamKey);
         activeRedshiftDrains.remove(streamKey);
         pendingSourceIterators.remove(streamKey);
@@ -1321,10 +1348,9 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     }
 
     private static long bufferingSizeLimitBytes(DeliveryStreamDescription stream) {
-        S3Destination s3 = stream.s3Destination();
-        int sizeInMBs = (s3 == null || s3.getBufferingHints() == null || s3.getBufferingHints().getSizeInMBs() == null)
-                ? DEFAULT_BUFFERING_SIZE_MBS
-                : s3.getBufferingHints().getSizeInMBs();
+        BufferingHints hints = bufferingHints(stream);
+        int sizeInMBs = hints == null || hints.getSizeInMBs() == null
+                ? DEFAULT_BUFFERING_SIZE_MBS : hints.getSizeInMBs();
         return sizeInMBs * 1024L * 1024L;
     }
 
@@ -1380,6 +1406,17 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private void deliverBuffer(String streamName, DeliveryStreamDescription stream,
                                List<byte[]> toFlush, Instant since, Map<String, String> checkpoint) {
         try {
+            HttpEndpointDestination http = httpDestination(stream);
+            if (http != null) {
+                // A failed flush restores the whole batch. Appended records make it a new request.
+                HttpBatch batch = httpBatches.compute(streamName, (key, previous) ->
+                        previous != null && previous.count() == toFlush.size() ? previous
+                                : new HttpBatch(UUID.randomUUID().toString(), toFlush.size()));
+                httpDelivery.deliver(http, stream.getDeliveryStreamARN(), toFlush, clock.instant(), batch.id());
+                httpBatches.remove(streamName, batch);
+                commitSourceIterators(streamName, checkpoint);
+                return;
+            }
             String bucket = resolveBucket(stream);
             S3Destination s3 = stream.s3Destination();
             List<byte[]> records = toFlush;
@@ -1449,6 +1486,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             restoreFailedFlush(streamName, toFlush, since, checkpoint);
         }
     }
+
+    private record HttpBatch(String id, int count) {}
 
     private record Partition(Map<String, String> partitionKeys, List<byte[]> records) {}
 
