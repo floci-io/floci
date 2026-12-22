@@ -270,7 +270,12 @@ public class SidecarContainersProfile implements QuarkusTestProfile {
     }
 
     private static boolean isDockerAvailable() {
-        return run("docker", "version", "--format", "{{.Server.Version}}");
+        try {
+            return DockerAvailability.isAvailable();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     private static boolean imageUsable(String image) {
