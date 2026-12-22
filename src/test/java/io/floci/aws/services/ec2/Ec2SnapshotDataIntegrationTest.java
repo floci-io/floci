@@ -1,0 +1,723 @@
+package io.floci.aws.services.ec2;
+
+import io.floci.aws.services.ec2.model.Snapshot;
+import io.floci.aws.services.ec2.model.Volume;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.Ec2Requests;
+import io.quarkus.test.InjectMock;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Ec2Exception;
+import software.amazon.awssdk.services.ec2.model.Instance;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Snapshots that hold their volume's data, with volume block devices on: the copies into a snapshot and back run in
+ * the background, and the states, refusals and deletions around them. The block device manager is mocked, so this
+ * covers what EC2 asks of it; Ec2VolumeBlockDeviceManagerTest runs its scripts and the Docker nightly test moves real
+ * data.
+ */
+@QuarkusTest
+class Ec2SnapshotDataIntegrationTest {
+
+    private static final AtomicLong ACCOUNTS = new AtomicLong(882200000000L);
+    private static final String REGION = "us-east-1";
+    private static final Region COPY_REGION = Region.US_WEST_2;
+
+    @InjectMock
+    Ec2VolumeBlockDeviceManager blockDevices;
+
+    @Inject
+    Ec2Service ec2Service;
+
+    @BeforeEach
+    void blockDevicesOn() {
+        when(blockDevices.isAvailable()).thenReturn(true);
+        when(blockDevices.copiesSnapshotData()).thenReturn(true);
+        when(blockDevices.snapshotVolume(anyString(), any(), anyString(), anyInt())).thenReturn(true);
+        when(blockDevices.restoreVolume(anyString(), anyString(), anyInt(), anyBoolean())).thenReturn(true);
+        when(blockDevices.copySnapshotData(anyString(), anyString(), anyInt())).thenReturn(true);
+        when(blockDevices.deleteSnapshotData(anyString())).thenReturn(true);
+        when(blockDevices.deleteVolume(anyString())).thenReturn(true);
+        when(blockDevices.resizeVolume(anyString(), anyInt())).thenReturn(true);
+    }
+
+    @Test
+    void aSnapshotIsPendingUntilItsVolumesDataIsCopied() throws Exception {
+        CountDownLatch copying = holdSnapshotCopies();
+        try (Ec2Client ec2 = client()) {
+            String volumeId = createVolume(ec2, 2);
+            String snapshotId;
+            try {
+                snapshotId = ec2.createSnapshot(r -> r.volumeId(volumeId)).snapshotId();
+                software.amazon.awssdk.services.ec2.model.Snapshot pending = describeSnapshot(ec2, snapshotId);
+                assertEquals("pending", pending.stateAsString());
+                assertEquals("0%", pending.progress());
+            } finally {
+                copying.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+
+            software.amazon.awssdk.services.ec2.model.Snapshot completed = describeSnapshot(ec2, snapshotId);
+            assertEquals("completed", completed.stateAsString());
+            assertEquals("100%", completed.progress());
+            verify(blockDevices).pinForSnapshot(volumeId, null, snapshotId);
+            verify(blockDevices).snapshotVolume(volumeId, null, snapshotId, 2);
+        }
+    }
+
+    @Test
+    void aSnapshotTakenWithAHelperWithoutZstdHoldsNoData() throws Exception {
+        when(blockDevices.copiesSnapshotData()).thenReturn(false);
+        try (Ec2Client ec2 = client()) {
+            String volumeId = createVolume(ec2, 1);
+            String snapshotId = ec2.createSnapshot(r -> r.volumeId(volumeId)).snapshotId();
+
+            assertEquals("completed", describeSnapshot(ec2, snapshotId).stateAsString());
+            String restoredId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId))
+                    .volumeId();
+            assertEquals("available", ec2.describeVolumes(r -> r.volumeIds(restoredId)).volumes().getFirst()
+                    .stateAsString());
+            verify(blockDevices, never()).pinForSnapshot(anyString(), any(), anyString());
+            verify(blockDevices, never()).snapshotVolume(anyString(), any(), anyString(), anyInt());
+            verify(blockDevices, never()).restoreVolume(anyString(), anyString(), anyInt(), anyBoolean());
+        }
+    }
+
+    @Test
+    void aSnapshotWhoseCopyFailsIsInErrorWithTheReason() throws Exception {
+        when(blockDevices.snapshotVolume(anyString(), any(), anyString(), anyInt())).thenReturn(false);
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = ec2.createSnapshot(r -> r.volumeId(createVolume(ec2, 1))).snapshotId();
+            ec2Service.awaitEbsDataCopies();
+
+            software.amazon.awssdk.services.ec2.model.Snapshot failed = describeSnapshot(ec2, snapshotId);
+            assertEquals("error", failed.stateAsString());
+            assertEquals("Floci could not copy the volume's data into the snapshot", failed.stateMessage());
+        }
+    }
+
+    @Test
+    void aSnapshotDeletedWhileItsCopyRunsHasItsDataDeletedOnceTheCopyEnds() throws Exception {
+        CountDownLatch copying = holdSnapshotCopies();
+        try (Ec2Client ec2 = client()) {
+            String snapshotId;
+            try {
+                snapshotId = ec2.createSnapshot(r -> r.volumeId(createVolume(ec2, 1))).snapshotId();
+                ec2.deleteSnapshot(r -> r.snapshotId(snapshotId));
+                verify(blockDevices).deleteSnapshotData(snapshotId);
+            } finally {
+                copying.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+
+            verify(blockDevices, times(2)).deleteSnapshotData(snapshotId);
+            assertTrue(ec2.describeSnapshots(r -> r.ownerIds("self")).snapshots().stream()
+                    .noneMatch(snapshot -> snapshotId.equals(snapshot.snapshotId())));
+        }
+    }
+
+    @Test
+    void aSnapshotOfARootVolumeHoldsNoData() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)).instances().getFirst();
+            try {
+                String rootVolumeId = ec2.describeVolumes(r -> r.filters(f -> f.name("attachment.instance-id")
+                        .values(instance.instanceId()))).volumes().getFirst().volumeId();
+
+                String snapshotId = ec2.createSnapshot(r -> r.volumeId(rootVolumeId)).snapshotId();
+                ec2Service.awaitEbsDataCopies();
+
+                assertEquals("completed", describeSnapshot(ec2, snapshotId).stateAsString());
+                verify(blockDevices, never()).snapshotVolume(eq(rootVolumeId), any(), anyString(), anyInt());
+            } finally {
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
+            }
+        }
+    }
+
+    @Test
+    void aSnapshotOfALaunchVolumeYetToGetItsDataCopiesTheSnapshotTheVolumeIsMadeFrom() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String sourceId = completedSnapshot(ec2, 1);
+            Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)
+                    .blockDeviceMappings(m -> m.deviceName("/dev/sdf").ebs(ebs -> ebs.snapshotId(sourceId))))
+                    .instances().getFirst();
+            try {
+                String volumeId = ec2.describeVolumes(r -> r.filters(f -> f.name("attachment.device")
+                        .values("/dev/sdf"), f -> f.name("attachment.instance-id").values(instance.instanceId())))
+                        .volumes().getFirst().volumeId();
+                verify(blockDevices).pinForRestores(Map.of(volumeId, sourceId));
+
+                String snapshotId = ec2.createSnapshot(r -> r.volumeId(volumeId)).snapshotId();
+                ec2Service.awaitEbsDataCopies();
+
+                verify(blockDevices).pinForSnapshot(volumeId, sourceId, snapshotId);
+                verify(blockDevices).snapshotVolume(volumeId, sourceId, snapshotId, 1);
+
+                // Grown once its data is in, not now: a file made now would keep the data out.
+                ec2.modifyVolume(r -> r.volumeId(volumeId).size(2));
+                verify(blockDevices, never()).resizeVolume(eq(volumeId), anyInt());
+            } finally {
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
+            }
+        }
+    }
+
+    @Test
+    void aLaunchVolumeDeletedBeforeItsSnapshotDataWasPinnedLeavesNoPin() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String sourceId = completedSnapshot(ec2, 1);
+            AtomicReference<String> deleted = new AtomicReference<>();
+            // The volume is deleted between the launch storing it and pinning its data.
+            doAnswer(invocation -> {
+                Map<String, String> pins = invocation.getArgument(0);
+                pins.keySet().forEach(volumeId -> {
+                    ec2Service.deleteVolumeForTest(REGION, volumeId);
+                    deleted.set(volumeId);
+                });
+                return null;
+            }).when(blockDevices).pinForRestores(anyMap());
+            Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)
+                    .blockDeviceMappings(m -> m.deviceName("/dev/sdf").ebs(ebs -> ebs.snapshotId(sourceId))))
+                    .instances().getFirst();
+            try {
+                verify(blockDevices).deleteVolume(deleted.get());
+            } finally {
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
+            }
+        }
+    }
+
+    @Test
+    void aLaunchVolumeAttachedElsewhereBeforeItsInstanceFirstStartsGetsItsSnapshotsDataFirst() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String sourceId = completedSnapshot(ec2, 1);
+            Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)
+                    .blockDeviceMappings(m -> m.deviceName("/dev/sdf").ebs(ebs -> ebs.snapshotId(sourceId))))
+                    .instances().getFirst();
+            Instance other = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)).instances().getFirst();
+            try {
+                String volumeId = ec2.describeVolumes(r -> r.filters(f -> f.name("attachment.device")
+                        .values("/dev/sdf"), f -> f.name("attachment.instance-id").values(instance.instanceId())))
+                        .volumes().getFirst().volumeId();
+                ec2.detachVolume(r -> r.volumeId(volumeId));
+                await().atMost(Duration.ofSeconds(10)).until(() -> "available".equals(describeVolume(ec2, volumeId)
+                        .stateAsString()));
+
+                await().atMost(Duration.ofSeconds(30)).until(() -> "running".equals(ec2.describeInstances(r -> r
+                        .instanceIds(other.instanceId())).reservations().getFirst().instances().getFirst()
+                        .state().nameAsString()));
+                ec2.attachVolume(r -> r.volumeId(volumeId).instanceId(other.instanceId()).device("/dev/sdg"));
+
+                verify(blockDevices).restoreVolume(sourceId, volumeId, 1, true);
+                // It holds its own data now: a snapshot of it reads its file, not the snapshot it was made from.
+                String snapshotId = ec2.createSnapshot(r -> r.volumeId(volumeId)).snapshotId();
+                ec2Service.awaitEbsDataCopies();
+                verify(blockDevices).pinForSnapshot(volumeId, null, snapshotId);
+            } finally {
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId(), other.instanceId()));
+            }
+        }
+    }
+
+    @Test
+    void aSnapshotCannotBeDeletedBetweenAVolumeLookingItUpAndPinningItsData() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = completedSnapshot(ec2, 1);
+            AtomicReference<Boolean> deletedBeforeThePin = new AtomicReference<>();
+            CompletableFuture<?>[] delete = new CompletableFuture<?>[1];
+            // A DeleteSnapshot that arrives while the volume is being made waits until the data is pinned.
+            doAnswer(invocation -> {
+                delete[0] = CompletableFuture.runAsync(() -> ec2.deleteSnapshot(r -> r.snapshotId(snapshotId)));
+                try {
+                    delete[0].get(2, TimeUnit.SECONDS);
+                    deletedBeforeThePin.set(true);
+                } catch (TimeoutException waiting) {
+                    deletedBeforeThePin.set(false);
+                }
+                return null;
+            }).when(blockDevices).pinForRestore(eq(snapshotId), anyString());
+
+            String volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId))
+                    .volumeId();
+            delete[0].get(30, TimeUnit.SECONDS);
+            ec2Service.awaitEbsDataCopies();
+
+            assertEquals(false, deletedBeforeThePin.get());
+            verify(blockDevices).pinForRestore(snapshotId, volumeId);
+            assertEquals("available", describeVolume(ec2, volumeId).stateAsString());
+            assertTrue(ec2.describeSnapshots(r -> r.ownerIds("self")).snapshots().stream()
+                    .noneMatch(snapshot -> snapshotId.equals(snapshot.snapshotId())));
+        }
+    }
+
+    @Test
+    void aLaunchVolumeWhoseCopyTheShutdownCutShortGetsItsDataAfterTheRestart() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String sourceId = completedSnapshot(ec2, 1);
+            // The shutdown removes the helper while the copy runs, so the copy fails.
+            when(blockDevices.restoreVolume(anyString(), anyString(), anyInt(), eq(true))).thenAnswer(invocation -> {
+                ec2Service.beginShutdown();
+                return false;
+            });
+            Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)
+                    .blockDeviceMappings(m -> m.deviceName("/dev/sdf").ebs(ebs -> ebs.snapshotId(sourceId))))
+                    .instances().getFirst();
+            String volumeId = ec2.describeVolumes(r -> r.filters(f -> f.name("attachment.device")
+                    .values("/dev/sdf"), f -> f.name("attachment.instance-id").values(instance.instanceId())))
+                    .volumes().getFirst().volumeId();
+            try {
+                ec2Service.restoreLaunchVolumeDataForTest(lastAccount(), REGION, volumeId);
+            } finally {
+                ec2Service.endShutdownForTest();
+            }
+            try {
+                verify(blockDevices, never()).resizeVolume(eq(volumeId), anyInt());
+                when(blockDevices.restoreVolume(anyString(), anyString(), anyInt(), eq(true))).thenReturn(true);
+                ec2Service.restoreLaunchVolumeDataForTest(lastAccount(), REGION, volumeId);
+
+                verify(blockDevices, times(2)).restoreVolume(sourceId, volumeId, 1, true);
+            } finally {
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
+            }
+        }
+    }
+
+    @Test
+    void aLaunchVolumeGrownBeforeItsCopyFailedIsStillGrown() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String sourceId = completedSnapshot(ec2, 1);
+            when(blockDevices.restoreVolume(anyString(), anyString(), anyInt(), eq(true))).thenReturn(false);
+            Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)
+                    .blockDeviceMappings(m -> m.deviceName("/dev/sdf").ebs(ebs -> ebs.snapshotId(sourceId))))
+                    .instances().getFirst();
+            try {
+                String volumeId = ec2.describeVolumes(r -> r.filters(f -> f.name("attachment.device")
+                        .values("/dev/sdf"), f -> f.name("attachment.instance-id").values(instance.instanceId())))
+                        .volumes().getFirst().volumeId();
+                ec2.modifyVolume(r -> r.volumeId(volumeId).size(3));
+                verify(blockDevices, never()).resizeVolume(eq(volumeId), anyInt());
+
+                ec2Service.restoreLaunchVolumeDataForTest(lastAccount(), REGION, volumeId);
+
+                verify(blockDevices).restoreVolume(sourceId, volumeId, 3, true);
+                verify(blockDevices).resizeVolume(volumeId, 3);
+            } finally {
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
+            }
+        }
+    }
+
+    @Test
+    void aVolumeFromASnapshotIsCreatingUntilTheSnapshotsDataIsCopiedIntoIt() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = completedSnapshot(ec2, 2);
+            CountDownLatch restoring = holdRestores();
+            String volumeId;
+            try {
+                volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId).size(3))
+                        .volumeId();
+                assertEquals("creating", describeVolume(ec2, volumeId).stateAsString());
+            } finally {
+                restoring.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+
+            assertEquals("available", describeVolume(ec2, volumeId).stateAsString());
+            verify(blockDevices).pinForRestore(snapshotId, volumeId);
+            verify(blockDevices).restoreVolume(snapshotId, volumeId, 3, false);
+            verify(blockDevices, never()).createVolume(eq(volumeId), anyInt());
+        }
+    }
+
+    @Test
+    void aVolumeStillCreatingIsAttachedOnceItsDataIsCopied() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            Instance instance = ec2.runInstances(r -> r.imageId("ami-1234567890abcdef0").instanceType("t3.micro")
+                    .minCount(1).maxCount(1)).instances().getFirst();
+            String snapshotId = completedSnapshot(ec2, 1);
+            CountDownLatch restoring = holdRestores();
+            try {
+                await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals("running",
+                        ec2.describeInstances(r -> r.instanceIds(instance.instanceId())).reservations().getFirst()
+                                .instances().getFirst().state().nameAsString()));
+                String volumeId = ec2.createVolume(r -> r.availabilityZone(instance.placement().availabilityZone())
+                        .snapshotId(snapshotId)).volumeId();
+
+                // Accepted, a dry run as well (measured); the device is made only once the data is in.
+                Ec2Exception dryRun = assertThrows(Ec2Exception.class, () -> ec2.attachVolume(r -> r.dryRun(true)
+                        .volumeId(volumeId).instanceId(instance.instanceId()).device("/dev/xvdf")));
+                assertEquals("DryRunOperation", dryRun.awsErrorDetails().errorCode());
+                CompletableFuture<String> attach = CompletableFuture.supplyAsync(() -> ec2.attachVolume(r -> r
+                        .volumeId(volumeId).instanceId(instance.instanceId()).device("/dev/xvdf")).stateAsString());
+                assertThrows(TimeoutException.class, () -> attach.get(1, TimeUnit.SECONDS));
+                verify(blockDevices, never()).attachVolume(any(), any(), anyString());
+                restoring.countDown();
+
+                assertEquals("attaching", attach.get(30, TimeUnit.SECONDS));
+                InOrder order = inOrder(blockDevices);
+                order.verify(blockDevices).restoreVolume(snapshotId, volumeId, 1, false);
+                order.verify(blockDevices).attachVolume(any(), any(), eq("/dev/xvdf"));
+                assertEquals("in-use", describeVolume(ec2, volumeId).stateAsString());
+            } finally {
+                restoring.countDown();
+                ec2Service.awaitEbsDataCopies();
+                ec2.terminateInstances(r -> r.instanceIds(instance.instanceId()));
+            }
+        }
+    }
+
+    @Test
+    void aSnapshotOfAVolumeStillCreatingTakesTheDataOfTheSnapshotItIsMadeFrom() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String sourceId = completedSnapshot(ec2, 1);
+            CountDownLatch restoring = holdRestores();
+            String volumeId;
+            String snapshotId;
+            try {
+                volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(sourceId)).volumeId();
+
+                // Accepted, a dry run as well (the dry run measured).
+                Ec2Exception dryRun = assertThrows(Ec2Exception.class,
+                        () -> ec2.createSnapshot(r -> r.dryRun(true).volumeId(volumeId)));
+                assertEquals("DryRunOperation", dryRun.awsErrorDetails().errorCode());
+                snapshotId = ec2.createSnapshot(r -> r.volumeId(volumeId)).snapshotId();
+            } finally {
+                restoring.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+
+            verify(blockDevices).pinForSnapshot(volumeId, sourceId, snapshotId);
+            verify(blockDevices).snapshotVolume(volumeId, sourceId, snapshotId, 1);
+            assertEquals("completed", describeSnapshot(ec2, snapshotId).stateAsString());
+        }
+    }
+
+    @Test
+    void aLaunchFromASnapshotStillPendingIsRefused() throws Exception {
+        CountDownLatch copying = holdSnapshotCopies();
+        try (Ec2Client ec2 = client()) {
+            try {
+                String snapshotId = ec2.createSnapshot(r -> r.volumeId(createVolume(ec2, 1))).snapshotId();
+
+                Ec2Exception refused = assertThrows(Ec2Exception.class, () -> ec2.runInstances(r -> r
+                        .imageId("ami-1234567890abcdef0").instanceType("t3.micro").minCount(1).maxCount(1)
+                        .blockDeviceMappings(m -> m.deviceName("/dev/sdf").ebs(ebs -> ebs.snapshotId(snapshotId)))));
+                assertEquals("IncorrectState", refused.awsErrorDetails().errorCode());
+            } finally {
+                copying.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+        }
+    }
+
+    @Test
+    void aVolumeGrownWhileItWasCreatingIsGrownOnceItsDataIsCopied() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = completedSnapshot(ec2, 1);
+            CountDownLatch restoring = holdRestores();
+            String volumeId;
+            try {
+                volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId)).volumeId();
+                ec2.modifyVolume(r -> r.volumeId(volumeId).size(4));
+            } finally {
+                restoring.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+
+            verify(blockDevices).restoreVolume(snapshotId, volumeId, 1, false);
+            // Once the copy is in, not before: the copy would replace the file.
+            verify(blockDevices, times(1)).resizeVolume(volumeId, 4);
+            assertEquals(4, describeVolume(ec2, volumeId).size());
+        }
+    }
+
+    @Test
+    void aVolumeDeletedWhileItWasCreatingHasItsBackingFileDeletedOnceTheCopyEnds() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = completedSnapshot(ec2, 1);
+            CountDownLatch restoring = holdRestores();
+            String volumeId;
+            try {
+                volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId)).volumeId();
+                ec2.deleteVolume(r -> r.volumeId(volumeId));
+                verify(blockDevices).deleteVolume(volumeId);
+            } finally {
+                restoring.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+
+            verify(blockDevices, times(2)).deleteVolume(volumeId);
+        }
+    }
+
+    @Test
+    void aVolumeFromASnapshotWhoseCopyFailsIsInError() throws Exception {
+        when(blockDevices.restoreVolume(anyString(), anyString(), anyInt(), anyBoolean())).thenReturn(false);
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = completedSnapshot(ec2, 1);
+            String volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId))
+                    .volumeId();
+            ec2Service.awaitEbsDataCopies();
+
+            assertEquals("error", describeVolume(ec2, volumeId).stateAsString());
+        }
+    }
+
+    @Test
+    void aSnapshotStillPendingIsNotTheSourceOfAVolume() throws Exception {
+        CountDownLatch copying = holdSnapshotCopies();
+        try (Ec2Client ec2 = client()) {
+            try {
+                String snapshotId = ec2.createSnapshot(r -> r.volumeId(createVolume(ec2, 1))).snapshotId();
+
+                // Measured, a dry run included.
+                for (boolean dryRun : List.of(true, false)) {
+                    Ec2Exception volume = assertThrows(Ec2Exception.class, () -> ec2.createVolume(r -> r
+                            .dryRun(dryRun).availabilityZone(REGION + "a").snapshotId(snapshotId)));
+                    assertEquals("IncorrectState", volume.awsErrorDetails().errorCode());
+                    assertEquals("Snapshot is in invalid state - pending", volume.awsErrorDetails().errorMessage());
+                }
+            } finally {
+                copying.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+        }
+    }
+
+    @Test
+    void aCopyOfASnapshotStillPendingGetsItsDataOnceTheSourceIsComplete() throws Exception {
+        CountDownLatch copying = holdSnapshotCopies();
+        try (Ec2Client ec2 = client()) {
+            String sourceId;
+            String copyId;
+            try {
+                sourceId = ec2.createSnapshot(r -> r.volumeId(createVolume(ec2, 2))).snapshotId();
+
+                // Accepted, a dry run as well (measured).
+                copySnapshot(lastAccount(), sourceId, true).then().statusCode(412)
+                        .body("Response.Errors.Error.Code", equalTo("DryRunOperation"));
+                copyId = copySnapshot(lastAccount(), sourceId).then().statusCode(200)
+                        .extract().xmlPath().getString("CopySnapshotResponse.snapshotId");
+                try (Ec2Client copies = client(lastAccount(), COPY_REGION)) {
+                    assertEquals("pending", describeSnapshot(copies, copyId).stateAsString());
+                }
+                verify(blockDevices, never()).copySnapshotData(anyString(), anyString(), anyInt());
+            } finally {
+                copying.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+
+            verify(blockDevices).copySnapshotData(sourceId, copyId, 2);
+            try (Ec2Client copies = client(lastAccount(), COPY_REGION)) {
+                assertEquals("completed", describeSnapshot(copies, copyId).stateAsString());
+            }
+        }
+    }
+
+    @Test
+    void aCopyOfASnapshotWhoseOwnCopyFailsIsInError() throws Exception {
+        CountDownLatch copying = new CountDownLatch(1);
+        when(blockDevices.snapshotVolume(anyString(), any(), anyString(), anyInt())).thenAnswer(invocation -> {
+            copying.await(60, TimeUnit.SECONDS);
+            return false;
+        });
+        try (Ec2Client ec2 = client()) {
+            String sourceId;
+            String copyId;
+            try {
+                sourceId = ec2.createSnapshot(r -> r.volumeId(createVolume(ec2, 1))).snapshotId();
+                copyId = copySnapshot(lastAccount(), sourceId).then().statusCode(200)
+                        .extract().xmlPath().getString("CopySnapshotResponse.snapshotId");
+            } finally {
+                copying.countDown();
+            }
+            ec2Service.awaitEbsDataCopies();
+
+            verify(blockDevices, never()).copySnapshotData(anyString(), anyString(), anyInt());
+            try (Ec2Client copies = client(lastAccount(), COPY_REGION)) {
+                software.amazon.awssdk.services.ec2.model.Snapshot failed = describeSnapshot(copies, copyId);
+                assertEquals("error", failed.stateAsString());
+                assertEquals("Floci could not copy the data of snapshot " + sourceId, failed.stateMessage());
+            }
+        }
+    }
+
+    @Test
+    void aCopyOfASnapshotHoldsItsData() throws Exception {
+        String account = nextAccount();
+        try (Ec2Client ec2 = client(account, Region.US_EAST_1); Ec2Client elsewhere = client(account, COPY_REGION)) {
+            String sourceId = completedSnapshot(ec2, 3);
+
+            String copyId = copySnapshot(account, sourceId).then().statusCode(200)
+                    .extract().xmlPath().getString("CopySnapshotResponse.snapshotId");
+
+            verify(blockDevices).copySnapshotData(sourceId, copyId, 3);
+            String volumeId = elsewhere.createVolume(r -> r.availabilityZone(COPY_REGION.id() + "a")
+                    .snapshotId(copyId)).volumeId();
+            ec2Service.awaitEbsDataCopies();
+            verify(blockDevices).restoreVolume(copyId, volumeId, 3, false);
+        }
+    }
+
+    @Test
+    void deregisteringAnImageWithItsSnapshotsDeletesTheirData() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String snapshotId = completedSnapshot(ec2, 1);
+            String imageId = ec2.registerImage(r -> r.name("snapshot-data-" + snapshotId).rootDeviceName("/dev/xvda")
+                    .blockDeviceMappings(m -> m.deviceName("/dev/xvda").ebs(ebs -> ebs.snapshotId(snapshotId))))
+                    .imageId();
+
+            ec2.deregisterImage(r -> r.imageId(imageId).deleteAssociatedSnapshots(true));
+
+            verify(blockDevices).deleteSnapshotData(snapshotId);
+        }
+    }
+
+    @Test
+    void aRestartFailsTheSnapshotsStillPendingAndRestartsTheVolumesStillCreating() throws Exception {
+        String region = "ap-southeast-5";
+        Snapshot pending = new Snapshot();
+        pending.setSnapshotId("snap-0" + Long.toHexString(System.nanoTime()));
+        pending.setVolumeId("vol-0123456789abcdef0");
+        pending.setVolumeSize(1);
+        pending.setState("pending");
+        pending.setProgress("0%");
+        pending.setHoldsData(true);
+        pending.setStartTime(Instant.now());
+        pending.setRegion(region);
+        ec2Service.putSnapshotForTest(pending);
+        Volume creating = new Volume();
+        creating.setVolumeId("vol-0" + Long.toHexString(System.nanoTime()));
+        creating.setSize(2);
+        creating.setState("creating");
+        creating.setRestoreSnapshotId("snap-0aaaaaaaaaaaaaaaa");
+        creating.setRegion(region);
+        creating.setAvailabilityZone(region + "a");
+        ec2Service.putVolumeForTest(creating);
+
+        ec2Service.settleInterruptedEbsDataCopies();
+        ec2Service.awaitEbsDataCopies();
+
+        Snapshot failed = ec2Service.requireVolumeSnapshot(region, pending.getSnapshotId(), null);
+        assertEquals("error", failed.getState());
+        assertEquals("Floci stopped before the volume's data was copied into the snapshot", failed.getStateMessage());
+        verify(blockDevices).deleteSnapshotData(pending.getSnapshotId());
+        verify(blockDevices).restoreVolume("snap-0aaaaaaaaaaaaaaaa", creating.getVolumeId(), 2, false);
+        Volume restored = ec2Service.describeVolumes(region, List.of(creating.getVolumeId()), Map.of()).getFirst();
+        assertEquals("available", restored.getState());
+        assertNull(restored.getRestoreSnapshotId());
+    }
+
+    private CountDownLatch holdSnapshotCopies() {
+        return holdCopies(() -> blockDevices.snapshotVolume(anyString(), any(), anyString(), anyInt()));
+    }
+
+    private CountDownLatch holdRestores() {
+        return holdCopies(() -> blockDevices.restoreVolume(anyString(), anyString(), anyInt(), anyBoolean()));
+    }
+
+    /** Makes the copy {@code call} stubs wait, succeeding, until the returned latch is counted down. */
+    private CountDownLatch holdCopies(Supplier<Boolean> call) {
+        CountDownLatch release = new CountDownLatch(1);
+        when(call.get()).thenAnswer(invocation -> release.await(60, TimeUnit.SECONDS));
+        return release;
+    }
+
+    private String completedSnapshot(Ec2Client ec2, int size) throws Exception {
+        String snapshotId = ec2.createSnapshot(r -> r.volumeId(createVolume(ec2, size))).snapshotId();
+        ec2Service.awaitEbsDataCopies();
+        assertEquals("completed", describeSnapshot(ec2, snapshotId).stateAsString());
+        return snapshotId;
+    }
+
+    private static Ec2Client client() {
+        return client(nextAccount(), Region.US_EAST_1);
+    }
+
+    private static Ec2Client client(String account, Region region) {
+        return AwsTestClients.create(Ec2Client.builder().overrideConfiguration(c -> c
+                .retryStrategy(s -> s.maxAttempts(1))), account, region);
+    }
+
+    private static String nextAccount() {
+        return Long.toString(ACCOUNTS.incrementAndGet());
+    }
+
+    private static String lastAccount() {
+        return Long.toString(ACCOUNTS.get());
+    }
+
+    /**
+     * CopySnapshot into {@link #COPY_REGION} as a raw request: the SDK presigns a cross-Region copy against the source
+     * Region's endpoint, which it cannot derive from a localhost endpoint override.
+     */
+    private static Response copySnapshot(String account, String sourceSnapshotId) {
+        return copySnapshot(account, sourceSnapshotId, false);
+    }
+
+    private static Response copySnapshot(String account, String sourceSnapshotId, boolean dryRun) {
+        return Ec2Requests.ec2("CopySnapshot", account, COPY_REGION.id())
+                .formParam("SourceRegion", REGION)
+                .formParam("SourceSnapshotId", sourceSnapshotId)
+                .formParam("DryRun", String.valueOf(dryRun))
+                .post("/");
+    }
+
+    private static String createVolume(Ec2Client ec2, int size) {
+        return ec2.createVolume(r -> r.availabilityZone(REGION + "a").size(size)).volumeId();
+    }
+
+    private static software.amazon.awssdk.services.ec2.model.Snapshot describeSnapshot(Ec2Client ec2,
+                                                                                       String snapshotId) {
+        return ec2.describeSnapshots(r -> r.snapshotIds(snapshotId)).snapshots().getFirst();
+    }
+
+    private static software.amazon.awssdk.services.ec2.model.Volume describeVolume(Ec2Client ec2, String volumeId) {
+        return ec2.describeVolumes(r -> r.volumeIds(volumeId)).volumes().getFirst();
+    }
+}
