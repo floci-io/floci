@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -423,9 +424,9 @@ class WebSocketMessageRoutingTest {
             // Should route to the "42" route (numeric converted to string)
             String response = capture.getResponse(15, TimeUnit.SECONDS);
             assertNotNull(response, "Should receive a response when numeric field is converted to string");
-            // The sendMessage Lambda handles this route, so we should get its response
-            assertTrue(response.contains("42"),
-                    "Response should come from the route matching '42', got: " + response);
+            JsonPath reply = JsonPath.from(response);
+            assertEquals("sendMessage-handler", reply.get("handler"), response);
+            assertEquals("42", reply.get("routeKey"), response);
 
             ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
             Thread.sleep(500);
