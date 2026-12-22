@@ -1842,6 +1842,7 @@
       "s3:x-amz-storage-class",
       "s3:x-amz-website-redirect-location"
     ],
+    "s3:DeleteBucketInventoryConfiguration": [],
     "s3:DeleteObject": [
       "s3:if-match"
     ],
@@ -1915,6 +1916,12 @@
       "s3:x-amz-grant-read-acp",
       "s3:x-amz-grant-write",
       "s3:x-amz-grant-write-acp"
+    ],
+    "s3:PutBucketInventoryConfiguration": [
+      "s3:InventoryAccessibleOptionalFields"
+    ],
+    "s3:PutInventoryConfiguration": [
+      "s3:InventoryAccessibleOptionalFields"
     ],
     "s3:PutObject": [
       "s3:ObjectCreationOperation",
@@ -3816,6 +3823,9 @@
     ],
     "route53:VPCs": [
       "String"
+    ],
+    "s3:InventoryAccessibleOptionalFields": [
+      "ArrayOfString"
     ],
     "s3:ObjectCreationOperation": [
       "Bool"
@@ -8186,6 +8196,11 @@
         "^x-amz-grant-write-acp"
       ]
     },
+    "s3:PutBucketInventoryConfiguration": {
+      "s3:InventoryAccessibleOptionalFields": [
+        "OptionalFields.Field"
+      ]
+    },
     "s3:PutObject": {
       "s3:if-match": [
         "^If-Match"
@@ -10799,6 +10814,9 @@
       "^x-amz-grant-write": "GrantWrite",
       "^x-amz-grant-write-acp": "GrantWriteACP"
     },
+    "s3:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "InventoryOptionalField"
+    },
     "s3:PutObject": {
       "^If-Match": "IfMatch",
       "^If-None-Match": "IfNoneMatch",
@@ -12970,6 +12988,9 @@
       "^x-amz-grant-write": "string",
       "^x-amz-grant-write-acp": "string"
     },
+    "s3:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "string"
+    },
     "s3:PutObject": {
       "^If-Match": "string",
       "^If-None-Match": "string",
@@ -13894,6 +13915,7 @@
     "s3:ListObjects": "rest-xml",
     "s3:ListObjectsV2": "rest-xml",
     "s3:PutBucketAcl": "rest-xml",
+    "s3:PutBucketInventoryConfiguration": "rest-xml",
     "s3:PutObject": "rest-xml",
     "s3:PutObjectAcl": "rest-xml",
     "s3:PutObjectAnnotation": "rest-xml",

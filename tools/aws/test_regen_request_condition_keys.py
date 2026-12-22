@@ -453,6 +453,50 @@ def test_the_vendored_table_gives_each_s3_object_creation_operation_the_value_th
         assert "s3:ObjectCreationOperation" not in document["members"].get(f"s3:{operation}", {})
 
 
+def inventory_model(protocol: str) -> dict:
+    """A request whose whole body is a configuration (`payload`) listing optional fields, each its own element."""
+    return {"metadata": {"protocol": protocol},
+            "operations": {"PutBucketInventoryConfiguration": {"input": {"shape": "PutInput"}}}, "shapes": {
+                "PutInput": {"type": "structure", "payload": "InventoryConfiguration", "members": {
+                    "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"},
+                    "InventoryConfiguration": {"shape": "Configuration", "locationName": "InventoryConfiguration"}}},
+                "Configuration": {"type": "structure", "members": {"Id": {"shape": "String"},
+                                                                   "OptionalFields": {"shape": "Fields"}}},
+                "Fields": {"type": "list", "member": {"shape": "Field", "locationName": "Field"}},
+                "Field": {"type": "string"}, "String": {"type": "string"}}}
+
+
+@pytest.mark.parametrize("protocol, carried", [("rest-xml", "OptionalFields.Field"),
+                                               ("rest-json", "OptionalFields.*")])
+def test_a_page_s_member_in_a_body_a_member_is_the_whole_of_is_read_below_it(monkeypatch, tmp_path, protocol,
+                                                                             carried):
+    # The reader steps over the body's outermost element or object, and reads each value of a list: in an XML body
+    # each element botocore names the list's own by.
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [{"key": "s3:InventoryAccessibleOptionalFields", "member": "OptionalFields",
+                                          "operations": ["PutBucketInventoryConfiguration"]}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "s3", [{"model": "s3", "source": page}])
+    monkeypatch.setitem(r.SERVICES, "s3", r.vendored_service("s3"))
+    actions = {"s3:PutBucketInventoryConfiguration": ["s3:InventoryAccessibleOptionalFields"]}
+    assert r.request_members("s3", inventory_model(protocol), actions) == {
+        "s3:PutBucketInventoryConfiguration": {"s3:InventoryAccessibleOptionalFields": [carried]}}
+
+
+def test_the_vendored_table_reads_s3_inventory_accessible_optional_fields_from_the_configuration_s_fields():
+    # The example bucket policies page names the key for s3:PutInventoryConfiguration and links the OptionalFields of
+    # PutBucketInventoryConfiguration's request; the deletion AWS also authorizes as that action carries none.
+    import regen_request_condition_keys as r
+    document = json.loads(OUTPUT.read_text())
+    source = json.loads(r.CONDITION_SOURCES["s3"][0]["source"].read_text())
+    vendored = next(entry for entry in source["keys"] if entry["key"] == "s3:InventoryAccessibleOptionalFields")
+    assert {r.authorized_as()["s3"][operation] for operation in vendored["operations"]} == {vendored["action"]}
+    assert document["members"]["s3:PutBucketInventoryConfiguration"] == {
+        "s3:InventoryAccessibleOptionalFields": ["OptionalFields.Field"]}
+    assert document["actions"]["s3:DeleteBucketInventoryConfiguration"] == []
+    assert r.authorized_as()["s3"]["DeleteBucketInventoryConfiguration"] == vendored["action"]
+
+
 def test_the_vendored_table_gives_kms_multi_region_key_type_primary_on_a_create_key_making_a_multi_region_key():
     # The guide's page on creating multi-Region primary keys: CreateKey with MultiRegion True makes one, its sample
     # answers PRIMARY. The key is read from MultiRegion, true as the reader reads a boolean, and only on CreateKey.
@@ -1776,7 +1820,7 @@ def test_a_vendored_page_giving_another_services_type_reads_the_member_botocore_
     s3 = r.vendored_service("s3")
     assert s3["resources"] == {"s3:x-amz-server-side-encryption-aws-kms-key-id": {
         "type": "key", "arn": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}", "namespace": "kms"}}
-    assert s3["request"] == {}
+    assert "s3:x-amz-server-side-encryption-aws-kms-key-id" not in s3["request"]
 
 
 def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():

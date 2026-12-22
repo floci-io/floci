@@ -65,6 +65,17 @@ condition on the key's value:
 
     https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html
 
+The guide's page of example bucket policies says which permission's requests a key restricts the optional fields of,
+and links the request member listing them in the API reference, on the page of the operation it belongs to:
+
+    Some object metadata fields in S3 Inventory report configurations are optional, meaning that they're available by
+    default but they can be restricted when you grant a user the s3:PutInventoryConfiguration permission. You can
+    control whether users can include these optional metadata fields in their reports by using the
+    s3:InventoryAccessibleOptionalFields condition key. For a list of the optional metadata fields available in S3
+    Inventory, see OptionalFields in the Amazon Simple Storage Service API Reference.
+
+    https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html
+
 This script copies, for each S3 key the guide gives such a format, the key's row, the format and the two sentences,
 the service's name and prefix, and the one resource type whose ARN the format is, each its own variable standing for
 a part the guide marks as a placeholder, with that ARN. A key the reference's table does not give, a format of a
@@ -78,7 +89,11 @@ the exempted operations the value its policies' Allow statements condition on, w
 the operations whose requests it says must carry a conditional header, or fail without one, the value of the Deny
 statement refusing a request that carries none. A key the reference's table does not give, a sentence or a note
 naming another key or other operations, an operation given two values, or statements giving the key other than one
-value each way fails the run. Nothing in the
+value each way fails the run. It copies the example bucket policies page's sentences on the optional fields too, with
+the key, the permission and the member they name and the operation whose API reference page the member's link opens;
+a key the reference's table does not give, or a link to another page than an operation's request body, fails the
+run.
+Nothing in the
 output is written by hand; regen_request_condition_keys.py reads it to give the key the ARN of the resource that
 service finds by what the request gives, and to read every S3 key from a header, or a query parameter, of its name.
 
@@ -106,7 +121,8 @@ SERVICE_PAGES = (REFERENCE + "list_kms.html",)
 # The guide's page on S3 and IAM, saying what in a request gives every S3 key.
 NAMED_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/security_iam_service-with-iam.html"
 ENFORCE_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html"
-PAGES = (PAGE, GUIDE, INDEX, *SERVICE_PAGES, NAMED_PAGE, ENFORCE_PAGE)
+POLICIES_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html"
+PAGES = (PAGE, GUIDE, INDEX, *SERVICE_PAGES, NAMED_PAGE, ENFORCE_PAGE, POLICIES_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/s3-condition-keys.json"
 # What --verify compares, the file's date aside.
@@ -145,6 +161,17 @@ BOUND_RE = re.compile(rf"All (?P<operations>{OPERATIONS}|[A-Z][A-Za-z]+) request
                       r"the (?P<header>if-(?:none-)?match) header to succeed\.")
 REFUSED_RE = re.compile(r"(?P<operations>[A-Z][A-Za-z]+) requests without an If-None-Match or If-Match HTTP header fail "
                         r"with a 403 Access Denied error\.")
+# The example bucket policies page's sentences on the optional fields of a permission's requests, the member listing
+# them linked to the request body on its operation's page of the API reference.
+OPTIONAL_FIELDS_RE = re.compile(
+    r"(?P<permission>Some object metadata fields in S3 Inventory report configurations are optional, meaning that "
+    r"they're available by default but they can be restricted when you grant a user the "
+    r'<code class="code">(?P<action>s3:[A-Za-z]+)</code> permission\.) (?P<sentence>You can control whether users can '
+    r'include these optional metadata fields in their reports by using the <code class="code">(?P<key>s3:[A-Za-z]+)'
+    r"</code> condition key\.) (?P<listed>For a list of the optional metadata fields available in S3 Inventory, see "
+    r'<a href="https://docs\.aws\.amazon\.com/AmazonS3/latest/API/API_(?P<operation>[A-Za-z]+)\.html'
+    r'#API_(?P=operation)_RequestBody">(?P<member>[A-Za-z]+)</a> in the <em>Amazon Simple Storage Service API '
+    r"Reference</em>\.)")
 POLICY_RE = re.compile(r'<pre class="programlisting"[^>]*>.*?<code[^>]*>(?P<policy>.*?)</code>\s*</pre>', re.S)
 SERVICE_RE = re.compile(r'<a href="\./(?P<page>list_[a-z0-9-]+\.html)">(?P<name>[^<(]+?) \((?P<prefix>[a-z0-9-]+)\)</a>')
 # The prefix a service's page gives itself.
@@ -194,6 +221,13 @@ def same_name(page: str, reference: str, rows: dict[str, str], services: dict[st
                         "request": example.group("request"), "sentence": example.group(0)}}
 
 
+def row_of(key: str, rows: dict[str, str], page: str) -> str:
+    """The reference's row of the key `page` names; a key the reference's table does not give fails the run."""
+    if key not in rows:
+        raise ValueError(f"{page} names {key}, which {PAGE} gives no row: their layout changed")
+    return rows[key]
+
+
 def named_operations(listed: str) -> list[str]:
     """The operations a sentence lists, "A, B, and C" or "A and B"."""
     return [name for name in re.split(r",? and |, ", listed) if name]
@@ -211,8 +245,7 @@ def operation_values(page: str, rows: dict[str, str]) -> dict:
         raise ValueError(f"{ENFORCE_PAGE} does not say which operations a key exempts, that its policies allow them, "
                          f"or which requests must carry a conditional header: its layout changed")
     key = exempt.group("key")
-    if key not in rows:
-        raise ValueError(f"{ENFORCE_PAGE} names {key}, which {PAGE} gives no row: their layout changed")
+    row = row_of(key, rows, ENFORCE_PAGE)
     exempted = named_operations(exempt.group("operations"))
     if any(note.group("key") != key or named_operations(note.group("operations")) != exempted for note in allows):
         raise ValueError(f"{ENFORCE_PAGE}'s notes allow other operations than the {exempted} it exempts with {key}")
@@ -245,9 +278,25 @@ def operation_values(page: str, rows: dict[str, str]) -> dict:
         if values.get(operation, next(iter(denied))) != next(iter(denied)):
             raise ValueError(f"{ENFORCE_PAGE} gives {operation} two values of {key}")
         values[operation] = next(iter(denied))
-    return {"key": key, "row": rows[key], "operationValues": dict(sorted(values.items())),
+    return {"key": key, "row": row, "operationValues": dict(sorted(values.items())),
             "exemptSentence": exempt.group(0), "allowsSentence": allows[0].group(0),
             "boundSentences": sorted({found.group(0) for found in bound + refused})}
+
+
+def optional_fields(page: str, rows: dict[str, str]) -> dict:
+    """What the example bucket policies page says of the key restricting the optional fields of a permission's
+    requests: the member listing them and the operation whose request body the API reference's link opens, with the
+    permission and the sentences saying so."""
+    found = list(OPTIONAL_FIELDS_RE.finditer(re.sub(r"\s+", " ", page)))
+    if len(found) != 1:
+        raise ValueError(f"{POLICIES_PAGE} has {len(found)} passages naming a key for the optional fields of a "
+                         f"permission's requests, not one: its layout changed")
+    said = found[0]
+    key = said.group("key")
+    return {"key": key, "row": row_of(key, rows, POLICIES_PAGE), "member": said.group("member"),
+            "operations": [said.group("operation")], "action": said.group("action"),
+            "sentences": [re.sub(r" ([,.])", r"\1", text(said.group(part)))
+                          for part in ("permission", "sentence", "listed")]}
 
 
 def build(fetch) -> dict:
@@ -291,6 +340,7 @@ def build(fetch) -> dict:
     if not keys:
         raise ValueError(f"{GUIDE} gives no key the format of an ARN: its layout changed")
     keys.append(operation_values(fetch(ENFORCE_PAGE), rows))
+    keys.append(optional_fields(fetch(POLICIES_PAGE), rows))
     return {
         "_source": {
             "pages": list(PAGES),

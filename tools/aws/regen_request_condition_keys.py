@@ -1325,15 +1325,23 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
             if nested:
                 raise ValueError(f"{action} takes {key} from {', '.join(nested)}, which a flat form does not carry")
             for path in paths:
+                within, top = path, operation["input"]["shape"]
+                first, _, rest = path.partition(".")
+                if rest and model["shapes"][top].get("payload") == first:
+                    # A body the request names a member as the whole of is that member, its outermost element or
+                    # object, which the reader steps over (`named_carried`): S3's InventoryConfiguration.
+                    within, top = rest, model["shapes"][top]["members"][first]["shape"]
                 try:
-                    carried, shape = carried_member(model, operation["input"]["shape"], path, protocol == "rest-xml")
+                    carried, shape = carried_member(model, top, within, protocol == "rest-xml")
                 except KeyError as e:
                     raise ValueError(f"{action} takes {key} from {path}, which its request does not have") from e
                 if document and model["shapes"][shape].get("type") != "string":
                     raise ValueError(f"{action} takes {key} from a document in {path}, which is not a string")
                 if model["shapes"][shape].get("type") == "list" and not document:
-                    # Each value of a list of them, as an ArrayOfString key holds them.
-                    carried, shape = carried + ".*", model["shapes"][shape]["member"]["shape"]
+                    # Each value of a list of them, as an ArrayOfString key holds them: in an XML body each element
+                    # botocore names the list's own by.
+                    carried, shape = carried_member(model, top, within + ".*", True) if protocol == "rest-xml" \
+                        else (carried + ".*", model["shapes"][shape]["member"]["shape"])
                 yield action, key, carried + (f"#{document}" if document else ""), shape
 
 

@@ -37,8 +37,12 @@ def guide(policy_format: str = FORMAT, used: str = USED) -> str:
 
 CREATION = "s3:ObjectCreationOperation"
 CREATION_ROW = "Filters access by whether or not the operation creates an object"
+FIELDS = "s3:InventoryAccessibleOptionalFields"
+FIELDS_ROW = ("Filters access by restricting which optional metadata fields a user can add when configuring S3 "
+              "Inventory reports")
 KEYS = (row(KEY, ROW) + row("s3:x-amz-server-side-encryption", "Filters access by server-side encryption")
-        + row("s3:versionid", "Filters access by a specific object version") + row(CREATION, CREATION_ROW))
+        + row("s3:versionid", "Filters access by a specific object version") + row(CREATION, CREATION_ROW)
+        + row(FIELDS, FIELDS_ROW))
 TYPES = (row("alias", "arn:${Partition}:kms:${Region}:${Account}:alias/${Alias}") + row("key", KEY_ARN))
 INDEX = ('<a href="./list_amazons3.html">Amazon S3 (s3)</a>'
          '<a href="./list_kms.html">AWS Key Management Service (kms)</a>')
@@ -92,17 +96,33 @@ def enforce(exempt: str = EXEMPT, refused: str = REFUSED, bound: str = BOUND, de
             f"{policy(CONDITIONAL, EXEMPTING)}")
 
 
+# The example bucket policies page's passage on the optional fields, in its markup.
+PERMISSION = ("Some object metadata fields in S3 Inventory report configurations are optional, meaning that they're "
+              "available by default but they can be restricted when you grant a user the "
+              '<code class="code">s3:PutInventoryConfiguration</code> permission.')
+CONTROL = ('You can control whether users can include these optional metadata fields in their reports by using the '
+           '<code class="code">s3:InventoryAccessibleOptionalFields</code> condition key.')
+LISTED = ("For a list of the optional metadata fields available in S3 Inventory, see <a href=\"https://docs.aws.amazon"
+          ".com/AmazonS3/latest/API/API_PutBucketInventoryConfiguration.html#API_PutBucketInventoryConfiguration_"
+          "RequestBody\">OptionalFields</a> in the <em>Amazon Simple Storage Service API Reference</em>.")
+
+
+def policies(permission: str = PERMISSION, control: str = CONTROL, listed: str = LISTED) -> str:
+    return f"<p>To restrict a user, remove the permission.</p>\n<p>{permission} {control}\n    {listed}</p>"
+
+
 def pages(s3: str | None = None, user_guide: str | None = None, index: str = INDEX, kms: str | None = None,
-          same_name: str | None = None, enforced: str | None = None):
+          same_name: str | None = None, enforced: str | None = None, examples: str | None = None):
     return {f.PAGE: page("s3", KEYS) if s3 is None else s3, f.GUIDE: guide() if user_guide is None else user_guide,
             f.INDEX: index, f.SERVICE_PAGES[0]: page("kms", types=TYPES) if kms is None else kms,
             f.NAMED_PAGE: named() if same_name is None else same_name,
-            f.ENFORCE_PAGE: enforce() if enforced is None else enforced}.__getitem__
+            f.ENFORCE_PAGE: enforce() if enforced is None else enforced,
+            f.POLICIES_PAGE: policies() if examples is None else examples}.__getitem__
 
 
 def test_a_key_the_guide_gives_the_format_of_another_services_arn_is_read_as_that_services_type():
     # The format is the ARN of KMS's key, not its alias, with the guide's placeholders for the key's variables.
-    assert f.build(pages())["keys"][1:] == [
+    assert f.build(pages())["keys"][2:] == [
         {"key": KEY, "service": "AWS Key Management Service", "namespace": "kms", "type": "key", "arn": KEY_ARN,
          "row": ROW, "policyFormat": "arn:aws:kms:region:acct-id:key/key-id",
          "formatSentence": "To specify the KMS key, you must use a key Amazon Resource Name (ARN) that is in the "
@@ -113,7 +133,7 @@ def test_a_key_the_guide_gives_the_format_of_another_services_arn_is_read_as_tha
 def test_the_conditional_writes_page_gives_each_operation_the_value_its_policies_condition_on():
     # The exempted operations take the value of the Allow statements that, as the notes say, let them run; the
     # creations that must carry a conditional header, or fail without one, the value of the Deny refusing them.
-    assert f.build(pages())["keys"][0] == {
+    assert f.build(pages())["keys"][1] == {
         "key": CREATION, "row": CREATION_ROW,
         "operationValues": {"CompleteMultipartUpload": "true", "CopyObject": "true", "CreateMultipartUpload": "false",
                             "PutObject": "true", "UploadPart": "false", "UploadPartCopy": "false"},
@@ -205,15 +225,45 @@ def test_a_format_that_is_the_arn_of_no_one_type_of_one_variable_is_refused():
                                                        "${Kind}/${KeyId}"))))
 
 
+def test_the_example_policies_page_gives_its_key_the_member_its_link_opens_on_that_operations_request():
+    assert f.build(pages())["keys"][0] == {
+        "key": FIELDS, "row": FIELDS_ROW, "member": "OptionalFields", "operations": ["PutBucketInventoryConfiguration"],
+        "action": "s3:PutInventoryConfiguration",
+        "sentences": ["Some object metadata fields in S3 Inventory report configurations are optional, meaning that "
+                      "they're available by default but they can be restricted when you grant a user the "
+                      "s3:PutInventoryConfiguration permission.",
+                      "You can control whether users can include these optional metadata fields in their reports by "
+                      "using the s3:InventoryAccessibleOptionalFields condition key.",
+                      "For a list of the optional metadata fields available in S3 Inventory, see OptionalFields in the "
+                      "Amazon Simple Storage Service API Reference."]}
+
+
+def test_an_example_policies_page_saying_something_else_is_refused():
+    with pytest.raises(ValueError, match="0 passages naming a key"):
+        f.build(pages(examples=policies(control=CONTROL.replace("You can control", "You control"))))
+    # A link to another part of the page than the operation's request body.
+    with pytest.raises(ValueError, match="0 passages naming a key"):
+        f.build(pages(examples=policies(listed=LISTED.replace("_RequestBody", "_ResponseElements"))))
+    with pytest.raises(ValueError, match="0 passages naming a key"):
+        f.build(pages(examples=policies(listed=LISTED.replace("#API_PutBucketInventoryConfiguration_",
+                                                              "#API_GetBucketInventoryConfiguration_"))))
+    with pytest.raises(ValueError, match="2 passages naming a key"):
+        f.build(pages(examples=policies() + policies()))
+    with pytest.raises(ValueError, match="gives no row"):
+        f.build(pages(s3=page("s3", KEYS.replace(FIELDS, "s3:InventoryFields"))))
+
+
 def test_the_file_is_stale_when_the_pages_say_something_else():
     vendored = f.build(pages())
     kms = page("kms", types=TYPES)
-    assert not f.stale(vendored, page("s3", KEYS), guide(), INDEX, kms, named(), enforce())
+    assert not f.stale(vendored, page("s3", KEYS), guide(), INDEX, kms, named(), enforce(), policies())
     assert f.stale(vendored, page("s3", KEYS.replace("customer managed", "managed")), guide(), INDEX, kms, named(),
-                   enforce())
+                   enforce(), policies())
     assert f.stale(vendored, page("s3", KEYS), guide(), INDEX, page("kms", types=TYPES.replace("KeyId", "Id")),
-                   named(), enforce())
+                   named(), enforce(), policies())
     assert f.stale(vendored, page("s3", KEYS), guide(), INDEX, kms, named(example=EXAMPLE.replace("GET", "HEAD")),
-                   enforce())
+                   enforce(), policies())
     assert f.stale(vendored, page("s3", KEYS), guide(), INDEX, kms, named(),
-                   enforce(refused=REFUSED.replace("CopyObject", "RenameObject")))
+                   enforce(refused=REFUSED.replace("CopyObject", "RenameObject")), policies())
+    assert f.stale(vendored, page("s3", KEYS), guide(), INDEX, kms, named(), enforce(),
+                   policies(listed=LISTED.replace(">OptionalFields<", ">Fields<")))
