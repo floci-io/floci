@@ -596,13 +596,19 @@ class SnsCfnProvisionerTest {
 
     @Test
     void keyRollbackFailsWhenTheStackTopicIsGone() {
-        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        Topic original = topic(TOPIC_ARN);
+        original.getAttributes().put("KmsMasterKeyId", "alias/original");
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(original);
         StackResource resource = provisionUpdate(null, """
                 {"TopicName":"events","KmsMasterKeyId":"alias/orders"}
                 """);
         when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(false);
 
         assertFalse(provisioner.rollbackUpdate(resource));
+
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(sns).setTopicAttributes(TOPIC_ARN, "KmsMasterKeyId", "alias/original", REGION);
     }
 
     @Test

@@ -95,9 +95,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             snapshot.path("subscriptions").forEach(arn -> added.add(JsonNodes.asText(arn)));
             restored = restoreTopic(resource, CfnRollback.snapshotText(snapshot, "topicArn"),
                     CfnRollback.snapshotText(snapshot, "region"), prior, added);
+        }
+        boolean revertedReplacement = ReplacementCleanup.rollback(resource, this::delete);
+        if (restored || revertedReplacement) {
             resource.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
         }
-        if (!ReplacementCleanup.rollback(resource, this::delete)) {
+        if (!revertedReplacement) {
             return restored && !snapshot.path("removedSubscription").asBoolean(false);
         }
         String prior = resource.getAttributes().remove(PRIOR_INLINE_ATTR);
