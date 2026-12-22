@@ -599,6 +599,20 @@ Creating a function under a name that already exists fails the resource. Rollbac
 - Hot-reload code (`S3Bucket: hot-reload`) is compared by host path: the same path is a no-op, a different path updates the bind mount in place.
 - `Tags` are applied when the function is created, including a replacement function. On `UpdateStack` the template's tags are applied and only the keys the previous template set and the new one drops are removed, so a tag added outside the template is kept, as in AWS.
 
+## SAM Web Functions
+
+`AWS::Serverless::WebFunction` with logical ID `App` creates the Lambda Web
+Function `App`, revision `AppRevision` and endpoint `AppEndpoint`. Use
+`!GetAtt AppEndpoint.DomainName` for the domain name. The endpoint defaults
+to `prod` in the home Region and routes all traffic to the new revision.
+If you omit `ExecutionRoleArn`, SAM creates `AppRole` with the
+`AWSLambdaBasicExecutionRole` managed policy.
+
+Use a packaged `CodeUri` such as `s3://bucket/app.zip` or a map with
+`Bucket`, `Key` and optional `Version`. Floci does not package local paths
+or expand replica Region groups. The transform uses the existing Lambda Web
+resources and does not implement all SAM property validation.
+
 ## SAM layers
 
 `AWS::Serverless::LayerVersion` expands into `AWS::Lambda::LayerVersion`. Packaged
