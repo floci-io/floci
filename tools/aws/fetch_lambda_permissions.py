@@ -35,6 +35,12 @@ function, version or alias ARN restricts:
 
     https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html
 
+The same page says, under "Referencing functions in the Resource section of policies", how a request names a version
+or alias, by its ARN in one member or by a value in another, one or the other:
+
+    When making Lambda API calls, users can specify a version or alias by passing a version ARN or alias ARN in the
+    GetFunction FunctionName parameter, or by setting a value in the GetFunction Qualifier parameter.
+
 This script copies each as it stands, with the action it names and the resource it names it on ("the GetLayerVersion
 API on the layer version": lambda:GetLayerVersion, on the layer version; "The resource is the runtime version ARN":
 lambda:AssociateRuntimeVersion, on the runtime version). An action of the runtimes page goes with the requests it is
@@ -44,7 +50,8 @@ wording, an action's item that gives no resource, an action no request is paired
 resource of no action or of two, is refused, so a reworded page fails rather than dropping a check. Each row of the
 policies page's table is copied with the operations its first cell names, each with the action its permission names or
 its own, and the resources its second cell names, "N/A" naming none; a table whose head or rows changed shape is
-refused. Nothing in the output is written
+refused. The paragraph naming the two members is copied as it stands, with the member each names; a page giving it in
+any other wording, or not once, is refused. Nothing in the output is written
 by hand, and the generators read it against the Service Reference's authorized actions and resource types and
 botocore's requests.
 
@@ -68,7 +75,7 @@ POLICIES_PAGE = "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permiss
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/lambda-permissions.json"
-FIELDS = ("apiPermissions", "qualifiedResources")
+FIELDS = ("apiPermissions", "qualifiedResources", "qualifiedBy")
 NAMESPACE = "lambda"
 
 # A sentence asking for permission to call an API, and the wording the page gives it in: the API and the resource.
@@ -99,6 +106,11 @@ TABLE_HEAD = ["Action", "Resource", "Condition"]
 OPERATION_RE = re.compile(r"^(?P<operation>[A-Z][A-Za-z]+)"
                           rf"(?: \(Permission: (?P<action>{NAMESPACE}:[A-Z][A-Za-z]+)\))?$")
 RESOURCE_RE = re.compile(r"^(?:N/A|Function(?: [a-z]+)*)$")
+# The policies page's sentence on the members a request names a version or alias by: its ARN in one, or a value in
+# the other, each written after the API its link names.
+QUALIFIED_BY_RE = re.compile(r"\busers can specify a version or alias by passing a version ARN or alias ARN in the "
+                             r"(?:[A-Z][A-Za-z]+ )?(?P<named>[A-Z][A-Za-z]+) parameter, or by setting a value in the "
+                             r"(?:[A-Z][A-Za-z]+ )?(?P<qualifier>[A-Z][A-Za-z]+) parameter\.")
 
 
 def read_permissions(page: str) -> list[dict]:
@@ -216,6 +228,18 @@ def read_qualified_resources(page: str) -> list[dict]:
     return found
 
 
+def read_qualified_by(page: str) -> dict:
+    """The policies page's paragraph saying a request names a version or alias by its ARN in one member or by a value
+    in another, as it stands, with the two members."""
+    found = [(said, matched) for paragraph in PARAGRAPH_RE.finditer(body(page))
+             if (matched := QUALIFIED_BY_RE.search(said := text(paragraph.group("paragraph"))))]
+    if len(found) != 1:
+        raise ValueError(f"{POLICIES_PAGE} names the members a request gives a version or alias in {len(found)} times "
+                         f"in the wording it used, not once: its wording changed")
+    said, matched = found[0]
+    return {"paragraph": said, "named": matched.group("named"), "qualifier": matched.group("qualifier")}
+
+
 def build(page: str, runtimes: str, policies: str) -> dict:
     return {
         "_source": {
@@ -228,10 +252,12 @@ def build(page: str, runtimes: str, policies: str) -> dict:
                     "it names and each request the page checks it on, copied as its item stands with the operations "
                     "it names; and each row of the policies page's table of the actions a function, version or "
                     "alias ARN restricts, copied as it stands with the operations, the action each is checked as and "
-                    "the resources it names.",
+                    "the resources it names; and the policies page's paragraph naming the members a request gives a "
+                    "version or alias in, copied as it stands with each member.",
         },
         "apiPermissions": read_permissions(page) + read_runtime_permissions(runtimes),
         "qualifiedResources": read_qualified_resources(policies),
+        "qualifiedBy": read_qualified_by(policies),
     }
 
 

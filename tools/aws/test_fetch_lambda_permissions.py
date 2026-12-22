@@ -171,8 +171,19 @@ def test_each_row_of_the_table_is_read_with_its_operations_actions_and_resources
          "resources": []}]
 
 
+def test_the_paragraph_naming_the_members_a_request_gives_a_version_or_alias_in_is_read_with_them():
+    assert f.build(page(ASKS), runtimes(), policies())["qualifiedBy"] == {
+        "paragraph": "When making Lambda API calls, users can specify a version or alias by passing a version ARN or "
+                     "alias ARN in the GetFunction FunctionName parameter, or by setting a value in the GetFunction "
+                     "Qualifier parameter.",
+        "named": "FunctionName", "qualifier": "Qualifier"}
+
+
 @pytest.mark.parametrize("changed, message", [
     (policies().replace("<th>Condition</th>", "<th>Conditions</th>"), "tables headed"),
+    (policies().replace(REFERENCING, ""), "in 0 times"),
+    (policies().replace(REFERENCING, REFERENCING * 2), "in 2 times"),
+    (policies().replace("or by setting", "and by setting"), "in 0 times"),
     (policies(rows=()), "a table of no rows"),
     (policies(rows=(INVOKE.replace("<p>N/A</p>\n </td>\n ", ""),)), "a row of 2 cells"),
     (policies(rows=(INVOKE.replace("(<b>Permission:", "(<b>Requires:"),)), "in no wording it used"),
