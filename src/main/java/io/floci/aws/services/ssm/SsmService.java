@@ -336,6 +336,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     /**
      * Overwrites a parameter under the name it is stored with, without the name trimming and validation
      * {@code PutParameter} applies, so a CloudFormation rollback can restore a parameter stored before those checks.
+     * That includes the tier value limit: a rollback puts back the value the parameter held, even one stored before
+     * the limit was enforced, because refusing it would leave the stack unable to finish rolling back.
      * Returns the new version.
      */
     public long restoreParameter(String name, String value, String type, String description, String keyId,
