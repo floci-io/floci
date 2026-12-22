@@ -1066,7 +1066,8 @@ class DmsTaskRunnerTest {
             if (events.stream().filter("applyNext"::equals).count() == 1) {
                 assertEquals("running", status(task));
                 assertTrue(stats(task).has("FullLoadFinishDate"));
-                feedRun.tableChanges(ORDERS, 2, 1, 1);
+                feedRun.tableChanges(ORDERS, 2, 1, 1, "0/1000");
+                assertEquals("0/1000", feedRun.changesCountedThrough(ORDERS));
                 feedRun.checkpoint("0/16B3748");
             }
         });
@@ -1090,6 +1091,7 @@ class DmsTaskRunnerTest {
         ObjectNode orders = tableStatistics(task, null).getFirst();
         assertEquals("Table completed", orders.path("TableState").asString());
         assertEquals(5L, orders.path("FullLoadRows").asLong());
+        assertTrue(orders.path(DmsTaskRunner.CHANGES_COUNTED_THROUGH).isMissingNode(), orders.toString());
         for (String counter : List.of("Inserts", "AppliedInserts")) {
             assertEquals(2L, orders.path(counter).asLong(), counter);
         }
@@ -1104,7 +1106,7 @@ class DmsTaskRunnerTest {
         String task = createTask("changes-only", "cdc", sourceArn);
         changes = run -> feedOf(run, List.of(ChangeStep.IDLE, ChangeStep.APPLIED, ChangeStep.IDLE), feedRun -> {
             if (events.stream().filter("applyNext"::equals).count() == 2) {
-                feedRun.tableChanges(CUSTOMERS, 1, 0, 0);
+                feedRun.tableChanges(CUSTOMERS, 1, 0, 0, "0/1000");
             }
             if (events.stream().filter("applyNext"::equals).count() == 3) {
                 service.stopReplicationTask(arnRequest(task), REGION);
@@ -1162,7 +1164,7 @@ class DmsTaskRunnerTest {
                 feedRun -> {
                     long calls = events.stream().filter("applyNext"::equals).count();
                     if (calls == 1) {
-                        feedRun.tableChanges(ORDERS, 1, 0, 0);
+                        feedRun.tableChanges(ORDERS, 1, 0, 0, "0/1000");
                     }
                     if (calls == 2) {
                         service.reloadTables(reloadRequest(task, ORDERS), REGION);

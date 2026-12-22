@@ -10,7 +10,6 @@ import io.floci.aws.services.dms.migration.RedshiftChangeApplier.TableChange;
 import io.floci.aws.services.rds.integration.PgOutputMessages;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Commit;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Message;
-import io.floci.aws.services.rds.integration.PgOutputMessages.Relation;
 import io.floci.aws.services.rds.integration.PgOutputMessages.Value;
 
 import java.sql.SQLException;
@@ -46,6 +45,9 @@ final class PostgresChangeFeed implements ChangeFeed {
     private boolean stopReached;
     /** The last read found no change at all in the slot. */
     private boolean quiet;
+    /** The end of the last transaction the target holds, read from the target once the feed starts. */
+    private String appliedThrough;
+    private boolean appliedThroughRead;
 
     PostgresChangeFeed(DmsMigrationRun run, Map<TableName, ChangeTable> tables, ChangeSource.Opener sources,
                        RedshiftChangeApplier applier, RedshiftTarget target, RedshiftEndpointOptions options,
@@ -84,9 +86,13 @@ final class PostgresChangeFeed implements ChangeFeed {
         if (source == null) {
             source = sources.open();
         }
+        if (!appliedThroughRead) {
+            appliedThrough = applier.appliedThrough(run, target);
+            appliedThroughRead = true;
+        }
         String horizon = source.currentLsn();
-        List<Message> messages = new ArrayList<>();
-        Commit last = read(messages);
+        List<List<Message>> transactions = new ArrayList<>();
+        Commit last = read(transactions);
         if (last == null) {
             if (quiet && !stopReached) {
                 // Nothing the slot decodes concerns a replicated table, so its position can follow the log.
@@ -94,23 +100,34 @@ final class PostgresChangeFeed implements ChangeFeed {
             }
             return ChangeStep.IDLE;
         }
-        NetChanges net = new NetChanges(tables);
-        messages.forEach(net::add);
+        NetChanges net = new NetChanges(tables, run::changesCountedThrough);
+        for (List<Message> transaction : transactions) {
+            Commit commit = (Commit) transaction.getLast();
+            // A transaction the target committed before a restart is counted, if it is not yet, but not applied again.
+            net.transaction(commit.endLsn(), appliedThrough != null
+                    && !PostgresChangeSource.isBefore(appliedThrough, commit.endLsn()));
+            transaction.forEach(net::add);
+        }
         Set<TableName> failed = run.erroredTables();
         List<Table> changed = net.tables().stream().filter(table -> !failed.contains(table.table.name())).toList();
         List<TableChange> changes = new ArrayList<>(changed.size());
         for (Table table : changed) {
-            changes.add(resolve(table));
+            if (!table.isEmpty()) {
+                changes.add(resolve(table));
+            }
         }
-        Map<ChangeTable, Long> dropped = changes.isEmpty() ? Map.of() : applier.apply(run, target, options, changes);
-        // Recorded before the slot moves: a batch the target committed is then never applied a second time.
-        run.checkpoint(last.endLsn());
-        source.advance(last.endLsn());
+        Map<ChangeTable, Long> dropped = Map.of();
+        if (!changes.isEmpty()) {
+            dropped = applier.apply(run, target, options, changes, last.endLsn());
+            appliedThrough = last.endLsn();
+        }
         for (Table table : changed) {
             // A row whose unchanged values the target no longer holds was deleted later; its update is not written.
             long updates = table.updates - dropped.getOrDefault(table.table, 0L);
-            run.tableChanges(table.table.name(), table.inserts, Math.max(0, updates), table.deleted);
+            run.tableChanges(table.table.name(), table.inserts, Math.max(0, updates), table.deleted, last.endLsn());
         }
+        run.checkpoint(last.endLsn());
+        source.advance(last.endLsn());
         return ChangeStep.APPLIED;
     }
 
@@ -127,17 +144,17 @@ final class PostgresChangeFeed implements ChangeFeed {
     }
 
     /**
-     * Reads the slot's next transactions into {@code messages}, up to the last commit before the stop position. A
+     * Reads the slot's next transactions into {@code transactions}, each ending on its commit, up to the last commit before the stop position. A
      * transaction larger than a batch is read by asking for more changes until its commit is among them.
      *
      * @return the last commit read, or {@code null} when there is none
      */
-    private Commit read(List<Message> messages) throws SQLException {
+    private Commit read(List<List<Message>> transactions) throws SQLException {
         int limit = BATCH_CHANGES;
         while (true) {
-            messages.clear();
+            transactions.clear();
             List<byte[]> raw = source.peek(limit);
-            Commit last = commits(raw, messages);
+            Commit last = commits(raw, transactions);
             quiet = raw.isEmpty();
             if (last != null || stopReached || raw.size() < limit || limit >= MAX_BATCH_CHANGES) {
                 return last;
@@ -146,7 +163,7 @@ final class PostgresChangeFeed implements ChangeFeed {
         }
     }
 
-    private Commit commits(List<byte[]> raw, List<Message> messages) {
+    private Commit commits(List<byte[]> raw, List<List<Message>> transactions) {
         List<Message> transaction = new ArrayList<>();
         Commit last = null;
         for (byte[] data : raw) {
@@ -157,22 +174,12 @@ final class PostgresChangeFeed implements ChangeFeed {
                     stopReached = true;
                     break;
                 }
-                if (applied(commit)) {
-                    // The target committed this transaction before a restart; its relations still describe later ones.
-                    transaction.removeIf(earlier -> !(earlier instanceof Relation));
-                }
-                messages.addAll(transaction);
-                transaction.clear();
+                transactions.add(transaction);
+                transaction = new ArrayList<>();
                 last = commit;
             }
         }
         return last;
-    }
-
-    /** The transaction ends at or before the checkpoint an earlier run recorded once the target had committed it. */
-    private boolean applied(Commit commit) {
-        String checkpoint = run.recoveryCheckpoint();
-        return checkpoint != null && !PostgresChangeSource.isBefore(checkpoint, commit.endLsn());
     }
 
     /**

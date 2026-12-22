@@ -6,7 +6,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** A run that selects every table, stages to {@code stage-bucket} and records what the worker reports. */
@@ -23,6 +25,7 @@ final class FakeMigrationRun implements DmsMigrationRun {
     final List<TableName> failed = Collections.synchronizedList(new ArrayList<>());
     final List<TableName> cancelled = Collections.synchronizedList(new ArrayList<>());
     final List<String> changes = Collections.synchronizedList(new ArrayList<>());
+    final Map<TableName, String> countedThrough = new HashMap<>();
     final List<String> checkpoints = Collections.synchronizedList(new ArrayList<>());
     volatile boolean stop;
     boolean resumed;
@@ -166,8 +169,14 @@ final class FakeMigrationRun implements DmsMigrationRun {
     }
 
     @Override
-    public void tableChanges(TableName table, long inserts, long updates, long deletes) {
+    public void tableChanges(TableName table, long inserts, long updates, long deletes, String through) {
         changes.add(table.schema() + "." + table.table() + " +" + inserts + " ~" + updates + " -" + deletes);
+        countedThrough.put(table, through);
+    }
+
+    @Override
+    public String changesCountedThrough(TableName table) {
+        return countedThrough.get(table);
     }
 
     @Override

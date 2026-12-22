@@ -15,6 +15,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -54,6 +55,7 @@ public class RedshiftChangeApplier {
 
     private static final String UNCHANGED_COLUMN = "dms_unchanged";
     private static final String NULLS_COLUMN = "dms_nulls";
+    private static final String CHECKPOINT_TABLE = "dms_cdc_checkpoints";
     /** A marker of no places. Never empty, so COPY cannot load it as NULL or an empty string. */
     private static final String NO_PLACES = ",";
     private static final String PRIOR_KEY_COLUMN = "dms_prior_key_";
@@ -81,16 +83,42 @@ public class RedshiftChangeApplier {
     }
 
     /**
-     * Applies {@code changes} in one transaction.
+     * Where the target's changes from the task's source end: the end of the last transaction applied in the target's
+     * own transaction. A run that does not resume forgets it, as its source position starts again.
+     *
+     * @return the end of the last transaction the target holds, or {@code null} when none
+     */
+    String appliedThrough(DmsMigrationRun run, RedshiftTarget target) throws SQLException {
+        try (Connection connection = tableLoader.openConnection(target)) {
+            String table = createCheckpointTable(connection, run);
+            if (!run.resumed()) {
+                forget(connection, run);
+                return null;
+            }
+            try (PreparedStatement statement = connection.prepareStatement("SELECT "
+                    + PostgresWire.quoteIdentifier("checkpoint") + " FROM " + table + " WHERE "
+                    + PostgresWire.quoteIdentifier("task_arn") + " = ?")) {
+                statement.setString(1, run.taskArn());
+                try (ResultSet rows = statement.executeQuery()) {
+                    return rows.next() ? rows.getString(1) : null;
+                }
+            }
+        }
+    }
+
+    /**
+     * Applies {@code changes} in one transaction, which also records {@code endLsn} as where the target's changes
+     * end, so a batch the target committed is never applied twice.
      *
      * @return for each table, the number of updated rows that were not written because the target no longer holds
      *         the row their unchanged values are in; a table that wrote every row is left out
      */
     Map<ChangeTable, Long> apply(DmsMigrationRun run, RedshiftTarget target, RedshiftEndpointOptions options,
-                                 List<TableChange> changes) throws Exception {
+                                 List<TableChange> changes, String endLsn) throws Exception {
         List<Staged> staged = new ArrayList<>();
         Map<ChangeTable, Long> dropped = new IdentityHashMap<>();
         try (Connection connection = tableLoader.openConnection(target)) {
+            createCheckpointTable(connection, run);
             try {
                 String runId = UUID.randomUUID().toString();
                 for (TableChange change : changes) {
@@ -110,6 +138,13 @@ public class RedshiftChangeApplier {
                     for (TableChange change : changes) {
                         Staged work = staged.stream().filter(s -> s.change() == change).findFirst().orElse(null);
                         applyTable(connection, change, work);
+                    }
+                    forget(connection, run);
+                    try (PreparedStatement statement = connection.prepareStatement("INSERT INTO "
+                            + checkpointTable(run) + " VALUES (?, ?)")) {
+                        statement.setString(1, run.taskArn());
+                        statement.setString(2, endLsn);
+                        statement.executeUpdate();
                     }
                     connection.commit();
                 } catch (SQLException | RuntimeException e) {
@@ -334,6 +369,27 @@ public class RedshiftChangeApplier {
             out.write(line.append('\n').toString().getBytes(StandardCharsets.UTF_8));
         }
         return rows.size();
+    }
+
+    /** The table, in the task's target schema or else {@code public}, where each task's applied position is kept. */
+    private static String checkpointTable(DmsMigrationRun run) {
+        String schema = run.settings().targetSchema() != null ? run.settings().targetSchema() : "public";
+        return PostgresWire.quoteIdentifier(schema) + "." + PostgresWire.quoteIdentifier(CHECKPOINT_TABLE);
+    }
+
+    private static String createCheckpointTable(Connection connection, DmsMigrationRun run) throws SQLException {
+        String table = checkpointTable(run);
+        execute(connection, "CREATE TABLE IF NOT EXISTS " + table + " (" + PostgresWire.quoteIdentifier("task_arn")
+                + " VARCHAR(2048), " + PostgresWire.quoteIdentifier("checkpoint") + " VARCHAR(64))");
+        return table;
+    }
+
+    private static void forget(Connection connection, DmsMigrationRun run) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + checkpointTable(run)
+                + " WHERE " + PostgresWire.quoteIdentifier("task_arn") + " = ?")) {
+            statement.setString(1, run.taskArn());
+            statement.executeUpdate();
+        }
     }
 
     /** {@code base}, or {@code base} with a number after it when a column already has that name. */

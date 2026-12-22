@@ -62,8 +62,14 @@ public interface DmsMigrationRun {
     /**
      * The changes a batch applied to the table, which add to its {@code Inserts}, {@code Updates} and {@code Deletes}
      * and to the matching {@code Applied} counters. A table the run has not reported before is {@code Table completed}.
+     * The counters and {@code countedThrough} are saved together, so no change is counted twice or left out.
+     *
+     * @param countedThrough the end of the last transaction the counts include
      */
-    void tableChanges(TableName table, long inserts, long updates, long deletes);
+    void tableChanges(TableName table, long inserts, long updates, long deletes, String countedThrough);
+
+    /** The end of the last transaction whose changes the table's counters include, or {@code null}. */
+    String changesCountedThrough(TableName table);
 
     /** The tables that ended in {@code Table error}, whose changes a run does not apply. */
     Set<TableName> erroredTables();

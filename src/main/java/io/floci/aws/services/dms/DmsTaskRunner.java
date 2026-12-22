@@ -48,6 +48,8 @@ public class DmsTaskRunner {
     static final String TABLE_CANCELLED = "Table cancelled";
     static final String TABLE_ERROR = "Table error";
     static final String TABLE_RELOADING = "Table is being reloaded";
+    /** Kept with a table's statistics, never shown: the end of the last transaction its change counters include. */
+    static final String CHANGES_COUNTED_THROUGH = "ChangesCountedThrough";
 
     /** How a run ended. */
     enum Outcome {
@@ -648,10 +650,12 @@ public class DmsTaskRunner {
         }
 
         @Override
-        public synchronized void tableChanges(TableName table, long inserts, long updates, long deletes) {
+        public synchronized void tableChanges(TableName table, long inserts, long updates, long deletes,
+                                              String countedThrough) {
             ObjectNode existing = tables.get(table);
             String state = existing == null ? TABLE_COMPLETED : existing.path("TableState").asString(TABLE_COMPLETED);
             update(table, state, node -> {
+                node.put(CHANGES_COUNTED_THROUGH, countedThrough);
                 addTo(node, "Inserts", inserts);
                 addTo(node, "AppliedInserts", inserts);
                 addTo(node, "Updates", updates);
@@ -659,6 +663,12 @@ public class DmsTaskRunner {
                 addTo(node, "Deletes", deletes);
                 addTo(node, "AppliedDeletes", deletes);
             });
+        }
+
+        @Override
+        public synchronized String changesCountedThrough(TableName table) {
+            ObjectNode existing = tables.get(table);
+            return existing == null ? null : JsonNodes.asText(existing.path(CHANGES_COUNTED_THROUGH), null);
         }
 
         private static void addTo(ObjectNode node, String counter, long amount) {

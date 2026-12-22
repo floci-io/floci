@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -118,7 +119,7 @@ class PostgresChangeFeedTest {
     @SuppressWarnings("unchecked")
     private List<TableChange> applied() throws Exception {
         ArgumentCaptor<List<TableChange>> captor = ArgumentCaptor.forClass(List.class);
-        verify(applier).apply(any(), any(), any(), captor.capture());
+        verify(applier).apply(any(), any(), any(), captor.capture(), any());
         return captor.getValue();
     }
 
@@ -126,7 +127,7 @@ class PostgresChangeFeedTest {
     void anEmptySlotIsIdleAndAppliesNothing() throws Exception {
         assertEquals(ChangeStep.IDLE, feed(null).applyNext());
 
-        verify(applier, never()).apply(any(), any(), any(), anyList());
+        verify(applier, never()).apply(any(), any(), any(), anyList(), any());
         assertTrue(source.advanced.isEmpty());
     }
 
@@ -153,7 +154,7 @@ class PostgresChangeFeedTest {
     @Test
     void aFailureOfTheTargetLeavesTheSlotWhereItWasSoTheBatchIsAppliedAgain() throws Exception {
         source.batches.add(transaction(0x1000, NOON, PgOutputFixtures.insert(ORDERS_ID, "1", "first")));
-        doThrow(new SQLException("target down")).when(applier).apply(any(), any(), any(), anyList());
+        doThrow(new SQLException("target down")).when(applier).apply(any(), any(), any(), anyList(), any());
 
         assertThrows(SQLException.class, () -> feed(null).applyNext());
 
@@ -209,7 +210,7 @@ class PostgresChangeFeedTest {
 
         assertEquals(ChangeStep.APPLIED, feed(null).applyNext());
 
-        verify(applier, never()).apply(any(), any(), any(), anyList());
+        verify(applier, never()).apply(any(), any(), any(), anyList(), any());
         assertEquals(List.of("0/3000"), source.advanced);
     }
 
@@ -235,7 +236,7 @@ class PostgresChangeFeedTest {
 
         assertEquals(ChangeStep.STOPPED_AT_COMMIT_TIME, feed(new CdcStopPosition(true, NOON)).applyNext());
 
-        verify(applier, never()).apply(any(), any(), any(), anyList());
+        verify(applier, never()).apply(any(), any(), any(), anyList(), any());
         assertTrue(source.advanced.isEmpty());
     }
 
@@ -320,7 +321,7 @@ class PostgresChangeFeedTest {
     @Test
     void aRowTheTargetNoLongerHoldsIsNotCountedAsWritten() throws Exception {
         source.batches.add(transaction(0x1000, NOON, PgOutputFixtures.update(ORDERS_ID, 'K', null, "1", UNCHANGED)));
-        when(applier.apply(any(), any(), any(), anyList())).thenAnswer(invocation -> {
+        when(applier.apply(any(), any(), any(), anyList(), any())).thenAnswer(invocation -> {
             List<TableChange> changes = invocation.getArgument(3);
             return Map.of(changes.getFirst().table(), 1L);
         });
@@ -332,7 +333,7 @@ class PostgresChangeFeedTest {
 
     @Test
     void aTransactionTheTargetCommittedBeforeARestartIsNotAppliedAgain() throws Exception {
-        run.recoveryCheckpoint = "0/1000";
+        when(applier.appliedThrough(any(), any())).thenReturn("0/1000");
         List<byte[]> batch = new ArrayList<>(transaction(0x1000, NOON, PgOutputFixtures.insert(ORDERS_ID, "1", "done")));
         batch.add(PgOutputFixtures.begin());
         batch.add(PgOutputFixtures.insert(ORDERS_ID, "2", "new"));
@@ -343,6 +344,36 @@ class PostgresChangeFeedTest {
 
         assertEquals(List.of(List.of("2", "new")), rows(applied().getFirst()));
         assertEquals(List.of("0/2000"), source.advanced);
+        verify(applier).apply(any(), any(), any(), anyList(), eq("0/2000"));
+    }
+
+    @Test
+    void aTransactionAppliedButNotYetCountedIsCountedOnceAfterARestart() throws Exception {
+        when(applier.appliedThrough(any(), any())).thenReturn("0/2000");
+        run.countedThrough.put(ORDERS, "0/1000");
+        List<byte[]> batch = new ArrayList<>(transaction(0x1000, NOON, PgOutputFixtures.insert(ORDERS_ID, "1", "counted")));
+        batch.addAll(transaction(0x2000, NOON, PgOutputFixtures.insert(ORDERS_ID, "2", "applied")));
+        source.batches.add(batch);
+
+        assertEquals(ChangeStep.APPLIED, feed(null).applyNext());
+
+        verify(applier, never()).apply(any(), any(), any(), anyList(), any());
+        assertEquals(List.of("public.orders +1 ~0 -0"), run.changes);
+        assertEquals("0/2000", run.countedThrough.get(ORDERS));
+        assertEquals(List.of("0/2000"), source.advanced);
+    }
+
+    @Test
+    void aTransactionAlreadyCountedAndAppliedIsNeitherCountedNorApplied() throws Exception {
+        when(applier.appliedThrough(any(), any())).thenReturn("0/1000");
+        run.countedThrough.put(ORDERS, "0/1000");
+        source.batches.add(transaction(0x1000, NOON, PgOutputFixtures.insert(ORDERS_ID, "1", "done")));
+
+        assertEquals(ChangeStep.APPLIED, feed(null).applyNext());
+
+        verify(applier, never()).apply(any(), any(), any(), anyList(), any());
+        assertTrue(run.changes.isEmpty());
+        assertEquals(List.of("0/1000"), source.advanced);
     }
 
     @Test
@@ -362,7 +393,7 @@ class PostgresChangeFeedTest {
 
         assertEquals(ChangeStep.APPLIED, feed(null).applyNext());
 
-        verify(applier, never()).apply(any(), any(), any(), anyList());
+        verify(applier, never()).apply(any(), any(), any(), anyList(), any());
         assertTrue(run.changes.isEmpty());
         assertEquals(List.of("0/1000"), source.advanced);
     }

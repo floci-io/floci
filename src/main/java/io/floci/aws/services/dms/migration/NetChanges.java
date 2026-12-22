@@ -18,6 +18,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * What a run of source transactions leaves on the tables it replicates: for each row key, the row it ends with or the
@@ -44,8 +45,13 @@ final class NetChanges {
             this.table = table;
         }
 
+        /** Nothing is left to apply to the target, though changes may still be counted. */
         boolean isEmpty() {
             return !truncated && upserts.isEmpty() && deletes.isEmpty();
+        }
+
+        private boolean counted() {
+            return inserts + updates + deleted > 0;
         }
 
         /**
@@ -82,9 +88,31 @@ final class NetChanges {
     private final Map<TableName, ChangeTable> tables;
     private final Map<Integer, Relation> relations = new HashMap<>();
     private final Map<TableName, Table> changes = new LinkedHashMap<>();
+    private final Function<TableName, String> countedThrough;
+    private String commitLsn;
+    private boolean applied;
 
     NetChanges(Map<TableName, ChangeTable> tables) {
+        this(tables, ignored -> null);
+    }
+
+    /**
+     * @param countedThrough for each table, the end of the last transaction whose changes its statistics count, or
+     *                       {@code null}; the changes of a transaction that ends there or before are not counted again
+     */
+    NetChanges(Map<TableName, ChangeTable> tables, Function<TableName, String> countedThrough) {
         this.tables = tables;
+        this.countedThrough = countedThrough;
+    }
+
+    /**
+     * Starts the messages of the transaction that ends at {@code commitLsn}.
+     *
+     * @param alreadyApplied the target holds the transaction's changes, so they are only counted
+     */
+    void transaction(String commitLsn, boolean alreadyApplied) {
+        this.commitLsn = commitLsn;
+        this.applied = alreadyApplied;
     }
 
     /** Takes in one message of a transaction. A message of a table the run does not replicate changes nothing. */
@@ -94,25 +122,32 @@ final class NetChanges {
             case Insert insert -> {
                 Table table = table(insert.relationId());
                 if (table != null) {
-                    List<Value> row = row(table, insert.relationId(), insert.row());
-                    table.inserts++;
-                    List<String> key = key(table, row);
-                    table.upsert(key, key, row);
+                    if (counts(table)) {
+                        table.inserts++;
+                    }
+                    if (!applied) {
+                        List<Value> row = row(table, insert.relationId(), insert.row());
+                        List<String> key = key(table, row);
+                        table.upsert(key, key, row);
+                    }
                 }
             }
             case Update update -> update(update);
             case Delete delete -> {
                 Table table = table(delete.relationId());
                 if (table != null) {
-                    List<Value> old = row(table, delete.relationId(), delete.oldRow());
-                    table.deleted++;
-                    table.delete(key(table, old));
+                    if (counts(table)) {
+                        table.deleted++;
+                    }
+                    if (!applied) {
+                        table.delete(key(table, row(table, delete.relationId(), delete.oldRow())));
+                    }
                 }
             }
             case Truncate truncate -> {
                 for (int relationId : truncate.relationIds()) {
                     Table table = table(relationId);
-                    if (table != null) {
+                    if (table != null && !applied) {
                         table.truncated = true;
                         table.upserts.clear();
                         table.priorKeys.clear();
@@ -125,14 +160,25 @@ final class NetChanges {
         }
     }
 
-    /** The tables that changed, in the order they first did. */
+    /** The tables that changed or have changes to count, in the order they first did. */
     List<Table> tables() {
-        return changes.values().stream().filter(table -> !table.isEmpty()).toList();
+        return changes.values().stream().filter(table -> !table.isEmpty() || table.counted()).toList();
+    }
+
+    private boolean counts(Table table) {
+        String through = countedThrough.apply(table.table.name());
+        return commitLsn == null || through == null || PostgresChangeSource.isBefore(through, commitLsn);
     }
 
     private void update(Update update) {
         Table table = table(update.relationId());
         if (table == null) {
+            return;
+        }
+        if (counts(table)) {
+            table.updates++;
+        }
+        if (applied) {
             return;
         }
         Relation relation = relations.get(update.relationId());
@@ -144,7 +190,6 @@ final class NetChanges {
             priorKey = key(table, readColumns(table, old));
         }
         List<Value> row = readColumns(table, named);
-        table.updates++;
         List<String> key = key(table, row);
         table.upsert(key, priorKey != null ? priorKey : key, row);
     }

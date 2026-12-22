@@ -766,6 +766,11 @@ public class DmsService implements Resettable {
                     String value = JsonNodes.asText(table.path(TABLE_STATISTICS_FILTERS.get(filter.getKey())), null);
                     return value != null && filter.getValue().stream().anyMatch(value::equalsIgnoreCase);
                 }))
+                .map(table -> {
+                    ObjectNode shown = table.deepCopy();
+                    shown.remove(DmsTaskRunner.CHANGES_COUNTED_THROUGH);
+                    return shown;
+                })
                 .toList();
         return Pagination.paginate(matching,
                 table -> tableCursor(JsonNodes.asText(table.path("SchemaName")),

@@ -437,7 +437,12 @@ class DmsEndpointResolverTest {
         }
 
         @Override
-        public void tableChanges(TableName table, long inserts, long updates, long deletes) {
+        public void tableChanges(TableName table, long inserts, long updates, long deletes, String through) {
+        }
+
+        @Override
+        public String changesCountedThrough(TableName table) {
+            return null;
         }
 
         @Override

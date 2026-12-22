@@ -341,8 +341,11 @@ target replicates the changes made to the source, after the full load for `full-
   source, so a stopped task holds no change committed after its stop position.
 - A NULL value is replicated as NULL whatever `EmptyAsNull` is set to.
 - The task records `RecoveryCheckpoint` as soon as it creates its slot. A restarted task without one creates the
-  slot; with one, a missing slot fails the task. A transaction that ends at or before the checkpoint is not applied
-  again after a restart.
+  slot; with one, a missing slot fails the task.
+- Each batch records, in the same Redshift transaction as its changes, the position its changes end at in a
+  `dms_cdc_checkpoints` table in the task's `TargetSchema`, or `public` when none is set. After a restart, a
+  transaction the target already holds is not applied again. A table's change counters are saved with the position
+  they count through, so no change is counted twice or left uncounted.
 
 ### MySQL and MariaDB to Redshift full load
 

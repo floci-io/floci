@@ -120,7 +120,7 @@ class RedshiftChangeApplierTest {
     }
 
     private Map<ChangeTable, Long> apply(TableChange... changes) throws Exception {
-        return applier.apply(run, target, RedshiftEndpointOptions.from(run.targetEndpoint()), List.of(changes));
+        return applier.apply(run, target, RedshiftEndpointOptions.from(run.targetEndpoint()), List.of(changes), "0/1000");
     }
 
     private List<String> rows() throws SQLException {
@@ -192,6 +192,36 @@ class RedshiftChangeApplierTest {
             }
         }
         assertEquals(List.of("1=null", "2=two"), rows);
+    }
+
+    @Test
+    void theBatchRecordsWhereTheTargetsChangesEndInItsOwnTransaction() throws Exception {
+        run.resumed = true;
+        assertEquals(null, applier.appliedThrough(run, target));
+
+        apply(change(false, List.of(List.of("4", "four")), List.of()));
+
+        assertEquals("0/1000", applier.appliedThrough(run, target));
+    }
+
+    @Test
+    void aFailedBatchDoesNotMoveWhereTheTargetsChangesEnd() throws Exception {
+        run.resumed = true;
+        applier.appliedThrough(run, target);
+        TableChange bad = change(false, List.of(List.of("3", "x".repeat(101))), List.of());
+
+        assertThrows(SQLException.class, () -> apply(bad));
+
+        assertEquals(null, applier.appliedThrough(run, target));
+    }
+
+    @Test
+    void aRunThatDoesNotResumeForgetsWhereTheTargetsChangesEnded() throws Exception {
+        apply(change(false, List.of(List.of("4", "four")), List.of()));
+
+        assertEquals(null, applier.appliedThrough(run, target));
+        run.resumed = true;
+        assertEquals(null, applier.appliedThrough(run, target));
     }
 
     @Test
