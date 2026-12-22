@@ -6533,8 +6533,9 @@ def qualified_resources(operation: str, checked_as: str, resources: list[dict], 
         return resources
     arn_of = qualified[0]["arnOf"]
     named = [resource for resource in resources if resource.get("type") in arn_of.values()
-             and resource.get("fill") == {member: member for member in arn_of}]
-    if len(named) != 1 or "when" in named[0] or "unless" in named[0]:
+             and resource.get("fill") == {member: member for member in arn_of}
+             and "when" not in resource and "unless" not in resource]
+    if len(named) != 1:
         raise ValueError(f"{operation}: the vendored guide restricts it to {kinds}, beside {len(named)} unconditioned "
                          f"rows of the {sorted(set(arn_of.values()))} its request names, not one")
     qualifiers = {member for row in qualified for member in row["fill"].values() if member not in arn_of}

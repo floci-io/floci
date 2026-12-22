@@ -7768,7 +7768,7 @@ def test_an_action_the_guide_does_not_restrict_or_no_member_naming_its_qualifier
 @pytest.mark.parametrize("resources, message", [
     ([], "beside 0 unconditioned rows of the ['function']"),
     ([FUNCTION_ROW, FUNCTION_ROW], "beside 2 unconditioned rows"),
-    ([{**FUNCTION_ROW, "when": {"Qualifier": [None]}}], "beside 1 unconditioned rows"),
+    ([{**FUNCTION_ROW, "when": {"Qualifier": [None]}}], "beside 0 unconditioned rows"),
 ])
 def test_a_qualified_reading_beside_no_single_row_of_the_function_is_refused(resources, message):
     with pytest.raises(ValueError, match=re.escape(message)):
