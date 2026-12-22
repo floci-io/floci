@@ -348,6 +348,70 @@ class BedrockProxyIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"converse", "converse-stream"})
+    void guardContentReachesProxyInOriginalOrder(String operation) throws IOException {
+        nextResponseBody.set(operation.equals("converse")
+                ? """
+                    {"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}
+                    """
+                : """
+                    data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+                    data: [DONE]
+                    """);
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"messages":[{"role":"user","content":[
+                    {"text":"Answer this:"},
+                    {"guardContent":{"text":{"text":"What is S3?","qualifiers":["query"]}}},
+                    {"guardContent":{"image":{"format":"png","source":{"bytes":"AQID"}}}}
+                ]}]}
+                """)
+        .when()
+            .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/" + operation)
+        .then()
+            .statusCode(200);
+
+        assertEquals(objectMapper.readTree("""
+            [{"type":"text","text":"Answer this:"},
+             {"type":"text","text":"What is S3?"},
+             {"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}]
+            """), objectMapper.readTree(received.get().body()).path("messages").get(0).path("content"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"document\":{\"format\":\"txt\",\"name\":\"notes\",\"source\":{\"bytes\":\"aGVsbG8=\"}}}",
+        "{\"video\":{\"format\":\"mp4\",\"source\":{\"bytes\":\"AQID\"}}}",
+        "{\"audio\":{\"format\":\"mp3\",\"source\":{\"bytes\":\"AQID\"}}}",
+        "{\"searchResult\":{\"source\":\"https://example.com\",\"title\":\"result\",\"content\":[{\"text\":\"result\"}]}}",
+        "{\"guardContent\":{}}",
+        "{\"guardContent\":{\"text\":{\"text\":1}}}"
+    })
+    void untranslatableMessageBlocksFailBeforeCallingProxy(String block) {
+        nextResponseBody.set("""
+            {"choices":[{"finish_reason":"stop","message":{"content":"unexpected"}}]}
+            """);
+        for (String operation : new String[]{"converse", "converse-stream"}) {
+            given()
+                .contentType("application/json")
+                .header("Authorization", AUTH_HEADER)
+                .body("""
+                    {"messages":[{"role":"user","content":[{"text":"Answer this:"},%s]}]}
+                    """.formatted(block))
+            .when()
+                .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/" + operation)
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+            assertNull(received.get());
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"png", "jpeg", "gif", "webp"})
     void imageOnlyMessagesReachProxy(String format) throws IOException {
         nextResponseBody.set("""

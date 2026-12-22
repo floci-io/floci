@@ -30,6 +30,8 @@ final class BedrockOpenAiTranslator {
 
     private static final Logger LOG = Logger.getLogger(BedrockOpenAiTranslator.class);
 
+    private static final List<String> UNSUPPORTED_BLOCKS = List.of("document", "video", "audio", "searchResult");
+
     private BedrockOpenAiTranslator() {
     }
 
@@ -211,11 +213,27 @@ final class BedrockOpenAiTranslator {
                     toolCalls.add(toolCall(mapper, block.path("toolUse")));
                     continue;
                 }
+                if (block.has("guardContent")) {
+                    // guardContent is a union of text and image; the proxy forwards either as plain content.
+                    JsonNode guarded = block.path("guardContent");
+                    if (guarded.has("image")) {
+                        block = guarded;
+                    } else if (guarded.path("text").path("text").isString()) {
+                        block = guarded.path("text");
+                    } else {
+                        throw invalid("guardContent needs a text or image member.");
+                    }
+                }
                 if (block.has("image")) {
                     parts.addObject().put("type", "image_url").putObject("image_url")
                             .put("url", imageDataUrl(block.path("image")));
                     hasImages = true;
                     continue;
+                }
+                for (String unsupported : UNSUPPORTED_BLOCKS) {
+                    if (block.has(unsupported)) {
+                        throw invalid("The proxy cannot translate " + unsupported + " content blocks.");
+                    }
                 }
                 String blockText = JsonNodes.asText(block.path("text"), null);
                 if (blockText != null) {
