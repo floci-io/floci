@@ -11,11 +11,13 @@ import fetch_sts_oidc_claim_keys as f
 APPLIES = "Use this mapping if your IdP is not listed in the tab options."
 OTHERWISE = ('If no value is set for <code class="code">azp</code>, the <code class="code">aud</code>\n'
              '   condition key maps to the <code class="code">aud</code> claim.')
+CLIENT_IDS = 'If <code class="code">azp</code> is set, AWS STS matches it against the registered client IDs.'
 AUDIENCE = ('If your OIDC identity provider is setting both <code class="code">aud</code> and <code class="code">azp'
             '</code>\n claims in the token, AWS STS will use the value in the <code class="code">azp</code> claim as '
             'the\n <code class="code">aud</code> claim.')
 HEADER = "<th>AWS STS condition key</th><th>IdP JWT claim</th><th>Available in session</th>"
-ROWS = [("amr", "<p>amr</p>", "Yes"), ("aud", f"<p>azp</p><p>{OTHERWISE}</p>", "Yes"), ("sub", "<p>sub</p>", "Yes")]
+ROWS = [("amr", "<p>amr</p>", "Yes"), ("aud", f"<p>azp</p><p>{OTHERWISE}</p><p>{CLIENT_IDS}</p>", "Yes"),
+        ("sub", "<p>sub</p>", "Yes")]
 
 
 def row(key: str, claim: str, session: str) -> str:
@@ -47,7 +49,8 @@ def test_the_default_tab_s_rows_and_the_audience_sentence_are_copied_as_the_page
     assert built["default"] == {"sentence": APPLIES, "keys": [
         {"key": "amr", "claim": "amr", "inSession": True},
         {"key": "aud", "claim": "azp", "inSession": True, "otherwise": "aud",
-         "otherwiseSentence": "If no value is set for azp, the aud condition key maps to the aud claim."},
+         "otherwiseSentence": "If no value is set for azp, the aud condition key maps to the aud claim.",
+         "clientIdsSentence": "If azp is set, AWS STS matches it against the registered client IDs."},
         {"key": "sub", "claim": "sub", "inSession": True}]}
     assert built["audience"] == {"claim": "aud", "preferred": "azp", "sentence": "If your OIDC identity provider is "
                                  "setting both aud and azp claims in the token, AWS STS will use the value in the azp "
@@ -60,9 +63,15 @@ def test_the_default_tab_s_rows_and_the_audience_sentence_are_copied_as_the_page
     ({"applies": "Use this mapping for any IdP."}, "which IdPs its default mapping is for"),
     ({"header": "<th>Key</th><th>Claim</th>"}, "heads its table"),
     ({"rows": [("amr", "<p>amr</p>", "Sometimes")]}, "not a key, a claim and Yes or No"),
-    ({"rows": [("amr", "<p>amr</p><p>a</p><p>b</p>", "Yes")]}, "is not a key, its claim"),
+    ({"rows": [("amr", "<p>amr</p><p>a</p><p>b</p><p>c</p>", "Yes")]}, "is not a key, its claim"),
+    ({"rows": [("amr", "<p>amr</p><p>a</p>", "Yes")]}, "no longer names"),
     ({"rows": [("aud", f"<p>azp</p><p>{OTHERWISE.replace('maps to', 'is')}</p>", "Yes")]}, "no longer names"),
     ({"rows": [("oaud", f"<p>azp</p><p>{OTHERWISE}</p>", "No")]}, "no longer names"),
+    ({"rows": [("aud", f"<p>azp</p><p>{OTHERWISE}</p><p>{OTHERWISE}</p>", "Yes")]}, "no longer names"),
+    ({"rows": [("aud", f"<p>azp</p><p>{CLIENT_IDS}</p><p>{CLIENT_IDS}</p>", "Yes")]}, "no longer names"),
+    ({"rows": [("aud", f"<p>azp</p><p>{CLIENT_IDS.replace('matches it', 'checks it')}</p>", "Yes")]},
+     "no longer names"),
+    ({"rows": [("oaud", f"<p>aud</p><p>{CLIENT_IDS}</p>", "No")]}, "no longer names"),
     ({"rows": [("sub", "<p>sub</p>", "Yes"), ("sub", "<p>aud</p>", "No")]}, "gives no keys, or one twice"),
 ])
 def test_a_reworded_keys_page_is_refused(arguments, problem):
@@ -77,6 +86,14 @@ def test_a_reworded_provider_page_is_refused():
         f.build(keys_page(), provider_page(AUDIENCE + "</p><p>" + AUDIENCE))
 
 
+def test_a_claim_matched_against_the_client_ids_must_be_the_one_used_as_the_audience():
+    swapped = ('If your OIDC identity provider is setting both <code class="code">azp</code> and <code class="code">'
+               'aud</code> claims in the token, AWS STS will use the value in the <code class="code">aud</code> claim '
+               'as the <code class="code">azp</code> claim.')
+    with pytest.raises(ValueError, match=r"matches \['azp'\] against the registered client IDs"):
+        f.build(keys_page(), provider_page(swapped))
+
+
 def test_stale_compares_everything_but_the_date():
     built = f.build(keys_page(), provider_page())
     assert not f.stale(dict(built, _source={"retrieved": "2000-01-01"}), keys_page(), provider_page())
@@ -88,5 +105,6 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
     assert [(entry["key"], entry["claim"], entry.get("otherwise")) for entry in vendored["default"]["keys"]] == [
         ("amr", "amr", None), ("aud", "azp", "aud"), ("email", "email", None), ("oaud", "aud", None),
         ("sub", "sub", None)]
+    assert [entry["key"] for entry in vendored["default"]["keys"] if "clientIdsSentence" in entry] == ["aud"]
     assert (vendored["audience"]["claim"], vendored["audience"]["preferred"]) == ("aud", "azp")
     assert vendored["_source"]["fetcher"] == "tools/aws/fetch_sts_oidc_claim_keys.py"

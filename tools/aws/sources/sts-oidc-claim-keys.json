@@ -5,7 +5,7 @@
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html"
     ],
     "fetcher": "tools/aws/fetch_sts_oidc_claim_keys.py",
-    "retrieved": "2026-12-05",
+    "retrieved": "2026-12-22",
     "note": "The IAM User Guide's Default mapping of OIDC claims to condition keys, each row as the page gives it, and its sentence naming the claim AWS STS reads a token's audience from, copied as they stand."
   },
   "default": {
@@ -21,7 +21,8 @@
         "claim": "azp",
         "inSession": true,
         "otherwise": "aud",
-        "otherwiseSentence": "If no value is set for azp, the aud condition key maps to the aud claim."
+        "otherwiseSentence": "If no value is set for azp, the aud condition key maps to the aud claim.",
+        "clientIdsSentence": "If azp is set, AWS STS matches it against the registered client IDs."
       },
       {
         "key": "email",
