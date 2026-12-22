@@ -2,11 +2,13 @@ package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class QueryTimestampsTest {
 
@@ -53,5 +55,20 @@ class QueryTimestampsTest {
         assertEquals("createdAfter is outside the timestamp range.", overflow.getMessage());
         assertEquals(400, assertThrows(AwsException.class,
                 () -> QueryTimestamps.parse("ValidationException", "createdAtBefore", "1e300")).getHttpStatus());
+    }
+
+    @Test
+    void anEpochWhoseDigitsWouldHaveToBeExpandedIsAnsweredFromTheirCount() {
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            AwsException wide = assertThrows(AwsException.class,
+                    () -> QueryTimestamps.parse("ValidationException", "createdAfter", "1e100000000"));
+            assertEquals(400, wide.getHttpStatus());
+            assertEquals("createdAfter is outside the timestamp range.", wide.getMessage());
+            assertEquals("createdAtBefore is outside the timestamp range.", assertThrows(AwsException.class,
+                    () -> QueryTimestamps.parse("ValidationException", "createdAtBefore", "-1e100000000"))
+                            .getMessage());
+            assertEquals(Instant.EPOCH,
+                    QueryTimestamps.parse("ValidationException", "createdAfter", "1e-100000000"));
+        });
     }
 }
