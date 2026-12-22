@@ -5,6 +5,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
@@ -16,8 +17,10 @@ import io.floci.aws.services.ssm.model.AssociationExecutionTarget;
 import io.floci.aws.services.ssm.model.InstanceInformation;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.core.storage.StorageBackend;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -68,8 +71,9 @@ public class SsmStateManagerService implements Resettable {
     private static final int DEFAULT_PAGE_SIZE = 50;
     private static final int MAX_PAGE_SIZE = 50;
     private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+(\\.\\d+){1,3}$");
-    private static final Set<String> EXECUTION_FILTER_KEYS = Set.of("ExecutionId", "Status", "CreatedTime");
-    private static final Set<String> EXECUTION_FILTER_TYPES = Set.of("EQUAL", "LESS_THAN", "GREATER_THAN");
+    private static final List<String> EXECUTION_FILTER_KEYS = List.of("ExecutionId", "Status", "CreatedTime");
+    private static final List<String> EXECUTION_FILTER_TYPES = List.of("EQUAL", "LESS_THAN", "GREATER_THAN");
+    private static final int MAX_EXECUTION_FILTER_VALUE_LENGTH = 2048;
     private static final List<String> SEVERITY_RANK = List.of(
             "CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL", "UNSPECIFIED");
 
@@ -133,6 +137,10 @@ public class SsmStateManagerService implements Resettable {
         if (scheduler != null) {
             scheduler.shutdownNow();
         }
+    }
+
+    void onStart(@Observes StartupEvent event) {
+        LOG.debug("SSM State Manager initialized");
     }
 
     @Override
@@ -633,8 +641,21 @@ public class SsmStateManagerService implements Resettable {
     // ── Instance association summary & compliance helpers ───────────────────
 
     private void refreshInstanceAssociationState(InstanceInformation info, String region) {
-        List<AssociationExecutionTarget> latest = latestTargetsForInstance(info.getInstanceId(), region);
-        if (latest.isEmpty()) {
+        String regionPrefix = region + "::";
+        Map<String, AssociationExecutionTarget> latestByAssociation = new LinkedHashMap<>();
+        Instant lastSuccess = null;
+        for (AssociationExecutionTarget target : targetStore.scan(key -> key.startsWith(regionPrefix))) {
+            if (!info.getInstanceId().equals(target.getResourceId())) {
+                continue;
+            }
+            latestByAssociation.merge(target.getAssociationId(), target, SsmStateManagerService::newerTarget);
+            Instant execDate = target.getLastExecutionDate();
+            if ("Success".equals(target.getStatus()) && execDate != null
+                    && (lastSuccess == null || execDate.isAfter(lastSuccess))) {
+                lastSuccess = execDate;
+            }
+        }
+        if (latestByAssociation.isEmpty()) {
             info.setAssociationStatus(null);
             info.setLastAssociationExecutionDate(null);
             info.setLastSuccessfulAssociationExecutionDate(null);
@@ -645,20 +666,14 @@ public class SsmStateManagerService implements Resettable {
         Map<String, Integer> counts = new LinkedHashMap<>();
         boolean anyFailed = false;
         Instant lastExec = null;
-        Instant lastSuccess = null;
-        for (AssociationExecutionTarget record : latest) {
+        for (AssociationExecutionTarget record : latestByAssociation.values()) {
             counts.merge(record.getStatus(), 1, Integer::sum);
             if ("Failed".equals(record.getStatus())) {
                 anyFailed = true;
             }
             Instant execDate = record.getLastExecutionDate();
-            if (execDate != null) {
-                if (lastExec == null || execDate.isAfter(lastExec)) {
-                    lastExec = execDate;
-                }
-                if ("Success".equals(record.getStatus()) && (lastSuccess == null || execDate.isAfter(lastSuccess))) {
-                    lastSuccess = execDate;
-                }
+            if (execDate != null && (lastExec == null || execDate.isAfter(lastExec))) {
+                lastExec = execDate;
             }
         }
         info.setAssociationStatus(anyFailed ? "Failed" : "Success");
@@ -833,19 +848,28 @@ public class SsmStateManagerService implements Resettable {
         if (filters == null) {
             return;
         }
-        for (ExecutionFilter filter : filters) {
-            if (filter.key() == null || !EXECUTION_FILTER_KEYS.contains(filter.key())) {
-                throw new AwsException("ValidationException",
-                        "Invalid association execution filter key: " + filter.key(), 400);
+        for (int i = 0; i < filters.size(); i++) {
+            ExecutionFilter filter = filters.get(i);
+            String path = "filters." + (i + 1) + ".member.";
+            if (filter.key() == null) {
+                throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path + "key"));
             }
-            if (filter.value() == null || filter.value().isBlank()) {
-                throw new AwsException("ValidationException",
-                        "Association execution filter value must not be empty.", 400);
+            if (!EXECUTION_FILTER_KEYS.contains(filter.key())) {
+                throw SmithyValidationErrors.validationException(
+                        SmithyValidationErrors.notInEnum(filter.key(), path + "key", EXECUTION_FILTER_KEYS));
+            }
+            if (filter.value() == null) {
+                throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path + "value"));
+            }
+            String valueViolation = SmithyValidationErrors.lengthOutOfRange(
+                    path + "value", filter.value(), 1, MAX_EXECUTION_FILTER_VALUE_LENGTH);
+            if (valueViolation != null) {
+                throw SmithyValidationErrors.validationException(valueViolation);
             }
             String type = filter.type() == null ? "EQUAL" : filter.type();
             if (!EXECUTION_FILTER_TYPES.contains(type)) {
-                throw new AwsException("ValidationException",
-                        "Invalid association execution filter type: " + type, 400);
+                throw SmithyValidationErrors.validationException(
+                        SmithyValidationErrors.notInEnum(type, path + "type", EXECUTION_FILTER_TYPES));
             }
             if ("CreatedTime".equals(filter.key())) {
                 parseFilterInstantStrict(filter.value());

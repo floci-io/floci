@@ -108,6 +108,7 @@ class SsmStateManagerServiceTest {
 
         assertEquals(SsmStateManagerService.LATEST_SSM_AGENT_VERSION, instance.getAgentVersion());
         assertEquals("Failed", updated.getOverview().getStatus());
+        assertEquals(START, instance.getLastSuccessfulAssociationExecutionDate());
         List<AssociationExecution> executions = stateManager
                 .describeAssociationExecutions(assoc.getAssociationId(), List.of(), null, null, REGION).items();
         assertEquals(3, executions.size());
@@ -357,17 +358,43 @@ class SsmStateManagerServiceTest {
                 null, null, REGION).items();
         assertEquals(1, matched.size());
 
-        // Malformed CreatedTime or unknown filter key throws ValidationException.
+        // Malformed CreatedTime or unknown filter key throws ValidationException with Smithy wording.
         assertEquals("ValidationException", assertThrows(AwsException.class, () ->
                 stateManager.describeAssociationExecutions(
                         assoc.getAssociationId(),
                         List.of(new SsmStateManagerService.ExecutionFilter("CreatedTime", "not-a-date", "EQUAL")),
                         null, null, REGION)).getErrorCode());
-        assertEquals("ValidationException", assertThrows(AwsException.class, () ->
+        AwsException unknownKey = assertThrows(AwsException.class, () ->
                 stateManager.describeAssociationExecutions(
                         assoc.getAssociationId(),
                         List.of(new SsmStateManagerService.ExecutionFilter("UnknownKey", "foo", "EQUAL")),
-                        null, null, REGION)).getErrorCode());
+                        null, null, REGION));
+        assertEquals("ValidationException", unknownKey.getErrorCode());
+        assertTrue(unknownKey.getMessage().contains("Member must satisfy enum value set: [ExecutionId, Status, CreatedTime]"));
+
+        AwsException nullKey = assertThrows(AwsException.class, () ->
+                stateManager.describeAssociationExecutions(
+                        assoc.getAssociationId(),
+                        List.of(new SsmStateManagerService.ExecutionFilter(null, "foo", "EQUAL")),
+                        null, null, REGION));
+        assertEquals("ValidationException", nullKey.getErrorCode());
+        assertTrue(nullKey.getMessage().contains("Value null at 'filters.1.member.key' failed to satisfy constraint: Member must not be null"));
+
+        AwsException emptyValue = assertThrows(AwsException.class, () ->
+                stateManager.describeAssociationExecutions(
+                        assoc.getAssociationId(),
+                        List.of(new SsmStateManagerService.ExecutionFilter("Status", "", "EQUAL")),
+                        null, null, REGION));
+        assertEquals("ValidationException", emptyValue.getErrorCode());
+        assertTrue(emptyValue.getMessage().contains("Member must have length greater than or equal to 1"));
+
+        AwsException badType = assertThrows(AwsException.class, () ->
+                stateManager.describeAssociationExecutions(
+                        assoc.getAssociationId(),
+                        List.of(new SsmStateManagerService.ExecutionFilter("Status", "Success", "BAD")),
+                        null, null, REGION));
+        assertEquals("ValidationException", badType.getErrorCode());
+        assertTrue(badType.getMessage().contains("Member must satisfy enum value set: [EQUAL, LESS_THAN, GREATER_THAN]"));
     }
 
     private static InstanceInformation managedInstance(String instanceId, String agentVersion) {
