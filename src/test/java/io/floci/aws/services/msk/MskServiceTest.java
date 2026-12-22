@@ -49,6 +49,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -234,7 +235,7 @@ class MskServiceTest {
         // record is metadata, so the create still succeeds, reaches ACTIVE, and reports a
         // placeholder bootstrap address until a daemon appears.
         when(config.services().msk().mock()).thenReturn(false);
-        when(redpandaManager.tryStartContainer(Mockito.any())).thenReturn(false);
+        Mockito.doReturn(false).when(redpandaManager).tryStartContainer(Mockito.any());
 
         MskCluster cluster = mskService.createCluster("no-docker-cluster");
 
@@ -1101,7 +1102,7 @@ class MskServiceTest {
         when(config.services().msk().mock()).thenReturn(false);
         Mockito.doThrow(new RuntimeException("Cannot connect to the Docker daemon"))
                 .when(redpandaManager).startContainer(Mockito.any());
-        when(redpandaManager.tryStartContainer(Mockito.any())).thenReturn(false);
+        Mockito.doReturn(false).when(redpandaManager).tryStartContainer(Mockito.any());
 
         Serverless serverless = new Serverless();
         serverless.setVpcConfigs(List.of(new VpcConfig()));
@@ -1115,6 +1116,199 @@ class MskServiceTest {
         assertEquals("localhost:9092", cluster.getBootstrapBrokers());
         assertEquals(ClusterState.ACTIVE,
                 mskService.describeCluster(cluster.getClusterArn()).getState());
+    }
+
+    private MskCluster runningCluster(String name) {
+        when(config.services().msk().mock()).thenReturn(false);
+        Mockito.doAnswer(invocation -> {
+            invocation.getArgument(0, MskCluster.class).setBootstrapBrokers("localhost:9092");
+            return true;
+        }).when(redpandaManager).tryStartContainer(Mockito.any());
+        MskCluster cluster = mskService.createCluster(name);
+        cluster.setState(ClusterState.ACTIVE);
+        return cluster;
+    }
+
+    @Test
+    void restoreStartsAClustersBrokerAgainAndReportsItActiveOnceItAnswers() {
+        MskCluster cluster = runningCluster("restored");
+        Mockito.doAnswer(invocation -> {
+            MskCluster restored = invocation.getArgument(0, MskCluster.class);
+            assertEquals(ClusterState.REBOOTING_BROKER, restored.getState());
+            restored.setBootstrapBrokers("localhost:9093");
+            return true;
+        }).when(redpandaManager).tryStartContainer(Mockito.any());
+
+        mskService.restorePersistedRuntime().join();
+
+        MskCluster restored = mskService.describeCluster(cluster.getClusterArn());
+        assertEquals("localhost:9093", restored.getBootstrapBrokers());
+        assertEquals(ClusterState.REBOOTING_BROKER, restored.getState());
+        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
+        mskService.checkReadiness(restored);
+        assertEquals(ClusterState.ACTIVE, mskService.describeCluster(cluster.getClusterArn()).getState());
+    }
+
+    @Test
+    void restoreTriesEveryClusterAndFailsTheOnesWhoseBrokerDoesNotStart() {
+        MskCluster broken = runningCluster("broken");
+        MskCluster healthy = runningCluster("healthy");
+        Mockito.doAnswer(invocation -> {
+            if ("broken".equals(invocation.getArgument(0, MskCluster.class).getClusterName())) {
+                throw new IllegalStateException("no space left");
+            }
+            return true;
+        }).when(redpandaManager).tryStartContainer(Mockito.any());
+
+        assertThrows(CompletionException.class, () -> mskService.restorePersistedRuntime().join());
+
+        assertEquals(ClusterState.FAILED, mskService.describeCluster(broken.getClusterArn()).getState());
+        assertEquals(ClusterState.REBOOTING_BROKER, mskService.describeCluster(healthy.getClusterArn()).getState());
+    }
+
+    @Test
+    void restoreStartsNoBrokerInMockMode() {
+        mskService.createCluster("mocked");
+
+        mskService.restorePersistedRuntime().join();
+
+        Mockito.verify(redpandaManager, Mockito.never()).tryStartContainer(Mockito.any());
+        assertEquals(ClusterState.ACTIVE, mskService.listClusters().getFirst().getState());
+    }
+
+    @Test
+    void aShutdownDuringTheRestoreStartsNoFurtherBroker() {
+        runningCluster("stopped");
+        mskService.shutdown();
+        Mockito.clearInvocations(redpandaManager);
+
+        mskService.restorePersistedRuntime().join();
+
+        Mockito.verify(redpandaManager, Mockito.never()).tryStartContainer(Mockito.any());
+    }
+
+    @Test
+    void aRestoreWithoutDockerFailsAClusterThatHadABroker() {
+        MskCluster cluster = runningCluster("no-docker");
+        cluster.setContainerId("broker");
+        Mockito.doReturn(false).when(redpandaManager).tryStartContainer(Mockito.any());
+
+        assertThrows(CompletionException.class, () -> mskService.restorePersistedRuntime().join());
+
+        assertEquals(ClusterState.FAILED, mskService.describeCluster(cluster.getClusterArn()).getState());
+    }
+
+    @Test
+    void aRestoreWithoutDockerKeepsAClusterCreatedWithoutABrokerActive() {
+        MskCluster cluster = runningCluster("metadata-only");
+        Mockito.doReturn(false).when(redpandaManager).tryStartContainer(Mockito.any());
+
+        mskService.restorePersistedRuntime().join();
+
+        assertEquals(ClusterState.ACTIVE, mskService.describeCluster(cluster.getClusterArn()).getState());
+    }
+
+    @Test
+    void aRestoreThatFailsAfterItsBrokerStartedRemovesTheBroker() {
+        MskCluster cluster = runningCluster("half-started");
+        Mockito.doAnswer(invocation -> {
+            invocation.getArgument(0, MskCluster.class).setContainerId("new-broker");
+            throw new IllegalStateException("no log stream");
+        }).when(redpandaManager).tryStartContainer(Mockito.any());
+
+        assertThrows(CompletionException.class, () -> mskService.restorePersistedRuntime().join());
+
+        Mockito.verify(redpandaManager).stopContainer(cluster);
+        assertEquals(ClusterState.FAILED, mskService.describeCluster(cluster.getClusterArn()).getState());
+    }
+
+    @Test
+    void aRestoredClusterWhoseBrokerExitsBeforeItAnswersIsFailed() {
+        MskCluster cluster = runningCluster("exited");
+        mskService.restorePersistedRuntime().join();
+        when(redpandaManager.hasBrokerExited(Mockito.any())).thenReturn(true);
+
+        mskService.checkReadiness(cluster);
+
+        assertEquals(ClusterState.FAILED, mskService.describeCluster(cluster.getClusterArn()).getState());
+    }
+
+    @Test
+    void aClusterDeletedWhileItsBrokerIsAskedIsNotStoredBack() {
+        MskCluster cluster = runningCluster("deleted");
+        mskService.restorePersistedRuntime().join();
+        when(redpandaManager.isReady(Mockito.any())).thenAnswer(invocation -> {
+            mskService.deleteCluster(cluster.getClusterArn());
+            return true;
+        });
+
+        mskService.checkReadiness(cluster);
+
+        assertTrue(mskService.listClusters().isEmpty());
+    }
+
+    @Test
+    void restoreStartsTheBrokerOfAClusterStoredWithoutAnAccount() {
+        String arn = "arn:aws:kafka:us-east-1:000000000000:cluster/older/7d0f1c9e-0000-0000-0000-000000000000-1";
+        MskCluster older = new MskCluster(arn, "older", "3.6.0");
+        older.setState(ClusterState.ACTIVE);
+        InMemoryStorage<String, MskCluster> raw = new InMemoryStorage<>();
+        raw.put(arn, older);
+        Mockito.doReturn(new AccountAwareStorageBackend<>(raw, null, "000000000000")).when(storageFactory)
+                .create(Mockito.anyString(), Mockito.eq("msk-clusters.json"), Mockito.any());
+        when(config.services().msk().mock()).thenReturn(false);
+        Mockito.doReturn(true).when(redpandaManager).tryStartContainer(Mockito.any());
+        MskService restarted = new MskService(storageFactory, config, regionResolver, redpandaManager,
+                brokerAddresses);
+
+        restarted.restorePersistedRuntime().join();
+
+        Mockito.verify(redpandaManager).tryStartContainer(older);
+        assertEquals(ClusterState.REBOOTING_BROKER,
+                restarted.getClusterForAccount("000000000000", arn).orElseThrow().getState());
+    }
+
+    @Test
+    void restoreServesAMonitoredClustersBrokersInItsVpcAgain() {
+        brokersRun();
+        when(redpandaManager.startNodeExporter(Mockito.any())).thenReturn("exporter-1", "exporter-2");
+        when(redpandaManager.siblingBroker(Mockito.any()))
+                .thenReturn(Optional.of(new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4")),
+                        Optional.of(new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.9")));
+        when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
+        MskCluster cluster = mskService.createCluster(monitoredRequest("monitored", 2, List.of("subnet-aaa")));
+
+        mskService.restorePersistedRuntime().join();
+
+        assertEquals("exporter-2", mskService.describeCluster(cluster.getClusterArn()).getNodeExporterContainerId());
+        Mockito.verify(brokerAddresses).serve(Mockito.any(), Mockito.eq("172.17.0.9"));
+    }
+
+    @Test
+    void aResetDuringTheRestoreStartsNoFurtherBroker() {
+        runningCluster("first");
+        runningCluster("second");
+        Mockito.clearInvocations(redpandaManager);
+        Mockito.doAnswer(invocation -> {
+            mskService.beforeReset();
+            return true;
+        }).when(redpandaManager).tryStartContainer(Mockito.any());
+
+        mskService.restorePersistedRuntime().join();
+
+        Mockito.verify(redpandaManager, Mockito.times(1)).tryStartContainer(Mockito.any());
+    }
+
+    @Test
+    void aResetDiscardsTheRelaysARestoreServedAfterTheTeardownRemovedThem() {
+        MskCluster cluster = runningCluster("served");
+        mskService.restorePersistedRuntime().join();
+
+        mskService.beforeReset();
+
+        InOrder order = Mockito.inOrder(brokerAddresses, redpandaManager);
+        order.verify(brokerAddresses).discard(cluster);
+        order.verify(redpandaManager).stopContainer(cluster);
     }
 
     // ── ListNodes and open monitoring ────────────────────────────────────────────────────

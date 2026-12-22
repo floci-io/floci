@@ -14,7 +14,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -46,6 +48,11 @@ class ApplyGuardrailServiceTest {
             regexes.addObject().put("name", namePatterns[i]).put("pattern", namePatterns[i + 1])
                     .put("action", action);
         }
+        return guardrailWith(policy);
+    }
+
+    /** A stored guardrail whose sensitive information policy is {@code policy}. */
+    private String guardrailWith(ObjectNode policy) {
         Guardrail guardrail = new Guardrail();
         guardrail.setGuardrailId("gr0000000001");
         guardrail.setGuardrailArn(GUARDRAIL_ARN);
@@ -67,6 +74,20 @@ class ApplyGuardrailServiceTest {
 
     private static List<String> outputs(JsonNode response) {
         return response.path("outputs").valueStream().map(output -> output.path("text").stringValue()).toList();
+    }
+
+    private ObjectNode piiPolicy(ObjectNode... entities) {
+        ObjectNode policy = mapper.createObjectNode();
+        policy.putArray("piiEntities").addAll(List.of(entities));
+        return policy;
+    }
+
+    private ObjectNode entity(String type, String action) {
+        return mapper.createObjectNode().put("type", type).put("action", action);
+    }
+
+    private static int piiUnits(JsonNode response) {
+        return response.path("usage").path("sensitiveInformationPolicyUnits").asInt();
     }
 
     @Test
@@ -149,6 +170,17 @@ class ApplyGuardrailServiceTest {
         AwsException error = assertThrows(AwsException.class, () -> matcher.match("x".repeat(70_000)));
 
         assertEquals(500, error.getHttpStatus());
+    }
+
+    @Test
+    void aPiiEntityIsNotHeldToTheRegexDeadline() {
+        ObjectNode policy = mapper.createObjectNode();
+        policy.putArray("piiEntities").addObject().put("type", "EMAIL").put("action", "BLOCK");
+        GuardrailTextMatcher matcher = new GuardrailTextMatcher(null, policy, "OUTPUT", false, System.nanoTime());
+
+        matcher.match("x".repeat(70_000) + " casey@example.com");
+
+        assertTrue(matcher.blocked());
     }
 
     @Test
@@ -258,5 +290,78 @@ class ApplyGuardrailServiceTest {
         JsonNode response = service.apply(REGION, id, "DRAFT", request("INPUT", "\uD83D\uDE00 hi"));
 
         assertEquals(4, response.path("guardrailCoverage").path("textCharacters").path("guarded").asInt());
+    }
+
+    @Test
+    void anEntityAnonymizedOnlyThroughItsActionIsNotEvaluatedOnInput() {
+        String id = guardrailWith(piiPolicy(entity("EMAIL", "ANONYMIZE")));
+
+        JsonNode input = service.apply(REGION, id, "DRAFT", request("INPUT", "Mail a@example.com now."));
+        assertEquals("NONE", input.path("action").stringValue());
+        assertEquals(0, piiUnits(input));
+        assertFalse(input.path("assessments").path(0).has("sensitiveInformationPolicy"));
+        JsonNode output = service.apply(REGION, id, "DRAFT", request("OUTPUT", "Mail a@example.com now."));
+        assertEquals(List.of("Mail {EMAIL} now."), outputs(output));
+        assertEquals(1, piiUnits(output));
+    }
+
+    @Test
+    void anInputActionAnonymizeMasksTheInput() {
+        String id = guardrailWith(piiPolicy(entity("EMAIL", "ANONYMIZE").put("inputAction", "ANONYMIZE")));
+
+        JsonNode input = service.apply(REGION, id, "DRAFT", request("INPUT", "Mail a@example.com now."));
+
+        assertEquals(List.of("Mail {EMAIL} now."), outputs(input));
+        assertEquals(1, piiUnits(input));
+    }
+
+    @Test
+    void anEntityDisabledForTheSourceIsNeitherEvaluatedNorBilled() {
+        String id = guardrailWith(piiPolicy(entity("US_SOCIAL_SECURITY_NUMBER", "BLOCK").put("inputEnabled", false)));
+
+        JsonNode input = service.apply(REGION, id, "DRAFT", request("INPUT", "My SSN is 123-45-6789."));
+        assertEquals("NONE", input.path("action").stringValue());
+        assertEquals(0, piiUnits(input));
+        JsonNode output = service.apply(REGION, id, "DRAFT", request("OUTPUT", "My SSN is 123-45-6789."));
+        assertEquals(List.of("out"), outputs(output));
+    }
+
+    @Test
+    void aTypeFlociDoesNotEvaluateIsBilledAndNeverIntervenes() {
+        String id = guardrailWith(piiPolicy(entity("NAME", "BLOCK"), entity("EMAIL", "BLOCK")));
+        ObjectNode request = request("INPUT", "John Smith says hello.");
+        request.put("outputScope", "FULL");
+
+        JsonNode response = service.apply(REGION, id, "DRAFT", request);
+
+        assertEquals("NONE", response.path("action").stringValue());
+        assertEquals(1, piiUnits(response));
+        assertFalse(response.path("assessments").path(0).has("sensitiveInformationPolicy"));
+    }
+
+    /** A caller regex is searched match after match, so a {@code \\G} alternative keeps its meaning. */
+    @Test
+    void aCallerRegexKeepsItsSequentialSearch() {
+        String id = guardrailWithRegexes("secret", "\\G|SECRET");
+
+        JsonNode response = service.apply(REGION, id, "DRAFT", request("OUTPUT", "The SECRET plan."));
+
+        assertEquals(List.of("The {secret} plan."), outputs(response));
+    }
+
+    @Test
+    void aRegexAndAnEntityOverlappingAreMaskedTogetherByTheEarliest() {
+        ObjectNode policy = piiPolicy(entity("EMAIL", "ANONYMIZE"));
+        policy.putArray("regexes").addObject().put("name", "cue").put("pattern", "to [a-z]+")
+                .put("action", "ANONYMIZE");
+        String id = guardrailWith(policy);
+
+        JsonNode response = service.apply(REGION, id, "DRAFT", request("OUTPUT", "Write to casey@example.com now."));
+
+        assertEquals(List.of("Write {cue} now."), outputs(response));
+        JsonNode sensitive = response.path("assessments").path(0).path("sensitiveInformationPolicy");
+        assertEquals("casey@example.com", sensitive.path("piiEntities").path(0).path("match").stringValue());
+        assertEquals("EMAIL", sensitive.path("piiEntities").path(0).path("type").stringValue());
+        assertEquals("to casey", sensitive.path("regexes").path(0).path("match").stringValue());
     }
 }

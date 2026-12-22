@@ -524,7 +524,7 @@ final class BedrockOpenAiTranslator {
 
         ObjectNode deltaEvent = mapper.createObjectNode();
         deltaEvent.put("contentBlockIndex", blockIndex);
-        deltaEvent.putObject("delta").putObject("toolUse").put("input", acc.arguments.toString());
+        deltaEvent.putObject("delta").putObject("toolUse").put("input", acc.argumentsJson());
         AwsEventStreamWriter.writeEvent(mapper, out, "contentBlockDelta", deltaEvent);
 
         AwsEventStreamWriter.writeEvent(mapper, out, "contentBlockStop",
@@ -600,7 +600,7 @@ final class BedrockOpenAiTranslator {
             return false;
         }
         try {
-            return mapper.readTree(acc.arguments.toString()).isObject();
+            return mapper.readTree(acc.argumentsJson()).isObject();
         } catch (Exception e) {
             return false;
         }
@@ -610,6 +610,11 @@ final class BedrockOpenAiTranslator {
         String id;
         String name;
         final StringBuilder arguments = new StringBuilder();
+
+        /** A call with no arguments is an empty JSON object, as in the non-streaming path. */
+        String argumentsJson() {
+            return arguments.toString().isBlank() ? "{}" : arguments.toString();
+        }
     }
 
     private static String extractMessageText(JsonNode message) {

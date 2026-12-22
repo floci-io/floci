@@ -812,8 +812,11 @@ On the native backend, `UpdateKinesisStreamingDestination` changes an active des
 forwarding. Its response carries `UpdateKinesisStreamingConfiguration`, and subsequent item changes
 use the updated precision. A request without a precision is refused.
 The update accepts a table name or table ARN, persists across restarts, and rejects missing tables,
-missing destinations, inactive destinations, and precision values other than `MILLISECOND` or
-`MICROSECOND`.
+missing destinations, inactive destinations, precision values other than `MILLISECOND` or
+`MICROSECOND`, and the precision the destination already has.
+
+A table streams to one Kinesis stream at a time. `EnableKinesisStreamingDestination` is refused while
+any destination of the table is active. Disable that destination first.
 
 Enabling a Kinesis streaming destination does not change the table's DynamoDB Streams setting.
 Kinesis forwarding works whether or not `StreamSpecification.StreamEnabled` is set.

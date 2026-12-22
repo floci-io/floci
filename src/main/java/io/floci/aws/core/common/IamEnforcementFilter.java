@@ -725,7 +725,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // record, as its service keeps it, holds a value there, or with types on what it holds there of them: a
         // PublishPortal needs apigateway:GetPortalProduct on the products its portal includes. One a flag of the
         // request calls for as well is so checked only where the request sets it: an RDS DeleteDBCluster setting
-        // DeleteDBInstances needs rds:DeleteDBInstance on each DB instance its cluster holds.
+        // DeleteDBInstances needs rds:DeleteDBInstance on each DB instance its cluster holds. One checked on a key's
+        // resource (Companion#keyResource) is checked on what the request names where that key reads it, as the key
+        // reads it: a Converse applying a guardrail needs bedrock:ApplyGuardrail on that guardrail.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
@@ -737,6 +739,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 List<String> heldOn = heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
                 if (!heldOn.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
                         credentialScope, heldOn, targetContexts, region, accountId, akid)) {
+                    return;
+                }
+                continue;
+            }
+            if (companion.keyResource() != null) {
+                // The resource a key holds the ARN of, where the request names it: the guardrail a Converse applies.
+                List<String> keyed = IamConditionContextResolver.placedResourceArns(resolvedOperation.operation(),
+                        companion.keyResource(), path -> IamConditionContextResolver.requestValues(credentialScope,
+                                path, ctx), requestPartition(), region, accountId);
+                if (!keyed.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
+                        credentialScope, keyed, targetContexts, region, accountId, akid)) {
                     return;
                 }
                 continue;

@@ -1062,6 +1062,21 @@ public class IamConditionContextResolver {
                 : Objects.requireNonNullElse(arnOf.apply(value), value)).toList();
     }
 
+    /**
+     * The ARNs of the resource {@code key} holds for {@code operation} ({@link RequestConditionKeys#placedResource}),
+     * read from {@code values} as the key reads them; empty where the request names none.
+     */
+    static List<String> placedResourceArns(String operation, String key, Function<String, List<String>> values,
+                                           String partition, String region, String accountId) {
+        RequestConditionKeys.PlacedResource placed = RequestConditionKeys.placedResource(operation, key);
+        if (placed == null) {
+            return List.of();
+        }
+        return placedValues(values.apply(placed.place()), id -> RequestResources.idArn(placed.namespace(),
+                placed.type(), id, partition, region, accountId)).stream()
+                .filter(value -> !value.isBlank()).distinct().toList();
+    }
+
     /** The keys read from each entry's fields and every entry's own reading, as a request's are kept on it. */
     private record EntryConditions(Set<String> keys, List<Map<String, List<String>>> each) {
     }

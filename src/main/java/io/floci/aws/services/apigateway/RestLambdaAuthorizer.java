@@ -39,9 +39,7 @@ public class RestLambdaAuthorizer {
         this.clock = clock;
     }
 
-    record Scope(String accountId, String region, String apiId, String stageName) { }
-
-    record CacheKey(Scope scope, String deploymentId, String authorizerId, String uri,
+    record CacheKey(StageScope scope, String deploymentId, String authorizerId, String uri,
                     String type, String identitySource, int ttlSeconds, List<String> identityValues) {
         CacheKey {
             identityValues = List.copyOf(identityValues);
@@ -159,7 +157,7 @@ public class RestLambdaAuthorizer {
         cache.put(key, new Entry(result, now.plusSeconds(key.ttlSeconds())));
     }
 
-    synchronized void flush(Scope scope) {
+    synchronized void flush(StageScope scope) {
         pendingInvocations.removeIf(invocation -> invocation.key.scope().equals(scope));
         cache.keySet().removeIf(key -> key.scope().equals(scope));
     }

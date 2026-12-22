@@ -591,12 +591,15 @@ public final class IamAuthorizedActions {
      * product its portal includes. With a {@code member} and its {@code values} too, only a request setting that flag
      * needs it: an RDS DeleteDBCluster setting {@code DeleteDBInstances} needs {@code rds:DeleteDBInstance} on each DB
      * instance its cluster's {@code DBClusterMembers} name.
+     *
+     * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
+     * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
-                            String held) {
+                            String held, String keyResource) {
 
         /**
          * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
@@ -604,7 +607,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequest(String action, List<String> types) {
             return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types), null,
-                    List.of(), false, null, false, false, Map.of(), List.of(), null);
+                    List.of(), false, null, false, false, Map.of(), List.of(), null, null);
         }
 
         /**
@@ -613,7 +616,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequestAnywhere(String action, Map<String, CompanionKey> keys) {
             return new Companion(action, null, null, null, null, null, false, true, List.of(), null, List.of(), false,
-                    null, false, true, Map.copyOf(keys), List.of(), null);
+                    null, false, true, Map.copyOf(keys), List.of(), null, null);
         }
 
         /**
@@ -2067,6 +2070,21 @@ public final class IamAuthorizedActions {
                 boolean always = JsonNodes.asBoolean(companion.path("always"), false);
                 boolean anyResource = JsonNodes.asBoolean(companion.path("anyResource"), false);
                 String held = JsonNodes.asText(companion.path("held"), null);
+                String keyResource = JsonNodes.asText(companion.path("keyResource"), null);
+                if (keyResource != null) {
+                    // One checked on the resource a key of the namespace holds the ARN of, with nothing else to read.
+                    if (!keyResource.startsWith(namespace.getKey() + ":") || companion.size() != 3
+                            || !companion.has("callerPolicyWhenChained")) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion checked on a key's resource that names another "
+                                + "source or a key of another namespace");
+                    }
+                    needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                            null, null, null, null, null,
+                            JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, List.of(),
+                            null, List.of(), false, null, false, false, Map.of(), List.of(), null, keyResource));
+                    continue;
+                }
                 if (held != null) {
                     // One the resource's record calls for, with nothing of the request beside it but a flag a member
                     // named on its own sets to one of its values.
@@ -2085,7 +2103,7 @@ public final class IamAuthorizedActions {
                             member, null, null, null, null,
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                             texts(companion.path("types")), null, values, false, null, false, false, Map.of(),
-                            List.of(), held));
+                            List.of(), held, null));
                     continue;
                 }
                 if (always) {
@@ -2118,7 +2136,7 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(anyAction(namespace.getKey(), operation.getKey(),
                             companion.path("action")), member, null, null, null, null, false, false, List.of(), null,
                             List.copyOf(values), false, null, false, true, companionKeys(namespace.getKey() + ":"
-                            + operation.getKey(), companion.path("keys")), List.of(), null));
+                            + operation.getKey(), companion.path("keys")), List.of(), null, null));
                     continue;
                 }
                 if (companion.has("keys")) {
@@ -2156,7 +2174,7 @@ public final class IamAuthorizedActions {
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on,
-                        null));
+                        null, null));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
