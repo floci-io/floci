@@ -6072,6 +6072,20 @@ check. The two sentences and the member of each request are vendored in
 `tools/aws/sources/bedrock-prompt-permissions.json` (`tools/aws/fetch_bedrock_prompt_permissions.py`), and the
 generator reads them into the `companions` section of `src/main/resources/aws/iam-authorized-actions.json`.
 
+## Amazon Bedrock guardrails applied during inference
+
+The Bedrock user guide gives "bedrock:ApplyGuardrail – Required to apply a guardrail during model invocation" and
+"bedrock:GetGuardrail – Required to use a guardrail during model invocation". So a `Converse`, `ConverseStream`,
+`InvokeModel` or `InvokeModelWithResponseStream` request naming a guardrail (`guardrailConfig.guardrailIdentifier`, or
+the `X-Amzn-Bedrock-GuardrailIdentifier` header) also needs both actions on that guardrail, read as
+`bedrock:GuardrailIdentifier` reads it: an ID is the ARN of the caller's guardrail of that ID in the request's Region.
+The operations are those the guardrail condition key page says apply a guardrail. A request naming no guardrail needs
+neither. The check is made whether or not Floci applies the guardrail
+(`FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED`), as authorization reads the request alone. The sentences are
+vendored in `tools/aws/sources/bedrock-guardrail-permissions.json` (`tools/aws/fetch_bedrock_guardrail_permissions.py`),
+and the generator reads them, with the guardrail condition key page's operations, into the `companions` section
+(`keyResource`).
+
 ## Amazon Bedrock stored responses
 
 The Responses API Amazon Bedrock serves on its `bedrock-runtime` endpoint has no botocore model. Its user guide page

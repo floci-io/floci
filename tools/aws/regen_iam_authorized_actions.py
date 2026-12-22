@@ -446,6 +446,11 @@ BEDROCK_SCOPE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-scope-permiss
 # it renders prompts for, and the member of each Amazon Bedrock Runtime request naming the prompt, as
 # tools/aws/fetch_bedrock_prompt_permissions.py copies them.
 BEDROCK_PROMPT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-prompt-permissions.json"
+# The actions the Amazon Bedrock user guide gives as required to apply and to use a guardrail during model invocation,
+# as tools/aws/fetch_bedrock_guardrail_permissions.py copies them, and the key holding the ARN of the guardrail each
+# inference request names, with those requests, as tools/aws/fetch_bedrock_guardrail_conditions.py copies it.
+BEDROCK_GUARDRAIL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-guardrail-permissions.json"
+BEDROCK_GUARDRAIL_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/bedrock-guardrail-condition-keys.json"
 # The requests the Instance Scheduler on AWS implementation guide says were refused for a permission, each with the
 # operation and the action missing, as tools/aws/fetch_instance_scheduler_permissions.py copies them.
 INSTANCE_SCHEDULER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/instance-scheduler-permissions.json"
@@ -2186,6 +2191,49 @@ def bedrock_prompt_companions(documents: list[dict], source: dict | None,
     return found
 
 
+def bedrock_guardrail_companions(documents: list[dict], source: dict | None,
+                                 keys: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a model invocation applying a guardrail needs beside its own, from the Amazon Bedrock user guide's
+    prerequisites (`source`, `BEDROCK_GUARDRAIL_PERMISSIONS`): "bedrock:ApplyGuardrail – Required to apply a guardrail
+    during model invocation" and "bedrock:GetGuardrail – Required to use a guardrail during model invocation". Each
+    operation the guardrail condition key page says applies a guardrail (`keys`, `BEDROCK_GUARDRAIL_CONDITION_KEYS`)
+    needs each of them on the guardrail its request names, the resource of the key the page gives as that guardrail's
+    ARN (`keyResource`), which the request condition key table places in the operation's request, and nothing when the
+    request names none. An action the reference does not list, a key of a type the reference does not give an action,
+    an operation the page names that the reference does not list, or one the reference lists an action for that the
+    page names no guardrail in, fails the generation."""
+    if not source:
+        return {}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for named in (each["action"] for each in source["actions"]):
+        namespace = named.split(":", 1)[0]
+        document = next((each for each in documents if each.get("Name") == namespace), None)
+        if document is None:
+            raise ValueError(f"the Amazon Bedrock user guide names {named}, but the reference gives no document for "
+                             f"its namespace")
+        listed = _listed_action(document, namespace, named, "the Amazon Bedrock user guide's prerequisites")
+        action = f"{namespace}:{listed['Name']}"
+        types = {resource["Name"] for resource in listed.get("Resources") or []}
+        held = [entry for entry in (keys or {}).get("keys", []) if entry.get("type") in types]
+        if len(held) != 1:
+            raise ValueError(f"the guardrail condition key page gives {len(held)} keys holding the ARN of a type the "
+                             f"reference gives {action}, not one")
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        unlisted = sorted(set(held[0]["operations"]) - set(operations))
+        if unlisted:
+            raise ValueError(f"the guardrail condition key page names a guardrail in the requests of {unlisted}, which "
+                             f"the reference lists no operation for")
+        for name, operation in operations.items():
+            if name != listed["Name"] and name not in held[0]["operations"] \
+                    and (namespace, listed["Name"]) in _authorized_actions(namespace, operation):
+                raise ValueError(f"the reference lists {action} for {name}, whose request the guardrail condition key "
+                                 f"page names no guardrail in")
+        for name in held[0]["operations"]:
+            _companion_entry(found, namespace, name, {"action": action, "keyResource": held[0]["key"],
+                                                      "callerPolicyWhenChained": False})
+    return found
+
+
 def _name_words(name: str) -> list[str]:
     """A member's, an action's or an operation's name as its words, lowercased: `mutualTlsAuthentication` is mutual,
     tls, authentication; `PATCH` is one word."""
@@ -3738,6 +3786,7 @@ def companions(documents: list[dict], page: dict | None,
                endpoints: dict | None = None, s3_page: dict | None = None, together: dict | None = None,
                placements: dict[str, dict[str, dict[str, str]]] | None = None, reranking: dict | None = None,
                scopes: dict | None = None, prompts: dict | None = None,
+               guardrails: tuple[dict, dict] | None = None,
                models: dict[str, dict] | None = None, apigateway: dict | None = None,
                apigateway_roles: dict | None = None,
                renamed: dict[str, dict[str, str]] | None = None,
@@ -3762,7 +3811,9 @@ def companions(documents: list[dict], page: dict | None,
     from the Amazon Bedrock user guide, what a request naming a reranker model needs (`reranking`,
     `BEDROCK_RERANKING_PERMISSIONS`, `bedrock_reranking_companions`), what a caller needs at the organization and
     project scopes (`scopes`, `BEDROCK_SCOPE_PERMISSIONS`, `bedrock_scope_companions`) and what a request invoking a
-    prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`). And
+    prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`) and
+    what one applying a guardrail needs (`guardrails`, `BEDROCK_GUARDRAIL_PERMISSIONS` and
+    `BEDROCK_GUARDRAIL_CONDITION_KEYS`, `bedrock_guardrail_companions`). And
     the actions an API Gateway operation needs beside the one its route's method names, each with the member it guards
     (`apigateway`, `APIGATEWAY_AUTHORIZATION`, with `apigateway_roles`, `APIGATEWAY_ROLES`, and the authorized actions
     `renamed`: `apigateway_companions`). And the actions a guide's troubleshooting says a request was refused for not
@@ -3784,6 +3835,7 @@ def companions(documents: list[dict], page: dict | None,
     for namespace, operations in [*bedrock_reranking_companions(documents, reranking, models).items(),
                                   *bedrock_scope_companions(documents, scopes, models).items(),
                                   *bedrock_prompt_companions(documents, prompts, models).items(),
+                                  *bedrock_guardrail_companions(documents, *(guardrails or (None, None))).items(),
                                   *apigateway_companions(documents, apigateway, apigateway_roles, renamed,
                                                          models)[0].items(),
                                   *refused_companions(documents, refusals, models).items(),
@@ -4176,6 +4228,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         reranking=load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS),
         scopes=load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS),
         prompts=load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS),
+        guardrails=(load_bedrock_permissions(BEDROCK_GUARDRAIL_PERMISSIONS),
+                    load_bedrock_permissions(BEDROCK_GUARDRAIL_CONDITION_KEYS)),
         apigateway=load_apigateway_source(APIGATEWAY_AUTHORIZATION),
         apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed,
         refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS),
@@ -4705,10 +4759,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     for namespace, operations in (document.get("companions") or {}).items():
         for operation, needed in (operations.items() if isinstance(operations, dict) else []):
             for companion in (needed if isinstance(needed, list) else [None]):
-                # A companion a request member or the resource's record sets may carry no key into the session; one
-                # an identity provider sets always does.
-                carries = isinstance(companion, dict) and ("carried" in companion
-                                                           or not {"member", "always", "held"} & set(companion))
+                # A companion a request member, a key's resource or the resource's record sets may carry no key into
+                # the session; one an identity provider sets always does.
+                carries = isinstance(companion, dict) and ("carried" in companion or not {
+                    "member", "always", "held", "keyResource"} & set(companion))
                 # One checked on `*` alone may be another namespace's: CodeArtifact's GetAuthorizationToken needs
                 # sts:GetServiceBearerToken; so may one checked on what the request names, of that namespace's types:
                 # a Data API request needs secretsmanager:GetSecretValue on the secret it names.
@@ -5141,6 +5195,11 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
         return companion["always"] is True and "carried" not in companion
     if fields == {"always", "anyResource", "keys"}:
         return companion["always"] is True and _anywhere_holds(companion)
+    # One checked on the resource a key of the namespace holds the ARN of, where the request names it (a Converse
+    # applying a guardrail needs bedrock:ApplyGuardrail on it).
+    if fields == {"keyResource"}:
+        return "carried" not in companion and str(companion["keyResource"]).startswith(namespace + ":") \
+            and bool(CONDITION_KEY_RE.match(str(companion["keyResource"])))
     # One a member of the request sets, at a path into its body or in a label of its URI, to one of some values where
     # it names any, checked on `*` (a Bedrock organization's storage needs organizations:DescribeOrganization), or on
     # the resources of `types` the members `on` name, at paths into the body or labels of the URI (a RetrieveAndGenerate
@@ -5620,14 +5679,18 @@ def main(argv: list[str] | None = None) -> int:
             reranking_permissions = load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS)
             scope_permissions = load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS)
             prompt_permissions = load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS)
+            guardrail_permissions = load_bedrock_permissions(BEDROCK_GUARDRAIL_PERMISSIONS)
             if args.source_dir is None:
+                import fetch_bedrock_guardrail_permissions
                 import fetch_bedrock_prompt_permissions
                 import fetch_bedrock_reranking_permissions
                 import fetch_bedrock_scope_permissions
                 for vendored_source, fetcher, path in (
                         (reranking_permissions, fetch_bedrock_reranking_permissions, BEDROCK_RERANKING_PERMISSIONS),
                         (scope_permissions, fetch_bedrock_scope_permissions, BEDROCK_SCOPE_PERMISSIONS),
-                        (prompt_permissions, fetch_bedrock_prompt_permissions, BEDROCK_PROMPT_PERMISSIONS)):
+                        (prompt_permissions, fetch_bedrock_prompt_permissions, BEDROCK_PROMPT_PERMISSIONS),
+                        (guardrail_permissions, fetch_bedrock_guardrail_permissions,
+                         BEDROCK_GUARDRAIL_PERMISSIONS)):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the Amazon Bedrock user "
                               f"guide and API reference do (run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
