@@ -580,7 +580,7 @@ class SnsCfnProvisionerTest {
         provisionUpdate(null, json);
     }
 
-    private void provisionUpdate(String priorJson, String json) {
+    private StackResource provisionUpdate(String priorJson, String json) {
         StackResource r = new StackResource();
         r.setLogicalId("Topic");
         r.setResourceType("AWS::SNS::Topic");
@@ -591,6 +591,41 @@ class SnsCfnProvisionerTest {
         JsonNode prior = priorJson == null ? null : props(priorJson);
         provisioner.provision(r, resolved,
                 new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", TOPIC_ARN, null, prior));
+        return r;
+    }
+
+    @Test
+    void keyRollbackFailsWhenTheStackTopicIsGone() {
+        Topic original = topic(TOPIC_ARN);
+        original.getAttributes().put("KmsMasterKeyId", "alias/original");
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(original);
+        StackResource resource = provisionUpdate(null, """
+                {"TopicName":"events","KmsMasterKeyId":"alias/orders"}
+                """);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(false);
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(sns).setTopicAttributes(TOPIC_ARN, "KmsMasterKeyId", "alias/original", REGION);
+    }
+
+    @Test
+    void rollingBackAnAddedSubscriptionDoesNotBlockTheNextKeyRollback() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource resource = provisionUpdate(null, """
+                {"TopicName":"events","KmsMasterKeyId":"alias/orders",
+                 "Subscription":[{"Protocol":"sqs","Endpoint":"arn:orders"}]}
+                """);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(sns).unsubscribe("arn:prior", REGION);
+
+        provisioner.provision(resource, props("""
+                {"TopicName":"events","KmsMasterKeyId":"alias/alerts"}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+        assertTrue(provisioner.rollbackUpdate(resource));
     }
 
     @Test
