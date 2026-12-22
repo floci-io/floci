@@ -201,4 +201,23 @@ class AthenaDelimitedTextSidecarIntegrationTest {
         table.setPartitionKeys(List.of(column("dt", "string")));
         return table;
     }
+
+    /** Files whose names start with an underscore or a dot are hidden, at any depth, and alone leave a table empty. */
+    @Test
+    void hiddenFilesAreNotRead() {
+        glue.put("job/part-00000.tsv", "1\talice\n");
+        glue.put("job/_SUCCESS", "9\tmarker\n");
+        glue.put("job/nested/.part.crc", "8\tchecksum\n");
+        glue.put("job/nested/part-00001.tsv", "2\tbob\n");
+        glue.put("only_marker/_SUCCESS", new byte[0]);
+        for (String name : List.of("job", "only_marker")) {
+            Table table = tsvTable(name, name);
+            table.setPartitionKeys(List.of());
+            glue.add(table);
+        }
+
+        assertEquals(List.of(Map.of("id", "1"), Map.of("id", "2")),
+                glue.query("SELECT id FROM " + glue.view("job") + " ORDER BY id"));
+        assertEquals(List.of(Map.of("n", "0")), glue.query("SELECT count(*) AS n FROM " + glue.view("only_marker")));
+    }
 }
