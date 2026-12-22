@@ -185,7 +185,6 @@ AWS::EC2::FlowLog	TagFieldSpecifications	accepted and ignored
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored
 AWS::EC2::Instance	Affinity	accepted and ignored
 AWS::EC2::Instance	AvailabilityZoneId	accepted and ignored
-AWS::EC2::Instance	BlockDeviceMappings	accepted and ignored
 AWS::EC2::Instance	CpuOptions	accepted and ignored
 AWS::EC2::Instance	CreditSpecification	accepted and ignored
 AWS::EC2::Instance	DisableApiTermination	accepted and ignored
@@ -585,7 +584,6 @@ AWS::S3::Bucket	AnalyticsConfigurations	silently dropped, as the S3CfnProvisione
 AWS::S3::Bucket	DefaultStorageClass	The S3 provisioner does not apply a default storage class to the bucket.
 AWS::S3::Bucket	IntelligentTieringConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	InventoryConfigurations	silently dropped, as the S3CfnProvisioner javadoc records
-AWS::S3::Bucket	LoggingConfiguration	silently dropped, as the S3CfnProvisioner javadoc records
 AWS::S3::Bucket	MetadataConfiguration	accepted and ignored
 AWS::S3::Bucket	MetadataTableConfiguration	accepted and ignored
 AWS::S3::Bucket	MetricsConfigurations	silently dropped, as the S3CfnProvisioner javadoc records

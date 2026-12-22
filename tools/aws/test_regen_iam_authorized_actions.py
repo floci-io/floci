@@ -168,6 +168,23 @@ def acting_on(document: dict, actions: list[str], kind: str) -> dict:
 QUEUE_READS = ["ReceiveMessage", "DeleteMessage", "GetQueueAttributes"]
 
 
+# The Data API's statement operation, on the cluster a request names, and the read of the secret it names, which the
+# Aurora user guide's minimum Data API policy grants.
+RDS_DATA = {"Name": "rds-data", "Operations": [
+    {"Name": "ExecuteStatement", "AuthorizedActions": [{"Service": "rds-data", "Name": "ExecuteStatement"}],
+     "SDK": [{"Name": "rds-data"}]}],
+            "Actions": [{"Name": "ExecuteStatement", "Resources": [{"Name": "cluster"}]}],
+            "Resources": [{"Name": "cluster", "ARNFormats": [
+                "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}"]}]}
+SECRET_FORMAT = "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"
+SECRETS_OPERATIONS = {"Name": "secretsmanager", "Operations": [
+    {"Name": "GetSecretValue", "AuthorizedActions": [{"Service": "secretsmanager", "Name": "GetSecretValue"}],
+     "SDK": [{"Name": "secretsmanager"}]}], "Actions": [
+    {"Name": "GetSecretValue", "Resources": [{"Name": "Secret"}]},
+    {"Name": "DescribeSecret", "Resources": [{"Name": "Secret"}]}],
+                      "Resources": [{"Name": "Secret", "ARNFormats": [SECRET_FORMAT]}]}
+
+
 ANCHOR_SERVICES = [
     acting_on(with_resource(service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
                                             "DeleteMessageBatch": ["sqs:DeleteMessage"],
@@ -196,6 +213,8 @@ ANCHOR_SERVICES = [
     CODEARTIFACT_READ,
     STS_BEARER,
     ORGANIZATIONS_ANCHOR,
+    RDS_DATA,
+    SECRETS_OPERATIONS,
 ]
 
 
@@ -1060,6 +1079,60 @@ def test_s3tables_create_permissions_follow_the_vendored_request_members():
         ("s3tables:PutTableBucketStorageClass", "storageClassConfiguration"),
     ]
     assert r.validate(document, []) == []
+
+
+# botocore's model of Step Functions' client, whose name is not the namespace's: CreateStateMachine's `publish` is a
+# boolean, its `versionDescription` a string.
+STEPFUNCTIONS_MODEL = {"operations": {"CreateStateMachine": {"input": {"shape": "CreateStateMachineInput"}}},
+                       "shapes": {"CreateStateMachineInput": {"type": "structure", "members": {
+                           "name": {"shape": "Name"}, "publish": {"shape": "Publish"},
+                           "versionDescription": {"shape": "VersionDescription"}}},
+                           "Name": {"type": "string"}, "Publish": {"type": "boolean"},
+                           "VersionDescription": {"type": "string"}}}
+
+
+def stepfunctions_reference() -> dict:
+    """Step Functions' reference document, its operation listed for the SDK client botocore names `stepfunctions`."""
+    states = service("states", {"CreateStateMachine": ["states:CreateStateMachine",
+                                                       "states:PublishStateMachineVersion"]},
+                     ["CreateStateMachine", "PublishStateMachineVersion", "DescribeStateMachine"])
+    states["Operations"][0]["SDK"] = [{"Name": "stepfunctions"}]
+    return states
+
+
+def test_a_boolean_member_a_clause_names_asks_for_its_action_by_being_true():
+    # "If you use the publish parameter of the CreateStateMachine ... API actions to publish a new state machine
+    # version, you also need the ALLOW permission on the PublishStateMachineVersion API action": the request's members
+    # are those of botocore's client the reference lists the operation for, `publish` a boolean there.
+    source = {"required": [{"operation": "CreateStateMachine", "permissions": [
+        {"action": "states:PublishStateMachineVersion", "member": "publish"},
+        {"action": "states:DescribeStateMachine", "member": "versionDescription"}]}]}
+    found = r._required_permission_companions([stepfunctions_reference()], source,
+                                              models={"stepfunctions": STEPFUNCTIONS_MODEL})
+    assert found == {"states": {"CreateStateMachine": [
+        {"action": "states:PublishStateMachineVersion", "member": "publish", "values": ["true"],
+         "callerPolicyWhenChained": False},
+        # A member that is no boolean is needed by being sent, as before.
+        {"action": "states:DescribeStateMachine", "member": "versionDescription", "callerPolicyWhenChained": False}]}}
+    # A clause giving the values keeps them.
+    source["required"][0]["permissions"][0]["values"] = ["false"]
+    found = r._required_permission_companions([stepfunctions_reference()], source,
+                                              models={"stepfunctions": STEPFUNCTIONS_MODEL})
+    assert found["states"]["CreateStateMachine"][0]["values"] == ["false"]
+
+
+def test_a_member_no_sdk_client_of_the_operation_models_gives_no_companion():
+    source = {"required": [{"operation": "CreateStateMachine", "permissions": [
+        {"action": "states:PublishStateMachineVersion", "member": "publish"}]}]}
+    assert r._required_permission_companions([stepfunctions_reference()], source, models={"stepfunctions": {
+        "operations": {}, "shapes": {}}}) == {}
+
+
+def test_the_vendored_table_needs_publishing_a_version_where_a_create_or_an_update_publishes_one():
+    companions = json.loads(r.OUTPUT.read_text())["companions"]["states"]
+    for operation in ("CreateStateMachine", "UpdateStateMachine"):
+        assert companions[operation] == [{"action": "states:PublishStateMachineVersion", "member": "publish",
+                                          "values": ["true"], "callerPolicyWhenChained": False}]
 
 
 @pytest.mark.parametrize("types", ["Table", [], ["Table", "Table"], ["Table", 1], [""]])
@@ -4259,6 +4332,10 @@ def test_scope_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_ge
     {"action": "bedrock:InvokeModel", "member": "a.b", "on": ["a.b"], "callerPolicyWhenChained": False},
     {"action": "bedrock:InvokeModel", "member": "a..b", "on": ["a..b"], "types": ["foundation-model"],
      "callerPolicyWhenChained": False},
+    # Another namespace's action on a type that namespace does not give, or on no member's value.
+    {"action": "secretsmanager:GetSecretValue", "member": "a.b", "on": ["a.b"], "types": ["foundation-model"],
+     "callerPolicyWhenChained": False},
+    {"action": "secretsmanager:GetSecretValue", "member": "a.b", "types": ["Secret"], "callerPolicyWhenChained": False},
 ])
 def test_a_malformed_companion_a_path_to_a_member_calls_for_is_rejected(companion):
     document = anchored()
@@ -4435,3 +4512,197 @@ def test_api_gateway_s_controls_need_their_sources():
     assert "UpdateRestApi" not in found["apigateway"] and "ImportRestApi" not in found["apigateway"]
     assert "UpdateRestApi (apigateway): UpdateRestApiPolicy" in unbound
     assert "ImportRestApi (apigateway): UpdateRestApiPolicy" in unbound
+
+
+# --------------------------------------------------------------------------- #
+# stepFunctionsTasks: the calls of a task's integration, the HTTP Task's checks, the keys of a task's assumed role
+# --------------------------------------------------------------------------- #
+
+STATE_MACHINE_FORMAT = "arn:${Partition}:states:${Region}:${Account}:stateMachine:${StateMachineName}"
+STATES_TASKS = {"Name": "states", "Operations": [], "Actions": [{"Name": "InvokeHTTPEndpoint"}],
+                "Resources": [{"Name": "activity", "ARNFormats": ["arn:${Partition}:states:${Region}:${Account}:"
+                                                                  "activity:${ActivityName}"]},
+                              {"Name": "statemachine", "ARNFormats": [STATE_MACHINE_FORMAT]}],
+                "ConditionKeys": [{"Name": "states:HTTPEndpoint"}, {"Name": "states:HTTPMethod"}]}
+EMR_TASKS = {"Name": "elasticmapreduce", "Operations": [], "Actions": [
+    {"Name": "RunJobFlow"}, {"Name": "ListInstanceFleets"}, {"Name": "ModifyInstanceFleet"}]}
+EVENTS_TASKS = {"Name": "events", "Operations": [],
+                "Actions": [{"Name": "RetrieveConnectionCredentials", "Resources": [{"Name": "connection"}]}],
+                "Resources": [{"Name": "connection", "ARNFormats": [
+                    "arn:${Partition}:events:${Region}:${Account}:connection/${ConnectionName}"]}]}
+SECRETS_TASKS = {**SECRETS_OPERATIONS, "Operations": []}
+STS_TASKS = {"Name": "sts", "Operations": [], "Actions": [
+    {"Name": "AssumeRole", "ActionConditionKeys": ["sts:ExternalId", "sts:RoleSessionName"],
+     "Resources": [{"Name": "role"}]}]}
+IAM_TASKS = {"Name": "iam", "Operations": [], "Actions": [], "Resources": [
+    {"Name": "role", "ARNFormats": ["arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"]}]}
+TASK_DOCUMENTS = [STATES_TASKS, EMR_TASKS, EVENTS_TASKS, SECRETS_TASKS, STS_TASKS, IAM_TASKS]
+FLEET_FIRST = {"operation": "ListInstanceFleets", "member": "InstanceFleetId",
+               "sentence": "At runtime the InstanceFleetId is determined automatically by the service integration by "
+                           "calling ListInstanceFleets and parsing the result."}
+MACHINE = "arn:aws:states:us-east-2:111122223333:stateMachine:testCrossAccount"
+TRUST = {"page": "concepts", "sentence": "The `sts:ExternalId` field further controls who can assume the role.",
+         "statement": {"actions": ["sts:AssumeRole"], "principal": {"AWS": "arn:aws:iam::111122223333:role/Execution"},
+                       "conditions": {"StringEquals": {"sts:ExternalId": MACHINE}}}}
+
+
+def task_source() -> dict:
+    return {
+        "integrations": [{"page": "connect-emr", "service": "elasticmapreduce", "apis": [
+            {"api": "createCluster", "operations": ["RunJobFlow"]},
+            {"api": "createCluster.sync", "operations": ["RunJobFlow"]},
+            {"api": "modifyInstanceFleetByName", "operations": ["ModifyInstanceFleet"], "calledFirst": FLEET_FIRST}]}],
+        "httpTask": {
+            "resource": "http:invoke",
+            "permissions": ["states:InvokeHTTPEndpoint", "events:RetrieveConnectionCredentials",
+                            "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"],
+            "policy": [
+                {"actions": ["states:InvokeHTTPEndpoint"],
+                 "resources": ["arn:aws:states:us-east-2:123456789012:stateMachine:myStateMachine"],
+                 "conditions": {"StringEquals": {"states:HTTPMethod": "GET"},
+                                "StringLike": {"states:HTTPEndpoint": "https://api.stripe.com/*"}}},
+                {"actions": ["events:RetrieveConnectionCredentials"],
+                 "resources": ["arn:aws:events:us-east-2:123456789012:connection/oauth_connection/aeabd89e"]},
+                {"actions": ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"],
+                 "resources": ["arn:aws:secretsmanager:*:*:secret:events!connection/*"]}],
+            "scopes": [{"action": "states:InvokeHTTPEndpoint", "resource": "state machine", "sentence": "You can..."}],
+            "fields": {"ApiEndpoint": ["https://api.stripe.com/v1/customers"], "Method": ["GET"]}},
+        "assumedRoles": [copy.deepcopy(TRUST), {**copy.deepcopy(TRUST), "page": "tutorial"}]}
+
+
+def test_a_task_needs_what_the_guide_says_its_calls_and_the_http_task_need():
+    assert r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()) == {
+        "calls": {"elasticmapreduce:createCluster": ["elasticmapreduce:RunJobFlow"],
+                  "elasticmapreduce:modifyInstanceFleetByName": ["elasticmapreduce:ListInstanceFleets",
+                                                                 "elasticmapreduce:ModifyInstanceFleet"]},
+        "http": {"resource": "http:invoke", "checks": [
+            {"action": "states:InvokeHTTPEndpoint", "type": "statemachine",
+             "keys": {"states:HTTPEndpoint": "ApiEndpoint", "states:HTTPMethod": "Method"}},
+            {"action": "events:RetrieveConnectionCredentials", "type": "connection"},
+            {"action": "secretsmanager:GetSecretValue", "type": "Secret"},
+            {"action": "secretsmanager:DescribeSecret", "type": "Secret"}]},
+        "assumedRole": {"action": "sts:AssumeRole", "keys": {"sts:ExternalId": {"namespace": "states",
+                                                                                "type": "statemachine"}}}}
+
+
+def test_a_reference_without_step_functions_gives_no_task_needs():
+    assert r.stepfunctions_tasks([EMR_TASKS], task_source()) == {}
+
+
+def _changed_source(change) -> dict:
+    source = task_source()
+    change(source)
+    return source
+
+
+@pytest.mark.parametrize("change", [
+    # A call the reference does not list, and a .sync row naming other calls than its API's.
+    lambda source: source["integrations"][0]["apis"][0].update(operations=["CreateCluster"]),
+    lambda source: source["integrations"][0]["apis"][1].update(operations=["RunJobFlow", "ListInstanceFleets"]),
+    # A permission granted in no statement or in two, on a resource no type of it fits, or that the reference lacks.
+    lambda source: source["httpTask"]["policy"].pop(1),
+    lambda source: source["httpTask"]["policy"].append(copy.deepcopy(source["httpTask"]["policy"][1])),
+    lambda source: source["httpTask"]["policy"][1].update(resources=["arn:aws:events:us-east-2:1:rule/r"]),
+    lambda source: source["httpTask"]["permissions"].append("events:RetrieveCredentials"),
+    # An action of no resource type the page scopes nowhere.
+    lambda source: source["httpTask"].update(scopes=[]),
+    # A condition on a key the reference does not list, matching no field or several, or of another operator.
+    lambda source: source["httpTask"]["policy"][0]["conditions"]["StringEquals"].update({"states:Other": "GET"}),
+    lambda source: source["httpTask"]["policy"][0]["conditions"]["StringEquals"].update({"states:HTTPMethod": "PUT"}),
+    lambda source: source["httpTask"]["fields"].update(Path=["GET"]),
+    lambda source: source["httpTask"]["policy"][0].update(conditions={"ArnLike": {"states:HTTPMethod": "GET"}}),
+    # A trust policy conditioning a key the reference does not list for the action, or on no resource of it, or
+    # differing between the pages.
+    lambda source: source["assumedRoles"][0]["statement"].update(
+        conditions={"StringEquals": {"sts:SourceIdentity": MACHINE}}),
+    lambda source: source["assumedRoles"][0]["statement"].update(
+        conditions={"StringEquals": {"sts:ExternalId": "my-external-id"}}),
+    lambda source: source["assumedRoles"][1]["statement"].update(conditions={}),
+    lambda source: source["assumedRoles"][0]["statement"].update(principal={"Service": "states.amazonaws.com"}),
+    lambda source: source.update(assumedRoles=[]),
+])
+def test_a_guide_the_reference_does_not_bear_out_fails_the_generation(change):
+    with pytest.raises(ValueError):
+        r.stepfunctions_tasks(TASK_DOCUMENTS, _changed_source(change))
+
+
+@pytest.mark.parametrize("broken", [
+    {"calls": {}, "http": {}, "assumedRole": {}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()), "calls": {"elasticmapreduce:addStep": ["emr:AddSteps"]}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "http": {"resource": "http:invoke", "checks": [{"action": "states:InvokeHTTPEndpoint"}]}},
+    {**r.stepfunctions_tasks(TASK_DOCUMENTS, task_source()),
+     "assumedRole": {"action": "sts:AssumeRole", "keys": {"sts:ExternalId": "statemachine"}}},
+])
+def test_a_malformed_step_functions_task_section_is_refused(broken):
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    document["stepFunctionsTasks"] = r.stepfunctions_tasks(TASK_DOCUMENTS, task_source())
+    assert r.validate(document, []) == []
+    assert any(problem.startswith("stepFunctionsTasks is not") for problem in
+               r.validate(dict(document, stepFunctionsTasks=broken), []))
+
+
+# --------------------------------------------------------------------------- #
+# companions: the secret a Data API request names, read as its caller
+# --------------------------------------------------------------------------- #
+
+def data_api_models() -> dict:
+    """botocore's Data API request naming the cluster and the secret by ARN, and Secrets Manager's naming its secret by
+    an id."""
+    return {"rds-data": {"operations": {"ExecuteStatement": {"input": {"shape": "ExecuteStatementRequest"}}},
+                         "shapes": {"Arn": {"type": "string"}, "SqlStatement": {"type": "string"},
+                                    "ExecuteStatementRequest": {"type": "structure", "members": {
+                                        "resourceArn": {"shape": "Arn"}, "secretArn": {"shape": "Arn"},
+                                        "sql": {"shape": "SqlStatement"}}}}},
+            "secretsmanager": {"operations": {"GetSecretValue": {"input": {"shape": "GetSecretValueRequest"}}},
+                               "shapes": {"SecretIdType": {"type": "string"},
+                                          "GetSecretValueRequest": {"type": "structure", "members": {
+                                              "SecretId": {"shape": "SecretIdType"}}}}}}
+
+
+def data_api_source(*statements: dict) -> dict:
+    return {"minimumPolicy": {"statements": list(statements) or [
+        {"actions": ["secretsmanager:GetSecretValue"],
+         "resources": ["arn:aws:secretsmanager:*:*:secret:rds-db-credentials/*"]},
+        {"actions": ["rds-data:ExecuteStatement"], "resources": ["arn:aws:rds:us-east-2:111122223333:cluster:prod"]}]}}
+
+
+def test_another_namespaces_companion_on_what_the_request_names_is_of_that_namespaces_types():
+    document = anchored()
+    document["companions"] = {"rds-data": {"ExecuteStatement": [
+        {"action": "secretsmanager:GetSecretValue", "member": "secretArn", "on": ["secretArn"], "types": ["Secret"],
+         "callerPolicyWhenChained": False}]}}
+    assert r.validate(document, [], types={"secretsmanager": frozenset({"Secret"})}) == []
+    assert r.validate(document, []) == []
+    assert any("companions rds-data:ExecuteStatement" in problem
+               for problem in r.validate(document, [], types={"secretsmanager": frozenset({"SecretVersion"})}))
+
+
+def test_the_types_of_a_namespace_are_the_service_references():
+    secrets = {"Name": "secretsmanager", "Resources": [
+        {"Name": "Secret", "ARNFormats": ["arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}"]}]}
+    assert r.resource_types([secrets, {"Name": "rds-data"}]) == {"secretsmanager": frozenset({"Secret"}),
+                                                                 "rds-data": frozenset()}
+    assert "Secret" in r.resource_types()["secretsmanager"]
+
+
+def test_a_data_api_request_needs_reading_the_secret_it_names():
+    assert r.rds_data_companions([RDS_DATA, SECRETS_OPERATIONS], data_api_source(), data_api_models()) == {
+        "rds-data": {"ExecuteStatement": [{"action": "secretsmanager:GetSecretValue", "member": "secretArn",
+                                           "on": ["secretArn"], "types": ["Secret"],
+                                           "callerPolicyWhenChained": False}]}}
+    assert r.rds_data_companions([RDS_DATA, SECRETS_OPERATIONS], None) == {}
+
+
+@pytest.mark.parametrize("statements", [
+    # The secret's read on a resource no type of it fits, so the statements pair in no way.
+    [{"actions": ["secretsmanager:GetSecretValue"], "resources": ["arn:aws:s3:::bucket"]},
+     {"actions": ["rds-data:ExecuteStatement"], "resources": ["arn:aws:rds:us-east-2:111122223333:cluster:prod"]}],
+    # The Data API's operations granted twice, so they pair in two ways.
+    [{"actions": ["secretsmanager:GetSecretValue"], "resources": ["arn:aws:secretsmanager:*:*:secret:rds/*"]},
+     {"actions": ["rds-data:ExecuteStatement"], "resources": ["arn:aws:rds:us-east-2:111122223333:cluster:prod"]},
+     {"actions": ["rds-data:ExecuteStatement"], "resources": ["arn:aws:rds:us-east-2:111122223333:cluster:test"]}],
+])
+def test_a_minimum_policy_pairing_in_no_way_or_several_fails_the_generation(statements):
+    with pytest.raises(ValueError):
+        r.rds_data_companions([RDS_DATA, SECRETS_OPERATIONS], data_api_source(*statements), data_api_models())

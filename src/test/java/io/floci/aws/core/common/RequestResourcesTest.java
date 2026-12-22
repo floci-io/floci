@@ -28,6 +28,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -58,6 +59,56 @@ class RequestResourcesTest {
                     : Optional.empty();
         }
     };
+
+    /**
+     * A batch whose request names its tables by the keys of {@code RequestItems}, each entry a table's request, is
+     * one the table fills a resource's name from a map's keys for; a request naming its resources in a field of a map's
+     * values (Fault Injection Service's {@code actions{}.actionId}), or in a member of its own, is not.
+     */
+    @Test
+    void anOperationNamingItsResourcesByAMapsKeysIsOneEachEntryOfWhichIsARequest() {
+        assertTrue(RequestResources.namedByMapKeys("dynamodb:BatchGetItem"));
+        assertTrue(RequestResources.namedByMapKeys("dynamodb:BatchWriteItem"));
+        assertFalse(RequestResources.namedByMapKeys("fis:CreateExperimentTemplate"));
+        assertFalse(RequestResources.namedByMapKeys("dynamodb:GetItem"));
+        assertFalse(RequestResources.namedByMapKeys("es:CreateDomain"));
+        assertFalse(RequestResources.namedByMapKeys("dynamodb:NoSuchOperation"));
+    }
+
+    /** A namespace gives the types the Service Reference gives it an ARN format for, and no other's. */
+    @Test
+    void aNamespaceGivesTheTypesItHasArnFormatsFor() {
+        assertTrue(RequestResources.hasTypes("secretsmanager", List.of("Secret")));
+        assertTrue(RequestResources.hasTypes("states", List.of("statemachine", "execution")));
+        assertFalse(RequestResources.hasTypes("secretsmanager", List.of("Secret", "statemachine")));
+        assertFalse(RequestResources.hasTypes("nosuchnamespace", List.of("Secret")));
+    }
+
+    /** An ARN is of a type when it fits the type's format; another namespace's, or no type's, it is not. */
+    @Test
+    void anArnIsOfATypeItsFormatFits() {
+        String machine = "arn:aws:states:us-east-1:123456789012:stateMachine:orders";
+        assertTrue(RequestResources.isOfType("states", "statemachine", machine));
+        assertFalse(RequestResources.isOfType("states", "activity", machine));
+        assertFalse(RequestResources.isOfType("lambda", "statemachine", machine));
+        assertFalse(RequestResources.isOfType("states", "statemachine", null));
+    }
+
+    /**
+     * A state machine's version or alias ARN gives the version number or alias name past the state machine's own;
+     * the state machine's ARN, another type's or no ARN gives none.
+     */
+    @Test
+    void aVersionOrAliasArnGivesTheQualifierPastItsStateMachine() {
+        String machine = "arn:aws:states:us-east-1:123456789012:stateMachine:orders";
+        assertEquals("PROD", RequestResources.qualifier("states", "statemachine", machine + ":PROD"));
+        assertEquals("3", RequestResources.qualifier("states", "statemachine", machine + ":3"));
+        assertNull(RequestResources.qualifier("states", "statemachine", machine));
+        assertNull(RequestResources.qualifier("states", "statemachine",
+                "arn:aws:states:us-east-1:123456789012:mapRun:orders/run:0123"));
+        assertNull(RequestResources.qualifier("states", "statemachine", "PROD"));
+        assertNull(RequestResources.qualifier("ssm", "statemachine", machine + ":PROD"));
+    }
 
     /**
      * A member's EC2 Query wire name is the one botocore gives it in that operation: CreateFleet's configs are

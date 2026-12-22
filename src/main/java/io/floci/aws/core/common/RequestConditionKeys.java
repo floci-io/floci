@@ -166,6 +166,27 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The resource type of its namespace whose ARN's qualifier {@code key} holds: {@code statemachine} for
+     * {@code states:StateMachineQualifier}, a state machine's version number or alias name. Null when the key holds
+     * its members' values.
+     */
+    static String qualifiedType(String key) {
+        JsonNode type = TABLE.path("qualifiers").path(key).path("type");
+        return type.isString() ? JsonNodes.asText(type) : null;
+    }
+
+    /**
+     * The members of {@code action}'s request that give {@code key}, a qualifier, the name they hold rather than an
+     * ARN: the name of the alias a CreateStateMachineAlias request makes. Empty when none does.
+     */
+    static Set<String> qualifierNames(String action, String key) {
+        Set<String> names = new HashSet<>();
+        TABLE.path("qualifiers").path(key).path("names").path(action)
+                .forEach(member -> names.add(JsonNodes.asText(member)));
+        return names;
+    }
+
+    /**
      * The keys {@code action}, a part of an operation checked as several, takes whether the operation's parts are
      * checked on the same resource: {@code kms:ReEncryptOnSameKey} on {@code kms:ReEncryptFrom} and
      * {@code kms:ReEncryptTo}. Empty for an action taking none.

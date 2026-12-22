@@ -27,7 +27,7 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
  * template beside the config's override, read by the fleet and by its authorization alike ({@link #fleetConfigs},
  * {@link #fleetTaken}).
  */
-final class Ec2LaunchTemplateInputs {
+public final class Ec2LaunchTemplateInputs {
 
     private Ec2LaunchTemplateInputs() {
     }
@@ -190,7 +190,7 @@ final class Ec2LaunchTemplateInputs {
      * The block device mappings a launch applies: the request's own ({@code own}) merged over those of its
      * {@code template}, device by device; {@code own} where the launch has no template.
      */
-    static List<LaunchTemplateData.BlockDeviceMapping> launchMappings(
+    public static List<LaunchTemplateData.BlockDeviceMapping> launchMappings(
             LaunchTemplateData template, List<LaunchTemplateData.BlockDeviceMapping> own) {
         if (template == null) {
             return own;

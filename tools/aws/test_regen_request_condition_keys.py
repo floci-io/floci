@@ -251,6 +251,142 @@ def test_a_part_of_an_operation_reads_the_member_of_its_own_side(monkeypatch):
         r.part_member("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model)
 
 
+STATE_MACHINE = "arn:${Partition}:states:${Region}:${Account}:stateMachine:${StateMachineName}"
+QUALIFIED_TABLE = {
+    "arnFormats": {"states": {
+        "statemachine": STATE_MACHINE, "statemachinealias": STATE_MACHINE + ":${StateMachineAliasName}",
+        "statemachineversion": STATE_MACHINE + ":${StateMachineVersionId}",
+        "activity": "arn:${Partition}:states:${Region}:${Account}:activity:${ActivityName}"}},
+    "unqualified": {"states": ["statemachine"]},
+    "narrowerFormats": {"states": {"statemachine": ["statemachinealias", "statemachineversion"]}},
+    "operations": {
+        "states:CreateStateMachineAlias": {"resources": [
+            {"types": ["statemachine"], "arn": "routingConfiguration[].stateMachineVersionArn"}]},
+        "states:DescribeStateMachine": {"resources": [{"types": ["statemachine"], "arn": "stateMachineArn"}]},
+        "states:UpdateStateMachineAlias": {"resources": [
+            {"types": ["statemachine"], "arn": "routingConfiguration[].stateMachineVersionArn"},
+            {"types": ["statemachine"], "arn": "stateMachineAliasArn"}]}}}
+QUALIFIED_MODEL = {"metadata": {"protocol": "json"}, "operations": {
+    "CreateStateMachineAlias": {"input": {"shape": "CreateInput"}},
+    "DescribeStateMachine": {"input": {"shape": "DescribeInput"}},
+    "UpdateStateMachineAlias": {"input": {"shape": "UpdateInput"}}},
+    "shapes": {
+        "CreateInput": {"type": "structure", "members": {"name": {"shape": "Name"}, "description": {"shape": "Name"},
+                                                         "routingConfiguration": {"shape": "Routing"}}},
+        "UpdateInput": {"type": "structure", "members": {"stateMachineAliasArn": {"shape": "Arn"},
+                                                         "routingConfiguration": {"shape": "Routing"}}},
+        "DescribeInput": {"type": "structure", "members": {"stateMachineArn": {"shape": "Arn"}}},
+        "Routing": {"type": "list", "member": {"shape": "Route"}},
+        "Route": {"type": "structure", "members": {"stateMachineVersionArn": {"shape": "Arn"},
+                                                   "weight": {"shape": "Weight"}}},
+        "Name": {"type": "string"}, "Arn": {"type": "string"}, "Weight": {"type": "integer"}}}
+QUALIFIER = {"example": "arn:aws:states:region:account-id:stateMachine:myStateMachine:PROD", "qualifier": "PROD",
+             "written": frozenset({"CreateStateMachineAlias", "UpdateStateMachineAlias"}),
+             "versionsIn": "routingConfiguration"}
+
+
+def test_a_page_s_qualifier_key_is_read_on_the_operations_it_names(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [{
+        "key": "states:StateMachineQualifier", "operations": ["CreateStateMachineAlias", "DescribeStateMachine"],
+        "qualifier": {"sentence": "A qualifier refers to a version number or an alias name.",
+                      "example": QUALIFIER["example"], "exampleQualifier": "PROD"},
+        "written": {"operations": ["CreateStateMachineAlias"], "versionsIn": "routingConfiguration"}}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "states", [{"model": "stepfunctions", "source": page}])
+    service = r.vendored_service("states")
+    assert service["qualifiers"] == {"states:StateMachineQualifier": {
+        "example": QUALIFIER["example"], "qualifier": "PROD", "written": {"CreateStateMachineAlias"},
+        "versionsIn": "routingConfiguration"}}
+    # Read from no one member a page names, on the operations it lists alone.
+    assert service["request"] == {}
+    monkeypatch.setitem(r.SERVICES, "states", service)
+    assert r.page_reads("states", "states:StateMachineQualifier", "DescribeStateMachine")
+    assert not r.page_reads("states", "states:StateMachineQualifier", "PublishStateMachineVersion")
+
+
+def test_a_qualifier_is_read_from_each_arn_of_its_type_and_the_name_an_alias_create_writes(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    table = tmp_path / "iam-request-resources.json"
+    table.write_text(json.dumps(QUALIFIED_TABLE))
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", table)
+    assert r.qualifier_members("states:DescribeStateMachine", QUALIFIER, QUALIFIED_MODEL) == {
+        "type": "statemachine", "arns": ["stateMachineArn"], "names": []}
+    # Writing an alias: every version it routes to, and the name of the alias it creates, as the request resources
+    # generator fills its last variable; an update names its alias by its ARN.
+    assert r.qualifier_members("states:CreateStateMachineAlias", QUALIFIER, QUALIFIED_MODEL) == {
+        "type": "statemachine", "arns": ["routingConfiguration.*.stateMachineVersionArn"], "names": ["name"]}
+    assert r.qualifier_members("states:UpdateStateMachineAlias", QUALIFIER, QUALIFIED_MODEL) == {
+        "type": "statemachine", "arns": ["routingConfiguration.*.stateMachineVersionArn", "stateMachineAliasArn"],
+        "names": []}
+
+
+@pytest.mark.parametrize("action, given, error", [
+    # An example of a type checked with its qualifier, or of none.
+    ("states:DescribeStateMachine", {**QUALIFIER, "example": "arn:aws:states:region:account-id:activity:a:PROD"},
+     "qualifies 0 types"),
+    # The evidence's versions in a member naming no ARN of the type.
+    ("states:CreateStateMachineAlias", {**QUALIFIER, "versionsIn": "aliases"}, "writes versions in its aliases"),
+])
+def test_a_qualifier_no_type_or_member_holds_fails_the_generation(monkeypatch, tmp_path, action, given, error):
+    import regen_request_condition_keys as r
+    table = tmp_path / "iam-request-resources.json"
+    table.write_text(json.dumps(QUALIFIED_TABLE))
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", table)
+    with pytest.raises(ValueError, match=error):
+        r.qualifier_members(action, given, QUALIFIED_MODEL)
+
+
+def test_an_operation_reading_no_arn_of_the_type_fails_the_generation(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    table = tmp_path / "iam-request-resources.json"
+    table.write_text(json.dumps({**QUALIFIED_TABLE, "operations": {}}))
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", table)
+    with pytest.raises(ValueError, match="reads no ARN of one"):
+        r.qualifier_members("states:DescribeStateMachine", QUALIFIER, QUALIFIED_MODEL)
+
+
+def test_an_arn_fits_a_format_whose_variables_are_each_one_part():
+    import regen_request_condition_keys as r
+    assert r._fits(STATE_MACHINE, "arn:aws:states:region:account-id:stateMachine:orders")
+    assert not r._fits(STATE_MACHINE, "arn:aws:states:region:account-id:stateMachine:orders:PROD")
+    assert not r._fits(STATE_MACHINE, "arn:aws:states:region:account-id:activity:orders")
+
+
+def test_the_vendored_table_reads_the_step_functions_qualifier_from_what_each_request_names():
+    document = json.loads(OUTPUT.read_text())
+    members = document["members"]
+    assert members["states:DescribeStateMachine"]["states:StateMachineQualifier"] == ["stateMachineArn"]
+    assert members["states:CreateStateMachineAlias"]["states:StateMachineQualifier"] == [
+        "routingConfiguration.*.stateMachineVersionArn", "name"]
+    assert document["qualifiers"] == {"states:StateMachineQualifier": {
+        "type": "statemachine", "names": {"states:CreateStateMachineAlias": ["name"]}}}
+    assert sorted(action for action, keys in document["actions"].items()
+                  if "states:StateMachineQualifier" in keys) == [
+        f"states:{operation}" for operation in (
+            "CreateStateMachineAlias", "DeleteStateMachineAlias", "DeleteStateMachineVersion", "DescribeStateMachine",
+            "DescribeStateMachineAlias", "ListExecutions", "ListStateMachineAliases", "StartExecution",
+            "StartSyncExecution", "UpdateStateMachineAlias")]
+
+
+@pytest.mark.parametrize("qualifiers, problem", [
+    # A malformed section: no type, or a name member the action does not read the key from.
+    ({"states:StateMachineQualifier": {"names": {}}}, "qualifiers is not"),
+    ({"states:StateMachineQualifier": {"type": "statemachine",
+                                       "names": {"states:CreateStateMachineAlias": ["description"]}}},
+     "qualifiers is not"),
+    # Step Functions' key read as no qualifier, or the alias's name as an ARN.
+    ({}, "does not read states:StateMachineQualifier"),
+    ({"states:StateMachineQualifier": {"type": "statemachine", "names": {}}},
+     "does not read states:StateMachineQualifier"),
+])
+def test_a_table_not_reading_the_qualifier_of_what_a_request_names_is_refused(qualifiers, problem):
+    import regen_request_condition_keys as r
+    document = json.loads(OUTPUT.read_text())
+    assert not r.validate(document)
+    assert any(problem in found for found in r.validate({**document, "qualifiers": qualifiers}))
+
+
 def test_the_vendored_table_reads_the_kms_keys_the_developer_guide_names_the_parameters_of():
     document = json.loads(OUTPUT.read_text())
     members = document["members"]

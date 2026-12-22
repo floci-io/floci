@@ -130,7 +130,8 @@ public final class IamAuthorizedActions {
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
                  Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
-                 List<String> postObject, Map<String, Map<String, List<String>>> serviceGrants) {
+                 List<String> postObject, Map<String, Map<String, List<String>>> serviceGrants,
+                 StepFunctionsTasks stepFunctionsTasks) {
     }
 
     /**
@@ -266,6 +267,30 @@ public final class IamAuthorizedActions {
      * KMS permissions are required by the API caller".
      */
     public record RoleAction(String action, String type, ForwardedContext context) {
+    }
+
+    /**
+     * What a Step Functions task needs, as the developer guide says: the operations each API of an optimized
+     * integration calls, keyed {@code <service>:<api>} as its task state resource names it
+     * ({@code elasticmapreduce:addStep}), each {@code <namespace>:<Operation>}, any it calls first ("by calling
+     * ListInstanceFleets") before its own; the checks an HTTP Task's role is checked for ("Your state machine execution
+     * role must have the following permissions for an HTTP Task to call an HTTPS API"), in their order; and the action
+     * Step Functions assumes a task's role with and the resource whose ARN each condition key it gives that request
+     * holds ("The sts:ExternalId field further controls who can assume the role", the state machine's).
+     */
+    record StepFunctionsTasks(Map<String, List<String>> calls, List<TaskCheck> httpChecks, String assumeRoleAction,
+                              Map<String, ArnOfType> assumeRoleKeys) {
+    }
+
+    /**
+     * An action a task is checked for on the resource of {@code type} of the action's namespace it names, with each
+     * condition key in {@code keys} read from the task's field it names.
+     */
+    public record TaskCheck(String action, String type, Map<String, String> keys) {
+    }
+
+    /** The ARN of a resource of {@code type} of {@code namespace}, as the Service Reference names both. */
+    public record ArnOfType(String namespace, String type) {
     }
 
     /**
@@ -703,6 +728,9 @@ public final class IamAuthorizedActions {
         if (table.packageEndpoints().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no packageEndpoints");
         }
+        if (table.stepFunctionsTasks() == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no stepFunctionsTasks");
+        }
         return table;
     }
 
@@ -891,6 +919,34 @@ public final class IamAuthorizedActions {
      */
     public static List<RoleAction> executionRole(String namespace, String kind) {
         return Holder.TABLE.executionRole().getOrDefault(namespace + ":" + kind, List.of());
+    }
+
+    /**
+     * The operations the API of an optimized Step Functions integration calls, each {@code <namespace>:<Operation>}, in
+     * the order it calls them, for the service and the API its task state resource names ({@code elasticmapreduce},
+     * {@code modifyInstanceFleetByName}): {@code ListInstanceFleets} and then {@code ModifyInstanceFleet}. None for an
+     * API the guide gives no table of.
+     */
+    public static List<String> stepFunctionsCalls(String service, String api) {
+        return Holder.TABLE.stepFunctionsTasks().calls().getOrDefault(service + ":" + api, List.of());
+    }
+
+    /** What an HTTP Task's role is checked for, each action on the resource of its type the task names. */
+    public static List<TaskCheck> stepFunctionsHttpChecks() {
+        return Holder.TABLE.stepFunctionsTasks().httpChecks();
+    }
+
+    /** The action Step Functions assumes the role a task's {@code Credentials} name with. */
+    public static String stepFunctionsAssumeRoleAction() {
+        return Holder.TABLE.stepFunctionsTasks().assumeRoleAction();
+    }
+
+    /**
+     * The condition keys Step Functions gives the request assuming a task's role, each with the resource whose ARN it
+     * holds.
+     */
+    public static Map<String, ArnOfType> stepFunctionsAssumeRoleKeys() {
+        return Holder.TABLE.stepFunctionsTasks().assumeRoleKeys();
     }
 
     /**
@@ -1225,7 +1281,8 @@ public final class IamAuthorizedActions {
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
                 subscriberDelivery(document.path("subscriberDelivery")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
-                postObject(document.path("postObject")), serviceGrants(document.path("serviceGrants")));
+                postObject(document.path("postObject")), serviceGrants(document.path("serviceGrants")),
+                stepFunctionsTasks(document.path("stepFunctionsTasks")));
     }
 
     private static Map<String, Map<String, List<String>>> serviceGrants(JsonNode services) {
@@ -1411,6 +1468,53 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));
         return Map.copyOf(found);
+    }
+
+    /**
+     * What a Step Functions task needs ({@link StepFunctionsTasks}); null where the file gives none, which
+     * {@link #vendored} refuses.
+     */
+    private static StepFunctionsTasks stepFunctionsTasks(JsonNode tasks) {
+        if (tasks.isMissingNode()) {
+            return null;
+        }
+        Map<String, List<String>> calls = new LinkedHashMap<>();
+        tasks.path("calls").properties().forEach(api -> {
+            List<String> operations = new ArrayList<>();
+            api.getValue().forEach(operation -> operations.add(JsonNodes.asText(operation, "")));
+            String service = api.getKey().substring(0, Math.max(api.getKey().indexOf(':'), 0));
+            if (service.isEmpty() || operations.isEmpty()
+                    || operations.stream().anyMatch(operation -> !operation.startsWith(service + ":"))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks.calls." + api.getKey()
+                        + " " + api.getValue() + ", which are not operations of its service");
+            }
+            calls.put(api.getKey(), List.copyOf(operations));
+        });
+        List<TaskCheck> checks = new ArrayList<>();
+        for (JsonNode check : tasks.path("http").path("checks")) {
+            Map<String, String> keys = new LinkedHashMap<>();
+            check.path("keys").properties().forEach(key ->
+                    keys.put(key.getKey(), JsonNodes.asText(key.getValue(), "")));
+            String action = JsonNodes.asText(check.path("action"), "");
+            String type = JsonNodes.asText(check.path("type"), "");
+            if (action.indexOf(':') <= 0 || type.isEmpty() || keys.containsValue("")) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks.http " + check
+                        + ", which is not an action on a type with the field each key is read from");
+            }
+            checks.add(new TaskCheck(action, type, Map.copyOf(keys)));
+        }
+        JsonNode role = tasks.path("assumedRole");
+        Map<String, ArnOfType> keys = new LinkedHashMap<>();
+        role.path("keys").properties().forEach(key -> keys.put(key.getKey(),
+                new ArnOfType(JsonNodes.asText(key.getValue().path("namespace"), ""),
+                        JsonNodes.asText(key.getValue().path("type"), ""))));
+        String assumeRole = JsonNodes.asText(role.path("action"), "");
+        if (calls.isEmpty() || checks.isEmpty() || assumeRole.indexOf(':') <= 0 || keys.isEmpty()
+                || keys.values().stream().anyMatch(arn -> arn.namespace().isEmpty() || arn.type().isEmpty())) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks " + tasks
+                    + ", which is not the calls, the HTTP Task's checks and the keys of a task's role");
+        }
+        return new StepFunctionsTasks(Map.copyOf(calls), List.copyOf(checks), assumeRole, Map.copyOf(keys));
     }
 
     /** What each namespace's kinds of execution need of their role, keyed {@code <namespace>:<kind>}. */
@@ -2012,7 +2116,8 @@ public final class IamAuthorizedActions {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a companion naming a header, values or a default of no member");
                 }
-                needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                needed.add(new Companion(companionAction(namespace.getKey(), operation.getKey(),
+                        companion.path("action"), on, texts(companion.path("types"))),
                         member, attribute, claim, key, carried,
                         JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                         texts(companion.path("types")),
@@ -2088,6 +2193,23 @@ public final class IamAuthorizedActions {
         if (colon < 1 || colon == action.length() - 1) {
             throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace + ":" + operation + " to " + value
                     + ", which is no action");
+        }
+        return action;
+    }
+
+    /**
+     * A companion's action: one of {@code namespace}, or one checked on what the request names ({@code on}) of another
+     * namespace, of that namespace's {@code types}: a Data API request needs secretsmanager:GetSecretValue on the
+     * secret it names.
+     */
+    private static String companionAction(String namespace, String operation, JsonNode value, List<String> on,
+                                          List<String> types) {
+        String action = anyAction(namespace, operation, value);
+        String other = action.substring(0, action.indexOf(':'));
+        if (!other.equals(namespace) && (on.isEmpty() || !RequestResources.hasTypes(other, types))) {
+            throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace + ":" + operation + " to " + value
+                    + ", which is not an action of " + namespace + " nor checked on what the request names of its "
+                    + "own namespace's types");
         }
         return action;
     }

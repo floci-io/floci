@@ -1213,7 +1213,10 @@ public class IamConditionContextResolver {
      * ({@link RequestConditionKeys#memberNames}), only those the request has, a JSON null being none, as KMS reads a
      * null constraint ({@code kms:GrantConstraintType}). A key holding a name ({@link RequestConditionKeys#namePrefix})
      * takes each value that is such a name, or an ARN of the key's own service whose resource is one, as the name
-     * ({@code kms:RequestAlias}). A key the table gives a value for each of some values of its member
+     * ({@code kms:RequestAlias}). A key holding a qualifier ({@link RequestConditionKeys#qualifiedType}) takes what
+     * each ARN its members name adds past its type's own, and the name a member writes as it is
+     * ({@code states:StateMachineQualifier}, a state machine's version number or alias name). A key the table gives a
+     * value for each of some values of its member
      * ({@link RequestConditionKeys#memberValues}) takes that value for each, and nothing for another
      * ({@code kms:MultiRegionKeyType}, {@code PRIMARY} on a CreateKey whose MultiRegion is true). A key the request
      * gives no value for holds the value the table gives it there ({@link RequestConditionKeys#defaults}).
@@ -1252,9 +1255,14 @@ public class IamConditionContextResolver {
                     // alias's ARN. A name starting with arn: that is no whole ARN, or the ARN of another type, is
                     // looked up as the service looks it up: ECS's CreateService joins the namespace of that name.
                     RequestConditionKeys.FoundResource other = RequestConditionKeys.foundResource(action, key);
+                    String qualified = RequestConditionKeys.qualifiedType(key);
                     if (other != null) {
                         addConditions(conditions, key, foundResourceArns(other, given, valueArns.found()), true, null,
                                 null, false);
+                    } else if (qualified != null) {
+                        List<String> held = RequestConditionKeys.qualifierNames(action, key).contains(member) ? given
+                                : qualifiers(given, key.substring(0, key.indexOf(':')), qualified);
+                        addConditions(conditions, key, held, false, null, null, false);
                     } else {
                         addConditions(conditions, key, prefix == null ? given
                                 : prefixedNames(given, prefix, key.substring(0, key.indexOf(':'))), arns,
@@ -1290,6 +1298,15 @@ public class IamConditionContextResolver {
         }
         RequestConditionKeys.defaults(action).forEach((key, value) -> conditions.putIfAbsent(key, List.of(value)));
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * The qualifier each of {@code values} gives a resource of {@code type} ({@link RequestResources#qualifier}): the
+     * version number or alias name a state machine's ARN ends in; nothing for an unqualified ARN.
+     */
+    private static List<String> qualifiers(List<String> values, String namespace, String type) {
+        return values.stream().map(value -> RequestResources.qualifier(namespace, type, value))
+                .filter(Objects::nonNull).toList();
     }
 
     /**
@@ -2908,8 +2925,9 @@ public class IamConditionContextResolver {
         return each;
     }
 
+    /** Whether a DynamoDB request names its tables by its entries' keys, each entry a table's request. */
     private static boolean isDynamoDbBatch(String action) {
-        return "dynamodb:BatchGetItem".equals(action) || "dynamodb:BatchWriteItem".equals(action);
+        return RequestResources.namedByMapKeys(action);
     }
 
     private static boolean matchesTableResource(String reference, String resourceArn) {

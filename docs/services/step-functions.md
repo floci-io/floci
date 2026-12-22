@@ -78,6 +78,29 @@ return `InvalidToken` before IAM resource evaluation. Resource lookup
 does not consume the token. The caller must own the token before its resource
 is used for IAM evaluation, including for recent completed tokens.
 
+## Versions and aliases under IAM enforcement
+
+With IAM enforcement on, Step Functions checks a version or an alias on its state machine's ARN, so a grant or a deny
+on the state machine holds for each of its versions and aliases. "A qualifier refers to a version number or an alias
+name", and a policy narrows a grant to some of them with `states:StateMachineQualifier`, on the ten operations the
+developer guide lists for it: `DescribeStateMachine`, `StartExecution` and `StartSyncExecution`, `ListExecutions`,
+`ListStateMachineAliases`, `DeleteStateMachineVersion`, and the four alias operations. The key holds the version number
+or alias name that the ARN a request names ends in (`PROD` for `...:stateMachine:myStateMachine:PROD`), and nothing for
+the state machine's own ARN. Writing an alias, it holds the alias's name and every version its `routingConfiguration`
+routes to, so a `ForAllValues` grant has to list both.
+
+The key, its operations and what it holds are the `qualifiers` section and the `states` entries of
+`aws/request-condition-keys.json`, generated from `tools/aws/sources/stepfunctions-version-permissions.json`, which
+`tools/aws/fetch_stepfunctions_version_permissions.py` reads from the developer guide's
+[version and alias permissions](https://docs.aws.amazon.com/step-functions/latest/dg/auth-version-alias.html) page and
+the AWS evaluation suite's check of the alias operations.
+
+"If you use the `publish` parameter of the CreateStateMachine and UpdateStateMachine API actions to publish a new state
+machine version, you also need the `ALLOW` permission on the PublishStateMachineVersion API action": a create or an
+update setting `publish` to true also needs `states:PublishStateMachineVersion` on the state machine, and one leaving
+it out or setting it to false does not. These are the `states` entries of the `companions` section of
+`aws/iam-authorized-actions.json`, generated from the same vendored file.
+
 ## Task credentials
 
 A Lambda or AWS service task whose `Credentials` name a role makes its calls as that role, in the
@@ -536,6 +559,13 @@ input's size.
 
 ## Execution names
 
+A name has 1 to 80 characters. `StartExecution` and `StartSyncExecution` answer any other length with
+`ValidationException`, in the same message as a missing `stateMachineArn` or one outside 1 to 256 characters.
+They answer `InvalidName` for a name with a space, a control character or one of
+``< > { } [ ] ? * " # % \ ^ | ~ ` $ & , ; : /``. `StartExecution` also refuses U+FFFE, U+FFFF and unpaired
+surrogates, which `StartSyncExecution` accepts. `StartExecution` looks up the state machine before it checks
+the characters and `StartSyncExecution` after it, as on AWS.
+
 A Standard execution name is unique per account, Region and state machine. Starting a Standard
 execution with a name and input that match one still running returns that original execution, so a
 retried call is idempotent; any other reuse of the name, whether a different input or a name whose
@@ -730,7 +760,9 @@ whose cause names the role's session and the kind of policy that refused it.
 
 A task whose `Credentials` name a role invokes the function as that role instead, once the
 execution role has assumed it. The role's trust policy has to allow the execution role, and Step
-Functions passes the state machine's ARN as `sts:ExternalId`, which the trust policy can require.
+Functions passes the state machine's ARN as `sts:ExternalId`, which the trust policy can require: the
+guide's trust policies for such a role condition it on the state machine's ARN ("The `sts:ExternalId`
+field further controls who can assume the role"), and the key is generated from them.
 The execution role's own policies have to allow `sts:AssumeRole` on the role too when the role is in
 another account, or when the trust policy names only the execution role's account. `RoleArn` is
 read the way the task's `Parameters` or `Arguments` are: as written, through a path or an intrinsic
@@ -855,8 +887,10 @@ the service reference, so they are checked on `*`. The others are checked on the
 or `redshift:GetClusterCredentials` on the `dbuser` and `dbname` of a `DbUser`. A workgroup Floci does
 not hold is evaluated on `workgroup/*`.
 
-`secretsmanager:GetSecretValue` on an RDS Data `SecretArn` follows AWS's `AmazonRDSDataFullAccess`
-managed policy and the CDK's `grantDataApiAccess`, which grant it along with the Data API actions.
+`secretsmanager:GetSecretValue` on an RDS Data `SecretArn` is what the Aurora user guide says the Data API needs of its
+caller: "Data API transparently calls Secrets Manager, which allows (or denies) the user's request for the secret." It
+is a generated companion of the Data API's operations, from the guide's minimum policy, so a direct Data API request
+needs it too ([RDS Data](rds-data.md)). A `SecretArn` that is not a secret's ARN needs nothing more.
 
 A request whose member names nothing it can reach has only the role checks, and its service answers
 it: no `TableName` in an optimized task or no recognised item in a transaction, a transaction's table
@@ -916,9 +950,10 @@ cluster than the request's needs the action on both. A task definition ECS does 
 revision, `task-definition/*:*`, and a service or cluster it does not have on the ARN the request
 names, so a role allowed nothing is refused before ECS answers.
 
-A ByName API needs its `List` action as well as its `Modify` one, since it reads the cluster's fleets or
-groups to find the id. Nothing documents this for a task: it is inferred from what the integration
-calls, and it is what the CDK's policies for these two tasks grant.
+The EMR and EMR Serverless calls of each API are the ones the Step Functions guide's table for the integration links,
+generated from it. A ByName API needs its `List` action as well as its `Modify` one, as the table says it reads the
+cluster's fleets or groups to find the id: "At runtime the InstanceFleetId is determined automatically by the service
+integration by calling ListInstanceFleets and parsing the result."
 
 `.sync` authorizes the starting call only: a job cannot fail midway through its wait for lack of a
 Describe permission, and the best-effort cancel of an abandoned job is not evaluated either. What the
@@ -967,7 +1002,7 @@ type comes from the Service Authorization Reference:
 |---|---|---|---|
 | `arn:aws:states:::aws-sdk:scheduler:createSchedule`, `updateSchedule`, `deleteSchedule` | `scheduler:CreateSchedule` and so on | As a direct request: `schedule/<GroupName>/<Name>`, Scheduler's `default` for a group left out | `Scheduler.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:cloudformation:<api>` | `cloudformation:<Action>` | See below | `CloudFormation.AccessDeniedException` |
-| `arn:aws:states:::http:invoke` | `states:InvokeHTTPEndpoint` | The state machine | `States.Http.AccessDeniedException` |
+| `arn:aws:states:::http:invoke` | `states:InvokeHTTPEndpoint`, `events:RetrieveConnectionCredentials`, `secretsmanager:GetSecretValue`, `secretsmanager:DescribeSecret` | The state machine, the connection, the connection's secret | `States.Http.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:ec2:describeRegions` | `ec2:DescribeRegions` | `*` | `Ec2.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:lambda:listEventSourceMappings` | `lambda:ListEventSourceMappings` | `*` | `Lambda.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:lambda:updateEventSourceMapping` | `lambda:UpdateEventSourceMapping` | `event-source-mapping:<UUID>` | `Lambda.AccessDeniedException` |
@@ -998,13 +1033,16 @@ it acts on or the one it makes: the stack a `createStack` makes, `stack/<StackNa
 `createStackSet` makes or the change set a `createChangeSet` makes. The operation
 itself is checked with each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`. A schedule takes no tags.
 
-`states:InvokeHTTPEndpoint` has no resource type in the Service Authorization Reference, and the CDK grants
-it on `*`, while the Developer Guide's example scopes it to the state machine, so the state machine is what is
-evaluated: both policies allow it. The task gives `states:HTTPEndpoint` and `states:HTTPMethod`, both of which
-those policies use. The value of `states:HTTPEndpoint` is `ApiEndpoint` as resolved, without `QueryParameters`.
-The guide also requires `events:RetrieveConnectionCredentials` and the connection secret's Secrets Manager
-permissions. Floci does not evaluate them, although the task reads the connection to authorize its request:
-a role lacking them succeeds here and fails on AWS.
+An HTTP Task needs what the Developer Guide lists: "Your state machine execution role must have the following
+permissions for an HTTP Task to call an HTTPS API", generated from the guide's list and its example policy, in that
+order. `states:InvokeHTTPEndpoint` has no resource type in the Service Authorization Reference, and the guide scopes it
+to the state machine ("You can scope `states:InvokeHTTPEndpoint` permissions to a specific state machine by specifying
+a state machine ARN in the policy statement's `Resource` field"), so the state machine is what is evaluated. It is
+given `states:HTTPEndpoint` and `states:HTTPMethod`, the keys the guide's policy conditions, each from the field whose
+example the condition matches: `ApiEndpoint` as resolved, without `QueryParameters`, and `Method`.
+`events:RetrieveConnectionCredentials` is evaluated on the connection the task names, and the two Secrets Manager
+actions on the secret EventBridge keeps the connection's credentials in. A connection EventBridge does not hold has no
+secret to evaluate, and the task then fails reading it.
 
 A nested `states:startExecution` task does not refuse its execution role for not existing or not
 trusting Step Functions, as a Lambda task does not. It only needs the action, which a role that does not
@@ -1475,9 +1513,13 @@ An explicit `Content-Length` must equal the serialized body size; the HTTP clien
 Private endpoints, resource-policy authentication, query parameters and `AllowNullValues` remain unsupported.
 
 With IAM enforcement enabled, the execution role must trust Step Functions. The task uses its
-`Credentials.RoleArn` when supplied, including assume-role authorization, identity policies,
-permissions boundaries and SCPs. With enforcement disabled, missing roles and absent policies do not
-block execution. Temporary signing credentials are revoked after each request.
+`Credentials.RoleArn` when supplied, which the execution role must be able to assume. Whether the role may
+invoke the API is the API's to decide, as on AWS: Step Functions "assumes the role of the state machine,
+signs the request with Signature Version 4 (SigV4), then calls the API". An `AWS_IAM` method checks the
+signed request for `execute-api:Invoke` as any signed request, with the role's identity policies,
+permissions boundary and SCPs, and a refusal fails the task with `ApiGateway.403`. With enforcement
+disabled, missing roles and absent policies do not block execution. Temporary signing credentials are
+revoked after each request.
 
 Successful responses preserve their headers and status. JSON response text is parsed regardless of
 its content type, matching the live AWS integration; other text remains a string. Non-2xx responses

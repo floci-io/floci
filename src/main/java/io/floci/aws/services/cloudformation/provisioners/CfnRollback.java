@@ -222,6 +222,9 @@ public final class CfnRollback {
      */
     public static final String APIGW_AUTHORIZER_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayAuthorizerUpdateSnapshot";
 
+    /** The complete API Gateway method before an in-place CloudFormation update rewrites it. */
+    public static final String APIGW_METHOD_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayMethodUpdateSnapshot";
+
     /**
      * The deployment id and description an API Gateway stage carried before an in-place update, the
      * stage an update created because the prior was gone, or the old API of a stage a RestApiId change

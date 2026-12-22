@@ -234,8 +234,9 @@ Redshift target (see the sections below). Every other pair takes the first path 
   - `start-replication` and `reload-target` load every table again. `resume-processing` keeps
     the tables an earlier run completed and loads the rest, and starts a task that never ran
     afresh. Tables the mappings no longer select are dropped from the statistics. A task whose
-    `TargetMetadata.TargetSchema` changed since its last run cannot resume, as its tables are
-    in the old schema: it returns `InvalidResourceStateFault` and needs `reload-target`.
+    `TargetMetadata.TargetSchema` or transformation rules changed since its last run cannot
+    resume, as its tables are in the old schema or under old names: it returns
+    `InvalidResourceStateFault` and needs `reload-target`.
   - `ReloadTables` loads the named tables again, with the task's `TargetTablePrepMode`, and
     only a `running` task takes it: any other returns `InvalidResourceStateFault`. Each named
     table the task has statistics for reports `Table is being reloaded` and
@@ -329,6 +330,40 @@ the load runs as it does for PostgreSQL, with these differences:
   `TargetMetadata.LobMaxSize` sizes is truncated to fit, as DMS does in limited LOB mode.
 - Invisible columns are not migrated, as in DMS. Neither are the `AUTO_INCREMENT` attribute
   and indexes other than the primary key.
+
+### Transformation rules
+
+A Redshift full load applies the `transformation` rules of `TableMappings` to the target, for
+both the PostgreSQL and the MySQL and MariaDB sources:
+
+- `rename`, `convert-lowercase`, `convert-uppercase` and the `add-`, `remove-` and
+  `replace-` prefix and suffix actions rename schemas, tables and columns. `remove-column` and
+  `include-column` choose the columns that reach the target, `add-column` adds one, and
+  `change-data-type` sets a column's type on Redshift. Of several rules that change the same
+  thing, the one with the higher `rule-id` wins.
+- `DescribeTableStatistics` keeps reporting each table under its source schema and name.
+- `TargetMetadata.TargetSchema`, when set, replaces the schema of every target table that a
+  schema rule does not rename: as the guide says, a schema-rename transformation rule takes
+  precedence over the setting.
+- Two source tables that load into one target table are refused, and the task fails before
+  anything is written.
+- `define-primary-key` sets the primary key of the target table, in the order its `columns`
+  gives, naming each column by its source name or its name on the target. Of several rules for
+  one table the higher `rule-id` wins, and a column the target table does not have fails the
+  task. Redshift does not enforce a key and a PostgreSQL-backed table cannot say so, so the key
+  is recorded as the table's comment and no constraint is created: rows that repeat a key still
+  load. The comment is written only on a table this run creates: `DO_NOTHING` and
+  `TRUNCATE_BEFORE_LOAD` leave an existing table's metadata alone. A `primary-key-def` whose
+  `origin` is `unique-index` defines a unique index, not the key, so it is ignored and the
+  source's key stays. A key taken from the source stays a `PRIMARY KEY`. Without such a rule, a table that
+  loses a primary key column to `remove-column` is created without a primary key, since the
+  remaining columns need not identify a row.
+- A table the rules leave with no column to read fails the task before anything is written.
+- `add-before-image-columns`, the data-masking actions and tablespace rules are accepted and
+  change nothing a full load writes.
+- **An `add-column` rule with an `expression` fails the task.** Floci does not evaluate
+  expressions, and loading `NULL` in their place would pass for success. Without an
+  `expression`, the added column is created and holds `NULL`.
 
 ## Limitations
 

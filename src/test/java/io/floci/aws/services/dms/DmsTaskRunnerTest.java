@@ -426,6 +426,32 @@ class DmsTaskRunnerTest {
     }
 
     @Test
+    void resumeProcessingWithChangedTransformationRulesIsRefused() {
+        String task = createTask("renamed", "full-load", sourceArn, mappingsRenaming("orders", "purchases"));
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+            throw new IllegalStateException("source went away");
+        };
+        start(task, "start-replication");
+        runQueued();
+
+        start(task, "resume-processing");
+        assertEquals("starting", status(task));
+        runQueued();
+
+        service.modifyReplicationTask(arnRequest(task).put("TableMappings", mappingsRenaming("orders", "sales")),
+                REGION);
+        AwsException error = assertThrows(AwsException.class, () -> start(task, "resume-processing"));
+        assertEquals("InvalidResourceStateFault", error.getErrorCode());
+        assertThat(error.getMessage(), containsString("transformation rules"));
+        assertThat(error.getMessage(), containsString("reload-target"));
+
+        script = run -> { };
+        assertEquals("starting", start(task, "reload-target").getAttributes().path("Status").asString());
+    }
+
+    @Test
     void reloadTargetStartsAfresh() {
         String task = createTask("reload", "full-load", sourceArn);
         script = run -> {
@@ -1016,6 +1042,15 @@ class DmsTaskRunnerTest {
         return "{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\","
                 + "\"object-locator\":{\"schema-name\":\"app\",\"table-name\":\"" + tableName + "\"},"
                 + "\"rule-action\":\"include\"}]}";
+    }
+
+    private static String mappingsRenaming(String tableName, String renamedTo) {
+        return "{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\","
+                + "\"object-locator\":{\"schema-name\":\"app\",\"table-name\":\"" + tableName + "\"},"
+                + "\"rule-action\":\"include\"},{\"rule-type\":\"transformation\",\"rule-id\":\"2\","
+                + "\"rule-name\":\"2\",\"rule-target\":\"table\",\"object-locator\":{\"schema-name\":\"app\","
+                + "\"table-name\":\"" + tableName + "\"},\"rule-action\":\"rename\",\"value\":\"" + renamedTo
+                + "\"}]}";
     }
 
     private String createTask(String identifier, String migrationType, String source, String mappings) {

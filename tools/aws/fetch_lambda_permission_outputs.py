@@ -33,7 +33,6 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import json
-import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,7 +40,7 @@ from pathlib import Path
 import vendored_sources
 from fetch_bedrock_reranking_permissions import Pages
 from fetch_eks_conditions import fetch_url
-from fetch_sns_source_keys import code_text, guide_pages
+from fetch_sns_source_keys import CODE_BLOCK_RE, code_text, guide_pages
 
 GUIDE = "https://docs.aws.amazon.com/lambda/latest/dg/"
 TOC_PAGE = GUIDE + "toc-contents.json"
@@ -52,8 +51,6 @@ OUTPUT = REPO_ROOT / "tools/aws/sources/lambda-permission-outputs.json"
 FIELDS = ("examples",)
 
 COMMAND = "aws lambda add-permission"
-CODE_BLOCK_RE = re.compile(r'<pre class="programlisting">(.*?)</pre>', re.S)
-
 
 def printed_statement(text: str) -> dict | None:
     """The statement an add-permission output prints, as the JSON it is, or None for a block that is no such output. A

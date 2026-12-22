@@ -2,13 +2,21 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -294,6 +302,96 @@ class LambdaVersionIntegrationTest {
         .then()
             .statusCode(200)
             .body("Versions.Version", contains("$LATEST", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"));
+    }
+
+    @Test
+    @Order(11)
+    void listFunctionsWithAllListsEachPublishedVersionUnderItsQualifiedArn() {
+        String fnName = "list-all-versions-function";
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "Runtime": "nodejs20.x",
+                    "Role": "arn:aws:iam::000000000000:role/lambda-role",
+                    "Handler": "index.handler",
+                    "Description": "first cut"
+                }
+                """.formatted(fnName))
+        .when()
+            .post(BASE_PATH + "/functions")
+        .then()
+            .statusCode(201);
+        given()
+            .contentType("application/json")
+            .body("{}")
+        .when()
+            .post(BASE_PATH + "/functions/" + fnName + "/versions")
+        .then()
+            .statusCode(201)
+            .body("Version", equalTo("1"));
+        given()
+            .contentType("application/json")
+            .body("{\"Description\": \"second cut\"}")
+        .when()
+            .put(BASE_PATH + "/functions/" + fnName + "/configuration")
+        .then()
+            .statusCode(200);
+
+        String arn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
+        Map<String, List<Object>> everyVersion = listEveryFunction("ALL").stream()
+                .filter(fn -> fnName.equals(fn.get("FunctionName")))
+                .collect(Collectors.toMap(fn -> (String) fn.get("Version"),
+                        fn -> List.of(fn.get("FunctionArn"), fn.get("Description"))));
+        assertEquals(Map.of("$LATEST", List.of(arn + ":$LATEST", "second cut"),
+                "1", List.of(arn + ":1", "first cut")), everyVersion);
+        List<Object> latestOnly = listEveryFunction(null).stream()
+                .filter(fn -> fnName.equals(fn.get("FunctionName")))
+                .map(fn -> fn.get("FunctionArn"))
+                .toList();
+        assertEquals(List.of(arn), latestOnly);
+    }
+
+    @Test
+    @Order(12)
+    void listFunctionsRefusesAFunctionVersionOtherThanAll() {
+        given()
+            .queryParam("FunctionVersion", "all")
+        .when()
+            .get(BASE_PATH + "/functions")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value 'all' at 'functionVersion' failed to "
+                    + "satisfy constraint: Member must satisfy enum value set: [ALL]"));
+        given()
+        .when()
+            .get(BASE_PATH + "/functions?FunctionVersion=")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '' at 'functionVersion' failed to "
+                    + "satisfy constraint: Member must satisfy enum value set: [ALL]"));
+    }
+
+    /** Every function ListFunctions lists, page by page. */
+    private static List<Map<String, Object>> listEveryFunction(String functionVersion) {
+        List<Map<String, Object>> functions = new ArrayList<>();
+        String marker = null;
+        do {
+            RequestSpecification request = given();
+            if (functionVersion != null) {
+                request.queryParam("FunctionVersion", functionVersion);
+            }
+            if (marker != null) {
+                request.queryParam("Marker", marker);
+            }
+            JsonPath page = request.get(BASE_PATH + "/functions").then().statusCode(200).extract().jsonPath();
+            functions.addAll(page.getList("Functions"));
+            marker = page.getString("NextMarker");
+        } while (marker != null);
+        return functions;
     }
 
     private void createInvocableFunction(String fnName) throws Exception {

@@ -112,6 +112,13 @@ class S3GlobalBucketNamespaceTest {
         assertEquals(new S3AccessLogs.Log(ACCOUNT_A, "eu-west-1", "logged-source",
                 new S3AccessLogTarget("logged-target", "p/", S3AccessLogTarget.KeyFormat.SIMPLE)), log);
         assertFalse(service.ownsBucket("logged-target"));
+        service.createBucket("other-source", "eu-west-1");
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.putBucketLogging("other-source", "<BucketLoggingStatus><LoggingEnabled>"
+                        + "<TargetBucket>logged-target</TargetBucket><TargetPrefix/>"
+                        + "</LoggingEnabled></BucketLoggingStatus>"));
+        assertEquals("InvalidTargetBucketForLogging", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
     }
 
     private Instance<RequestContext> mutableContext() {

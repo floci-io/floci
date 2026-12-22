@@ -5,11 +5,15 @@ import io.floci.aws.services.dms.migration.TableTransformations.TargetColumn;
 import io.floci.aws.services.dms.migration.TableTransformations.TargetTable;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.services.dms.migration.MappingRules.include;
 import static io.floci.aws.services.dms.migration.MappingRules.rules;
+import static io.floci.aws.services.dms.migration.MappingRules.transformation;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -22,12 +26,6 @@ class TableTransformationsTest {
             TargetColumn.of("last_name", DmsDataType.wstring(45), false, 0),
             TargetColumn.of("col_a", DmsDataType.of(Name.INT2), true, 0),
             TargetColumn.of("col_b", DmsDataType.of(Name.INT2), true, 0));
-
-    private static String transformation(String id, String target, String action, String locator, String extra) {
-        return "{\"rule-type\":\"transformation\",\"rule-id\":\"" + id + "\",\"rule-name\":\"" + id + "\","
-                + "\"rule-target\":\"" + target + "\",\"object-locator\":{" + locator + "},"
-                + "\"rule-action\":\"" + action + "\"" + extra + "}";
-    }
 
     private static String locator(String schema, String table, String column) {
         StringBuilder locator = new StringBuilder("\"schema-name\":\"" + schema + "\"");
@@ -220,18 +218,113 @@ class TableTransformationsTest {
                 () -> TableTransformations.requireDistinctTargets(List.of(lower, upper)));
     }
 
+    private static String definePrimaryKey(String id, String... columns) {
+        return transformation(id, "table", "define-primary-key", locator("Test", "Actor", null),
+                ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[\"" + String.join("\",\"", columns) + "\"]}");
+    }
+
+    private static Map<String, Integer> keyPositions(TargetTable table) {
+        Map<String, Integer> positions = new LinkedHashMap<>();
+        for (TargetColumn column : table.columns()) {
+            if (column.primaryKeyPosition() > 0) {
+                positions.put(column.name(), column.primaryKeyPosition());
+            }
+        }
+        return positions;
+    }
+
+    @Test
+    void definePrimaryKeyReplacesTheSourceKeyInTheRuleOrder() {
+        TargetTable table = actor(transformations(definePrimaryKey("2", "last_name", "first_name")));
+
+        assertEquals(Map.of("last_name", 1, "first_name", 2), keyPositions(table));
+    }
+
+    @Test
+    void definePrimaryKeyNamesColumnsBySourceNameOrByTheirRenamedName() {
+        TargetTable table = actor(transformations(
+                transformation("2", "column", "rename", locator("Test", "Actor", "first_name"), ",\"value\":\"given\""),
+                definePrimaryKey("3", "first_name", "LAST_NAME")));
+
+        assertEquals(Map.of("given", 1, "last_name", 2), keyPositions(table));
+        assertEquals(Map.of("given", 1), keyPositions(actor(transformations(
+                transformation("2", "column", "rename", locator("Test", "Actor", "first_name"), ",\"value\":\"given\""),
+                definePrimaryKey("3", "given")))));
+    }
+
+    @Test
+    void definePrimaryKeyWithUniqueIndexOriginLeavesTheSourceKeyAndRecordsNoDefinedKey() {
+        String uniqueIndex = transformation("2", "table", "define-primary-key", locator("Test", "Actor", null),
+                ",\"primary-key-def\":{\"name\":\"idx\",\"origin\":\"unique-index\",\"columns\":[\"last_name\"]}");
+        TargetTable table = actor(transformations(uniqueIndex));
+
+        assertEquals(keyPositions(actor(transformations())), keyPositions(table));
+        assertNull(table.definedKeyName());
+    }
+
+    @Test
+    void definePrimaryKeyWithPrimaryKeyOriginDefinesTheKey() {
+        String explicit = transformation("2", "table", "define-primary-key", locator("Test", "Actor", null),
+                ",\"primary-key-def\":{\"name\":\"pk\",\"origin\":\"primary-key\",\"columns\":[\"last_name\"]}");
+        TargetTable table = actor(transformations(explicit));
+
+        assertEquals(Map.of("last_name", 1), keyPositions(table));
+        assertEquals("pk", table.definedKeyName());
+    }
+
+    @Test
+    void definePrimaryKeyOfTheHigherRuleIdWins() {
+        TargetTable table = actor(transformations(definePrimaryKey("2", "first_name"),
+                definePrimaryKey("3", "last_name")));
+
+        assertEquals(Map.of("last_name", 1), keyPositions(table));
+    }
+
+    @Test
+    void aTableThatLosesAKeyColumnLosesItsKeyUnlessARuleDefinesOne() {
+        String removeKey = transformation("2", "column", "remove-column", locator("Test", "Actor", "actor_id"), "");
+
+        assertEquals(Map.of(), keyPositions(actor(transformations(removeKey))));
+        assertEquals(Map.of("last_name", 1), keyPositions(actor(transformations(removeKey,
+                definePrimaryKey("3", "last_name")))));
+        assertEquals(Map.of("actor_id", 1), keyPositions(actor(transformations(
+                transformation("2", "column", "remove-column", locator("Test", "Actor", "col_a"), "")))));
+    }
+
+    @Test
+    void definePrimaryKeyRefusesAColumnTheTargetTableDoesNotHave() {
+        TableTransformations unknown = transformations(definePrimaryKey("2", "missing"));
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> actor(unknown));
+        assertTrue(error.getMessage().contains("missing"), error.getMessage());
+
+        TableTransformations removed = transformations(
+                transformation("2", "column", "remove-column", locator("Test", "Actor", "last_name"), ""),
+                definePrimaryKey("3", "last_name"));
+        assertThrows(IllegalArgumentException.class, () -> actor(removed));
+        assertThrows(IllegalArgumentException.class,
+                () -> actor(transformations(definePrimaryKey("2", "first_name", "FIRST_NAME"))));
+    }
+
+    @Test
+    void aSchemaRuleIsReportedForTheSchemaItRenames() {
+        TableTransformations renamed = transformations(
+                transformation("2", "schema", "rename", locator("Test", null, null), ",\"value\":\"Test1\""));
+
+        assertTrue(renamed.renamesSchema("Test"));
+        assertFalse(renamed.renamesSchema("Other"));
+        assertFalse(transformations().renamesSchema("Test"));
+    }
+
     @Test
     void rulesForFeaturesAFullLoadDoesNotWriteAreKeptAsIgnored() {
         TableTransformations transformations = transformations(
                 transformation("2", "table-tablespace", "rename",
                         "\"schema-name\":\"%\",\"table-tablespace-name\":\"SetSpace\"", ",\"value\":\"Scene\""),
-                transformation("3", "table", "define-primary-key", locator("inventory", "ITEM", null),
-                        ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[\"a\"]}"),
                 transformation("4", "column", "add-before-image-columns", locator("%", "%", null),
                         ",\"before-image-def\":{\"column-prefix\":\"BI_\",\"column-filter\":\"pk-only\"}"),
                 transformation("5", "column", "data-masking-hash-mask", locator("%", "%", "ssn"), ""));
 
-        assertEquals(4, transformations.ignoredRules().size());
+        assertEquals(3, transformations.ignoredRules().size());
         assertTrue(transformations.isEmpty());
     }
 
@@ -275,6 +368,9 @@ class TableTransformationsTest {
                 locator("%", "%", null), ",\"primary-key-def\":42"));
         assertRefused("columns array", transformation("2", "table", "define-primary-key",
                 locator("%", "%", null), ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[]}"));
+        assertRefused("neither primary-key nor unique-index", transformation("2", "table", "define-primary-key",
+                locator("%", "%", null),
+                ",\"primary-key-def\":{\"name\":\"pk\",\"origin\":\"index\",\"columns\":[\"a\"]}"));
         assertRefused("needs a before-image-def", transformation("2", "column", "add-before-image-columns",
                 locator("%", "%", null), ""));
         assertRefused("applies only to a column rule-target", transformation("2", "table",
@@ -291,6 +387,6 @@ class TableTransformationsTest {
 
     private static TableTransformations.Rule rule(String action, String value, String oldValue) {
         return new TableTransformations.Rule(1, "\"1\"", "table", action, "%", "%", null, null, value, oldValue,
-                null, null);
+                null, null, List.of(), null, false);
     }
 }

@@ -146,6 +146,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int LIST_FUNCTIONS_PAGE_SIZE = 50;
     private static final int FUNCTION_URL_CONFIGS_PAGE_SIZE = 50;
     private static final int MAX_LIST_FUNCTIONS_ITEMS = 10_000;
+    private static final String LIST_ALL_FUNCTION_VERSIONS = "ALL";
     private static final int LIST_ESM_PAGE_SIZE = 100;
     private static final int MAX_LIST_ESM_ITEMS = 10_000;
     private static final int MAX_ENVIRONMENT_BYTES = 4096;
@@ -1063,11 +1064,36 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return functionStore.list(region);
     }
 
-    public PaginatedResult<LambdaFunction> listFunctions(String region, String maxItems, String marker) {
-        Integer requested = LambdaPagination.requireMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS);
+    /**
+     * ListFunctions: each function's {@code $LATEST}, or with {@code FunctionVersion} ALL every published version
+     * beside it. The two listings page apart, so a marker from one is refused by the other.
+     */
+    public PaginatedResult<LambdaFunction> listFunctions(String region, String functionVersion, String maxItems,
+                                                         String marker) {
+        List<String> errors = new ArrayList<>();
+        Integer requested = LambdaPagination.parseMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS, errors);
+        if (functionVersion != null && !LIST_ALL_FUNCTION_VERSIONS.equals(functionVersion)) {
+            errors.add(SmithyValidationErrors.notInEnum(functionVersion, "functionVersion",
+                    List.of(LIST_ALL_FUNCTION_VERSIONS)));
+        }
+        if (!errors.isEmpty()) {
+            throw SmithyValidationErrors.validationException(errors);
+        }
         String scope = regionResolver.getAccountId() + "\n" + region + "\n";
-        return LambdaPagination.paginate(listFunctions(region), LambdaFunction::getFunctionName,
-                requested, LIST_FUNCTIONS_PAGE_SIZE, marker, listFunctionMarkers, scope);
+        if (functionVersion == null) {
+            return LambdaPagination.paginate(listFunctions(region), LambdaFunction::getFunctionName,
+                    requested, LIST_FUNCTIONS_PAGE_SIZE, marker, listFunctionMarkers, scope);
+        }
+        List<LambdaFunction> versions = functionStore.listWithVersionsForAccount(regionResolver.getAccountId(), region);
+        return LambdaPagination.paginate(versions, LambdaService::versionCursor, requested, LIST_FUNCTIONS_PAGE_SIZE,
+                marker, listFunctionMarkers, LIST_ALL_FUNCTION_VERSIONS + "\n" + scope);
+    }
+
+    /** Orders a function's {@code $LATEST} ahead of its published versions, and those by number. */
+    private static String versionCursor(LambdaFunction fn) {
+        String version = fn.getVersion();
+        return fn.getFunctionName() + "\n"
+                + ("$LATEST".equals(version) ? "" : "%020d".formatted(Long.parseLong(version)));
     }
 
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request) {

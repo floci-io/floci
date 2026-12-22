@@ -2,10 +2,13 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
+import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SmithyValidationErrors.Violations;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -16,6 +19,7 @@ import tools.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -51,6 +55,16 @@ public final class DynamoDbRequestShapes {
     private static final Set<String> PADDING_REQUIRED =
             Set.of("BatchWriteItem", "ExecuteStatement", "BatchExecuteStatement", "ExecuteTransaction");
 
+    private static final String STREAMS_RESOURCE = "aws/dynamodbstreams-request-shapes.json";
+    private static final RequestShapeCheck.Operations STREAMS = new RequestShapeCheck.Operations(
+            STREAMS_RESOURCE, "DynamoDB Streams request shapes", MESSAGES);
+    private static final RequestConstraintCheck STREAMS_CONSTRAINTS = RequestConstraintCheck.load(
+            STREAMS_RESOURCE, "DynamoDB Streams request constraints",
+            RequestConstraintCheck.standardMessages("ValidationException"), RequestConstraintCheck.ViolationOrder.STANDARD,
+            null, Violations.WITHOUT_VALUES);
+    // The order AWS lists their violations in.
+    private static final List<String> SHARD_ITERATOR_MEMBERS = List.of("SequenceNumber", "ShardIteratorType", "ShardId");
+
     private static final class Holder {
         static final RequestShapeModel MODEL = RequestShapeModel.load(RESOURCE_NAME, "DynamoDB request shapes");
     }
@@ -80,6 +94,19 @@ public final class DynamoDbRequestShapes {
     /** Checks a DynamoDB request body against the input shape of {@code action}, if the model has one. */
     public static void check(String action, JsonNode request) {
         check(Holder.MODEL, action, request);
+    }
+
+    /** Checks a DynamoDB Streams request body against the input shape of {@code action}, if the model has one. */
+    public static void checkStreams(String action, JsonNode request) {
+        STREAMS.checkKnown(action, request);
+    }
+
+    /** Refuses a GetShardIterator request whose members break their constraints, every violation at once. */
+    public static void checkShardIteratorConstraints(JsonNode request) {
+        List<String> violations = STREAMS_CONSTRAINTS.violations("GetShardIterator", SHARD_ITERATOR_MEMBERS, request);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
     }
 
     static void check(RequestShapeModel model, String action, JsonNode request) {

@@ -2312,17 +2312,17 @@ public class AslExecutor {
         boolean fromJsonToString = NestedExecutionInput.readsInputAsJsonText(rawParameters);
         String childInput = NestedExecutionInput.childInput(input.path("Input"), fromJsonToString, objectMapper);
 
-        // Honor Name/Name.$ without coercion: use it only when it resolves to a non-empty string. A Name
-        // that was SUPPLIED (Name or Name.$ in the raw Parameters) but did not resolve to such a string is
-        // a runtime error, not a silent fall-through to a generated name; a truly omitted Name generates one.
+        // Honor Name/Name.$ without coercion: a string reaches StartExecution as it is, which refuses a bad
+        // one. A Name that was SUPPLIED (Name or Name.$ in the raw Parameters) but did not resolve to a string
+        // is a runtime error, not a silent fall-through to a generated name; an omitted or null Name generates one.
         JsonNode nameNode = input.path("Name");
         String childName;
-        if (nameNode.isString() && !JsonNodes.asText(nameNode).isBlank()) {
+        if (nameNode.isString()) {
             childName = JsonNodes.asText(nameNode);
-        } else if (rawParameters != null && rawParameters.isObject()
+        } else if (!nameNode.isNull() && rawParameters != null && rawParameters.isObject()
                 && (rawParameters.has("Name") || rawParameters.has("Name.$"))) {
             throw new FailStateException("States.Runtime",
-                    "Nested StartExecution 'Name' must resolve to a non-empty string");
+                    "Nested StartExecution 'Name' must resolve to a string");
         } else {
             childName = null;
         }
