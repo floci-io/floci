@@ -27,6 +27,16 @@ public final class S3ObjectActions {
     private S3ObjectActions() {
     }
 
+    /**
+     * The action the IAM table gives S3's {@code operation} for a request of S3's own API, as IAM checks it: the
+     * operation's own name, or the one AWS checks it as (DeleteBucketCors is {@code s3:PutBucketCORS}, S3's
+     * GetPublicAccessBlock {@code s3:GetBucketPublicAccessBlock}). A request naming a version is checked as its
+     * {@link #forVersion} form.
+     */
+    public static String forOperation(String operation) {
+        return IamAuthorizedActions.actionFor("s3", operation, null, "s3", null);
+    }
+
     /** What a request naming {@code versionId} is checked as: {@code action}'s version counterpart, if it has one. */
     public static String forVersion(String action, String versionId) {
         return versionId == null ? action : IamAuthorizedActions.versionedAction(action);
