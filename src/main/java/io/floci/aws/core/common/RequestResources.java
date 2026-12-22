@@ -1056,6 +1056,16 @@ public final class RequestResources {
         return format != null && arn != null && format.pattern().matcher(arn).matches();
     }
 
+    /**
+     * {@code arn} as a check on a resource of {@code type} of {@code namespace} names it: without its qualifier for a
+     * type the table checks unqualified (a state machine's version ARN names the state machine), else as it is.
+     */
+    public static String checkedAs(String namespace, String type, String arn) {
+        RequestResourceMembers.ArnFormat format = RequestResourceMembers.table().formats()
+                .getOrDefault(namespace, Map.of()).get(type);
+        return format == null || arn == null ? arn : format.checked(arn);
+    }
+
     /** Whether the Service Reference gives {@code namespace} each of {@code types}, by its ARN format. */
     public static boolean hasTypes(String namespace, Collection<String> types) {
         Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats().get(namespace);

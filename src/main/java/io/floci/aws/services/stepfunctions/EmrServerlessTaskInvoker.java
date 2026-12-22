@@ -158,20 +158,31 @@ public class EmrServerlessTaskInvoker {
      * Best effort, for a {@code .sync} Task that ends before its job does: Step Functions "will make a
      * best-effort attempt to cancel the task". The call is the one each integration's IAM policy grants
      * beyond its own and the read it waits with: DeleteApplication for {@code createApplication.sync},
-     * StopApplication for {@code startApplication.sync} and CancelJobRun for {@code startJobRun.sync}.
+     * StopApplication for {@code startApplication.sync} and CancelJobRun for {@code startJobRun.sync}. One
+     * {@code cancels} refuses is not made, and the application or the job run is left as it is.
      */
-    void abandon(Job job, String region) {
-        Supplier<Object> undo = switch (job.api()) {
-            case "createApplication" -> () -> emrServerless.deleteApplication(job.applicationId());
-            case "startApplication" -> () -> emrServerless.stopApplication(job.applicationId());
-            case "startJobRun" -> () -> emrServerless.cancelJobRun(job.applicationId(), job.jobRunId(), null);
+    void abandon(Job job, String region, AslExecutor.CancelGuard cancels) {
+        Undo undo = switch (job.api()) {
+            case "createApplication" -> new Undo("DeleteApplication",
+                    () -> emrServerless.deleteApplication(job.applicationId()));
+            case "startApplication" -> new Undo("StopApplication",
+                    () -> emrServerless.stopApplication(job.applicationId()));
+            case "startJobRun" -> new Undo("CancelJobRun",
+                    () -> emrServerless.cancelJobRun(job.applicationId(), job.jobRunId(), null));
             default -> null;
         };
         if (undo == null) {
             return;
         }
+        ObjectNode request = objectMapper.createObjectNode().put("applicationId", job.applicationId());
+        if (job.jobRunId() != null) {
+            request.put("jobRunId", job.jobRunId());
+        }
+        if (!cancels.allows(undo.operation(), request)) {
+            return;
+        }
         try {
-            call(region, undo);
+            call(region, undo.call());
         } catch (AslExecutor.FailStateException e) {
             // Being best effort, nothing left to undo leaves the Task ending as it was. Any other answer, like
             // any other failure, is a fault and is raised.
@@ -181,6 +192,10 @@ public class EmrServerlessTaskInvoker {
             LOG.warnv("emr-serverless:{0}.sync ended before application {1} (job run {2}) was done, and it could "
                     + "not be undone: {3}", job.api(), job.applicationId(), job.jobRunId(), e.getMessage());
         }
+    }
+
+    /** The call undoing a job, the operation it is and the call itself. */
+    private record Undo(String operation, Supplier<Object> call) {
     }
 
     private Job createApplication(JsonNode request, String region) {

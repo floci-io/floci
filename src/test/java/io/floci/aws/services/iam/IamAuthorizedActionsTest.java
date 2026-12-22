@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
@@ -1166,7 +1167,8 @@ class IamAuthorizedActionsTest {
                  "keys": {"states:HTTPEndpoint": "ApiEndpoint"}},
                 {"action": "events:RetrieveConnectionCredentials", "type": "connection"}]},
               "assumedRole": {"action": "sts:AssumeRole",
-                              "keys": {"sts:ExternalId": {"namespace": "states", "type": "statemachine"}}}}""";
+                              "keys": {"sts:ExternalId": {"namespace": "states", "type": "statemachine"}}},
+              "distributedMap": {"running": [{"action": "states:StartExecution", "type": "statemachine"}]}}""";
 
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
@@ -1384,7 +1386,13 @@ class IamAuthorizedActionsTest {
                 STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"type\": \"connection\"", "\"type\": \"\""),
                 STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
-                        .replace("\"namespace\": \"states\", ", ""))) {
+                        .replace("\"namespace\": \"states\", ", ""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"action\": \"states:StartExecution\"", "\"action\": \"StartExecution\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
+                        .replace("\"running\"", "\"redriving\""),
+                STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'), STEP_FUNCTIONS_TASKS.indexOf(
+                        ",\n  \"distributedMap\"")) + "}")) {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
                     json(actions + ", \"stepFunctionsTasks\": " + malformed + "}")), malformed);
         }
@@ -1396,7 +1404,9 @@ class IamAuthorizedActionsTest {
                                 new IamAuthorizedActions.TaskCheck("events:RetrieveConnectionCredentials", "connection",
                                         Map.of())),
                         "sts:AssumeRole",
-                        Map.of("sts:ExternalId", new IamAuthorizedActions.ArnOfType("states", "statemachine"))),
+                        Map.of("sts:ExternalId", new IamAuthorizedActions.ArnOfType("states", "statemachine")),
+                        Map.of("running", List.of(new IamAuthorizedActions.TaskCheck("states:StartExecution",
+                                "statemachine", Map.of())))),
                 IamAuthorizedActions.vendored(json(actions + "," + STEP_FUNCTIONS_TASKS + "}")).stepFunctionsTasks());
     }
 
@@ -1420,6 +1430,30 @@ class IamAuthorizedActionsTest {
         assertEquals("sts:AssumeRole", IamAuthorizedActions.stepFunctionsAssumeRoleAction());
         assertEquals(Map.of("sts:ExternalId", new IamAuthorizedActions.ArnOfType("states", "statemachine")),
                 IamAuthorizedActions.stepFunctionsAssumeRoleKeys());
+        assertEquals(List.of(new IamAuthorizedActions.TaskCheck("states:StartExecution", "statemachine", Map.of()),
+                        new IamAuthorizedActions.TaskCheck("states:DescribeExecution", "execution", Map.of())),
+                IamAuthorizedActions.stepFunctionsDistributedMap("running"));
+        assertEquals(List.of(), IamAuthorizedActions.stepFunctionsDistributedMap("reading"));
+        assertEquals(IamAuthorizedActions.stepFunctionsDistributedMap("running"),
+                IamAuthorizedActions.stepFunctionsDistributedMapRun());
+    }
+
+    /**
+     * The call Floci makes to cancel a {@code .sync} task's job is the one the guide's policy for that task grants to
+     * cancel it, as the generated table gives it. A {@code createCluster.sync} cancels nothing: "Step Functions does not
+     * terminate an Amazon EMR cluster automatically if execution is stopped."
+     */
+    @ParameterizedTest
+    @CsvSource({"ecs:RunTask,ecs:StopTask", "states:StartExecution,states:StopExecution",
+            "elasticmapreduce:AddJobFlowSteps,elasticmapreduce:CancelSteps",
+            "emr-serverless:StartJobRun,emr-serverless:CancelJobRun",
+            "emr-serverless:CreateApplication,emr-serverless:DeleteApplication",
+            "emr-serverless:StartApplication,emr-serverless:StopApplication"})
+    void theCallFlociCancelsASyncJobWithIsTheOneTheGuideGrantsForIt(String own, String cancel) throws IOException {
+        try (InputStream committed = IamAuthorizedActions.class.getResourceAsStream("/aws/iam-authorized-actions.json")) {
+            JsonNode sync = JacksonConfig.jsonMapper().readTree(committed).path("stepFunctionsTasks").path("sync");
+            assertEquals(List.of(cancel), sync.path(own).path("cancel").valueStream().map(JsonNode::asString).toList());
+        }
     }
 
     /** A Data API request reads the secret it names as its caller, as the Aurora user guide says. */

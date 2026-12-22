@@ -3412,15 +3412,142 @@ def _stepfunctions_context(by_name: dict[str, dict], source: dict, key: str, act
 def stepfunctions_tasks(documents: list[dict], source: dict) -> dict:
     """What a Step Functions task needs, from the developer guide (`source`, `load_stepfunctions_task_permissions`):
     the operations each optimized integration's API calls (`_stepfunctions_calls`), what an HTTP Task is checked for
-    (`_stepfunctions_http`), and the condition keys Step Functions gives the request assuming a task's role
-    (`_stepfunctions_assumed_role`). Nothing without the reference's `states`; anything the guide gives that the
-    reference does not bear out fails rather than dropping a check."""
+    (`_stepfunctions_http`), the condition keys Step Functions gives the request assuming a task's role
+    (`_stepfunctions_assumed_role`), what a .sync task's polling, events and cancelling need
+    (`_stepfunctions_sync`), and what a Distributed Map state needs (`_stepfunctions_distributed_map`). Nothing without
+    the reference's `states`; anything the guide gives that the reference does not bear out fails rather than dropping
+    a check."""
     by_name = {document.get("Name"): document for document in documents}
     if "states" not in by_name:
         return {}
-    return {"calls": _stepfunctions_calls(by_name, source["integrations"]),
+    calls = _stepfunctions_calls(by_name, source["integrations"])
+    return {"calls": calls,
             "http": _stepfunctions_http(by_name, source["httpTask"]),
-            "assumedRole": _stepfunctions_assumed_role(by_name, source["assumedRoles"])}
+            "assumedRole": _stepfunctions_assumed_role(by_name, source["assumedRoles"]),
+            "sync": _stepfunctions_sync(by_name, source["syncTasks"], calls),
+            "distributedMap": _stepfunctions_distributed_map(by_name, source["distributedMap"])}
+
+
+def _reference_action(by_name: dict[str, dict], action: str) -> str | None:
+    """`action` as the reference spells it, none where the reference does not list it: IAM reads an action's prefix
+    and name ignoring case ("The prefix and the action name are case insensitive"), so a guide's
+    `athena:startQueryExecution` is the reference's `athena:StartQueryExecution`."""
+    namespace, _, short = action.partition(":")
+    names = [each.get("Name") for each in (by_name.get(namespace.lower()) or {}).get("Actions") or []
+             if str(each.get("Name")).lower() == short.lower()]
+    return f"{namespace.lower()}:{names[0]}" if len(names) == 1 else None
+
+
+def _stepfunctions_sync(by_name: dict[str, dict], source: dict, calls: dict[str, list[str]]) -> dict[str, dict]:
+    """What a .sync task of each API needs besides its own call, keyed by that call's action
+    (`ecs:RunTask`): the additional actions of the policy the API's integration page gives for Run a Job ("Tasks that
+    use the Run a Job (.sync) pattern require additional permissions for monitoring and receiving a response"), those
+    of the API's own namespace the guide's sentences say polling and cancelling need by their verbs ("Polling requires
+    permission for `Describe` or `Get` API actions", "Cancelling a task requires permission to `Cancel`, `Stop`,
+    `Terminate`, or `Delete` API actions"), a verb being a word of the action's name, and the actions events need
+    ("so the role requires permissions for `events:PutTargets`, `events:PutRule`, and `events:DescribeRule`").
+
+    A policy is the API's its heading names, or, under no such heading, the one API the page's task state resources
+    name with `.sync`; a page giving a policy per pattern gives Run a Job's under a tab naming it, and one giving none
+    gives one policy for every pattern. The additional actions are those it grants that the API's other patterns'
+    policies do not, nor the API's own call: the action named as the API, or the operations the guide's table of the
+    integration gives it (`addStep`, `AddJobFlowSteps`). An API whose policy needs nothing more is left out; an action
+    the reference does not list fails. A page giving no policy has to say where its permissions are, as EMR on EKS's
+    does, and gives nothing."""
+    polling, cancelling = set(source["polling"]["named"]), set(source["cancelling"]["named"])
+    events = [_reference_action(by_name, action) for action in source["events"]["named"]]
+    if None in events:
+        raise ValueError(f"the Step Functions guide says events need {source['events']['named']}, which the reference "
+                         f"does not all list")
+    found: dict[str, dict] = {}
+    for page in source["integrations"]:
+        namespace = page["service"]
+        if not page["policies"]:
+            if not page.get("permissionsAt"):
+                raise ValueError(f"{page['page']} gives its .sync APIs {page['sync']} no policy, and does not say "
+                                 f"where their permissions are")
+            continue
+        tabbed = any("pattern" in policy for policy in page["policies"])
+        by_api: dict[str, dict[str, list[dict]]] = {}
+        for policy in page["policies"]:
+            apis = [policy["api"]] if "api" in policy else page["sync"]
+            pattern = policy.get("pattern", None if tabbed else "sync")
+            if len(apis) == 1 and pattern is not None:
+                by_api.setdefault(apis[0], {"sync": [], "other": []})[pattern].append(policy)
+        for api, patterns in sorted(by_api.items()):
+            granted = {pattern: [action for policy in policies for statement in policy["statements"]
+                                 for action in statement["actions"]] for pattern, policies in patterns.items()}
+            own = sorted({action.lower() for action in granted["sync"] + granted["other"]
+                          if action.lower() == f"{namespace}:{api}".lower()}) \
+                or [operation.lower() for operation in calls.get(f"{namespace}:{api}", [])]
+            if len(own) != 1:
+                if not own and not granted["sync"]:
+                    continue
+                if len(own) > 1 and not set(map(str.lower, granted["sync"])) - set(own):
+                    continue
+                raise ValueError(f"{page['page']} gives {api} policies whose own call is {own or 'none'}, not one "
+                                 f"action")
+            other = {action.lower() for action in granted["other"]}
+            additional = sorted({action.lower() for action in granted["sync"]} - other - set(own))
+            needs: dict[str, list[str]] = {"poll": [], "cancel": [], "events": []}
+            for action in additional:
+                listed = _reference_action(by_name, action)
+                own_namespace = action.split(":", 1)[0] == namespace
+                if listed is None and (own_namespace or action.split(":", 1)[0] == events[0].split(":", 1)[0]):
+                    raise ValueError(f"{page['page']} grants {api} {action}, which the reference does not list")
+                words = set(re.findall(r"[A-Z][a-z]+", listed.split(":", 1)[1])) if listed else set()
+                kinds = ([kind for kind, verbs in (("poll", polling), ("cancel", cancelling)) if words & verbs]
+                         if own_namespace else []) + (["events"] if listed in events else [])
+                if len(kinds) > 1:
+                    raise ValueError(f"{page['page']} grants {api} {action}, which the guide's verbs make both "
+                                     f"{kinds}")
+                if kinds:
+                    needs[kinds[0]].append(listed)
+            if any(needs.values()):
+                key = _reference_action(by_name, own[0])
+                if key is None or key in found:
+                    raise ValueError(f"{page['page']} gives {api} the own call {own[0]}, which the reference does "
+                                     f"not list or another API has")
+                found[key] = {kind: sorted(set(actions)) for kind, actions in needs.items()}
+    return dict(sorted(found.items()))
+
+
+# The purpose of the guide's policy "for running a Distributed Map state", which Floci reads a Map Run's checks from.
+DISTRIBUTED_MAP_RUN = "running"
+
+
+def _stepfunctions_distributed_map(by_name: dict[str, dict], policies: list[dict]) -> dict[str, list[dict]]:
+    """What a Distributed Map state needs, by what the guide's heading of each policy says it is for ("Example of IAM
+    policy for running a Distributed Map state", running; redriving; "writing data to an Amazon S3 bucket", writing,
+    with the key's policy below it): each action the policy grants with the resource type of the reference, among
+    those it gives the action, that every resource it is granted on fits (`arn:aws:states:...:stateMachine:...`,
+    statemachine). An action or a resource the reference does not bear out fails."""
+    found: dict[str, list[dict]] = {}
+    for policy in policies:
+        purpose = re.match(r"^Example of IAM policy for (?P<purpose>[a-z]+) ", policy["section"])
+        if purpose is None:
+            raise ValueError(f"the Step Functions guide gives a Distributed Map policy under '{policy['section']}', "
+                             f"which says no purpose")
+        for statement in policy["statements"]:
+            for action in statement["actions"]:
+                listed = _reference_action(by_name, action)
+                types = _action_and_types(by_name, listed)[1] if listed else []
+                namespace = (listed or "").split(":", 1)[0]
+                # The types each resource fits: one fitting none leaves none for the statement.
+                fits = [{each.get("Name") for each in (by_name.get(namespace) or {}).get("Resources") or []
+                         if each.get("Name") in types
+                         and any(_fits(resource, arn_format) for arn_format in each.get("ARNFormats") or [])}
+                        for resource in statement.get("resources") or []]
+                fitting = set.intersection(*fits) if fits else set()
+                if listed is None or len(fitting) != 1:
+                    raise ValueError(f"the Step Functions guide grants a Distributed Map {action} on "
+                                     f"{statement.get('resources')}, which fits {sorted(fitting) or 'none'} of the "
+                                     f"reference's types for it, not one")
+                found.setdefault(purpose.group("purpose"), []).append({"action": listed, "type": fitting.pop()})
+    if not found.get(DISTRIBUTED_MAP_RUN):
+        raise ValueError(f"the Step Functions guide gives no policy for {DISTRIBUTED_MAP_RUN} a Distributed Map state, "
+                         f"which Floci checks a Map Run's start of its children against")
+    return dict(sorted(found.items()))
 
 
 def _stepfunctions_calls(by_name: dict[str, dict], integrations: list[dict]) -> dict[str, list[str]]:
@@ -4750,8 +4877,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     tasks = document.get("stepFunctionsTasks")
     if tasks not in (None, {}) and not _stepfunctions_tasks_hold(tasks):
         problems.append("stepFunctionsTasks is not the operations each integration API calls, the checks of an HTTP "
-                        "Task, each on a resource type with the fields its keys are read from, and the keys a task's "
-                        "role is assumed with, each the ARN of a resource type")
+                        "Task, each on a resource type with the fields its keys are read from, the keys a task's "
+                        "role is assumed with, each the ARN of a resource type, what a .sync task's polling, events "
+                        "and cancelling need by its own call, and what a Distributed Map needs by purpose, each an "
+                        "action on a resource type")
     claims = document.get("webIdentityClaims")
     if claims is not None and not _web_identity_claims_hold(claims):
         problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
@@ -4936,11 +5065,20 @@ def _web_identity_session_holds(session: object) -> bool:
 
 def _stepfunctions_tasks_hold(tasks: object) -> bool:
     """Whether a Step Functions task's needs are the operations of the same namespace each integration API calls, the
-    checks of an HTTP Task, each an action on a resource type with the field each of its keys is read from, and the
-    action a task's role is assumed with, each of its keys the ARN of a namespace's resource type."""
-    if not isinstance(tasks, dict) or set(tasks) != {"calls", "http", "assumedRole"}:
+    checks of an HTTP Task, each an action on a resource type with the field each of its keys is read from, the action
+    a task's role is assumed with, each of its keys the ARN of a namespace's resource type, what a .sync task needs
+    besides its own call (`_stepfunctions_sync_hold`), and what a Distributed Map needs, by purpose, each an action on
+    a resource type."""
+    if not isinstance(tasks, dict) or set(tasks) != {"calls", "http", "assumedRole", "sync", "distributedMap"}:
         return False
-    calls, http, role = tasks["calls"], tasks["http"], tasks["assumedRole"]
+    calls, http, role, purposes = tasks["calls"], tasks["http"], tasks["assumedRole"], tasks["distributedMap"]
+    if not _stepfunctions_sync_hold(tasks["sync"]) or not isinstance(purposes, dict) \
+            or DISTRIBUTED_MAP_RUN not in purposes or list(purposes) != sorted(purposes) or not all(
+                re.match(r"^[a-z]+$", str(purpose)) and isinstance(checks, list) and checks and all(
+                    isinstance(check, dict) and set(check) == {"action", "type"}
+                    and ACTION_RE.match(str(check["action"])) and RESOURCE_TYPE_RE.match(str(check["type"]))
+                    for check in checks) for purpose, checks in purposes.items()):
+        return False
     api_re = re.compile(r"^[a-z0-9][a-z0-9-]*:[a-z][A-Za-z0-9]*$")
     if not isinstance(calls, dict) or not calls or list(calls) != sorted(calls) or not all(
             api_re.match(str(api)) and isinstance(operations, list) and operations
@@ -4962,6 +5100,18 @@ def _stepfunctions_tasks_hold(tasks: object) -> bool:
             CONDITION_KEY_RE.match(str(key)) and isinstance(arn, dict) and set(arn) == {"namespace", "type"}
             and NAMESPACE_RE.match(str(arn["namespace"])) and RESOURCE_TYPE_RE.match(str(arn["type"]))
             for key, arn in keys.items())
+
+
+def _stepfunctions_sync_hold(sync: object) -> bool:
+    """Whether what a .sync task needs is a sorted map from its own call's action to the actions, sorted, its polling
+    and its cancelling need of the same namespace, and those its events need, one of the three at least."""
+    return isinstance(sync, dict) and bool(sync) and list(sync) == sorted(sync) and all(
+        ACTION_RE.match(str(own)) and isinstance(needs, dict) and set(needs) == {"poll", "cancel", "events"}
+        and any(needs.values()) and all(
+            isinstance(actions, list) and actions == sorted(set(actions))
+            and all(ACTION_RE.match(str(action)) for action in actions) for actions in needs.values())
+        and all(action.split(":", 1)[0] == own.split(":", 1)[0] for action in needs["poll"] + needs["cancel"])
+        for own, needs in sync.items())
 
 
 def _web_identity_claims_hold(claims: object) -> bool:

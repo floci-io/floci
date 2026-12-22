@@ -276,10 +276,14 @@ public final class IamAuthorizedActions {
      * ListInstanceFleets") before its own; the checks an HTTP Task's role is checked for ("Your state machine execution
      * role must have the following permissions for an HTTP Task to call an HTTPS API"), in their order; and the action
      * Step Functions assumes a task's role with and the resource whose ARN each condition key it gives that request
-     * holds ("The sts:ExternalId field further controls who can assume the role", the state machine's).
+     * holds ("The sts:ExternalId field further controls who can assume the role", the state machine's); and what a
+     * Distributed Map state needs, by what the guide's policy for it is for ("running", each action on a type).
      */
+    /** The purpose of the guide's policy "for running a Distributed Map state", by its heading. */
+    private static final String DISTRIBUTED_MAP_RUN = "running";
+
     record StepFunctionsTasks(Map<String, List<String>> calls, List<TaskCheck> httpChecks, String assumeRoleAction,
-                              Map<String, ArnOfType> assumeRoleKeys) {
+                              Map<String, ArnOfType> assumeRoleKeys, Map<String, List<TaskCheck>> distributedMap) {
     }
 
     /**
@@ -936,6 +940,23 @@ public final class IamAuthorizedActions {
         return Holder.TABLE.stepFunctionsTasks().httpChecks();
     }
 
+    /**
+     * What a Distributed Map state needs of its execution role for {@code purpose}, as the Step Functions guide's
+     * heading of the policy for it says (running, redriving, writing): each action on the resource of its type. None
+     * for a purpose the guide gives no policy for.
+     */
+    public static List<TaskCheck> stepFunctionsDistributedMap(String purpose) {
+        return Holder.TABLE.stepFunctionsTasks().distributedMap().getOrDefault(purpose, List.of());
+    }
+
+    /**
+     * What a Distributed Map's run needs of its execution role to start its children, the policy the guide gives
+     * "for running a Distributed Map state", which the table has to hold.
+     */
+    public static List<TaskCheck> stepFunctionsDistributedMapRun() {
+        return stepFunctionsDistributedMap(DISTRIBUTED_MAP_RUN);
+    }
+
     /** The action Step Functions assumes the role a task's {@code Credentials} name with. */
     public static String stepFunctionsAssumeRoleAction() {
         return Holder.TABLE.stepFunctionsTasks().assumeRoleAction();
@@ -1509,12 +1530,24 @@ public final class IamAuthorizedActions {
                 new ArnOfType(JsonNodes.asText(key.getValue().path("namespace"), ""),
                         JsonNodes.asText(key.getValue().path("type"), ""))));
         String assumeRole = JsonNodes.asText(role.path("action"), "");
+        Map<String, List<TaskCheck>> distributedMap = new LinkedHashMap<>();
+        tasks.path("distributedMap").properties().forEach(purpose -> {
+            List<TaskCheck> needs = new ArrayList<>();
+            purpose.getValue().forEach(check -> needs.add(new TaskCheck(JsonNodes.asText(check.path("action"), ""),
+                    JsonNodes.asText(check.path("type"), ""), Map.of())));
+            distributedMap.put(purpose.getKey(), List.copyOf(needs));
+        });
         if (calls.isEmpty() || checks.isEmpty() || assumeRole.indexOf(':') <= 0 || keys.isEmpty()
-                || keys.values().stream().anyMatch(arn -> arn.namespace().isEmpty() || arn.type().isEmpty())) {
+                || keys.values().stream().anyMatch(arn -> arn.namespace().isEmpty() || arn.type().isEmpty())
+                || distributedMap.getOrDefault(DISTRIBUTED_MAP_RUN, List.of()).isEmpty()
+                || distributedMap.values().stream().flatMap(List::stream)
+                        .anyMatch(check -> check.action().indexOf(':') <= 0 || check.type().isEmpty())) {
             throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks " + tasks
-                    + ", which is not the calls, the HTTP Task's checks and the keys of a task's role");
+                    + ", which is not the calls, the HTTP Task's checks, the keys of a task's role and what a "
+                    + "Distributed Map needs, its run among them");
         }
-        return new StepFunctionsTasks(Map.copyOf(calls), List.copyOf(checks), assumeRole, Map.copyOf(keys));
+        return new StepFunctionsTasks(Map.copyOf(calls), List.copyOf(checks), assumeRole, Map.copyOf(keys),
+                Map.copyOf(distributedMap));
     }
 
     /** What each namespace's kinds of execution need of their role, keyed {@code <namespace>:<kind>}. */

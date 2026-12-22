@@ -26,9 +26,29 @@ needs or what Step Functions passes STS when it assumes the role a task's `Crede
       https://docs.aws.amazon.com/step-functions/latest/dg/concepts-access-cross-acct-resources.md
       https://docs.aws.amazon.com/step-functions/latest/dg/tutorial-access-cross-acct-resources.md
 
+- The table of optimized integrations names each one supporting Run a Job (.sync), and links its page; each page's
+  section "IAM policies for calling ..." gives the policies its APIs need, under a heading naming the API and a tab
+  naming the integration pattern where it gives one per pattern. The page on generated IAM policies says what the
+  additional permissions of a .sync task are for: polling ("Polling requires permission for `Describe` or `Get` API
+  actions."), events ("so the role requires permissions for `events:PutTargets`, `events:PutRule`, and
+  `events:DescribeRule`.") and cancelling ("Cancelling a task requires permission to `Cancel`, `Stop`, `Terminate`, or
+  `Delete` API actions, ..."):
+
+      https://docs.aws.amazon.com/step-functions/latest/dg/integrate-optimized.md
+      https://docs.aws.amazon.com/step-functions/latest/dg/service-integration-iam-templates.md
+
+- The page on IAM policies for Distributed Map states gives the policy for running one, for redriving one and for
+  writing its results, each under its heading:
+
+      https://docs.aws.amazon.com/step-functions/latest/dg/iam-policies-eg-dist-map.md
+
 This script copies each table's rows whole, each with the operation its link names and any operation its differences
 say the integration calls first, with that sentence; the HTTP Task's list of permissions with its sentence, the
-statements of its policy and the example values of its fields; and each trust policy's statement with its sentence. A
+statements of its policy and the example values of its fields; each trust policy's statement with its sentence; each
+.sync integration page's service, the APIs its task state resources name with `.sync`, and every policy of its IAM
+section with its heading, the API that heading names, its tab and the pattern that tab names, as statements; the three
+sentences on a .sync task's permissions with the verbs or actions each names; and every policy of the Distributed Map
+page with its section's and its own heading. A
 placeholder the guide marks to be replaced (`{{myStateMachine}}`) is copied as its text. A table, a list, a policy or a
 sentence in any other form is refused, so a reworded page fails rather than dropping a check. Nothing in the output is
 written by hand.
@@ -53,11 +73,14 @@ GUIDE = "https://docs.aws.amazon.com/step-functions/latest/dg/"
 INTEGRATION_PAGES = (GUIDE + "connect-emr.html", GUIDE + "connect-emr-serverless.html")
 HTTP_PAGE = GUIDE + "call-https-apis.md"
 ROLE_PAGES = (GUIDE + "concepts-access-cross-acct-resources.md", GUIDE + "tutorial-access-cross-acct-resources.md")
-SOURCES = (*INTEGRATION_PAGES, HTTP_PAGE, *ROLE_PAGES)
+OPTIMIZED_PAGE = GUIDE + "integrate-optimized.md"
+SYNC_PAGE = GUIDE + "service-integration-iam-templates.md"
+MAP_PAGE = GUIDE + "iam-policies-eg-dist-map.md"
+SOURCES = (*INTEGRATION_PAGES, HTTP_PAGE, *ROLE_PAGES, OPTIMIZED_PAGE, SYNC_PAGE, MAP_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/stepfunctions-task-permissions.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("integrations", "httpTask", "assumedRoles")
+FIELDS = ("integrations", "httpTask", "assumedRoles", "syncTasks", "distributedMap")
 
 TABLE_RE = re.compile(r"<table\b.*?</table>", re.S)
 ROW_RE = re.compile(r"<tr\b.*?</tr>", re.S)
@@ -95,6 +118,43 @@ SCOPE_RE = re.compile(r"^You can scope `(?P<action>[a-z0-9-]+:[A-Za-z]+)` permis
                       r"`Resource` field, [^\n]*$", re.M)
 
 ROLE_SENTENCE = "The `sts:ExternalId` field further controls who can assume the role."
+
+# The table of optimized integrations, after the marker naming it, and a row of it: the integration's page and the
+# workflow types each integration pattern is supported for.
+OPTIMIZED_MARK = "**Optimized integrations in Step Functions**"
+OPTIMIZED_HEAD = ("| Integrated service | Request Response | Run a Job - *.sync* | Wait for Callback - "
+                  "*.waitForTaskToken* |")
+OPTIMIZED_ROW_RE = re.compile(r"^\| \[(?P<name>[^\]]+)\]\((?P<page>connect-[a-z0-9-]+\.md)\) \| (?P<response>[^|]+?) \| "
+                              r"(?P<sync>[^|]+?) \| (?P<callback>[^|]+?) \|\s*$")
+SUPPORT_CELLS = ("Standard & Express", "Standard", "Not supported")
+# A task state resource naming an API with the Run a Job pattern.
+SYNC_RESOURCE_RE = re.compile(r"arn:aws:states:::(?P<service>[a-z0-9-]+):(?P<api>[a-z][A-Za-z]*)\.sync\b")
+IAM_SECTION_RE = re.compile(r"^## IAM policies for calling [^\n]*$", re.M)
+# A page with no IAM section sends its reader to the page on generated policies.
+PERMISSIONS_AT_RE = re.compile(r"^[^\n]*\]\(service-integration-iam-templates\.md\)[^\n]*$", re.M)
+# What precedes a policy in an IAM section: a heading, a tab, the kind of resources it is for, or the policy itself.
+POLICY_MARK_RE = re.compile(r"^(?:#{3,4} \[ (?P<tab>[^\]]+) \]|#{3,4} (?P<heading>[^\n]+?)|"
+                            r"\*(?:Static |Dynamic )?[Rr]esources\*:?|```json)[ \t]*$", re.M)
+FENCE_END_RE = re.compile(r"^\s*```\s*$", re.M)
+# The API a heading names: the API alone, in code, "IAM policy example for <API>", or "... to use <API>.sync" and
+# "... using <API>.sync".
+HEADING_API_RES = (re.compile(r"^`(?P<api>[A-Za-z]+)`$"),
+                   re.compile(r"^IAM policy example for (?P<api>[A-Z][A-Za-z]+)$"),
+                   re.compile(r"^.* (?:to use|using) (?P<api>[A-Z][A-Za-z]+)\.sync$"))
+# The tabs a page gives a policy under, by the integration pattern each names.
+SYNC_TABS = ("Run a Job (.sync)", ".sync or .waitForTaskToken", "Synchronous")
+OTHER_TABS = ("Request Response", "Request Response and Callback (.waitForTaskToken)", "Asynchronous")
+# What the page on generated IAM policies says a .sync task's additional permissions are for.
+POLLING_RE = re.compile(r"^Polling requires permission for (?P<named>`[A-Z][a-z]+`(?: or `[A-Z][a-z]+`)*) API "
+                        r"actions\.", re.M)
+EVENTS_RE = re.compile(r"Events are routed to Step Functions by EventBridge with a managed rule, so the role requires "
+                       r"permissions for (?P<named>`[a-z]+:[A-Za-z]+`(?:,? (?:and )?`[a-z]+:[A-Za-z]+`)*)\.")
+CANCELLING_RE = re.compile(r"^Cancelling a task requires permission to (?P<named>`[A-Z][a-z]+`(?:,? (?:or )?"
+                           r"`[A-Z][a-z]+`)*) API actions, ", re.M)
+NAMED_RE = re.compile(r"`([^`]+)`")
+# The headings of the Distributed Map page.
+MAP_SECTION_RE = re.compile(r"^## (?P<heading>[^\n]+)$", re.M)
+MAP_HEADING_RE = re.compile(r"^### (?P<heading>[^\n]+)$", re.M)
 
 
 def text(fragment: str) -> str:
@@ -156,7 +216,9 @@ def statements(block: str, url: str) -> list[dict]:
     except json.JSONDecodeError as error:
         raise ValueError(f"{url} gives a policy that is not JSON ({error})") from error
     found = []
-    for statement in policy.get("Statement") or []:
+    # A policy's Statement is one statement or a list of them.
+    given = policy.get("Statement")
+    for statement in [given] if isinstance(given, dict) else given or []:
         actions = statement.get("Action")
         resources = statement.get("Resource")
         entry = {"actions": [actions] if isinstance(actions, str) else list(actions or [])}
@@ -223,25 +285,147 @@ def assumed_role(url: str, page: str) -> dict:
     return {"page": url, "sentence": ROLE_SENTENCE, "statement": found[0]}
 
 
+def sync_pages(page: str) -> list[str]:
+    """The page of each optimized integration the table says supports Run a Job (.sync), in its order."""
+    if OPTIMIZED_MARK not in page:
+        raise ValueError(f"{OPTIMIZED_PAGE} has no table of optimized integrations: its layout changed")
+    table = page.split(OPTIMIZED_MARK, 1)[1].lstrip("\n")
+    lines = table.splitlines()
+    if not lines or lines[0].strip() != OPTIMIZED_HEAD.strip():
+        raise ValueError(f"{OPTIMIZED_PAGE} heads its table of optimized integrations {lines[:1]}, not the patterns "
+                         f"it gives: its layout changed")
+    pages = []
+    for line in lines[2:]:
+        if not line.startswith("|"):
+            break
+        row = OPTIMIZED_ROW_RE.match(line)
+        if row is None or any(row.group(cell) not in SUPPORT_CELLS for cell in ("response", "sync", "callback")):
+            raise ValueError(f"{OPTIMIZED_PAGE} has a row '{line[:120]}' that is not an integration's page and the "
+                             f"workflow types each pattern is supported for: its layout changed")
+        if row.group("sync") != "Not supported":
+            pages.append(GUIDE + row.group("page"))
+    if not pages:
+        raise ValueError(f"{OPTIMIZED_PAGE} names no integration supporting Run a Job: its layout changed")
+    return pages
+
+
+def heading_api(heading: str) -> str | None:
+    """The API a heading of an IAM section names, none for a heading naming none."""
+    for pattern in HEADING_API_RES:
+        named = pattern.match(heading)
+        if named:
+            return named.group("api")
+    return None
+
+
+def sync_integration(url: str, page: str) -> dict:
+    """The service a page's task state resources name, the APIs they name with `.sync`, and every policy of its IAM
+    section: its heading, the API the heading names, its tab and the pattern that tab names ("sync", or "other" for
+    another), and its statements. A tab the script does not know fails, and so does an IAM section giving no policy.
+    A page with no IAM section gives no policy, and has to say where its permissions are instead (the EMR on EKS
+    page's "To learn about configuring IAM permissions ... see How Step Functions generates IAM policies"), which is
+    copied."""
+    services = sorted(set(TASK_RESOURCE_RE.findall(page)))
+    if len(services) != 1:
+        raise ValueError(f"{url} gives task state resources of {services or 'no service'}, not of one service")
+    apis = sorted({match.group("api") for match in SYNC_RESOURCE_RE.finditer(page)})
+    section = IAM_SECTION_RE.search(page)
+    if section is None:
+        pointers = PERMISSIONS_AT_RE.findall(page)
+        if len(pointers) != 1:
+            raise ValueError(f"{url} gives no IAM policies and does not say once where its permissions are: its "
+                             f"layout changed")
+        return {"page": url, "service": services[0], "sync": apis, "policies": [], "permissionsAt": pointers[0]}
+    policies = []
+    body = page[section.end():]
+    following = re.search(r"^## ", body, re.M)
+    body = body[:following.start()] if following else body
+    heading = tab = None
+    for mark in POLICY_MARK_RE.finditer(body):
+        if mark.group("tab") is not None:
+            tab = mark.group("tab")
+            if tab not in SYNC_TABS + OTHER_TABS:
+                raise ValueError(f"{url} gives a policy under the tab '{tab}', a pattern this script does not "
+                                 f"read: its layout changed")
+        elif mark.group("heading") is not None:
+            heading, tab = mark.group("heading"), None
+        elif mark.group(0).startswith("```"):
+            end = FENCE_END_RE.search(body, mark.end())
+            if end is None:
+                raise ValueError(f"{url} gives a policy that does not end: its layout changed")
+            block = body[mark.end():end.start()]
+            if not block.strip():
+                continue
+            entry = {"heading": heading, **({"api": heading_api(heading)} if heading and heading_api(heading)
+                                            else {})}
+            if tab is not None:
+                entry |= {"tab": tab, "pattern": "sync" if tab in SYNC_TABS else "other"}
+            policies.append(entry | {"statements": statements(block, url)})
+    if not policies:
+        raise ValueError(f"{url} gives an IAM section with no policy the script reads: its layout changed")
+    return {"page": url, "service": services[0], "sync": apis, "policies": policies}
+
+
+def named(pattern: re.Pattern, page: str, what: str) -> dict:
+    """The one sentence of the page on generated IAM policies `pattern` matches, with what it names in code."""
+    found = list(pattern.finditer(page))
+    if len(found) != 1:
+        raise ValueError(f"{SYNC_PAGE} says what {what} needs {len(found)} times, not once: its wording changed")
+    sentence = found[0].group(0).strip()
+    return {"sentence": sentence, "named": NAMED_RE.findall(found[0].group("named"))}
+
+
+def sync_tasks(fetch) -> dict:
+    """What the page on generated IAM policies says a .sync task's polling, events and cancelling need, and each page
+    of an integration the table of optimized integrations says supports Run a Job."""
+    page = fetch(SYNC_PAGE)
+    return {"polling": named(POLLING_RE, page, "polling"), "events": named(EVENTS_RE, page, "events"),
+            "cancelling": named(CANCELLING_RE, page, "cancelling"),
+            "integrations": [sync_integration(url, fetch(url)) for url in sync_pages(fetch(OPTIMIZED_PAGE))]}
+
+
+def distributed_map(page: str) -> list[dict]:
+    """Every policy of the Distributed Map page, with the heading of its section and its own heading where it has one
+    below the section's."""
+    sections = list(MAP_SECTION_RE.finditer(page))
+    found = []
+    for section, after in zip(sections, [*sections[1:], None]):
+        body = page[section.end():after.start() if after else len(page)]
+        headings = list(MAP_HEADING_RE.finditer(body))
+        for block in JSON_BLOCK_RE.finditer(body):
+            own = [heading.group("heading") for heading in headings if heading.start() < block.start()]
+            found.append({"section": section.group("heading"), **({"heading": own[-1]} if own else {}),
+                          "statements": statements(block.group("body"), MAP_PAGE)})
+    if not found:
+        raise ValueError(f"{MAP_PAGE} gives no policy: its layout changed")
+    return found
+
+
 def build(fetch) -> dict:
     return {
         "_source": {
-            "pages": list(SOURCES),
+            "pages": [*SOURCES, *sync_pages(fetch(OPTIMIZED_PAGE))],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each optimized integration's table of service integration APIs and the operations each calls, the "
-                    "permissions an HTTP Task needs with the policy and field examples the guide gives, and the "
-                    "trust policy of a role a task assumes, from the Step Functions developer guide.",
+                    "permissions an HTTP Task needs with the policy and field examples the guide gives, the trust "
+                    "policy of a role a task assumes, the policies of each integration supporting Run a Job with "
+                    "what a .sync task's additional permissions are for, and the policies of a Distributed Map "
+                    "state, from the Step Functions developer guide.",
         },
         "integrations": [integration(url, fetch(url)) for url in INTEGRATION_PAGES],
         "httpTask": http_task(fetch(HTTP_PAGE)),
         "assumedRoles": [assumed_role(url, fetch(url)) for url in ROLE_PAGES],
+        "syncTasks": sync_tasks(fetch),
+        "distributedMap": distributed_map(fetch(MAP_PAGE)),
     }
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
-    """Every page, by URL."""
-    return {url: fetch(url) for url in SOURCES}
+    """Every page, by URL: the fixed ones, and the page of each integration the table of optimized integrations says
+    supports Run a Job."""
+    pages = {url: fetch(url) for url in SOURCES}
+    return pages | {url: fetch(url) for url in sync_pages(pages[OPTIMIZED_PAGE])}
 
 
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
@@ -250,11 +434,13 @@ def stale(vendored: dict, pages: dict[str, str]) -> bool:
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
-    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, SOURCES, FIELDS, fetch, build,
+    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, fetch_all, FIELDS, fetch, build,
                                 "the Step Functions developer guide", "iam-authorized-actions-sync",
                                 lambda built: f"{sum(len(each['apis']) for each in built['integrations'])} "
                                               f"integration APIs, {len(built['httpTask']['permissions'])} HTTP Task "
-                                              f"permissions, {len(built['assumedRoles'])} trust policies")
+                                              f"permissions, {len(built['assumedRoles'])} trust policies, "
+                                              f"{len(built['syncTasks']['integrations'])} .sync integrations, "
+                                              f"{len(built['distributedMap'])} Distributed Map policies")
 
 
 if __name__ == "__main__":
