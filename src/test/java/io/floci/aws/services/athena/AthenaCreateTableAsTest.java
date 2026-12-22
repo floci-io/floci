@@ -4,11 +4,15 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.athena.AthenaCreateTableAs.Format;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -20,6 +24,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -27,6 +32,11 @@ import static org.mockito.Mockito.when;
 class AthenaCreateTableAsTest {
 
     private static final String CATALOG = "AwsDataCatalog";
+    private static final String PARTITIONED =
+            "CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS SELECT 1 AS a, 2 AS p";
+
+    private final FlociDuckClient duck = mock(FlociDuckClient.class);
+    private final GlueService glue = mock(GlueService.class);
 
     @Test
     void readsTheNameThePropertiesAndTheQuery() {
@@ -80,29 +90,56 @@ class AthenaCreateTableAsTest {
     void aNameInAnotherCatalogOrInBackquotesFails() {
         assertThrows(AwsException.class, () -> parse("CREATE TABLE nonexistent.db.t AS SELECT 1 AS a"));
         assertThrows(AwsException.class, () -> parse("CREATE TABLE `t` AS SELECT 1 AS a"));
+        assertThrows(AwsException.class, () -> AthenaCreateTableAs.parse("CREATE TABLE t AS SELECT 1 AS a", "other"));
     }
 
     @Test
     void aTableWhosePartitionsCannotBeRegisteredIsRemoved() {
-        FlociDuckClient duck = mock(FlociDuckClient.class);
-        GlueService glue = mock(GlueService.class);
-        S3Service s3 = mock(S3Service.class);
+        partitionedQuery();
+
+        assertThrows(AwsException.class, () -> executor().execute(parse(PARTITIONED), target((bucket, key) -> { }), "",
+                "000000000000"));
+
+        ArgumentCaptor<Table> created = ArgumentCaptor.forClass(Table.class);
+        verify(glue).createTable(eq("db"), created.capture());
+        verify(glue).deleteCreatedTable("db", created.getValue());
+    }
+
+    @Test
+    void aPartitionTheCallerMayNotWriteFailsTheStatementBeforeAnyIsWritten() {
+        partitionedQuery();
+        List<String> checked = new ArrayList<>();
+
+        assertThrows(IllegalStateException.class, () -> executor().execute(parse(PARTITIONED), target((bucket, key) -> {
+            checked.add(bucket + " " + key);
+            if (key.contains("p=2")) {
+                throw new IllegalStateException("denied");
+            }
+        }), "", "000000000000"));
+
+        assertEquals(List.of("results tables/id/p=1/id_0.parquet", "results tables/id/p=2/id_0.parquet"), checked);
+        verify(duck, never()).query(startsWith("COPY"), any(), any(), any());
+        verify(glue, never()).createTable(any(), any());
+    }
+
+    /** A query of two partitions, whose table is not there before it nor, for the repair, after. */
+    private void partitionedQuery() {
         when(glue.getTable("db", "t")).thenThrow(new AwsException("EntityNotFoundException", "none", 400));
         when(duck.query(startsWith("DESCRIBE"), any(), any())).thenReturn(List.of(
                 Map.of("column_name", "a", "column_type", "INTEGER"),
                 Map.of("column_name", "p", "column_type", "INTEGER")));
-        when(duck.query(contains("DISTINCT"), any(), any())).thenReturn(List.of(Map.of("partitions", 1)));
-        when(duck.query(startsWith("COPY"), any(), any(), any())).thenReturn(List.of(Map.of("Count", 1)));
-        // The repair does not find the table it is to read, as when another caller drops it.
-        AthenaCreateTableAsExecutor executor = new AthenaCreateTableAsExecutor(glue, s3, duck,
-                new AthenaHiveDdlExecutor(glue, s3, null));
+        when(duck.query(contains("DISTINCT"), any(), any())).thenReturn(List.of(Map.of("folder", "p=1"),
+                Map.of("folder", "p=2")));
+        when(duck.query(startsWith("COPY"), any(), any(), any())).thenReturn(List.of(Map.of("Count", 2)));
+    }
 
-        assertThrows(AwsException.class, () -> executor.execute(
-                parse("CREATE TABLE t WITH (partitioned_by = ARRAY['p']) AS SELECT 1 AS a, 2 AS p"),
-                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", false), "", "000000000000"));
+    private AthenaCreateTableAsExecutor executor() {
+        S3Service s3 = mock(S3Service.class);
+        return new AthenaCreateTableAsExecutor(glue, s3, duck, new AthenaHiveDdlExecutor(glue, s3, null));
+    }
 
-        verify(glue).createTable(eq("db"), any());
-        verify(glue).deleteTable("db", "t");
+    private static AthenaCreateTableAsExecutor.Target target(BiConsumer<String, String> requireWrite) {
+        return new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", false, requireWrite);
     }
 
     @Test
@@ -133,13 +170,12 @@ class AthenaCreateTableAsTest {
 
     @Test
     void aWorkGroupThatEnforcesItsResultLocationRefusesALocation() {
-        FlociDuckClient duck = mock(FlociDuckClient.class);
-        AthenaCreateTableAsExecutor executor = new AthenaCreateTableAsExecutor(mock(GlueService.class),
-                mock(S3Service.class), duck, null);
+        AthenaCreateTableAsExecutor executor = executor();
 
         String message = assertThrows(AwsException.class, () -> executor.execute(
                 parse("CREATE TABLE t WITH (external_location = 's3://b/t/') AS SELECT 1 AS a"),
-                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", true), "", "000000000000"))
+                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", true,
+                        (bucket, key) -> { }), "", "000000000000"))
                 .getMessage();
 
         assertTrue(message.contains("enforces a centralized output location"), message);

@@ -72,6 +72,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -2360,6 +2361,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<String> serviceRequestRefusal(String action, String resource) {
         return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)));
+    }
+
+    /**
+     * {@link #serviceRequestRefusal(String, String)} for the caller of the current request, to be asked on any thread
+     * and after the request was answered: a query learns some of what it writes only while it runs.
+     */
+    public BiFunction<String, String, Optional<String>> serviceRequestCheck() {
+        if (!enforces()) {
+            return (action, resource) -> Optional.empty();
+        }
+        String accountId = requestContext.getAccountId();
+        String region = requestRegion();
+        String accessKeyId = requestContext.getAccessKeyId();
+        String sessionToken = requestContext.getSessionToken();
+        return (action, resource) -> RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken,
+                () -> serviceRequestRefusal(action, resource));
     }
 
     private String requestRegion() {

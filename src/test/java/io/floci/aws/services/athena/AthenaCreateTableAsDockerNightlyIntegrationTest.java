@@ -124,6 +124,9 @@ class AthenaCreateTableAsDockerNightlyIntegrationTest {
                             .map(Object::toString).sorted().toList(), format);
             assertEquals(List.of(List.of("1", "us east", "2026-01-01"), List.of("2", "a/b", "2026-01-02"),
                     Arrays.asList("3", null, "2026-01-02")), rows("SELECT * FROM parts ORDER BY id"), format);
+            // The folders the caller's permission is checked on are the ones the engine writes.
+            assertTrue(objects("results/tables/").stream().anyMatch(key ->
+                    key.contains("/region=us%20east/day=2026-01-01/")), objects("results/tables/").toString());
             run("DROP TABLE parts");
         }
     }

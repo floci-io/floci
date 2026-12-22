@@ -113,8 +113,7 @@ class AthenaServiceTest {
         when(regionResolver.buildGlobalArn(anyString(), anyString(), anyString()))
                 .thenAnswer(call -> "arn:aws:s3:::" + call.getArgument(2));
         String sql = "CREATE TABLE t WITH (external_location = 's3://data/t') AS SELECT 1 AS a";
-        for (String denied : List.of("s3:ListBucket arn:aws:s3:::data", "s3:PutObject arn:aws:s3:::data/t/",
-                "s3:PutObject arn:aws:s3:::results/")) {
+        for (String denied : List.of("s3:ListBucket arn:aws:s3:::data", "s3:PutObject arn:aws:s3:::results/")) {
             when(iamEnforcementFilter.serviceRequestRefusal(anyString(), anyString())).thenAnswer(call ->
                     (call.getArgument(0) + " " + call.getArgument(1)).startsWith(denied)
                             ? Optional.of("denied") : Optional.empty());

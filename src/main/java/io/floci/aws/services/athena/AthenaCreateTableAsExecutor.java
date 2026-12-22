@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -53,8 +54,10 @@ final class AthenaCreateTableAsExecutor {
      * @param resultLocation   the object the query's result is reported at, beside which a table without a location
      *                         of its own is placed
      * @param locationEnforced whether the work group decides where results go, which refuses a location
+     * @param requireWrite     fails when the caller may not write the object of a bucket and key it is given
      */
-    record Target(String queryId, String contextDatabase, String resultLocation, boolean locationEnforced) {
+    record Target(String queryId, String contextDatabase, String resultLocation, boolean locationEnforced,
+                  BiConsumer<String, String> requireWrite) {
     }
 
     /**
@@ -90,11 +93,11 @@ final class AthenaCreateTableAsExecutor {
         String location = location(create, target);
         requireEmpty(location, database, create.table());
         if (create.data()) {
-            write(create.properties(), select(query, columns), columns, location, target.queryId(), setupDdl,
-                    accountId);
+            write(create.properties(), select(query, columns), columns, location, target, setupDdl, accountId);
         }
+        Table table = table(create, columns, dataColumns, location);
         try {
-            glueService.createTable(database, table(create, columns, dataColumns, location));
+            glueService.createTable(database, table);
         } catch (AwsException e) {
             // Another statement can create the table while this one writes.
             throw "AlreadyExistsException".equals(e.getErrorCode()) ? alreadyExists(database, create.table()) : e;
@@ -105,7 +108,7 @@ final class AthenaCreateTableAsExecutor {
                 hiveDdlExecutor.execute(new AthenaHiveDdl.RepairTable(
                         new AthenaHiveDdl.TableRef(database, create.table())), database);
             } catch (RuntimeException e) {
-                glueService.deleteTable(database, create.table());
+                glueService.deleteCreatedTable(database, table);
                 throw e;
             }
         }
@@ -244,29 +247,41 @@ final class AthenaCreateTableAsExecutor {
     }
 
     private void write(AthenaCreateTableAs.Properties properties, String rows, List<Column> columns, String location,
-                       String queryId, String setupDdl, String accountId) {
+                       Target target, String setupDdl, String accountId) {
+        String queryId = target.queryId();
         String file = queryId + "." + extension(properties);
-        if (!properties.partitionedBy().isEmpty()) {
-            requireFewPartitions(rows, properties.partitionedBy(), setupDdl, accountId);
+        TableLocation at = TableLocation.of(location);
+        if (properties.partitionedBy().isEmpty()) {
+            target.requireWrite().accept(at.bucket(), at.prefix() + file);
+        } else {
+            for (String folder : partitionFolders(rows, properties.partitionedBy(), setupDdl, accountId)) {
+                target.requireWrite().accept(at.bucket(), at.prefix() + folder + "/" + queryId + "_0."
+                        + extension(properties));
+            }
         }
         long written = Long.parseLong(String.valueOf(duckClient.query(copy(rows, properties, columns, location, queryId,
                 file), setupDdl, accountId, FlociDuckClient.COPY_STATEMENT).getFirst().get("Count")));
         if (written == 0 && properties.partitionedBy().isEmpty()) {
             // Without its file the table reads as empty; an empty JSON file has no columns to read.
-            TableLocation at = TableLocation.of(location);
             s3Service.deleteObject(at.bucket(), at.prefix() + file);
         }
     }
 
-    private void requireFewPartitions(String rows, List<String> partitionedBy, String setupDdl, String accountId) {
-        String count = "SELECT count(*) AS partitions FROM (SELECT DISTINCT " + quoted(partitionedBy) + " FROM ("
-                + rows + "))";
-        long partitions = Long.parseLong(String.valueOf(
-                duckClient.query(count, setupDdl, accountId).getFirst().get("partitions")));
-        if (partitions > MAX_PARTITIONS) {
+    /** The {@code key=value/...} folders the engine writes the rows to, no more than Athena writes in a statement. */
+    private List<String> partitionFolders(String rows, List<String> partitionedBy, String setupDdl,
+                                          String accountId) {
+        String folder = partitionedBy.stream()
+                .map(key -> FlociDuckClient.literal(key + "=") + " || coalesce(url_encode(CAST("
+                        + GlueViewDdlBuilder.quote(key) + " AS VARCHAR)), '__HIVE_DEFAULT_PARTITION__')")
+                .collect(Collectors.joining(" || '/' || "));
+        List<String> folders = duckClient.query("SELECT DISTINCT " + folder + " AS folder FROM (" + rows + ") LIMIT "
+                        + (MAX_PARTITIONS + 1), setupDdl, accountId).stream()
+                .map(row -> String.valueOf(row.get("folder"))).toList();
+        if (folders.size() > MAX_PARTITIONS) {
             throw AthenaCreateTableAs.invalid("HIVE_TOO_MANY_OPEN_PARTITIONS: Exceeded limit of " + MAX_PARTITIONS
                     + " open writers for partitions/buckets");
         }
+        return folders;
     }
 
     /** The query's rows, each column under the table's name and as the type the table reads it with. */

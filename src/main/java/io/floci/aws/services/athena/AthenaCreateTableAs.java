@@ -84,7 +84,7 @@ record AthenaCreateTableAs(String database, String table, boolean ifNotExists, P
             if (AthenaIcebergStatements.s3TablesBucket(catalog) != null) {
                 return null;
             }
-            if (name.size() == 3 && !catalog.equals(DEFAULT_CATALOG)) {
+            if (!DEFAULT_CATALOG.equalsIgnoreCase(catalog)) {
                 throw invalid("CREATE TABLE AS creates a table in the catalog " + DEFAULT_CATALOG + ", not in '"
                         + catalog + "'");
             }

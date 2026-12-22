@@ -61,6 +61,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -314,15 +316,21 @@ public class AthenaService {
 
         // Read here, in the caller's request, since the caller's permissions on the table's location are checked in it.
         AthenaCreateTableAs createTableAs;
-        AthenaCreateTableAsExecutor.Target createTarget = new AthenaCreateTableAsExecutor.Target(id, database,
-                reportedLocation, configured.enforced());
+        AthenaCreateTableAsExecutor.Target createTarget;
         try {
             createTableAs = hiveDdl == null && AthenaHiveDdl.isCreateTableAs(query)
                     ? AthenaCreateTableAs.parse(TrinoSqlCompatibility.bindParameters(query, parameters),
                             resolvedContext.getCatalog())
                     : null;
+            createTarget = createTableAs == null ? null : new AthenaCreateTableAsExecutor.Target(id, database,
+                    reportedLocation, configured.enforced(), tableWriteCheck(createTableAs, configuredLocation));
             if (createTableAs != null) {
-                requireTableWrite(createTableAs, createTarget, configuredLocation);
+                requireResultWrite(configuredLocation, reportedLocation);
+                if (createTableAs.properties().location() != null) {
+                    // What the location holds decides whether the statement runs, so the caller needs to list it.
+                    requireS3Permission("s3:ListBucket",
+                            TableLocation.of(createTableAs.properties().location()).bucket());
+                }
             }
         } catch (AwsException e) {
             markFailed(id, execution, e);
@@ -1019,20 +1027,19 @@ public class AthenaService {
     }
 
     /**
-     * Fails a {@code CREATE TABLE AS}, before it changes anything, when the caller may not write its result or the
-     * table's files, or list the location the statement names, whose contents decide whether it runs.
+     * Fails a {@code CREATE TABLE AS} when the caller of this request may not write a file of the table, asked while
+     * the query runs. As for a result, a location Floci chose needs no permission.
      */
-    private void requireTableWrite(AthenaCreateTableAs create, AthenaCreateTableAsExecutor.Target target,
-                                   String configuredLocation) {
-        requireResultWrite(configuredLocation, target.resultLocation());
-        boolean named = create.properties().location() != null;
-        TableLocation location = TableLocation.of(AthenaCreateTableAsExecutor.location(create, target));
-        if (named) {
-            requireS3Permission("s3:ListBucket", location.bucket());
+    private BiConsumer<String, String> tableWriteCheck(AthenaCreateTableAs create, String configuredLocation) {
+        if (!iamEnforcementFilter.enforces()
+                || create.properties().location() == null && configuredLocation == null) {
+            return (bucket, key) -> { };
         }
-        if (named || configuredLocation != null) {
-            requireS3Permission("s3:PutObject", location.bucket() + "/" + location.prefix() + target.queryId());
-        }
+        BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck();
+        return (bucket, key) -> check.apply("s3:PutObject", regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
+                .ifPresent(refusal -> {
+                    throw insufficientPermissions(refusal);
+                });
     }
 
     private void requireS3Permission(String action, String resource) {

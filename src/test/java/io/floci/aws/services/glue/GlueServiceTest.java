@@ -1154,6 +1154,25 @@ class GlueServiceTest {
     }
 
     @Test
+    void deleteCreatedTableLeavesATableOfTheSameNameCreatedSince() {
+        Table created = new Table();
+        created.setName("taken_back");
+        glueService.createTable("db1", created);
+        glueService.deleteTable("db1", "taken_back");
+        glueService.deleteCreatedTable("db1", created);
+
+        Table replacement = new Table();
+        replacement.setName("taken_back");
+        replacement.setCreateTime(created.getCreateTime().plusMillis(1));
+        glueService.createTable("db1", replacement);
+        glueService.deleteCreatedTable("db1", created);
+        assertEquals(replacement.getCreateTime(), glueService.getTable("db1", "taken_back").getCreateTime());
+
+        glueService.deleteCreatedTable("db1", replacement);
+        assertThrows(AwsException.class, () -> glueService.getTable("db1", "taken_back"));
+    }
+
+    @Test
     void deleteTableForMissingTableThrows() {
         AwsException ex = assertThrows(AwsException.class,
                 () -> glueService.deleteTable("db1", "missing_table"));
