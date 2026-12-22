@@ -265,7 +265,8 @@ def test_load_model_without_a_service_model_exits(tmp_path):
 
 @pytest.mark.parametrize("script, model, output, options", [
     (regen_dynamodb_shapes, "dynamodb/2012-08-10", "dynamodb-request-shapes.json", {"required": True}),
-    (regen_dynamodbstreams_shapes, "dynamodbstreams/2012-08-10", "dynamodbstreams-request-shapes.json", {}),
+    (regen_dynamodbstreams_shapes, "dynamodbstreams/2012-08-10", "dynamodbstreams-request-shapes.json",
+     {"constraints": True, "prepare": regen_dynamodbstreams_shapes.prepare}),
     (regen_sesv2_shapes, "sesv2/2019-09-27", "sesv2-request-shapes.json", {}),
     (regen_apigateway_shapes, "apigateway/2015-07-09", "apigateway-request-shapes.json", {}),
     (regen_ecs_shapes, "ecs/2014-11-13", "ecs-request-shapes.json", {}),
@@ -570,6 +571,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
     regen_s3vectors_shapes,
+    regen_dynamodbstreams_shapes,
 ])
 def test_each_vendored_constraints_file_carries_its_operations_and_resolves_its_shapes(script):
     doc = json.loads(script.OUTPUT.read_text(encoding="utf-8"))
@@ -683,6 +685,17 @@ def test_kinesis_shapes_keep_tag_bounds_and_leave_wire_types_to_handlers():
     assert "Data" in shapes["PutRecordInput"]["required"]
     assert "Data" in shapes["PutRecordsRequestEntry"]["required"]
     assert "Timestamp" not in shapes["GetShardIteratorInput"]["members"]
+
+
+def test_dynamodbstreams_shapes_keep_the_measured_enum_order_and_the_timestamp():
+    shapes = json.loads(regen_dynamodbstreams_shapes.OUTPUT.read_text(encoding="utf-8"))["shapes"]
+
+    assert shapes["ShardIteratorType"]["enum"] == [
+        "AFTER_SEQUENCE_NUMBER", "LATEST", "AT_TIMESTAMP", "AT_SEQUENCE_NUMBER", "TRIM_HORIZON"]
+    assert shapes["ShardId"] == {"type": "string", "min": 28, "max": 65}
+    assert shapes["SequenceNumber"] == {"type": "string", "min": 21, "max": 40}
+    assert shapes["GetShardIteratorInput"]["members"]["Timestamp"] == "Timestamp"
+    assert shapes["Timestamp"] == {"type": "timestamp"}
 
 
 def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():

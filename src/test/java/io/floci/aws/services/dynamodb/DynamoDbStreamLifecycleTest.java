@@ -199,7 +199,7 @@ class DynamoDbStreamLifecycleTest {
         DynamoDbStreamService streams = streams(Settings.DEFAULTS);
 
         AwsException missing = assertThrows(AwsException.class, () -> streams.requireIteratorRequest(
-                DynamoDbStreamService.SHARD_ID, "AT_SEQUENCE_NUMBER", null, null));
+                "AT_SEQUENCE_NUMBER", null, null));
 
         assertEquals("ValidationException", missing.getErrorCode());
         assertEquals("One or more parameter values were invalid: SequenceNumber cannot be null", missing.getMessage());
@@ -597,10 +597,10 @@ class DynamoDbStreamLifecycleTest {
     void aTimeIsRefusedFromMoreThanOneSecondAheadOfTheClock() {
         DynamoDbStreamService streams = streams(Settings.DEFAULTS);
 
-        streams.requireIteratorRequest(DynamoDbStreamService.SHARD_ID, "AT_TIMESTAMP", null,
+        streams.requireIteratorRequest("AT_TIMESTAMP", null,
                 clock.instant().plusSeconds(1));
         AwsException ahead = assertThrows(AwsException.class, () -> streams.requireIteratorRequest(
-                DynamoDbStreamService.SHARD_ID, "AT_TIMESTAMP", null, clock.instant().plusMillis(1001)));
+                "AT_TIMESTAMP", null, clock.instant().plusMillis(1001)));
 
         assertEquals("ValidationException", ahead.getErrorCode());
         assertEquals("One or more parameter values were invalid: "

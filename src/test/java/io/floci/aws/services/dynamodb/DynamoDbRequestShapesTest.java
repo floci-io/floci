@@ -332,6 +332,61 @@ class DynamoDbRequestShapesTest {
         assertDoesNotThrow(() -> DynamoDbRequestShapes.check(action, json(body)));
     }
 
+    @Test
+    void shardIteratorConstraintsReportEveryViolationInOrder() throws Exception {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> DynamoDbRequestShapes.checkShardIteratorConstraints(json(
+                        "{\"ShardId\":\"short\",\"ShardIteratorType\":\"SOON\",\"SequenceNumber\":\"1\"}")));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("3 validation errors detected: "
+                + "Value at 'sequenceNumber' failed to satisfy constraint: Member must have length greater than or "
+                + "equal to 21; "
+                + "Value at 'shardIteratorType' failed to satisfy constraint: Member must satisfy enum value set: "
+                + "[AFTER_SEQUENCE_NUMBER, LATEST, AT_TIMESTAMP, AT_SEQUENCE_NUMBER, TRIM_HORIZON]; "
+                + "Value at 'shardId' failed to satisfy constraint: Member must have length greater than or equal "
+                + "to 28", refused.getMessage());
+    }
+
+    @Test
+    void shardIteratorConstraintsRefuseANullTypeAndANullShard() throws Exception {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> DynamoDbRequestShapes.checkShardIteratorConstraints(json("{}")));
+
+        assertEquals("2 validation errors detected: "
+                + "Value at 'shardIteratorType' failed to satisfy constraint: Member must not be null; "
+                + "Value at 'shardId' failed to satisfy constraint: Member must not be null", refused.getMessage());
+    }
+
+    @Test
+    void shardIteratorConstraintsRefuseAShardIdLongerThanSixtyFiveCharacters() throws Exception {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> DynamoDbRequestShapes.checkShardIteratorConstraints(json(
+                        "{\"ShardId\":\"" + "s".repeat(66) + "\",\"ShardIteratorType\":\"LATEST\"}")));
+
+        assertEquals("1 validation error detected: Value at 'shardId' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 65", refused.getMessage());
+    }
+
+    @Test
+    void shardIteratorConstraintsRefuseAShortSequenceNumber() throws Exception {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> DynamoDbRequestShapes.checkShardIteratorConstraints(json(
+                        "{\"ShardId\":\"" + DynamoDbStreamService.SHARD_ID + "\","
+                                + "\"ShardIteratorType\":\"AFTER_SEQUENCE_NUMBER\",\"SequenceNumber\":\"  \"}")));
+
+        assertEquals("1 validation error detected: Value at 'sequenceNumber' failed to satisfy "
+                + "constraint: Member must have length greater than or equal to 21", refused.getMessage());
+    }
+
+    @Test
+    void shardIteratorConstraintsPassAValidRequest() {
+        assertDoesNotThrow(() -> DynamoDbRequestShapes.checkShardIteratorConstraints(json(
+                "{\"StreamArn\":\"arn:aws:dynamodb:us-east-1:000000000000:table/t/stream/2026-01-01T00:00:00.000\","
+                        + "\"ShardId\":\"shardId-00000000000000000000-00000000\","
+                        + "\"ShardIteratorType\":\"AT_TIMESTAMP\",\"Timestamp\":1.5}")));
+    }
+
     private static JsonNode json(String body) throws Exception {
         return MAPPER.readTree(body);
     }

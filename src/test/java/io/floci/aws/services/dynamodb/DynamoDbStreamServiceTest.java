@@ -427,43 +427,6 @@ class DynamoDbStreamServiceTest {
                 "AT_SEQUENCE_NUMBER", null, null);
         assertIteratorRequestRefused("One or more parameter values were invalid: SequenceNumber cannot be null",
                 "AFTER_SEQUENCE_NUMBER", null, null);
-        assertIteratorRequestRefused("1 validation error detected: Value at 'sequenceNumber' failed to satisfy "
-                + "constraint: Member must have length greater than or equal to 21", "AFTER_SEQUENCE_NUMBER", "  ",
-                null);
-    }
-
-    @Test
-    void requireIteratorRequestReportsEveryConstraintViolationInOrder() {
-        AwsException refused = assertThrows(AwsException.class,
-                () -> service.requireIteratorRequest("short", "SOON", "1", null));
-
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals("3 validation errors detected: "
-                + "Value at 'sequenceNumber' failed to satisfy constraint: Member must have length greater than or "
-                + "equal to 21; "
-                + "Value at 'shardIteratorType' failed to satisfy constraint: Member must satisfy enum value set: "
-                + "[AFTER_SEQUENCE_NUMBER, LATEST, AT_TIMESTAMP, AT_SEQUENCE_NUMBER, TRIM_HORIZON]; "
-                + "Value at 'shardId' failed to satisfy constraint: Member must have length greater than or equal "
-                + "to 28", refused.getMessage());
-    }
-
-    @Test
-    void requireIteratorRequestRefusesANullTypeAndANullShard() {
-        AwsException refused = assertThrows(AwsException.class,
-                () -> service.requireIteratorRequest(null, null, null, null));
-
-        assertEquals("2 validation errors detected: "
-                + "Value at 'shardIteratorType' failed to satisfy constraint: Member must not be null; "
-                + "Value at 'shardId' failed to satisfy constraint: Member must not be null", refused.getMessage());
-    }
-
-    @Test
-    void requireIteratorRequestRefusesAShardIdLongerThanSixtyFiveCharacters() {
-        AwsException refused = assertThrows(AwsException.class,
-                () -> service.requireIteratorRequest("s".repeat(66), "LATEST", null, null));
-
-        assertEquals("1 validation error detected: Value at 'shardId' failed to satisfy constraint: "
-                + "Member must have length less than or equal to 65", refused.getMessage());
     }
 
     @Test
@@ -489,7 +452,7 @@ class DynamoDbStreamServiceTest {
 
     private void assertIteratorRequestRefused(String message, String type, String sequence, Instant timestamp) {
         AwsException refused = assertThrows(AwsException.class, () -> service.requireIteratorRequest(
-                DynamoDbStreamService.SHARD_ID, type, sequence, timestamp));
+                type, sequence, timestamp));
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals(message, refused.getMessage());
     }

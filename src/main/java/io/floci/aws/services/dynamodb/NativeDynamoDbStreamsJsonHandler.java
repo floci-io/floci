@@ -163,7 +163,8 @@ public class NativeDynamoDbStreamsJsonHandler {
         Instant timestamp = request.hasNonNull("Timestamp")
                 ? Instant.ofEpochMilli(Math.round(JsonNodes.doubleValue(request.get("Timestamp")) * 1000)) : null;
 
-        streamService.requireIteratorRequest(shardId, iteratorType, sequenceNumber, timestamp);
+        DynamoDbRequestShapes.checkShardIteratorConstraints(request);
+        streamService.requireIteratorRequest(iteratorType, sequenceNumber, timestamp);
         String scopedArn = requireInScope(streamArn, region, DynamoDbStreamService::streamDoesNotExist);
         String iterator = "AT_TIMESTAMP".equals(iteratorType)
                 ? streamService.getShardIteratorAt(scopedArn, shardId, timestamp)

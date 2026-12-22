@@ -633,6 +633,20 @@ class RequestConstraintCheckViolationsTest {
     }
 
     @Test
+    void namedMembersAreCheckedInTheGivenOrderWithAMissingRequiredOne() {
+        assertEquals(List.of(
+                "Value 'C' at 'kind' failed to satisfy constraint: Member must satisfy enum value set: [B, A]",
+                "Value null at 'name' failed to satisfy constraint: Member must not be null"),
+                CHECK.violations("Put", List.of("Kind", "Name"), json("{\"Kind\": \"C\"}")));
+        assertEquals(List.of("Value 'C' at 'kind' failed to satisfy constraint: "
+                + "Member must satisfy enum value set: [B, A]"),
+                CHECK.violations("Put", List.of("Kind"), json("{\"Kind\": \"C\", \"Count\": 0}")));
+        assertEquals(List.of("Value '0' at 'count' failed to satisfy constraint: "
+                + "Member must have value greater than or equal to 1"),
+                CHECK.violations("Paged", List.of("Count"), json("{\"Count\": 0}")));
+    }
+
+    @Test
     void oneMemberTheInputDoesNotDeclareIsRefused() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> CHECK.violations("Paged", "Missing", json("1")));

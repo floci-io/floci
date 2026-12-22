@@ -475,6 +475,33 @@ public final class RequestConstraintCheck {
         return found;
     }
 
+    /**
+     * The constraints {@code operation}'s top-level {@code members} break, in the order given: a required one that
+     * is missing, or what its value breaks as {@link #violations(String, String, JsonNode)} words it. It suits a
+     * service that lists violations in an order of its own, or checks only some members.
+     */
+    public List<String> violations(String operation, List<String> members, JsonNode request) {
+        String input = JsonNodes.asText(model.path("operations").path(operation), "");
+        JsonNode inputShape = model.path("shapes").path(input);
+        Set<String> required = new HashSet<>();
+        inputShape.path("required").forEach(name -> required.add(JsonNodes.asText(name)));
+        List<String> found = new ArrayList<>();
+        for (String member : members) {
+            JsonNode shapeName = inputShape.path("members").get(member);
+            if (shapeName == null) {
+                throw new IllegalArgumentException("No member " + member + " in the input of " + operation);
+            }
+            JsonNode value = request == null ? null : request.get(member);
+            if ((value == null || value.isNull()) && required.contains(member)) {
+                JsonNode memberShape = model.path("shapes").path(JsonNodes.asText(shapeName));
+                found.add(formOf(memberShape).notNull(VendoredShapes.memberName(member)));
+            } else {
+                found.addAll(violations(operation, member, value));
+            }
+        }
+        return found;
+    }
+
     private void requireWordable(String operation) {
         if (wordable.contains(operation)) {
             return;

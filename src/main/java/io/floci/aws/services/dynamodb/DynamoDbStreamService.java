@@ -4,8 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.common.SmithyValidationErrors.Violations;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
@@ -57,12 +55,6 @@ public class DynamoDbStreamService {
     /** The most shards one DescribeStream page lists, AWS's upper limit. */
     static final int MAX_SHARDS_PER_PAGE = 100;
     private static final String ZERO_SEQUENCE_NUMBER = "000000000000000000000";
-    private static final int SEQUENCE_NUMBER_MIN_LENGTH = 21;
-    private static final int SEQUENCE_NUMBER_MAX_LENGTH = 40;
-    private static final int SHARD_ID_MIN_LENGTH = 28;
-    private static final int SHARD_ID_MAX_LENGTH = 65;
-    private static final List<String> ITERATOR_TYPES = List.of("AFTER_SEQUENCE_NUMBER", "LATEST", "AT_TIMESTAMP",
-            "AT_SEQUENCE_NUMBER", "TRIM_HORIZON");
     private static final Duration TIMESTAMP_FUTURE_TOLERANCE = Duration.ofSeconds(1);
 
     private static final DateTimeFormatter STREAM_LABEL_FORMAT =
@@ -464,30 +456,10 @@ public class DynamoDbStreamService {
     }
 
     /**
-     * Refuses a GetShardIterator request the way AWS does before it looks for the stream: the members' constraints,
-     * then the combinations of iterator type, sequence number and timestamp.
+     * Refuses a GetShardIterator request whose iterator type does not fit its sequence number or timestamp, as AWS
+     * does before it looks for the stream.
      */
-    void requireIteratorRequest(String shardId, String iteratorType, String sequenceNumber, Instant timestamp) {
-        Violations violations = Violations.WITHOUT_VALUES;
-        List<String> found = new ArrayList<>();
-        if (sequenceNumber != null) {
-            addIfPresent(found, violations.lengthOutOfRange("sequenceNumber", sequenceNumber,
-                    SEQUENCE_NUMBER_MIN_LENGTH, SEQUENCE_NUMBER_MAX_LENGTH));
-        }
-        if (iteratorType == null) {
-            found.add(violations.notNull("shardIteratorType"));
-        } else if (!ITERATOR_TYPES.contains(iteratorType)) {
-            found.add(violations.notInEnum(iteratorType, "shardIteratorType", ITERATOR_TYPES));
-        }
-        if (shardId == null) {
-            found.add(violations.notNull("shardId"));
-        } else {
-            addIfPresent(found, violations.lengthOutOfRange("shardId", shardId, SHARD_ID_MIN_LENGTH,
-                    SHARD_ID_MAX_LENGTH));
-        }
-        if (!found.isEmpty()) {
-            throw SmithyValidationErrors.validationException(found);
-        }
+    void requireIteratorRequest(String iteratorType, String sequenceNumber, Instant timestamp) {
         switch (iteratorType) {
             case "AT_SEQUENCE_NUMBER", "AFTER_SEQUENCE_NUMBER" -> {
                 if (sequenceNumber == null) {
@@ -513,12 +485,6 @@ public class DynamoDbStreamService {
                     throw invalidParameter("Timestamp should not be passed for this iterator type");
                 }
             }
-        }
-    }
-
-    private static void addIfPresent(List<String> violations, String violation) {
-        if (violation != null) {
-            violations.add(violation);
         }
     }
 
