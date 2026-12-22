@@ -89,6 +89,21 @@ class Ec2CreateVolumeClientTokenTest {
                 "InvalidSnapshot.NotFound", "Snapshot does not exist");
     }
 
+    /** A retry that asks an encrypted snapshot's volume to be unencrypted is refused, not given the first volume. */
+    @Test
+    void aRetryAskingAnEncryptedSnapshotsVolumeToBeUnencryptedIsRefused() {
+        String source = volumeId(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "Size", "3",
+                "Encrypted", "true"));
+        String snapshot = XmlParser.extractFirst(ok(handler, "CreateSnapshot", "VolumeId", source), "snapshotId", null);
+        String first = volumeId(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
+                "ClientToken", TOKEN));
+
+        assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "SnapshotId", snapshot,
+                "Encrypted", "false", "ClientToken", TOKEN), "InvalidParameterCombination",
+                "EncryptedVolume parameter [false] is inconsistent with snapshot encryption state [true]");
+        assertEquals(Stream.of(source, first).sorted().toList(), describedVolumeIds());
+    }
+
     /**
      * A volume stored before an omitted Size took a snapshot's size, which the handler then sent as 8, still answers a
      * retry that leaves Size out.

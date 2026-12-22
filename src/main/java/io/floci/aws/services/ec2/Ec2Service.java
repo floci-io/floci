@@ -19668,6 +19668,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             List<String> parameters = Arrays.asList(volumeType, String.valueOf(size > 0 ? size : 8),
                     String.valueOf(asksEncrypted), kmsKeyId, String.valueOf(iops), String.valueOf(throughput), snapshotId);
             Map<String, String> requestTags = tagMap(volumeTags);
+            // Refused before a retry is answered: a retry that changes Encrypted to false would otherwise get the
+            // first, encrypted volume, its recorded parameters not telling an omitted Encrypted from false.
+            if (isSet(snapshotId)) {
+                snapshots.get(key(region, snapshotId)).ifPresent(source -> refuseUnencrypted(source, encrypted));
+            }
             // The zone's volume with this token, settled as a read would settle it, so the answer is
             // the same whether or not something read the volume since its instance terminated.
             Optional<Volume> replay = Ec2ClientTokens.replay(token,
@@ -19714,11 +19719,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public Snapshot requireVolumeSnapshot(String region, String snapshotId, Boolean encrypted) {
         Snapshot source = requireSnapshot(region, snapshotId, "Snapshot does not exist");
+        refuseUnencrypted(source, encrypted);
+        return source;
+    }
+
+    /** A volume from an encrypted snapshot asked to be unencrypted is refused, as AWS refuses it. */
+    private static void refuseUnencrypted(Snapshot source, Boolean encrypted) {
         if (source.isEncrypted() && Boolean.FALSE.equals(encrypted)) {
             throw new AwsException("InvalidParameterCombination",
                     "EncryptedVolume parameter [false] is inconsistent with snapshot encryption state [true]", 400);
         }
-        return source;
     }
 
     /** The snapshot {@code snapshotId} names in {@code region}, refused as most calls refuse one it does not hold. */
