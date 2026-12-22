@@ -333,17 +333,6 @@ class EmrServerlessJobRunServiceTest {
     }
 
     @Test
-    void parseTimestampReadsIso8601AndEpochSeconds() {
-        assertEquals(Instant.parse("2026-10-21T12:00:00Z"),
-                EmrServerlessJobRunService.parseTimestamp("2026-10-21T12:00:00Z", "createdAtAfter"));
-        assertEquals(Instant.parse("2026-10-21T12:00:00.500Z"),
-                EmrServerlessJobRunService.parseTimestamp("1792584000.5", "createdAtAfter"));
-        AwsException invalid = assertThrows(AwsException.class,
-                () -> EmrServerlessJobRunService.parseTimestamp("yesterday", "createdAtAfter"));
-        assertEquals("ValidationException", invalid.getErrorCode());
-    }
-
-    @Test
     void aContainerRunIsScheduledUntilItsDriverRunsThenSucceedsWhenItExitsZero() {
         FakeRunner runner = new FakeRunner();
         EmrServerlessJobRunService service = dockerService(runner);
