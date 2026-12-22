@@ -93,8 +93,10 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             Set.of("Name", "Type", "KeyId", "Path", "Tier", "DataType");
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
     private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
-    // The SSM model sets no length on Value. The limits count characters, as the AWS error messages say: 4096 Standard, 8192 Advanced, see
+    // The SSM model sets no length on Value. The limits are 4 KB Standard and 8 KB Advanced, see
     // https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html
+    // The unit is characters: the AWS error messages say "4096 characters" and "8192 characters", as a
+    // maintainer confirmed, so a multibyte value is counted by code points, not UTF-8 bytes.
     private static final int STANDARD_TIER_MAX_VALUE_CHARS = 4096;
     private static final int ADVANCED_TIER_MAX_VALUE_CHARS = 8192;
     private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
