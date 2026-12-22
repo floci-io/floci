@@ -220,6 +220,17 @@ class EcsServiceRestartLeftoversTest {
     }
 
     @Test
+    void aDisabledEcsLeavesThePreviousRunsContainersAlone() {
+        EcsContainerManager containerManager = mock(EcsContainerManager.class);
+
+        service(new SharedStorageFactory(), false, false, true, containerManager,
+                mock(EcsLoadBalancerRegistrar.class), null).releasePreviousRunLeftovers();
+
+        verify(containerManager, never()).removeLeftoverContainers();
+        verify(containerManager, never()).removeLeftoverTaskVolumes();
+    }
+
+    @Test
     void optingOutLeavesThePreviousRunsContainersButReleasesItsRegistrations() {
         EcsContainerManager containerManager = mock(EcsContainerManager.class);
         EcsLoadBalancerRegistrar lbRegistrar = mock(EcsLoadBalancerRegistrar.class);
@@ -341,7 +352,17 @@ class EcsServiceRestartLeftoversTest {
                                       EcsContainerManager containerManager,
                                       EcsLoadBalancerRegistrar lbRegistrar,
                                       EcsServiceDiscoveryRegistrar discoveryRegistrar) {
+        return service(storage, true, mockMode, reconcileContainersOnStartup, containerManager, lbRegistrar,
+                discoveryRegistrar);
+    }
+
+    private static EcsService service(StorageFactory storage, boolean enabled, boolean mockMode,
+                                      boolean reconcileContainersOnStartup,
+                                      EcsContainerManager containerManager,
+                                      EcsLoadBalancerRegistrar lbRegistrar,
+                                      EcsServiceDiscoveryRegistrar discoveryRegistrar) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().enabled()).thenReturn(enabled);
         when(config.services().ecs().mock()).thenReturn(mockMode);
         when(config.services().ecs().reconcileContainersOnStartup()).thenReturn(reconcileContainersOnStartup);
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");

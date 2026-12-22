@@ -84,7 +84,8 @@ public class EcsCredentialsProxy implements ContainerTeardown {
      */
     @PostConstruct
     void reapSurvivingProxies() {
-        if (!config.services().ecs().reconcileContainersOnStartup()) {
+        // A disabled ECS leaves the daemon alone: the shutdown's teardown creates this bean too.
+        if (!config.services().ecs().enabled() || !config.services().ecs().reconcileContainersOnStartup()) {
             return;
         }
         try {

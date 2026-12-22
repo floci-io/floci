@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.integration;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.lifecycle.StartupHook;
 import io.floci.aws.lifecycle.StartupOrder;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -14,10 +15,12 @@ import jakarta.inject.Inject;
 @ApplicationScoped
 public class RdsIntegrationReplicatorStartupHook implements StartupHook {
 
+    private final EmulatorConfig config;
     private final RdsIntegrationReplicator rdsIntegrationReplicator;
 
     @Inject
-    public RdsIntegrationReplicatorStartupHook(RdsIntegrationReplicator rdsIntegrationReplicator) {
+    public RdsIntegrationReplicatorStartupHook(EmulatorConfig config, RdsIntegrationReplicator rdsIntegrationReplicator) {
+        this.config = config;
         this.rdsIntegrationReplicator = rdsIntegrationReplicator;
     }
 
@@ -33,6 +36,9 @@ public class RdsIntegrationReplicatorStartupHook implements StartupHook {
 
     @Override
     public void onStartup() {
-        rdsIntegrationReplicator.resumeReplication();
+        // A disabled RDS leaves its persisted integrations as they are: resuming them starts database containers.
+        if (config.services().rds().enabled()) {
+            rdsIntegrationReplicator.resumeReplication();
+        }
     }
 }

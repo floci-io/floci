@@ -184,6 +184,7 @@ class EmulatorLifecycleTest {
     @Mock private EmulatorConfig.ServicesConfig servicesConfig;
     @Mock private EmulatorConfig.LambdaServiceConfig lambdaServiceConfig;
     @Mock private EmulatorConfig.Ec2ServiceConfig ec2ServiceConfig;
+    @Mock private EmulatorConfig.RdsServiceConfig rdsServiceConfig;
     @Mock private EmulatorConfig.EcsServiceConfig ecsServiceConfig;
     @Mock private EmulatorConfig.EcsTaskRoleCredentialsConfig ecsTaskRoleCredentialsConfig;
     @Mock private EmulatorConfig.EksServiceConfig eksServiceConfig;
@@ -293,6 +294,8 @@ class EmulatorLifecycleTest {
         Mockito.lenient().when(ecsTaskRoleCredentialsConfig.enabled()).thenReturn(false);
         Mockito.lenient().when(ecsServiceConfig.enabled()).thenReturn(false);
         Mockito.lenient().when(ec2ServiceConfig.enabled()).thenReturn(false);
+        Mockito.lenient().when(servicesConfig.rds()).thenReturn(rdsServiceConfig);
+        Mockito.lenient().when(rdsServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(servicesConfig.elbv2()).thenReturn(elbv2ServiceConfig);
         Mockito.lenient().when(elbv2ServiceConfig.enabled()).thenReturn(false);
         Mockito.lenient().when(servicesConfig.elasticache()).thenReturn(elastiCacheServiceConfig);
@@ -347,9 +350,9 @@ class EmulatorLifecycleTest {
         dynamodbStreamsPollerHook = new DynamoDbStreamsEventSourcePollerLifecycleHook(dynamodbStreamsPoller);
         pipesHook = new PipesStartupHook(pipesService);
         redshiftZeroEtlHook = new RedshiftZeroEtlLifecycleHook(redshiftZeroEtlConsumer);
-        rdsHook = new RdsLifecycleHook(rdsService);
-        rdsIntegrationLoaderHook = new RdsIntegrationLoaderStartupHook(rdsIntegrationLoader);
-        rdsIntegrationReplicatorHook = new RdsIntegrationReplicatorStartupHook(rdsIntegrationReplicator);
+        rdsHook = new RdsLifecycleHook(config, rdsService);
+        rdsIntegrationLoaderHook = new RdsIntegrationLoaderStartupHook(config, rdsIntegrationLoader);
+        rdsIntegrationReplicatorHook = new RdsIntegrationReplicatorStartupHook(config, rdsIntegrationReplicator);
         cloudWatchMetricKeyIndexHook = new CloudWatchMetricKeyIndexStartupHook(cloudWatchMetricsService);
         iamOrphanedSessionsHook = new IamOrphanedSessionsStartupHook(iamService);
         appSyncSchemaHook = new AppSyncSchemaStartupHook(schemaCreationWorker);
@@ -610,13 +613,13 @@ class EmulatorLifecycleTest {
     }
 
     /**
-     * The hooks of the backend, the stream consumers and RDS, which run whatever the services' settings, as their
-     * steps always did: the DynamoDB runtime checks DynamoDB's setting itself, the others have work only when their
+     * The hooks of the backend and the stream consumers, which run whatever the services' settings, as their steps
+     * always did: the DynamoDB runtime checks DynamoDB's setting itself, the others have work only when their
      * resources exist.
      */
     private List<StartupHook> ungatedStartupHooks() {
         return List.of(dynamoDbHook, sqsPollerHook, kinesisPollerHook, dynamodbStreamsPollerHook, pipesHook,
-                redshiftZeroEtlHook, rdsHook, rdsIntegrationLoaderHook, rdsIntegrationReplicatorHook);
+                redshiftZeroEtlHook);
     }
 
     /** The runtime-restore hooks that each check their own service's enabled setting. */
@@ -636,7 +639,10 @@ class EmulatorLifecycleTest {
                 new ElbV2StartupHook(config, elbV2Service),
                 new ElbClassicStartupHook(config, elbClassicService),
                 new EcsStartupHook(config, ecsService),
-                new CodeArtifactStartupHook(config, codeArtifactService));
+                new CodeArtifactStartupHook(config, codeArtifactService),
+                rdsHook,
+                rdsIntegrationLoaderHook,
+                rdsIntegrationReplicatorHook);
     }
 
     /** The services behind the startup hooks. */
@@ -644,7 +650,7 @@ class EmulatorLifecycleTest {
         return new Object[] {memoryDbService, timestreamInfluxDbService, elastiCacheService,
                 elastiCacheMemcachedService, sageMakerService, amazonMqService, kinesisAnalyticsService,
                 openSearchService, mwaaService, docDbService, neptuneService, elbV2Service, elbClassicService,
-                ecsService, codeArtifactService};
+                ecsService, codeArtifactService, rdsService, rdsIntegrationLoader, rdsIntegrationReplicator};
     }
 
     /** Turns on every service with a startup step, so every step of {@link #STARTUP_ORDER} has work to do. */
@@ -782,9 +788,10 @@ class EmulatorLifecycleTest {
     @Test
     void aDisabledServicesStartupHookLeavesTheServiceUntouched() throws Exception {
         stubStorageConfig();
-        // Every service the hooks start is disabled; setUp leaves these two on.
+        // Every service the hooks start is disabled; setUp leaves these three on.
         when(timestreamInfluxDbServiceConfig.enabled()).thenReturn(false);
         when(codeArtifactServiceConfig.enabled()).thenReturn(false);
+        when(rdsServiceConfig.enabled()).thenReturn(false);
         List<String> calls = new ArrayList<>();
         recordStartupSteps(calls, CompletableFuture.completedFuture(null));
 
@@ -797,7 +804,7 @@ class EmulatorLifecycleTest {
         List<String> expected = new ArrayList<>(STARTUP_ORDER);
         expected.removeAll(List.of("MemoryDB", "Timestream InfluxDB", "ElastiCache", "ElastiCache Memcached",
                 "SageMaker", "Amazon MQ", "Kinesis Analytics", "OpenSearch", "MWAA", "DocumentDB", "Neptune", "ELBv2",
-                "ELB", "ECS", "CodeArtifact",
+                "ELB", "ECS", "CodeArtifact", "RDS runtime", "RDS integration loads", "RDS integration replication",
                 // Off in setUp too, and unrelated to the hooks.
                 "Lambda durable executions", "EC2 metadata server", "ECS task-role credentials server"));
         assertEquals(expected, calls);
@@ -1082,7 +1089,9 @@ class EmulatorLifecycleTest {
      */
     @Test
     void readingABackendConsumerOrRdsHooksOrderAndNameLeavesItsServiceUntouched() {
-        for (StartupHook hook : ungatedStartupHooks()) {
+        List<StartupHook> hooks = new ArrayList<>(ungatedStartupHooks());
+        hooks.addAll(List.of(rdsHook, rdsIntegrationLoaderHook, rdsIntegrationReplicatorHook));
+        for (StartupHook hook : hooks) {
             hook.startupOrder();
             hook.startupHookName();
         }
