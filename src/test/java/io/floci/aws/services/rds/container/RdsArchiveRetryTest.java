@@ -360,6 +360,118 @@ class RdsArchiveRetryTest {
         assertEquals(left, result.dumpLeft());
     }
 
+    /**
+     * The replay runs in binary mode, with the client's commands off, as MySQL's and MariaDB's binary mode turn them
+     * off: a dump line that would run a command in the container, {@code \!} or the long {@code system}, stops the
+     * replay with an error, so the restore fails and the command never runs.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"\\! touch MARKER", "system touch MARKER"})
+    void mysqlRestoreScriptRefusesADumpLineThatWouldRunACommandInTheContainer(String line, @TempDir Path dir)
+            throws Exception {
+        Path marker = dir.resolve("ran");
+        String dump = "SELECT 1;\n" + line.replace("MARKER", marker.toString()) + "\nSELECT 2;\n";
+
+        Restore result = runMysqlRestoreWithClient(dir, true, dump);
+
+        assertEquals(1, result.exit());
+        assertTrue(!Files.exists(marker), "the command ran in the container");
+        assertTrue(!Files.exists(dir.resolve("calls.log.replayed")), "the replay went on past the command");
+        assertTrue(!result.dumpLeft(), "a refused dump is not kept for a retry");
+        String replay = Files.readAllLines(dir.resolve("calls.log")).getLast();
+        assertEquals("--binary-mode -h127.0.0.1 --protocol=TCP -uadmin", replay);
+    }
+
+    /**
+     * Binary mode is not optional: a client that refuses {@code --binary-mode} fails the restore before it
+     * reads the dump, rather than replaying it with its commands on.
+     */
+    @Test
+    void mysqlRestoreScriptFailsOnAClientWithoutBinaryModeAndReplaysNothing(@TempDir Path dir) throws Exception {
+        Restore result = runMysqlRestoreWithClient(dir, false, "SELECT 1;\n");
+
+        assertEquals(1, result.exit());
+        assertTrue(!Files.exists(dir.resolve("calls.log.replayed")), "the dump was replayed");
+        assertTrue(!result.dumpLeft(), "a failed restore is not retried");
+    }
+
+    /** The dump script's statements name accounts and schemas, so each runs with the client's commands off too. */
+    @Test
+    void mysqlDumpScriptRunsEveryStatementWithTheClientCommandsOff(@TempDir Path dir) throws Exception {
+        Path calls = dir.resolve("calls.log");
+        Path client = dir.resolve("client");
+        Files.writeString(client, "#!/bin/sh\necho \"$*\" >> \"$CALLS\"\nexit 0\n");
+        Path dump = dir.resolve("dump");
+        Files.writeString(dump, "#!/bin/sh\nexit 0\n");
+        Path script = dir.resolve("dump.sh");
+        Files.writeString(script, RdsContainerManager.mysqlDumpScript());
+        for (Path p : List.of(client, dump)) {
+            assertTrue(p.toFile().setExecutable(true));
+        }
+
+        ProcessBuilder pb = new ProcessBuilder("sh", script.toString(), client.toString(), dump.toString(), "admin",
+                "", "", "FALSE").redirectErrorStream(true);
+        pb.environment().put("CALLS", calls.toString());
+        Process process = pb.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+
+        assertEquals(0, process.waitFor(), output);
+        List<String> statements = Files.readAllLines(calls);
+        assertEquals(4, statements.size(), statements.toString());
+        assertTrue(statements.stream().allMatch(call -> call.startsWith("--binary-mode ")), statements.toString());
+    }
+
+    /**
+     * Runs the MySQL restore script with a fake client that, without {@code knowsBinaryMode}, refuses
+     * {@code --binary-mode} as an unknown option. Replaying {@code sql}, it runs a line that starts with a client
+     * command, {@code \!} or {@code system}, in a shell, as the real client does, unless binary mode is on, which
+     * stops the replay with an error; a replay that reads every line leaves {@code calls.log.replayed}.
+     */
+    private Restore runMysqlRestoreWithClient(Path dir, boolean knowsBinaryMode, String sql) throws Exception {
+        Path dump = dir.resolve("dump.sql");
+        Files.writeString(dump, sql);
+        Path client = dir.resolve("client");
+        Files.writeString(client, """
+                #!/bin/sh
+                echo "$*" >> "$CALLS"
+                COMMANDS=on
+                for argument in "$@"; do
+                  case "$argument" in
+                    --binary-mode)
+                      if [ "$KNOWS_BINARY_MODE" != true ]; then
+                        echo "client: unknown option '$argument'" >&2
+                        exit 1
+                      fi
+                      COMMANDS=off ;;
+                    -e) exit 0 ;;
+                  esac
+                done
+                while IFS= read -r line; do
+                  case "$line" in
+                    '\\!'*|'system '*)
+                      if [ "$COMMANDS" = off ]; then
+                        echo "ERROR: client command refused: $line" >&2
+                        exit 1
+                      fi
+                      command=${line#'\\!'}
+                      sh -c "${command#system }" ;;
+                  esac
+                done
+                touch "$CALLS.replayed"
+                exit 0
+                """);
+        assertTrue(client.toFile().setExecutable(true));
+        Path file = dir.resolve("restore.sh");
+        Files.writeString(file, RdsContainerManager.mysqlRestoreScript().replace("/tmp/dump", dir + "/dump"));
+        ProcessBuilder pb = new ProcessBuilder("sh", file.toString(), client.toString(), "admin")
+                .redirectErrorStream(true);
+        pb.environment().put("CALLS", dir.resolve("calls.log").toString());
+        pb.environment().put("KNOWS_BINARY_MODE", String.valueOf(knowsBinaryMode));
+        Process process = pb.start();
+        process.getInputStream().readAllBytes();
+        return new Restore(process.waitFor(), Files.exists(dump), "up");
+    }
+
     @ParameterizedTest
     @CsvSource({"up,0,false", "fail,1,false", "down,2,true"})
     void postgresRestoreScriptRemovesTheDumpUnlessTheServerIsStillDownAndKeepsItPrivate(String mode, int exit,
