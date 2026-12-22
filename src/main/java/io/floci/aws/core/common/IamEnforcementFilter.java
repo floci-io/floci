@@ -2187,6 +2187,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
     }
 
+    /**
+     * Authorizes the tags a browser POST upload sets, as the tagging action the tag-on-create table gives them, on
+     * {@code resource}, recording a denial as {@link #authorizePostObject} does.
+     */
+    public void authorizePostObjectTagging(String authorizationHeader, String action, String resource, String region,
+                                           Map<String, List<String>> requestConditions) {
+        authorizeAdditionalResource(authorizationHeader, action, resource, null, null,
+                new DeniedEvent("PostObject", region), requestConditions, false, requestConnection());
+    }
+
     /** A CloudTrail record to write when IAM refuses a request: its event name and its Region. */
     private record DeniedEvent(String name, String region) {
     }

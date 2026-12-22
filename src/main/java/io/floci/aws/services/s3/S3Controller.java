@@ -133,6 +133,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.services.s3.S3RequestParser.hasQueryParam;
@@ -3225,6 +3226,8 @@ public class S3Controller {
     }
 
     private static Map<String, String> parseTaggingXml(String xml) {
+        // The S3 API reference for PutObjectTagging and POST Object gives the document as Tagging holding a TagSet of
+        // Tags, and an object at most 10 tags; a document that does not parse whole, or lacks that shape, is MalformedXML.
         XmlParser.XmlElement root = XmlParser.parseDocumentElementTree(xml);
         if (root == null || !"Tagging".equals(root.name()) || root.child("TagSet") == null) {
             throw new AwsException("MalformedXML",
@@ -3238,6 +3241,37 @@ public class S3Controller {
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
         return UrlEncodedTags.requireWithinLimit(XmlTags.parse(xml, "Tag", "Key", "Value"));
+    }
+
+    /**
+     * Authorizes the tags a POST upload sets as a PutObject's x-amz-tagging header is ({@link #authorizeObjectCreation}):
+     * the tagging action the tag-on-create table gives them, by the form credential's policies and the bucket's.
+     */
+    private void authorizePostTags(String bucket, String key, Map<String, String> tags, String credential,
+                                   String region, String sessionToken) {
+        String encoded = tags.entrySet().stream()
+                .map(tag -> URLEncoder.encode(tag.getKey(), StandardCharsets.UTF_8) + "="
+                        + URLEncoder.encode(tag.getValue(), StandardCharsets.UTF_8))
+                .collect(Collectors.joining("&"));
+        boolean signed = credential != null && !credential.isEmpty();
+        S3Service.RequestAuthorization authorization = signed
+                ? new S3Service.RequestAuthorization(true, credential.split("/", 2)[0], sessionToken)
+                : S3Service.RequestAuthorization.unsigned();
+        String resource = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
+        List<RequestTagChecks.TaggingCheck> checks = RequestTagChecks.of("s3:PutObject",
+                name -> "x-amz-tagging".equals(name) ? encoded : null, Map.of(), null)
+                .map(RequestTagChecks::tagging).orElse(List.of());
+        for (RequestTagChecks.TaggingCheck check : checks) {
+            for (Map<String, List<String>> context : check.contexts()) {
+                if (signed) {
+                    iamEnforcementFilter.authorizePostObjectTagging(
+                            AccountResolver.SIGV4_SCHEME + " Credential=" + credential, check.action(), resource,
+                            region, context);
+                }
+                s3Service.authorizeObjectCreationSetting(bucket, key, check.action(),
+                        fromHere(authorization.withoutRequestKeys()), context);
+            }
+        }
     }
 
     private Response handleGetObjectTagging(String bucket, String key, String versionId) {
@@ -4720,6 +4754,9 @@ public class S3Controller {
         String taggingXml = lcFields.get("tagging");
         Map<String, String> formTags = taggingXml == null || taggingXml.isBlank()
                 ? null : parseTaggingXml(taggingXml);
+        if (formTags != null && !formTags.isEmpty()) {
+            authorizePostTags(bucket, key, formTags, credential, formRegion, lcFields.get("x-amz-security-token"));
+        }
 
         // The object is written by the form's account, as a PutObject is by its caller's.
         S3Object obj = s3Service.postObject(formAccount, bucket, key, fileData, objectContentType,
