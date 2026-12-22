@@ -983,12 +983,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         DbCluster memberCluster = isBlank(dbClusterIdentifier)
                 ? null : getDbCluster(dbClusterIdentifier, effectiveRegion);
         if (memberCluster != null) {
-            // The DB cluster manages a member's engine version; EngineVersion does not apply to it.
             if (!isBlank(engineParam) && !engineParam.equalsIgnoreCase(memberCluster.getEngineIdentifier())) {
                 throw new AwsException("InvalidParameterCombination",
                         "The engine name requested for your DB instance (" + engineParam
                                 + ") doesn't match the engine name of your DB cluster ("
                                 + memberCluster.getEngineIdentifier() + ").", 400);
+            }
+            if (!isBlank(engineVersion) && !isBlank(memberCluster.getEngineVersion())
+                    && !engineVersion.equals(memberCluster.getEngineVersion())) {
+                throw new AwsException("InvalidParameterCombination",
+                        "The engine version that you requested for your DB instance (" + engineVersion
+                                + ") does not match the engine version of your DB cluster ("
+                                + memberCluster.getEngineVersion() + ").", 400);
             }
             if (!isBlank(memberCluster.getEngineVersion())) {
                 engineVersion = memberCluster.getEngineVersion();

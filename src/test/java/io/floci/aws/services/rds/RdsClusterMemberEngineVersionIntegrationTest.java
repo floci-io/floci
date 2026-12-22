@@ -5,9 +5,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DbClusterNotFoundException;
 import software.amazon.awssdk.services.rds.model.DbInstanceNotFoundException;
@@ -46,22 +43,29 @@ class RdsClusterMemberEngineVersionIntegrationTest {
         }
     }
 
-    @ParameterizedTest
-    @NullSource
-    @ValueSource(strings = "16.3")
-    void memberReportsItsClusterVersionWhateverIsRequested(String requestedVersion) {
+    @Test
+    void memberReportsItsClusterVersionWhenNoneIsRequested() {
         try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
             cluster(rds);
-            rds.createDBInstance(request -> {
-                request.dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
-                        .engine("aurora-postgresql").dbInstanceClass("db.t3.medium");
-                if (requestedVersion != null) {
-                    request.engineVersion(requestedVersion);
-                }
-            });
+            rds.createDBInstance(request -> request.dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
+                    .engine("aurora-postgresql").dbInstanceClass("db.t3.medium"));
 
             assertEquals(VERSION, rds.describeDBInstances(request -> request.dbInstanceIdentifier(MEMBER))
                     .dbInstances().getFirst().engineVersion());
+        }
+    }
+
+    @Test
+    void memberOfAnotherVersionIsRefused() {
+        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
+            cluster(rds);
+            RdsException e = assertThrows(RdsException.class, () -> rds.createDBInstance(request -> request
+                    .dbInstanceIdentifier(MEMBER).dbClusterIdentifier(CLUSTER)
+                    .engine("aurora-postgresql").engineVersion("16.3").dbInstanceClass("db.t3.medium")));
+
+            assertEquals("InvalidParameterCombination", e.awsErrorDetails().errorCode());
+            assertEquals("The engine version that you requested for your DB instance (16.3) does not match the "
+                    + "engine version of your DB cluster (" + VERSION + ").", e.awsErrorDetails().errorMessage());
         }
     }
 
