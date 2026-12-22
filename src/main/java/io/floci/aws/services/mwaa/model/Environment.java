@@ -82,6 +82,15 @@ public class Environment {
     @JsonProperty("Schedulers")
     private Integer schedulers;
 
+    @JsonProperty("MinWebservers")
+    private Integer minWebservers;
+
+    @JsonProperty("MaxWebservers")
+    private Integer maxWebservers;
+
+    @JsonProperty("WeeklyMaintenanceWindowStart")
+    private String weeklyMaintenanceWindowStart;
+
     @JsonIgnore
     private String accountId;
 
@@ -176,6 +185,15 @@ public class Environment {
 
     public Integer getSchedulers() { return schedulers; }
     public void setSchedulers(Integer schedulers) { this.schedulers = schedulers; }
+
+    public Integer getMinWebservers() { return minWebservers; }
+    public void setMinWebservers(Integer minWebservers) { this.minWebservers = minWebservers; }
+
+    public Integer getMaxWebservers() { return maxWebservers; }
+    public void setMaxWebservers(Integer maxWebservers) { this.maxWebservers = maxWebservers; }
+
+    public String getWeeklyMaintenanceWindowStart() { return weeklyMaintenanceWindowStart; }
+    public void setWeeklyMaintenanceWindowStart(String weeklyMaintenanceWindowStart) { this.weeklyMaintenanceWindowStart = weeklyMaintenanceWindowStart; }
 
     public String getAccountId() { return accountId; }
     public void setAccountId(String accountId) { this.accountId = accountId; }

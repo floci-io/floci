@@ -139,6 +139,36 @@ class MwaaIntegrationTest {
     }
 
     @Test
+    @Order(4)
+    void webServerCountsAndTheMaintenanceWindowAreKeptAndUpdated() {
+        String name = "mwaa-it-counts";
+        given().contentType(JSON).body(createBody(
+                        "\"MinWebservers\":3,\"MaxWebservers\":4,\"WeeklyMaintenanceWindowStart\":\"TUE:03:30\""))
+                .when().put("/environments/" + name)
+                .then().statusCode(200);
+        given().when().get("/environments/" + name)
+                .then().statusCode(200)
+                .body("Environment.MinWebservers", equalTo(3))
+                .body("Environment.MaxWebservers", equalTo(4))
+                .body("Environment.WeeklyMaintenanceWindowStart", equalTo("TUE:03:30"));
+
+        given().contentType(JSON).body("{\"MaxWebservers\":5,\"WeeklyMaintenanceWindowStart\":\"SUN:22:00\"}")
+                .when().patch("/environments/" + name)
+                .then().statusCode(200);
+        given().contentType(JSON).body("{\"WeeklyMaintenanceWindowStart\":\"SUN:22:15\"}")
+                .when().patch("/environments/" + name)
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+        given().when().get("/environments/" + name)
+                .then().statusCode(200)
+                .body("Environment.MinWebservers", equalTo(3))
+                .body("Environment.MaxWebservers", equalTo(5))
+                .body("Environment.WeeklyMaintenanceWindowStart", equalTo("SUN:22:00"));
+
+        given().when().delete("/environments/" + name).then().statusCode(200);
+    }
+
+    @Test
     @Order(5)
     void updateEnvironmentAppliesMetadataOnlyChange() {
         given().contentType(JSON)
