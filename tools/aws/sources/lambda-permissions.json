@@ -41,12 +41,10 @@
       "row": "AddPermission RemovePermission Invoke (Permission: lambda:InvokeFunction) Function version Function alias N/A",
       "operations": [
         {
-          "operation": "AddPermission",
-          "action": "lambda:AddPermission"
+          "operation": "AddPermission"
         },
         {
-          "operation": "RemovePermission",
-          "action": "lambda:RemovePermission"
+          "operation": "RemovePermission"
         },
         {
           "operation": "Invoke",
@@ -62,8 +60,7 @@
       "row": "ListDurableExecutionsByFunction Function version N/A",
       "operations": [
         {
-          "operation": "ListDurableExecutionsByFunction",
-          "action": "lambda:ListDurableExecutionsByFunction"
+          "operation": "ListDurableExecutionsByFunction"
         }
       ],
       "resources": [
@@ -74,8 +71,7 @@
       "row": "StopDurableExecutionsByFunction Function version lambda:ExecutionStatuses",
       "operations": [
         {
-          "operation": "StopDurableExecutionsByFunction",
-          "action": "lambda:StopDurableExecutionsByFunction"
+          "operation": "StopDurableExecutionsByFunction"
         }
       ],
       "resources": [
@@ -86,16 +82,13 @@
       "row": "ListDurableExecutionJobs GetDurableExecutionJob CancelDurableExecutionJob Function version N/A",
       "operations": [
         {
-          "operation": "ListDurableExecutionJobs",
-          "action": "lambda:ListDurableExecutionJobs"
+          "operation": "ListDurableExecutionJobs"
         },
         {
-          "operation": "GetDurableExecutionJob",
-          "action": "lambda:GetDurableExecutionJob"
+          "operation": "GetDurableExecutionJob"
         },
         {
-          "operation": "CancelDurableExecutionJob",
-          "action": "lambda:CancelDurableExecutionJob"
+          "operation": "CancelDurableExecutionJob"
         }
       ],
       "resources": [
@@ -106,8 +99,7 @@
       "row": "UpdateFunctionConfiguration N/A lambda:CodeSigningConfigArn",
       "operations": [
         {
-          "operation": "UpdateFunctionConfiguration",
-          "action": "lambda:UpdateFunctionConfiguration"
+          "operation": "UpdateFunctionConfiguration"
         }
       ],
       "resources": []
@@ -116,20 +108,16 @@
       "row": "CreateFunctionUrlConfig DeleteFunctionUrlConfig GetFunctionUrlConfig UpdateFunctionUrlConfig Function alias N/A",
       "operations": [
         {
-          "operation": "CreateFunctionUrlConfig",
-          "action": "lambda:CreateFunctionUrlConfig"
+          "operation": "CreateFunctionUrlConfig"
         },
         {
-          "operation": "DeleteFunctionUrlConfig",
-          "action": "lambda:DeleteFunctionUrlConfig"
+          "operation": "DeleteFunctionUrlConfig"
         },
         {
-          "operation": "GetFunctionUrlConfig",
-          "action": "lambda:GetFunctionUrlConfig"
+          "operation": "GetFunctionUrlConfig"
         },
         {
-          "operation": "UpdateFunctionUrlConfig",
-          "action": "lambda:UpdateFunctionUrlConfig"
+          "operation": "UpdateFunctionUrlConfig"
         }
       ],
       "resources": [
