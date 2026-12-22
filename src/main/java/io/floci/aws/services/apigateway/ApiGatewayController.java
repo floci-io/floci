@@ -98,6 +98,14 @@ public class ApiGatewayController {
     }
 
     @DELETE
+    @Path("restapis/{apiId}/stages/{stageName}/cache/data")
+    public Response flushStageCache(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                    @PathParam("stageName") String stageName) {
+        service.flushStageCache(regionResolver.resolveRegion(headers), apiId, stageName);
+        return Response.accepted().build();
+    }
+
+    @DELETE
     @Path("restapis/{apiId}/stages/{stageName}/cache/authorizers")
     public Response flushStageAuthorizersCache(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
                                                @PathParam("stageName") String stageName) {
