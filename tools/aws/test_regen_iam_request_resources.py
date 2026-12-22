@@ -4728,6 +4728,8 @@ QUALIFIED_FORMATS = {"function": "arn:${Partition}:svc:${Region}:${Account}:func
 
 def _qualified_model() -> dict:
     functions = model({"Invoke": {"FunctionName": "FunctionName", "Qualifier": "String"},
+                       "InvokeStream": {"FunctionName": "FunctionName", "Qualifier": "String"},
+                       "GetUrl": {"FunctionName": "FunctionName", "Qualifier": "String"},
                        "GetConfig": {"FunctionName": "FunctionName", "Qualifier": "String"},
                        "CreateAlias": {"FunctionName": "FunctionName", "Name": "String", "FunctionVersion": "String"},
                        "ListAliases": {"FunctionName": "FunctionName", "FunctionVersion": "String"},
@@ -4736,6 +4738,8 @@ def _qualified_model() -> dict:
         r"(arn:(aws[a-zA-Z-]*)?:svc:)?([a-z]{2}(-gov)?-[a-z]+-\d{1}:)?(\d{12}:)?(function:)?([a-zA-Z0-9-_\.]+)"
         r"(:(\$LATEST|[a-zA-Z0-9-_]+))?")}
     docs = {("Invoke", "Qualifier"): "<p>Specify a version or alias to invoke a published version of the function.</p>",
+            ("InvokeStream", "Qualifier"): "<p>The alias name.</p>",
+            ("GetUrl", "Qualifier"): "<p>The alias name.</p>",
             ("GetConfig", "Qualifier"): "<p>The version number or alias name.</p>",
             ("CreateAlias", "FunctionVersion"): "<p>The function version that the alias invokes.</p>",
             ("ListAliases", "FunctionVersion"): "<p>Specify a function version to only list aliases that invoke that "
@@ -7731,11 +7735,11 @@ def test_a_routed_create_makes_its_own_api_s_form_of_what_it_names_filled_as_eac
 
 GUIDE_TABLE = {"qualifiedResources": [
     {"row": "Invoke (Permission: svc:InvokeFunction) Function version Function alias N/A",
-     "operations": [{"operation": "Invoke", "action": "svc:InvokeFunction"},
-                    {"operation": "ListAliases", "action": "svc:ListAliases"}],
+     "operations": [{"operation": "Invoke", "action": "svc:InvokeFunction"}, {"operation": "ListAliases"},
+                    {"operation": "GetUrl"}],
      "resources": ["Function version", "Function alias"]},
     {"row": "UpdateFunctionConfiguration N/A svc:CodeSigningConfigArn",
-     "operations": [{"operation": "GetConfig", "action": "svc:GetConfig"}], "resources": []}]}
+     "operations": [{"operation": "GetConfig"}], "resources": []}]}
 FUNCTION_ROW = {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True,
                 "apis": ["rest-json/2015-03-31"]}
 
@@ -7762,6 +7766,22 @@ def test_an_action_the_guide_does_not_restrict_or_no_member_naming_its_qualifier
     # A member botocore documents as a filter names no version or alias of the request's function.
     assert r.qualified_resources("svc:ListAliases", "svc:ListAliases", [FUNCTION_ROW], GUIDE_TABLE, QUALIFIED_FORMATS,
                                  {"FunctionName": "FunctionName", "FunctionVersion": "FunctionVersion"},
+                                 models) == [FUNCTION_ROW]
+
+
+def test_a_row_is_matched_by_the_operation_it_lists_or_by_the_permission_it_names():
+    members = {"FunctionName": "FunctionName", "Qualifier": "Qualifier"}
+    models = {"svc": _qualified_model()}
+    invoke = r.qualified_resources("svc:Invoke", "svc:InvokeFunction", [FUNCTION_ROW], GUIDE_TABLE, QUALIFIED_FORMATS,
+                                   members, models)
+    # An operation the row lists without a permission, checked as an action of another name (as GetLayerVersionByArn
+    # is checked as lambda:GetLayerVersion), and one the row does not list, checked as the permission it names (as
+    # InvokeWithResponseStream is checked as Invoke's lambda:InvokeFunction).
+    for operation, action in (("svc:GetUrl", "svc:GetUrlConfig"), ("svc:InvokeStream", "svc:InvokeFunction")):
+        assert r.qualified_resources(operation, action, [FUNCTION_ROW], GUIDE_TABLE, QUALIFIED_FORMATS, members,
+                                     models) == invoke, operation
+    # An action of the operation's own name matches no row the operation is not in.
+    assert r.qualified_resources("svc:Publish", "svc:GetUrl", [FUNCTION_ROW], GUIDE_TABLE, QUALIFIED_FORMATS, members,
                                  models) == [FUNCTION_ROW]
 
 

@@ -159,16 +159,17 @@ def test_verify_reads_every_page(tmp_path, monkeypatch, capsys):
     assert "could not read the AWS Lambda Developer Guide" in capsys.readouterr().err
 
 
-def test_each_row_of_the_table_is_read_with_its_operations_actions_and_resources():
+def test_each_row_of_the_table_is_read_with_its_operations_the_permissions_it_names_and_resources():
+    # A row names the permission of an operation only where it differs from the operation's own name, and the page
+    # lists other operations whose permission is not their name (GetLayerVersionByArn is lambda:GetLayerVersion), so
+    # an operation the row names no permission for is vendored without one.
     built = f.build(page(ASKS), runtimes(), policies())
     assert built["qualifiedResources"] == [
         {"row": "AddPermission Invoke (Permission: lambda:InvokeFunction) Function version Function alias N/A",
-         "operations": [{"operation": "AddPermission", "action": "lambda:AddPermission"},
-                        {"operation": "Invoke", "action": "lambda:InvokeFunction"}],
+         "operations": [{"operation": "AddPermission"}, {"operation": "Invoke", "action": "lambda:InvokeFunction"}],
          "resources": ["Function version", "Function alias"]},
         {"row": "UpdateFunctionConfiguration N/A lambda:CodeSigningConfigArn",
-         "operations": [{"operation": "UpdateFunctionConfiguration", "action": "lambda:UpdateFunctionConfiguration"}],
-         "resources": []}]
+         "operations": [{"operation": "UpdateFunctionConfiguration"}], "resources": []}]
 
 
 def test_the_paragraph_naming_the_members_a_request_gives_a_version_or_alias_in_is_read_with_them():
