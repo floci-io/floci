@@ -22,7 +22,7 @@ The Bedrock control plane (`aws bedrock ...`) is a separate service: foundation 
 | `ConverseStream` | `POST /model/{modelId}/converse-stream` | `stub`: emits a static assistant turn as `messageStart`/`contentBlockDelta`/`contentBlockStop`/`messageStop`/`metadata` events. `proxy`: forwards a streaming request to the configured OpenAI-compatible backend and translates each SSE chunk into a Bedrock event as it arrives. Text deltas reach the client incrementally, not all at once. Response body is `application/vnd.amazon.eventstream`-framed. If the upstream stream ends without a `finish_reason` or `"[DONE]"` (e.g. a dropped connection), the failure is reported as an in-band `modelStreamErrorException` event, since the HTTP 200 is already committed by the time streaming starts, matching real Bedrock's own behavior for a mid-stream failure. |
 | `CountTokens` | `POST /model/{modelId}/count-tokens` | Estimates `inputTokens` deterministically for either a `converse` (`messages`, optional `system`, `toolConfig`, `additionalModelRequestFields`) or base64-encoded `invokeModel` (`body`) input payload, without invoking a model backend. |
 | `InvokeModelWithResponseStream` | `POST /model/{modelId}/invoke-with-response-stream` | `stub` and `proxy`: return 501 `UnsupportedOperationException`. `cli`: translates Anthropic Claude Messages and OpenAI Chat Completions bodies to a ConverseStream call and streams the model's own events in `chunk` frames, see [InvokeModel with the cli backend](#invokemodel-with-the-cli-backend). |
-| `ApplyGuardrail` | `POST /guardrail/{guardrailIdentifier}/version/{guardrailVersion}/apply` | Checks text against a guardrail stored through [Bedrock](bedrock.md), see [ApplyGuardrail](#applyguardrail). Only custom words and regexes are evaluated. |
+| `ApplyGuardrail` | `POST /guardrail/{guardrailIdentifier}/version/{guardrailVersion}/apply` | Checks text against a guardrail stored through [Bedrock](bedrock.md), see [ApplyGuardrail](#applyguardrail). Only custom words, regexes and the PII entities whose format is documented are evaluated. |
 
 `modelId` is URL-decoded by JAX-RS and echoed verbatim. Plain model ids (e.g. `anthropic.claude-3-haiku-20240307-v1:0`), inference-profile ids (e.g. `us.anthropic.claude-3-5-sonnet-20241022-v2:0`), and full ARNs containing slashes (e.g. `arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-3-5-sonnet-20241022-v2:0`) are all accepted.
 
@@ -34,12 +34,48 @@ With the `stub` and `proxy` backends, InvokeModel bodies are passed through as o
 
 ## ApplyGuardrail
 
-`ApplyGuardrail` reads the guardrail's `DRAFT` or a published version from the Bedrock control plane, in the request's Region. It evaluates two policies:
+`ApplyGuardrail` reads the guardrail's `DRAFT` or a published version from the Bedrock control plane, in the request's Region. It evaluates three policies:
 
 - Custom words match case-insensitively, only as whole words: a longer word that contains one does not match. A word disabled for the `source` (`inputEnabled` or `outputEnabled` false) is not evaluated, and one whose action for the `source` is `NONE` is reported without intervening.
 - Regexes match anywhere in the text. `BLOCK` intervenes, `ANONYMIZE` replaces each match with `{name}`, the regex's name, and `NONE` only reports. Overlapping matches are replaced by the earlier one's name.
+- PII entities whose format the [Bedrock user guide][pii-guide] or a standard it names pins, listed below, act like regexes: `ANONYMIZE` replaces each match with `{TYPE}`, such as `{EMAIL}`, and each match is reported in `piiEntities` with its `type`. Each entity follows its `inputAction` or `outputAction`, and `action` when that is unset. An entity with no `inputAction` whose `action` is `ANONYMIZE` is not evaluated on `INPUT`: the text passes and no PII units are billed. This was recorded for `EMAIL`; Floci applies it to every type.
 
-A `BLOCK` answers `blockedInputMessaging` or `blockedOutputsMessaging`, by `source`; otherwise an `ANONYMIZE` answers each text block masked. `outputScope` `FULL` also lists the words and regexes that were not found. Text qualified only as `grounding_source` or `query` is not evaluated. Usage counts one unit per started 1,000 evaluated characters for each policy the guardrail configures; regexes count as free sensitive information units, only when one matched. As AWS does, the response also carries `output`, a copy of `outputs`, and, when blocked, `blockedResponse` with the blocked message; neither is in the model, so SDKs ignore them.
+| PII type | Found when | Source of the format |
+|---|---|---|
+| `EMAIL` | An RFC 5322 dot-atom address whose domain has a dot and at most 127 labels, ending in letters or a punycode (`xn--`) label | [User guide][pii-guide], [RFC 5322][rfc5322] section 3.4.1, [RFC 1035][rfc1035] (a name of at most 255 octets) |
+| `IP_ADDRESS` | Four dotted octets from 0 to 255 | [User guide][pii-guide]: an IPv4 address |
+| `MAC_ADDRESS` | Six pairs of hex digits joined by `:` or by `-` | IEEE Std 802-2014 hexadecimal representation (`-`); `:` is Floci's addition, as the common form |
+| `URL` | `http://` or `https://` and an authority (optional `user[:password]@`, a host and an optional port), or `www.` and a host with a dot, without trailing punctuation; a host followed by `@`, or by `:` and something other than a port, is not found | [User guide][pii-guide] (`www.example.com`), [RFC 3986][rfc3986] |
+| `AWS_ACCESS_KEY` | `AKIA` or `ASIA` and 16 uppercase letters or digits | [IAM unique ID prefixes][iam-prefixes], the length of AWS's example key IDs |
+| `CREDIT_DEBIT_CARD_NUMBER` | 13 to 16 digits, unseparated or in groups of four (or 4-6-5) joined by a space or `-`, passing the Luhn check | [User guide][pii-guide] (13 to 16 digits), ISO/IEC 7812-1 (Luhn) |
+| `INTERNATIONAL_BANK_ACCOUNT_NUMBER` | A country code, two check digits and the account, 15 to 34 characters, unseparated or in groups of four, passing the mod-97 check; no per-country length check | [User guide][pii-guide], which points to [iban.com/structure][iban], ISO 13616-1 |
+| `US_BANK_ROUTING_NUMBER` | Nine digits passing the ABA check digit (weights 3, 7, 1) | [User guide][pii-guide] (nine digits), [ABA routing number check digit][aba] |
+| `US_SOCIAL_SECURITY_NUMBER` | Nine digits as `AAA-GG-SSSS`, or spaced | [User guide][pii-guide] |
+| `US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER` | Nine digits starting with 9 with a 7 or 8 fourth, unseparated or with a space or `-` after the third digit and after the fourth or fifth | [User guide][pii-guide] |
+| `CA_SOCIAL_INSURANCE_NUMBER` | Three groups of three digits joined by a space or `-` | [User guide][pii-guide] (`123-456-789`) |
+| `UK_NATIONAL_HEALTH_SERVICE_NUMBER` | Ten digits as `NNN NNN NNNN` | [User guide][pii-guide] (`485 777 3456`) |
+| `UK_NATIONAL_INSURANCE_NUMBER` | Two letters, six digits and a letter, unseparated or with a space or `-` after the letters and every two digits | [User guide][pii-guide] |
+| `VEHICLE_IDENTIFICATION_NUMBER` | 17 characters, digits or uppercase letters other than `I`, `O` and `Q` | [User guide][pii-guide], ISO 3779:2009 |
+
+[pii-guide]: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-sensitive-filters.html
+[rfc5322]: https://www.rfc-editor.org/rfc/rfc5322#section-3.4.1
+[rfc3986]: https://www.rfc-editor.org/rfc/rfc3986
+[rfc1035]: https://www.rfc-editor.org/rfc/rfc1035#section-2.3.4
+[iam-prefixes]: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html#identifiers-prefixes
+[iban]: https://www.iban.com/structure
+[aba]: https://en.wikipedia.org/wiki/ABA_routing_transit_number#Check_digit
+
+Every other PII type needs context to be told apart from ordinary text and is not evaluated: `ADDRESS`, `AGE`, `NAME`, `PHONE`, `USERNAME`, `PASSWORD`, `DRIVER_ID`, `LICENSE_PLATE`, `CREDIT_DEBIT_CARD_CVV`, `CREDIT_DEBIT_CARD_EXPIRY`, `PIN`, `SWIFT_CODE` (an eight-letter uppercase word fits its format), `AWS_SECRET_KEY` (AWS documents no format), `US_BANK_ACCOUNT_NUMBER`, `US_PASSPORT_NUMBER`, `CA_HEALTH_NUMBER` and `UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER`. AWS detects PII with a model that reads context, so it may flag text these rules miss, and miss text they find.
+
+AWS was recorded only on an `EMAIL` entity anonymizing `OUTPUT` and passing `INPUT` unbilled, benign `OUTPUT` text billing one unit, a `US_SOCIAL_SECURITY_NUMBER` entity blocking with the configured message, and `piiEntities` answered as `[]` beside a regex match. Everything else here is Floci's choice:
+
+- The `INPUT` rule above for every type other than `EMAIL`, and an explicit `inputAction` `ANONYMIZE` masking `INPUT` and billing.
+- An entity disabled for the `source` (`inputEnabled` or `outputEnabled` false) bills nothing; an entity of a type Floci does not evaluate still bills but never intervenes.
+- An entity whose action is `NONE` reports each match with `detected` true; a hit of PII entities only answers `regexes` as `[]`.
+- Which separators each type accepts, and the case: an email address, a MAC address and a URL's host match in any case, a URL's `http`, `https` and `www.` only in lowercase, and the other types' letters only in uppercase. The user guide's NHS numbers of 11 to 17 digits, credit card numbers given by their last four digits, IPv6 addresses and URLs whose host is one are not found.
+- A regex match and a PII match that overlap are masked together by the earlier one, the regex's on the same start. `outputScope` `FULL` does not list undetected PII entities, since the model requires each entry's `match`. Within each text block, entities are reported in the order they are configured, each one's matches in text order.
+
+A `BLOCK` answers `blockedInputMessaging` or `blockedOutputsMessaging`, by `source`; otherwise an `ANONYMIZE` answers each text block masked. `outputScope` `FULL` also lists the words and regexes that were not found. Text qualified only as `grounding_source` or `query` is not evaluated. Usage counts one unit per started 1,000 evaluated characters for each policy the guardrail configures, for PII entities only when one is evaluated on the `source`, whether or not it matched (see above); regexes count as free sensitive information units, only when one matched. As AWS does, the response also carries `output`, a copy of `outputs`, and, when blocked, `blockedResponse` with the blocked message; neither is in the model, so SDKs ignore them.
 
 The request is checked against the constraints `tools/aws/regen_bedrock_runtime_shapes.py` generates from botocore's model, except the identifier and version in the path, which AWS judges by its own rules, the identifier first. Errors, as AWS answers them:
 
@@ -50,7 +86,7 @@ The request is checked against the constraints `tools/aws/regen_bedrock_runtime_
 - An `OUTPUT` check against a guardrail with a contextual grounding policy, without a block qualified `grounding_source`: `400 ValidationException`, `The provided request does not contain the grounding source. Grounding source, query and content to guard are required for Guardrails contextual grounding policy evaluation.` Only a missing source is refused: AWS was recorded answering only that case.
 - A content block, or an image source, that sets no member or more than one (both are unions in the model): `400 ValidationException`, `The input fails to satisfy the constraints specified by Amazon Bedrock.`
 
-Denied topics, content filters, managed word lists, PII entities, contextual grounding and images are not evaluated: a guardrail configuring only those answers `NONE` (`actionReason` `No action.`), `outputScope` `FULL` lists each denied topic enabled for the `source` as not detected, even on text AWS would flag, and an image block is accepted but not checked. Each regex must finish within one second for the whole request, or the request fails with `500 InternalServerException`.
+Denied topics, content filters, managed word lists, the PII types above that need context, contextual grounding and images are not evaluated: a guardrail configuring only those answers `NONE` (`actionReason` `No action.`), `outputScope` `FULL` lists each denied topic enabled for the `source` as not detected, even on text AWS would flag, and an image block is accepted but not checked. Each regex must finish within one second for the whole request, or the request fails with `500 InternalServerException`. PII entities, matched by Floci's own linear patterns, are not held to that budget.
 
 ## Configuration
 
