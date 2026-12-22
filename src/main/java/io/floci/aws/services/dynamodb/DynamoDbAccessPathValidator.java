@@ -466,6 +466,10 @@ final class DynamoDbAccessPathValidator {
                     throw validationException(KEY_TYPE_MISMATCH);
                 }
             });
+            if ("BEGINS_WITH".equals(operator) && "N".equals(expectedType)) {
+                throw validationException("One or more parameter values were invalid: "
+                        + "ComparisonOperator BEGINS_WITH is not valid for N AttributeValue type");
+            }
         });
         validateCompositeSortKeyConditions(sortKeys, sortKeyEqualities);
     }

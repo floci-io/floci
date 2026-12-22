@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
@@ -25,6 +26,7 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -209,6 +211,20 @@ class DynamoDbGsiKeyRangeTest {
             assertEquals(forward ? expected : expected.reversed(), pages(conditions, null, null, forward, 1).stream()
                     .map(item -> item.path("id").path("S").asString()).toList());
         }
+    }
+
+    @Test
+    void legacyBeginsWithRefusesANumber() {
+        createTable("N");
+        ObjectNode conditions = mapper.createObjectNode();
+        conditions.putObject("g").put("ComparisonOperator", "EQ").putArray("AttributeValueList")
+                .add(value("S", "g"));
+        conditions.putObject("r").put("ComparisonOperator", "BEGINS_WITH").putArray("AttributeValueList")
+                .add(value("N", "1"));
+        AwsException error = assertThrows(AwsException.class, () -> pages(conditions, null, null, true, null));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("One or more parameter values were invalid: "
+                + "ComparisonOperator BEGINS_WITH is not valid for N AttributeValue type", error.getMessage());
     }
 
     private List<Integer> walk(Range range, boolean legacy, boolean forward, Integer limit) {
