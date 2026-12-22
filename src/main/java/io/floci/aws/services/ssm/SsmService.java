@@ -437,10 +437,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         } else {
             parameter.setPolicies(policies.isEmpty() ? null : List.copyOf(policies));
         }
-        if (tier == null && existing == null) {
+        if (tier == null) {
             // UpdateServiceSetting stores any text, so only a tier name counts as the account's default.
             String accountDefault = getServiceSetting(DEFAULT_PARAMETER_TIER_SETTING, region).getSettingValue();
-            tier = PARAMETER_TIERS.contains(accountDefault) ? accountDefault : null;
+            // An overwrite keeps its stored tier, except that Intelligent-Tiering upgrades a Standard parameter
+            // that needs it.
+            if (PARAMETER_TIERS.contains(accountDefault)
+                    && (existing == null || "Intelligent-Tiering".equals(accountDefault))) {
+                tier = accountDefault;
+            }
         }
         if ("Intelligent-Tiering".equals(tier)) {
             boolean advanced = (existing != null && "Advanced".equals(tierOf(existing)))

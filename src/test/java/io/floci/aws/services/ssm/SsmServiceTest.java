@@ -271,6 +271,32 @@ class SsmServiceTest {
     }
 
     @Test
+    void overwriteWithoutTierUpgradesAStandardParameterWhenTheDefaultIsIntelligentTiering() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/it-up", "v", "String", null, false, region);
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Intelligent-Tiering", region);
+        ssmService.putParameter("/limit/it-up", "a".repeat(5000), "String", null, true, region);
+        assertEquals("Advanced", ssmService.getParameter("/limit/it-up", region).getTier());
+    }
+
+    @Test
+    void overwriteWithoutTierStaysStandardWhenTheDefaultIsIntelligentTieringAndTheValueFits() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/it-small", "v", "String", null, false, region);
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Intelligent-Tiering", region);
+        ssmService.putParameter("/limit/it-small", "w", "String", null, true, region);
+        assertEquals("Standard", ssmService.getParameter("/limit/it-small", region).getTier());
+    }
+
+    @Test
+    void overwriteWithoutTierKeepsAnAdvancedParameterWhenTheDefaultIsStandard() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/adv-keep", "v", "String", null, false, null, null, null, "Advanced", null, region);
+        ssmService.putParameter("/limit/adv-keep", "a".repeat(5000), "String", null, true, region);
+        assertEquals("Advanced", ssmService.getParameter("/limit/adv-keep", region).getTier());
+    }
+
+    @Test
     void putParameterOverwriteKeepsTheAdvancedLimit() {
         String region = "eu-west-1";
         ssmService.putParameter("/limit/adv", "v", "String", null, false, null, null, null, "Advanced", null, region);
