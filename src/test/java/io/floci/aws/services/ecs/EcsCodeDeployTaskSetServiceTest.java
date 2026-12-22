@@ -26,6 +26,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -108,6 +109,22 @@ class EcsCodeDeployTaskSetServiceTest {
 
         assertEquals(2, tasksOf(service, blue).size());
         assertTrue(tasksOf(service, green).isEmpty());
+    }
+
+    @Test
+    void aReplacementTaskSetThatLostATaskNoLongerRunsItsTasks() {
+        EcsService service = track(EcsServiceFixtures.mockModeService());
+        startPrimaryTaskSet(service, 2);
+        TaskDefinition green = registerTaskDef(service, "app:2");
+        TaskSet replacement = service.createTaskSet(replacementRequest(green, List.of()), REGION);
+        service.startTaskSetTasks(CLUSTER, SERVICE, replacement.getTaskSetArn(), REGION);
+        assertTrue(service.taskSetRunsItsTasks(CLUSTER, SERVICE, replacement.getTaskSetArn(), REGION));
+
+        service.stopTask(CLUSTER, tasksOf(service, green).getFirst().getTaskArn(), "essential container exited",
+                REGION);
+        settle(service, () -> tasksOf(service, green).size() == 1);
+
+        assertFalse(service.taskSetRunsItsTasks(CLUSTER, SERVICE, replacement.getTaskSetArn(), REGION));
     }
 
     @Test

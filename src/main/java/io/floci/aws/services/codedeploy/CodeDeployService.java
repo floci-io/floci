@@ -1677,6 +1677,13 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
+            if (greenTaskSet != null && !ecsService.taskSetRunsItsTasks(clusterName, serviceName,
+                    greenTaskSet.getTaskSetArn(), region)) {
+                finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed",
+                        "Replacement task set " + greenTaskSet.getId() + " no longer runs all of its tasks");
+                return;
+            }
+
             // AllowTraffic: shift ELB traffic blue → green
             if (!listenerArns.isEmpty() && productionTgArn != null && replacementTgArn != null) {
                 trafficShifted = true;

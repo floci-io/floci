@@ -5059,6 +5059,33 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Whether a task set whose tasks {@link #startTaskSetTasks} started still runs all of them. The service
+     * does not replace a pending task set's tasks, so one that exits stays missing. A task set with simulated
+     * scheduling always does.
+     */
+    public boolean taskSetRunsItsTasks(String clusterRef, String serviceRef, String taskSetRef, String region) {
+        EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
+        EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
+        TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
+        return !scheduledTaskSetIds.contains(ts.getId()) || ts.getRunningCount() >= ts.getComputedDesiredCount();
+    }
+
+    /** Stops a deleted task set's tasks at once, not waiting for the service's own tasks to be healthy. */
+    private void stopTaskSetTasks(EcsCluster cluster, EcsServiceModel svc, String taskSetId, String region) {
+        List<EcsTask> ofTaskSet = tasks.values().stream()
+                .filter(task -> ownedBy(task, svc, cluster) && taskSetId.equals(task.getDeploymentId()))
+                .filter(task -> !TaskStatus.STOPPED.name().equals(task.getLastStatus()))
+                .toList();
+        for (EcsTask task : ofTaskSet) {
+            try {
+                stopServiceTaskIfUnprotected(task, "Task set " + taskSetId + " was deleted", region);
+            } catch (Exception e) {
+                LOG.warnv(e, "Could not stop task {0} of deleted task set {1}", task.getTaskArn(), taskSetId);
+            }
+        }
+    }
+
+    /**
      * {@code arn:<partition>:ecs:<region>:<account>:task-set/<cluster>/<service>/<id>}, as AWS mints a task set's ARN,
      * from its service's ARN, {@code service/<cluster>/<service>}. The service's ARN is minted in the Region it was
      * created in, which a cluster ARN need not be: a request may name its cluster by another Region's ARN.
@@ -5199,7 +5226,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         ts.setStatus("DRAINING");
         ts.setUpdatedAt(Instant.now());
         taskSets.remove(ts.getTaskSetArn());
-        scheduledTaskSetIds.remove(ts.getId());
+        if (scheduledTaskSetIds.remove(ts.getId()) && !ts.getId().equals(deploymentId(svc))) {
+            stopTaskSetTasks(cluster, svc, ts.getId(), region);
+        }
         return ts;
     }
 
