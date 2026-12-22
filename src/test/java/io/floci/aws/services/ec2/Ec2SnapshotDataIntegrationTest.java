@@ -33,6 +33,7 @@ import java.util.function.Supplier;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -745,6 +746,32 @@ class Ec2SnapshotDataIntegrationTest {
             InOrder order = inOrder(blockDevices);
             order.verify(blockDevices).copySnapshotData(eq(sourceId), anyString(), eq(1));
             order.verify(blockDevices).deleteSnapshotData(sourceId);
+        }
+    }
+
+    /**
+     * CopySnapshot starts the helper container, which can mean building its image, before it takes the lock
+     * DeleteSnapshot takes: a DeleteSnapshot of another snapshot meanwhile does not wait for it.
+     */
+    @Test
+    void aCopyStartsTheHelperOutsideTheImageLock() throws Exception {
+        try (Ec2Client ec2 = client()) {
+            String sourceId = completedSnapshot(ec2, 1);
+            String otherId = completedSnapshot(ec2, 1);
+            Thread deleter = deleter(lastAccount(), otherId);
+            doAnswer(invocation -> {
+                deleter.start();
+                deleter.join(Duration.ofSeconds(10));
+                return null;
+            }).when(blockDevices).prepareHelper();
+
+            copySnapshot(lastAccount(), sourceId).then().statusCode(200);
+
+            assertFalse(deleter.isAlive());
+            verify(blockDevices).deleteSnapshotData(otherId);
+            InOrder order = inOrder(blockDevices);
+            order.verify(blockDevices).prepareHelper();
+            order.verify(blockDevices).copySnapshotData(eq(sourceId), anyString(), eq(1));
         }
     }
 

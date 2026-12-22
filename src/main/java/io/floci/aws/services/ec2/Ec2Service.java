@@ -13734,7 +13734,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (source.isHoldsData() && blockDevicesAvailable()) {
             int size = source.getVolumeSize() != null ? source.getVolumeSize() : 8;
             // Under the lock DeleteSnapshot takes, so a delete since the source was read is seen here rather than
-            // taking its file away mid-copy. The copy is a hard link, quick; only storage that allows none copies.
+            // taking its file away mid-copy. The copy is a hard link, quick; only storage that allows none copies,
+            // the compressed file. The helper is started before, outside the lock, so the link is not an image pull.
+            volumeBlockDeviceManager.prepareHelper();
             synchronized (imageRegistryLock) {
                 requireSnapshot(sourceRegion, sourceSnapshotId);
                 if (!volumeBlockDeviceManager.copySnapshotData(source.getSnapshotId(), copy.getSnapshotId(), size)) {
